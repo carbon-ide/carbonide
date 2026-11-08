@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/carbonide-graph",
+    "crates/carbonide-scene",
+    "crates/carbonide-run",
+    "crates/carbonide-agent",
+    "crates/carbonide-app",
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+version = "0.1.0"

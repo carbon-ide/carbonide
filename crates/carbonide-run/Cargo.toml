@@ -1,0 +1,12 @@
+[package]
+name = "carbonide-run"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Clone a repo and run its Next.js dev script"
+
+[dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

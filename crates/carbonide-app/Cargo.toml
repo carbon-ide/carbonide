@@ -1,0 +1,19 @@
+[package]
+name = "carbonide-app"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+description = "Carbonide, a live Next.js node canvas"
+
+[[bin]]
+name = "carbonide"
+path = "src/main.rs"
+
+[dependencies]
+carbonide-agent = { path = "../carbonide-agent" }
+carbonide-graph = { path = "../carbonide-graph" }
+carbonide-run = { path = "../carbonide-run" }
+carbonide-scene = { path = "../carbonide-scene" }
+eframe = "0.34"
+egui_graph = "0.17"
+rfd = "0.15"
