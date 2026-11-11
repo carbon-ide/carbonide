@@ -1,16 +1,18 @@
 //! Toolkit-free view of a project graph: which nodes are on screen, where
 //! they sit, and which agent is touching them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
-use carbonide_graph::{affected_nodes, Edge, EdgeKind, Graph, NodeKind, StableId};
+use carbonide_graph::{affected_nodes, Edge, EdgeKind, Graph, Node, NodeKind, StableId};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
     App,
+    /// Path prefix such as `api` or `api/admin` (no leading slash).
+    Folder(String),
     File(StableId),
     Function(StableId),
 }
@@ -33,6 +35,16 @@ pub struct Tint {
 pub struct Crumb {
     pub index: usize,
     pub label: String,
+}
+
+/// Synthetic folder node shown on App / Folder canvases.
+#[derive(Clone, Debug)]
+pub struct FolderInfo {
+    pub id: StableId,
+    pub path: String,
+    pub label: String,
+    pub leaf_count: usize,
+    pub tint_agent: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -75,20 +87,17 @@ impl Scene {
         while self.stack.len() > 1 && !self.focus_exists(self.stack.last().unwrap()) {
             self.stack.pop();
         }
-        self.display.retain(|id, _| self.graph.node(id).is_some());
-        self.positions.retain(|id, _| self.graph.node(id).is_some());
+        self.display
+            .retain(|id, _| self.graph.node(id).is_some() || is_folder_id(id));
+        self.positions
+            .retain(|id, _| self.graph.node(id).is_some() || is_folder_id(id));
         self.tints.retain(|id, _| self.graph.node(id).is_some());
     }
 
     pub fn visible_ids(&self) -> Vec<StableId> {
         match self.focus() {
-            Focus::App => self
-                .graph
-                .nodes
-                .iter()
-                .filter(|node| node.show_on_app)
-                .map(|node| node.id.clone())
-                .collect(),
+            Focus::App => self.children_at(""),
+            Focus::Folder(path) => self.children_at(path),
             Focus::File(file_id) => self.file_symbols(file_id),
             Focus::Function(fn_id) => self
                 .graph
@@ -101,8 +110,11 @@ impl Scene {
     }
 
     pub fn visible_edges(&self) -> Vec<Edge> {
-        let ids: HashSet<StableId> = self.visible_ids().into_iter().collect();
         let focus = self.focus().clone();
+        if matches!(focus, Focus::App | Focus::Folder(_)) {
+            return Vec::new();
+        }
+        let ids: HashSet<StableId> = self.visible_ids().into_iter().collect();
         self.graph
             .edges
             .iter()
@@ -116,6 +128,10 @@ impl Scene {
     }
 
     pub fn drill(&mut self, id: &StableId) {
+        if let Some(path) = folder_path(id.as_str()) {
+            self.stack.push(Focus::Folder(path.to_string()));
+            return;
+        }
         let Some(node) = self.graph.node_by_id(id).cloned() else {
             return;
         };
@@ -155,6 +171,11 @@ impl Scene {
             .map(|(index, focus)| {
                 let label = match focus {
                     Focus::App => "App".to_string(),
+                    Focus::Folder(path) => path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(path)
+                        .to_string(),
                     Focus::File(id) | Focus::Function(id) => self
                         .graph
                         .node_by_id(id)
@@ -168,24 +189,9 @@ impl Scene {
 
     pub fn ensure_layout(&mut self) {
         let ids = self.visible_ids();
-        let mut rows: HashMap<i32, i32> = HashMap::new();
-        for id in ids {
-            if self.positions.contains_key(id.as_str()) {
-                continue;
-            }
-            let Some(node) = self.graph.node_by_id(&id).cloned() else {
-                continue;
-            };
-            let pos = if node.kind == NodeKind::Flow {
-                [node.lane as f32 * 280.0, node.depth as f32 * 120.0]
-            } else {
-                let column = kind_column(node.kind);
-                let row = rows.entry(column).or_insert(0);
-                let pos = [column as f32 * 300.0, *row as f32 * 130.0];
-                *row += 1;
-                pos
-            };
-            self.positions.insert(id.0, pos);
+        match self.focus() {
+            Focus::App | Focus::Folder(_) => self.ensure_folder_layout(&ids),
+            Focus::File(_) | Focus::Function(_) => self.ensure_kind_layout(&ids),
         }
     }
 
@@ -277,6 +283,154 @@ impl Scene {
         Ok(())
     }
 
+    pub fn folder_info(&self, id: &StableId) -> Option<FolderInfo> {
+        let path = folder_path(id.as_str())?.to_string();
+        let label = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let prefix = split_path(&path);
+        let leaf_count = self
+            .tree_nodes()
+            .filter(|node| {
+                node_path_segments(node)
+                    .map(|segs| segs.starts_with(&prefix) && !segs.is_empty())
+                    .unwrap_or(false)
+            })
+            .count();
+        let tint_agent = self.folder_tint_agent(&prefix);
+        Some(FolderInfo {
+            id: id.clone(),
+            path,
+            label,
+            leaf_count,
+            tint_agent,
+        })
+    }
+
+    pub fn tint_agent_for(&self, id: &str) -> Option<String> {
+        if let Some(path) = folder_path(id) {
+            return self.folder_tint_agent(&split_path(path));
+        }
+        self.tints.get(id).map(|tint| tint.agent_id.clone())
+    }
+
+    fn children_at(&self, prefix: &str) -> Vec<StableId> {
+        let prefix_segs = split_path(prefix);
+        let mut folders: BTreeMap<String, usize> = BTreeMap::new();
+        let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
+
+        for node in self.tree_nodes() {
+            let Some(segs) = node_path_segments(node) else {
+                continue;
+            };
+            if !segs.starts_with(&prefix_segs) {
+                continue;
+            }
+            let rest = &segs[prefix_segs.len()..];
+            match rest {
+                [] => {
+                    // Path equals this prefix exactly (e.g. `/` at App, or
+                    // `app/blog/layout.tsx` inside folder `blog`).
+                    leaves.insert(node.id.0.clone(), node.id.clone());
+                }
+                [_] => {
+                    leaves.insert(node.id.0.clone(), node.id.clone());
+                }
+                [next, ..] => {
+                    let child_path = if prefix_segs.is_empty() {
+                        next.clone()
+                    } else {
+                        format!("{prefix}/{next}")
+                    };
+                    *folders.entry(child_path).or_insert(0) += 1;
+                }
+            }
+        }
+
+        let mut ids: Vec<StableId> = folders
+            .into_keys()
+            .map(|path| folder_id(&path))
+            .collect();
+        ids.extend(leaves.into_values());
+        ids
+    }
+
+    fn tree_nodes(&self) -> impl Iterator<Item = &Node> {
+        self.graph.nodes.iter().filter(|node| is_tree_kind(node.kind))
+    }
+
+    fn folder_tint_agent(&self, prefix: &[String]) -> Option<String> {
+        for node in self.tree_nodes() {
+            let Some(segs) = node_path_segments(node) else {
+                continue;
+            };
+            if !segs.starts_with(prefix) {
+                continue;
+            }
+            if let Some(tint) = self.tints.get(node.id.as_str()) {
+                return Some(tint.agent_id.clone());
+            }
+        }
+        None
+    }
+
+    fn ensure_folder_layout(&mut self, ids: &[StableId]) {
+        let mut folders = Vec::new();
+        let mut leaves = Vec::new();
+        for id in ids {
+            if is_folder_id(id.as_str()) {
+                folders.push(id.clone());
+            } else {
+                leaves.push(id.clone());
+            }
+        }
+        folders.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        leaves.sort_by(|a, b| {
+            let la = self
+                .graph
+                .node_by_id(a)
+                .map(|node| node.label.as_str())
+                .unwrap_or(a.as_str());
+            let lb = self
+                .graph
+                .node_by_id(b)
+                .map(|node| node.label.as_str())
+                .unwrap_or(b.as_str());
+            la.cmp(lb)
+        });
+
+        let mut row = 0i32;
+        for id in folders.into_iter().chain(leaves) {
+            if self.positions.contains_key(id.as_str()) {
+                continue;
+            }
+            let column = if is_folder_id(id.as_str()) { 0 } else { 1 };
+            let pos = [column as f32 * 320.0, row as f32 * 130.0];
+            self.positions.insert(id.0.clone(), pos);
+            row += 1;
+        }
+    }
+
+    fn ensure_kind_layout(&mut self, ids: &[StableId]) {
+        let mut rows: HashMap<i32, i32> = HashMap::new();
+        for id in ids {
+            if self.positions.contains_key(id.as_str()) {
+                continue;
+            }
+            let Some(node) = self.graph.node_by_id(id).cloned() else {
+                continue;
+            };
+            let pos = if node.kind == NodeKind::Flow {
+                [node.lane as f32 * 280.0, node.depth as f32 * 120.0]
+            } else {
+                let column = kind_column(node.kind);
+                let row = rows.entry(column).or_insert(0);
+                let pos = [column as f32 * 300.0, *row as f32 * 130.0];
+                *row += 1;
+                pos
+            };
+            self.positions.insert(id.0.clone(), pos);
+        }
+    }
+
     fn file_symbols(&self, file_id: &StableId) -> Vec<StableId> {
         let mut ids = Vec::new();
         for node in &self.graph.nodes {
@@ -311,14 +465,100 @@ impl Scene {
     fn focus_exists(&self, focus: &Focus) -> bool {
         match focus {
             Focus::App => true,
+            Focus::Folder(path) => {
+                let prefix = split_path(path);
+                self.tree_nodes().any(|node| {
+                    node_path_segments(node)
+                        .map(|segs| segs.starts_with(&prefix))
+                        .unwrap_or(false)
+                })
+            }
             Focus::File(id) | Focus::Function(id) => self.graph.node_by_id(id).is_some(),
         }
     }
 }
 
+pub fn is_folder_id(id: &str) -> bool {
+    id.starts_with("folder:")
+}
+
+fn folder_id(path: &str) -> StableId {
+    StableId(format!("folder:{path}"))
+}
+
+fn folder_path(id: &str) -> Option<&str> {
+    id.strip_prefix("folder:")
+}
+
+fn is_tree_kind(kind: NodeKind) -> bool {
+    matches!(
+        kind,
+        NodeKind::Route
+            | NodeKind::Endpoint
+            | NodeKind::Layout
+            | NodeKind::Convention
+            | NodeKind::Slot
+            | NodeKind::Middleware
+    )
+}
+
+fn node_path_segments(node: &Node) -> Option<Vec<String>> {
+    match node.kind {
+        NodeKind::Route | NodeKind::Endpoint => Some(url_segments(&node.label)),
+        NodeKind::Layout
+        | NodeKind::Convention
+        | NodeKind::Slot
+        | NodeKind::Middleware => node.file.as_deref().and_then(file_app_segments),
+        _ => None,
+    }
+}
+
+fn url_segments(label: &str) -> Vec<String> {
+    label
+        .trim_matches('/')
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn file_app_segments(file: &str) -> Option<Vec<String>> {
+    let rest = file
+        .strip_prefix("src/app/")
+        .or_else(|| file.strip_prefix("app/"))
+        .or_else(|| file.strip_prefix("src/pages/"))
+        .or_else(|| file.strip_prefix("pages/"))?;
+    let path = Path::new(rest);
+    let dir = path.parent().unwrap_or_else(|| Path::new(""));
+    let mut segs = Vec::new();
+    for seg in dir.components() {
+        let name = seg.as_os_str().to_str()?;
+        if name.is_empty() || name == "." {
+            continue;
+        }
+        if is_route_group(name) {
+            continue;
+        }
+        segs.push(name.to_string());
+    }
+    // Parallel route slots keep the @segment as a path part.
+    Some(segs)
+}
+
+fn is_route_group(seg: &str) -> bool {
+    seg.starts_with('(') && seg.ends_with(')') && !seg.starts_with("(.")
+}
+
+fn split_path(path: &str) -> Vec<String> {
+    path.split('/')
+        .filter(|seg| !seg.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn edge_matches(focus: &Focus, kind: EdgeKind) -> bool {
     match focus {
-        Focus::App => matches!(kind, EdgeKind::Wraps | EdgeKind::Imports | EdgeKind::Styles),
+        Focus::App | Focus::Folder(_) => false,
         Focus::File(_) => matches!(kind, EdgeKind::Calls | EdgeKind::Contains),
         Focus::Function(_) => kind == EdgeKind::Control,
     }
@@ -360,10 +600,11 @@ mod tests {
         let mut scene = Scene::from_graph(graph);
         assert!(scene.visible_ids().iter().any(|id| id.as_str() == "route:/"));
         assert!(scene.visible_ids().iter().all(|id| {
-            scene
-                .graph
-                .node_by_id(id)
-                .is_some_and(|node| node.kind != NodeKind::Flow)
+            is_folder_id(id.as_str())
+                || scene
+                    .graph
+                    .node_by_id(id)
+                    .is_some_and(|node| node.kind != NodeKind::Flow)
         }));
 
         scene.drill(&StableId("route:/".into()));
@@ -386,6 +627,33 @@ mod tests {
         assert_eq!(scene.crumbs().len(), 3);
         scene.jump(0);
         assert!(matches!(scene.focus(), Focus::App));
+    }
+
+    #[test]
+    fn app_shows_path_folders_not_nested_endpoints() {
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+        let ids: Vec<_> = scene
+            .visible_ids()
+            .into_iter()
+            .map(|id| id.0)
+            .collect();
+        assert!(ids.iter().any(|id| id == "route:/"));
+        assert!(ids.iter().any(|id| id == "folder:api"));
+        assert!(ids.iter().any(|id| id == "folder:blog"));
+        assert!(!ids.iter().any(|id| id == "endpoint:/api/hello"));
+        assert!(!ids.iter().any(|id| id.starts_with("file:")));
+
+        scene.drill(&StableId("folder:api".into()));
+        assert!(matches!(scene.focus(), Focus::Folder(path) if path == "api"));
+        let api_ids: Vec<_> = scene
+            .visible_ids()
+            .into_iter()
+            .map(|id| id.0)
+            .collect();
+        assert!(api_ids.iter().any(|id| id == "endpoint:/api/hello"));
+        assert_eq!(scene.crumbs().len(), 2);
+        assert_eq!(scene.crumbs()[1].label, "api");
     }
 
     #[test]

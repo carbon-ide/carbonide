@@ -12,18 +12,10 @@ use carbonide_agent::{
     run_hook,
 };
 use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
-use carbonide_run::{clone_repo, DevProcess, ShellSession};
-use carbonide_scene::{Focus, Scene};
+use carbonide_run::{clone_repo, DevProcess};
+use carbonide_scene::{is_folder_id, Focus, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
-
-struct AgentTerminal {
-    kind: String,
-    session: ShellSession,
-}
-
-/// Shell shown in the Agents panel before any Claude agent reports in.
-const LOCAL_SHELL_ID: &str = "local";
 
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
@@ -83,8 +75,6 @@ struct CarbonideApp {
     edge_flags: HashMap<String, bool>,
     layout_dirty: bool,
     last_save: Instant,
-    shells: HashMap<String, AgentTerminal>,
-    selected_agent: Option<String>,
 }
 
 impl CarbonideApp {
@@ -115,8 +105,6 @@ impl CarbonideApp {
             edge_flags: HashMap::new(),
             layout_dirty: false,
             last_save: Instant::now(),
-            shells: HashMap::new(),
-            selected_agent: None,
         }
     }
 
@@ -140,8 +128,6 @@ impl CarbonideApp {
             }
         };
         self.dev = None;
-        self.shells.clear();
-        self.selected_agent = None;
         self.scene = Scene::from_graph(graph);
         if self.scene.load_layout(&root).is_err() {
             self.scene.ensure_layout();
@@ -177,13 +163,10 @@ impl CarbonideApp {
             Err(err) => self.status = format!("file watcher: {err}"),
         }
         self.root = Some(root);
-        self.ensure_agent_shell(LOCAL_SHELL_ID, "shell");
-        self.selected_agent = Some(LOCAL_SHELL_ID.to_string());
         if !self.status.starts_with("presence")
             && !self.status.starts_with("file watcher")
             && !self.status.contains("settings.json")
             && !self.status.starts_with("could not find")
-            && !self.status.starts_with("agent shell")
         {
             self.status = "Project open. Claude Code hooks will tint the file being edited.".into();
         }
@@ -237,9 +220,6 @@ impl CarbonideApp {
                 },
             );
         }
-        if event.phase != "stop" {
-            self.ensure_agent_shell(&event.agent_id, &event.agent_type);
-        }
         self.scene.apply_presence(
             &event.agent_id,
             &event.agent_type,
@@ -247,33 +227,6 @@ impl CarbonideApp {
             event.file.as_deref(),
             Some(&self.previous),
         );
-    }
-
-    fn ensure_agent_shell(&mut self, agent_id: &str, agent_type: &str) {
-        if let Some(term) = self.shells.get_mut(agent_id) {
-            term.kind = agent_type.to_string();
-            return;
-        }
-        let Some(root) = self.root.clone() else {
-            return;
-        };
-        match ShellSession::spawn(&root) {
-            Ok(session) => {
-                self.shells.insert(
-                    agent_id.to_string(),
-                    AgentTerminal {
-                        kind: agent_type.to_string(),
-                        session,
-                    },
-                );
-                if self.selected_agent.is_none() {
-                    self.selected_agent = Some(agent_id.to_string());
-                }
-            }
-            Err(err) => {
-                self.status = format!("agent shell: {err}");
-            }
-        }
     }
 
     fn reapply_touches(&mut self) {
@@ -447,13 +400,6 @@ impl eframe::App for CarbonideApp {
                     });
             });
 
-        egui::Panel::right("agents")
-            .default_size(320.0)
-            .min_size(200.0)
-            .show_inside(ui, |ui| {
-                draw_agents_panel(ui, self);
-            });
-
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if self.root.is_none() {
                 ui.centered_and_justified(|ui| {
@@ -472,243 +418,11 @@ impl eframe::App for CarbonideApp {
                 .get(id)
                 .is_some_and(|display| display != target)
         });
-        let shells_alive = !self.shells.is_empty();
-        if animating || self.dev.is_some() || self.reloading || self.cloning || shells_alive {
+        if animating || self.dev.is_some() || self.reloading || self.cloning {
             ctx.request_repaint();
         } else if self.root.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
-    }
-}
-
-fn draw_agents_panel(ui: &mut egui::Ui, app: &mut CarbonideApp) {
-    ui.heading("Agents");
-    ui.set_min_width(ui.available_width());
-
-    if app.root.is_some() && !app.shells.contains_key(LOCAL_SHELL_ID) {
-        app.ensure_agent_shell(LOCAL_SHELL_ID, "shell");
-        if app.selected_agent.is_none() {
-            app.selected_agent = Some(LOCAL_SHELL_ID.to_string());
-        }
-    }
-
-    let mut ids: Vec<String> = app.shells.keys().cloned().collect();
-    for id in app.scene.agents.keys() {
-        if !ids.iter().any(|existing| existing == id) {
-            ids.push(id.clone());
-        }
-    }
-    ids.sort_by(|a, b| {
-        // Keep the local project shell first, then agents by id.
-        match (a.as_str() == LOCAL_SHELL_ID, b.as_str() == LOCAL_SHELL_ID) {
-            (true, false) => std::cmp::Ordering::Less,
-            (false, true) => std::cmp::Ordering::Greater,
-            _ => a.cmp(b),
-        }
-    });
-
-    if ids.is_empty() {
-        if app.root.is_none() {
-            ui.weak("Open a project to start a shell.");
-        } else {
-            ui.weak("Shell failed to start — check the status line.");
-        }
-        ui.allocate_space(ui.available_size());
-        return;
-    }
-
-    if app
-        .selected_agent
-        .as_ref()
-        .is_none_or(|id| !ids.iter().any(|existing| existing == id))
-    {
-        app.selected_agent = ids.first().cloned();
-    }
-
-    egui::ScrollArea::vertical()
-        .id_salt("agent_list")
-        .max_height(140.0)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            for id in &ids {
-                let selected = app.selected_agent.as_deref() == Some(id.as_str());
-                let live = app.scene.agents.get(id);
-                let kind = live
-                    .map(|agent| agent.kind.as_str())
-                    .or_else(|| app.shells.get(id).map(|term| term.kind.as_str()))
-                    .unwrap_or("agent");
-                let color = agent_color(id);
-                let label = if id == LOCAL_SHELL_ID {
-                    "shell · project".to_string()
-                } else if let Some(agent) = live {
-                    format!(
-                        "{} {} · {} {}",
-                        kind,
-                        short_id(id),
-                        agent.phase,
-                        agent.file.as_deref().unwrap_or("")
-                    )
-                } else {
-                    format!("{} {} · stopped", kind, short_id(id))
-                };
-                let response = ui.selectable_label(selected, egui::RichText::new(label).color(color));
-                if response.clicked() {
-                    app.selected_agent = Some(id.clone());
-                }
-            }
-        });
-
-    ui.separator();
-
-    let Some(selected) = app.selected_agent.clone() else {
-        ui.allocate_space(ui.available_size());
-        return;
-    };
-    if !app.shells.contains_key(&selected) {
-        if selected != LOCAL_SHELL_ID {
-            let kind = app
-                .scene
-                .agents
-                .get(&selected)
-                .map(|agent| agent.kind.clone())
-                .unwrap_or_else(|| "agent".into());
-            app.ensure_agent_shell(&selected, &kind);
-        }
-        if !app.shells.contains_key(&selected) {
-            ui.weak("No shell for this agent yet.");
-            ui.allocate_space(ui.available_size());
-            return;
-        }
-    }
-
-    draw_agent_terminal(ui, app, &selected);
-}
-
-fn draw_agent_terminal(ui: &mut egui::Ui, app: &mut CarbonideApp, agent_id: &str) {
-    let available = ui.available_size();
-    let mono = egui::TextStyle::Monospace.resolve(ui.style());
-    let row_height = ui.fonts_mut(|fonts| fonts.row_height(&mono)).max(1.0);
-    let col_width = ui
-        .fonts_mut(|fonts| fonts.glyph_width(&mono, 'M'))
-        .max(1.0);
-    let rows = ((available.y / row_height).floor() as u16).max(4);
-    let cols = ((available.x / col_width).floor() as u16).max(20);
-
-    if let Some(term) = app.shells.get_mut(agent_id) {
-        term.session.resize(rows, cols);
-    }
-
-    let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
-    if response.clicked() {
-        response.request_focus();
-    }
-
-    let contents = app
-        .shells
-        .get(agent_id)
-        .map(|term| term.session.contents())
-        .unwrap_or_default();
-    let alive = app
-        .shells
-        .get(agent_id)
-        .map(|term| term.session.alive())
-        .unwrap_or(false);
-
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 20, 24));
-    let visible: Vec<&str> = {
-        let lines: Vec<&str> = contents.lines().collect();
-        let end = lines
-            .iter()
-            .rposition(|line| !line.trim_end().is_empty())
-            .map(|index| index + 1)
-            .unwrap_or(0);
-        lines.into_iter().take(end).collect()
-    };
-    let mut cursor = rect.min + egui::vec2(4.0, 2.0);
-    if visible.is_empty() {
-        painter.text(
-            cursor,
-            egui::Align2::LEFT_TOP,
-            if alive {
-                "Starting shell… click to focus"
-            } else {
-                "Shell exited"
-            },
-            mono.clone(),
-            egui::Color32::from_rgb(140, 148, 160),
-        );
-    } else {
-        for line in visible {
-            painter.text(
-                cursor,
-                egui::Align2::LEFT_TOP,
-                line,
-                mono.clone(),
-                egui::Color32::from_rgb(210, 214, 220),
-            );
-            cursor.y += row_height;
-            if cursor.y > rect.max.y {
-                break;
-            }
-        }
-    }
-    if !alive {
-        painter.text(
-            rect.right_top() + egui::vec2(-6.0, 4.0),
-            egui::Align2::RIGHT_TOP,
-            "exited",
-            mono.clone(),
-            egui::Color32::from_rgb(180, 120, 120),
-        );
-    }
-
-    if response.has_focus() {
-        let mut pending = Vec::new();
-        ui.ctx().input(|input| {
-            for event in &input.events {
-                if let Some(bytes) = terminal_input_bytes(event) {
-                    pending.push(bytes);
-                }
-            }
-        });
-        if let Some(term) = app.shells.get(agent_id) {
-            for bytes in pending {
-                term.session.send_input(&bytes);
-            }
-        }
-    }
-}
-
-fn terminal_input_bytes(event: &egui::Event) -> Option<Vec<u8>> {
-    match event {
-        egui::Event::Text(text) => Some(text.as_bytes().to_vec()),
-        egui::Event::Paste(text) => Some(text.as_bytes().to_vec()),
-        egui::Event::Key {
-            key,
-            pressed: true,
-            modifiers,
-            ..
-        } => {
-            if modifiers.command || modifiers.ctrl || modifiers.alt {
-                return None;
-            }
-            match key {
-                egui::Key::Enter => Some(b"\r".to_vec()),
-                egui::Key::Backspace => Some(vec![0x7f]),
-                egui::Key::Tab => Some(b"\t".to_vec()),
-                egui::Key::Escape => Some(b"\x1b".to_vec()),
-                egui::Key::ArrowUp => Some(b"\x1b[A".to_vec()),
-                egui::Key::ArrowDown => Some(b"\x1b[B".to_vec()),
-                egui::Key::ArrowRight => Some(b"\x1b[C".to_vec()),
-                egui::Key::ArrowLeft => Some(b"\x1b[D".to_vec()),
-                egui::Key::Home => Some(b"\x1b[H".to_vec()),
-                egui::Key::End => Some(b"\x1b[F".to_vec()),
-                egui::Key::Delete => Some(b"\x1b[3~".to_vec()),
-                _ => None,
-            }
-        }
-        _ => None,
     }
 }
 
@@ -725,12 +439,18 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
     let draw: Vec<DrawNode> = ids
         .iter()
         .filter_map(|id| {
+            if is_folder_id(id.as_str()) {
+                let folder = app.scene.folder_info(id)?;
+                return Some(DrawNode {
+                    id: id.0.clone(),
+                    title: format!("folder  {}", folder.label),
+                    badges: format!("{} leaves", folder.leaf_count),
+                    snippet: folder.path,
+                    tint: folder.tint_agent,
+                });
+            }
             let node = app.scene.graph.node_by_id(id)?;
-            let tint = app
-                .scene
-                .tints
-                .get(id.as_str())
-                .map(|tint| tint.agent_id.clone());
+            let tint = app.scene.tint_agent_for(id.as_str());
             Some(DrawNode {
                 id: id.0.clone(),
                 title: format!("{}  {}", node.kind.as_str(), node.label),
@@ -836,14 +556,6 @@ fn agent_color(id: &str) -> egui::Color32 {
     PALETTE[(hash as usize) % PALETTE.len()]
 }
 
-fn short_id(id: &str) -> &str {
-    if id.len() > 8 {
-        &id[..8]
-    } else {
-        id
-    }
-}
-
 fn fresh_view() -> View {
     View {
         scene_rect: egui::Rect::from_min_size(egui::pos2(-240.0, -80.0), egui::vec2(1600.0, 1000.0)),
@@ -857,6 +569,7 @@ fn focus_key(scene: &Scene) -> String {
         .iter()
         .map(|focus| match focus {
             Focus::App => "app".to_string(),
+            Focus::Folder(path) => format!("folder:{path}"),
             Focus::File(id) | Focus::Function(id) => id.0.clone(),
         })
         .collect::<Vec<_>>()

@@ -48,6 +48,14 @@ impl ShellSession {
         command.args(args);
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
+        command.env("COLORTERM", "truecolor");
+        // Keep UTF-8 prompts (oh-my-zsh / Powerlevel10k) from falling back to ASCII.
+        if std::env::var_os("LANG").is_none() {
+            command.env("LANG", "en_US.UTF-8");
+        }
+        if std::env::var_os("LC_ALL").is_none() && std::env::var_os("LC_CTYPE").is_none() {
+            command.env("LC_CTYPE", "en_US.UTF-8");
+        }
         let child = pair.slave.spawn_command(command).map_err(to_io)?;
         // Drop the slave so the master sees EOF when the child exits.
         drop(pair.slave);
