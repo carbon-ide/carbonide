@@ -22,6 +22,9 @@ struct AgentTerminal {
     session: ShellSession,
 }
 
+/// Shell shown in the Agents panel before any Claude agent reports in.
+const LOCAL_SHELL_ID: &str = "local";
+
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
     if args.next().as_deref() == Some("hook") {
@@ -174,10 +177,13 @@ impl CarbonideApp {
             Err(err) => self.status = format!("file watcher: {err}"),
         }
         self.root = Some(root);
+        self.ensure_agent_shell(LOCAL_SHELL_ID, "shell");
+        self.selected_agent = Some(LOCAL_SHELL_ID.to_string());
         if !self.status.starts_with("presence")
             && !self.status.starts_with("file watcher")
             && !self.status.contains("settings.json")
             && !self.status.starts_with("could not find")
+            && !self.status.starts_with("agent shell")
         {
             self.status = "Project open. Claude Code hooks will tint the file being edited.".into();
         }
@@ -479,16 +485,34 @@ fn draw_agents_panel(ui: &mut egui::Ui, app: &mut CarbonideApp) {
     ui.heading("Agents");
     ui.set_min_width(ui.available_width());
 
+    if app.root.is_some() && !app.shells.contains_key(LOCAL_SHELL_ID) {
+        app.ensure_agent_shell(LOCAL_SHELL_ID, "shell");
+        if app.selected_agent.is_none() {
+            app.selected_agent = Some(LOCAL_SHELL_ID.to_string());
+        }
+    }
+
     let mut ids: Vec<String> = app.shells.keys().cloned().collect();
     for id in app.scene.agents.keys() {
         if !ids.iter().any(|existing| existing == id) {
             ids.push(id.clone());
         }
     }
-    ids.sort();
+    ids.sort_by(|a, b| {
+        // Keep the local project shell first, then agents by id.
+        match (a.as_str() == LOCAL_SHELL_ID, b.as_str() == LOCAL_SHELL_ID) {
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+            _ => a.cmp(b),
+        }
+    });
 
     if ids.is_empty() {
-        ui.weak("Claude Code has not reported in yet.");
+        if app.root.is_none() {
+            ui.weak("Open a project to start a shell.");
+        } else {
+            ui.weak("Shell failed to start — check the status line.");
+        }
         ui.allocate_space(ui.available_size());
         return;
     }
@@ -514,7 +538,9 @@ fn draw_agents_panel(ui: &mut egui::Ui, app: &mut CarbonideApp) {
                     .or_else(|| app.shells.get(id).map(|term| term.kind.as_str()))
                     .unwrap_or("agent");
                 let color = agent_color(id);
-                let label = if let Some(agent) = live {
+                let label = if id == LOCAL_SHELL_ID {
+                    "shell · project".to_string()
+                } else if let Some(agent) = live {
                     format!(
                         "{} {} · {} {}",
                         kind,
@@ -539,9 +565,20 @@ fn draw_agents_panel(ui: &mut egui::Ui, app: &mut CarbonideApp) {
         return;
     };
     if !app.shells.contains_key(&selected) {
-        ui.weak("No shell for this agent yet.");
-        ui.allocate_space(ui.available_size());
-        return;
+        if selected != LOCAL_SHELL_ID {
+            let kind = app
+                .scene
+                .agents
+                .get(&selected)
+                .map(|agent| agent.kind.clone())
+                .unwrap_or_else(|| "agent".into());
+            app.ensure_agent_shell(&selected, &kind);
+        }
+        if !app.shells.contains_key(&selected) {
+            ui.weak("No shell for this agent yet.");
+            ui.allocate_space(ui.available_size());
+            return;
+        }
     }
 
     draw_agent_terminal(ui, app, &selected);
@@ -579,18 +616,41 @@ fn draw_agent_terminal(ui: &mut egui::Ui, app: &mut CarbonideApp, agent_id: &str
 
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 20, 24));
+    let visible: Vec<&str> = {
+        let lines: Vec<&str> = contents.lines().collect();
+        let end = lines
+            .iter()
+            .rposition(|line| !line.trim_end().is_empty())
+            .map(|index| index + 1)
+            .unwrap_or(0);
+        lines.into_iter().take(end).collect()
+    };
     let mut cursor = rect.min + egui::vec2(4.0, 2.0);
-    for line in contents.lines() {
+    if visible.is_empty() {
         painter.text(
             cursor,
             egui::Align2::LEFT_TOP,
-            line,
+            if alive {
+                "Starting shell… click to focus"
+            } else {
+                "Shell exited"
+            },
             mono.clone(),
-            egui::Color32::from_rgb(210, 214, 220),
+            egui::Color32::from_rgb(140, 148, 160),
         );
-        cursor.y += row_height;
-        if cursor.y > rect.max.y {
-            break;
+    } else {
+        for line in visible {
+            painter.text(
+                cursor,
+                egui::Align2::LEFT_TOP,
+                line,
+                mono.clone(),
+                egui::Color32::from_rgb(210, 214, 220),
+            );
+            cursor.y += row_height;
+            if cursor.y > rect.max.y {
+                break;
+            }
         }
     }
     if !alive {

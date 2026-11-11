@@ -20,9 +20,14 @@ pub struct ShellSession {
 }
 
 impl ShellSession {
-    /// Spawn `$SHELL -l` (with a platform fallback) in `cwd`.
+    /// Spawn an interactive `$SHELL` (with a platform fallback) in `cwd`.
     pub fn spawn(cwd: &Path) -> std::io::Result<Self> {
-        Self::spawn_program(cwd, &default_shell(), &["-l"])
+        let shell = default_shell();
+        // Prefer a plain interactive shell; `-l` can hang on slow/network profile scripts.
+        match Self::spawn_program(cwd, &shell, &["-i"]) {
+            Ok(session) => Ok(session),
+            Err(_) => Self::spawn_program(cwd, &shell, &[]),
+        }
     }
 
     /// Spawn `program` with `args` in `cwd` on a fresh PTY.
@@ -162,4 +167,25 @@ fn nz(value: u16) -> NonZeroU16 {
 
 fn to_io(err: impl std::fmt::Display) -> std::io::Error {
     std::io::Error::other(err.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn spawn_program_runs_echo() {
+        let temp = tempfile::tempdir().unwrap();
+        let session = ShellSession::spawn_program(temp.path(), "echo", &["carbonide-shell"])
+            .expect("spawn echo");
+        for _ in 0..50 {
+            if session.contents().contains("carbonide-shell") {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("echo output never appeared: {:?}", session.contents());
+    }
 }
