@@ -12,10 +12,15 @@ use carbonide_agent::{
     run_hook,
 };
 use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
-use carbonide_run::{clone_repo, DevProcess};
+use carbonide_run::{clone_repo, DevProcess, ShellSession};
 use carbonide_scene::{Focus, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
+
+struct AgentTerminal {
+    kind: String,
+    session: ShellSession,
+}
 
 fn main() -> eframe::Result {
     let mut args = std::env::args().skip(1);
@@ -75,6 +80,8 @@ struct CarbonideApp {
     edge_flags: HashMap<String, bool>,
     layout_dirty: bool,
     last_save: Instant,
+    shells: HashMap<String, AgentTerminal>,
+    selected_agent: Option<String>,
 }
 
 impl CarbonideApp {
@@ -105,6 +112,8 @@ impl CarbonideApp {
             edge_flags: HashMap::new(),
             layout_dirty: false,
             last_save: Instant::now(),
+            shells: HashMap::new(),
+            selected_agent: None,
         }
     }
 
@@ -128,6 +137,8 @@ impl CarbonideApp {
             }
         };
         self.dev = None;
+        self.shells.clear();
+        self.selected_agent = None;
         self.scene = Scene::from_graph(graph);
         if self.scene.load_layout(&root).is_err() {
             self.scene.ensure_layout();
@@ -220,6 +231,9 @@ impl CarbonideApp {
                 },
             );
         }
+        if event.phase != "stop" {
+            self.ensure_agent_shell(&event.agent_id, &event.agent_type);
+        }
         self.scene.apply_presence(
             &event.agent_id,
             &event.agent_type,
@@ -227,6 +241,33 @@ impl CarbonideApp {
             event.file.as_deref(),
             Some(&self.previous),
         );
+    }
+
+    fn ensure_agent_shell(&mut self, agent_id: &str, agent_type: &str) {
+        if let Some(term) = self.shells.get_mut(agent_id) {
+            term.kind = agent_type.to_string();
+            return;
+        }
+        let Some(root) = self.root.clone() else {
+            return;
+        };
+        match ShellSession::spawn(&root) {
+            Ok(session) => {
+                self.shells.insert(
+                    agent_id.to_string(),
+                    AgentTerminal {
+                        kind: agent_type.to_string(),
+                        session,
+                    },
+                );
+                if self.selected_agent.is_none() {
+                    self.selected_agent = Some(agent_id.to_string());
+                }
+            }
+            Err(err) => {
+                self.status = format!("agent shell: {err}");
+            }
+        }
     }
 
     fn reapply_touches(&mut self) {
@@ -376,45 +417,36 @@ impl eframe::App for CarbonideApp {
             ui.weak(&self.status);
         });
 
-        egui::Panel::bottom("log").show_inside(ui, |ui| {
-            let text = self
-                .dev
-                .as_ref()
-                .map(|process| process.output())
-                .unwrap_or_default();
-            egui::ScrollArea::vertical()
-                .max_height(160.0)
-                .stick_to_bottom(true)
-                .show(ui, |ui| {
-                    ui.monospace(if text.is_empty() {
-                        "Dev server output will show up here.".to_string()
-                    } else {
-                        text
+        egui::Panel::bottom("log")
+            .resizable(true)
+            .default_size(160.0)
+            .min_size(64.0)
+            .max_size(480.0)
+            .show_inside(ui, |ui| {
+                let text = self
+                    .dev
+                    .as_ref()
+                    .map(|process| process.output())
+                    .unwrap_or_default();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.monospace(if text.is_empty() {
+                            "Dev server output will show up here.".to_string()
+                        } else {
+                            text
+                        });
                     });
-                });
-        });
+            });
 
-        egui::Panel::right("agents").show_inside(ui, |ui| {
-            ui.heading("Agents");
-            if self.scene.agents.is_empty() {
-                ui.weak("Claude Code has not reported in yet.");
-            }
-            let mut agents: Vec<_> = self.scene.agents.values().cloned().collect();
-            agents.sort_by(|a, b| a.id.cmp(&b.id));
-            for agent in agents {
-                let color = agent_color(&agent.id);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 5.0, color);
-                    ui.label(format!("{} {}", agent.kind, short_id(&agent.id)));
-                });
-                ui.weak(format!(
-                    "{} {}",
-                    agent.phase,
-                    agent.file.unwrap_or_default()
-                ));
-            }
-        });
+        egui::Panel::right("agents")
+            .default_size(320.0)
+            .min_size(200.0)
+            .show_inside(ui, |ui| {
+                draw_agents_panel(ui, self);
+            });
 
         egui::CentralPanel::default().show_inside(ui, |ui| {
             if self.root.is_none() {
@@ -434,11 +466,189 @@ impl eframe::App for CarbonideApp {
                 .get(id)
                 .is_some_and(|display| display != target)
         });
-        if animating || self.dev.is_some() || self.reloading || self.cloning {
+        let shells_alive = !self.shells.is_empty();
+        if animating || self.dev.is_some() || self.reloading || self.cloning || shells_alive {
             ctx.request_repaint();
         } else if self.root.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
         }
+    }
+}
+
+fn draw_agents_panel(ui: &mut egui::Ui, app: &mut CarbonideApp) {
+    ui.heading("Agents");
+    ui.set_min_width(ui.available_width());
+
+    let mut ids: Vec<String> = app.shells.keys().cloned().collect();
+    for id in app.scene.agents.keys() {
+        if !ids.iter().any(|existing| existing == id) {
+            ids.push(id.clone());
+        }
+    }
+    ids.sort();
+
+    if ids.is_empty() {
+        ui.weak("Claude Code has not reported in yet.");
+        ui.allocate_space(ui.available_size());
+        return;
+    }
+
+    if app
+        .selected_agent
+        .as_ref()
+        .is_none_or(|id| !ids.iter().any(|existing| existing == id))
+    {
+        app.selected_agent = ids.first().cloned();
+    }
+
+    egui::ScrollArea::vertical()
+        .id_salt("agent_list")
+        .max_height(140.0)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            for id in &ids {
+                let selected = app.selected_agent.as_deref() == Some(id.as_str());
+                let live = app.scene.agents.get(id);
+                let kind = live
+                    .map(|agent| agent.kind.as_str())
+                    .or_else(|| app.shells.get(id).map(|term| term.kind.as_str()))
+                    .unwrap_or("agent");
+                let color = agent_color(id);
+                let label = if let Some(agent) = live {
+                    format!(
+                        "{} {} · {} {}",
+                        kind,
+                        short_id(id),
+                        agent.phase,
+                        agent.file.as_deref().unwrap_or("")
+                    )
+                } else {
+                    format!("{} {} · stopped", kind, short_id(id))
+                };
+                let response = ui.selectable_label(selected, egui::RichText::new(label).color(color));
+                if response.clicked() {
+                    app.selected_agent = Some(id.clone());
+                }
+            }
+        });
+
+    ui.separator();
+
+    let Some(selected) = app.selected_agent.clone() else {
+        ui.allocate_space(ui.available_size());
+        return;
+    };
+    if !app.shells.contains_key(&selected) {
+        ui.weak("No shell for this agent yet.");
+        ui.allocate_space(ui.available_size());
+        return;
+    }
+
+    draw_agent_terminal(ui, app, &selected);
+}
+
+fn draw_agent_terminal(ui: &mut egui::Ui, app: &mut CarbonideApp, agent_id: &str) {
+    let available = ui.available_size();
+    let mono = egui::TextStyle::Monospace.resolve(ui.style());
+    let row_height = ui.fonts_mut(|fonts| fonts.row_height(&mono)).max(1.0);
+    let col_width = ui
+        .fonts_mut(|fonts| fonts.glyph_width(&mono, 'M'))
+        .max(1.0);
+    let rows = ((available.y / row_height).floor() as u16).max(4);
+    let cols = ((available.x / col_width).floor() as u16).max(20);
+
+    if let Some(term) = app.shells.get_mut(agent_id) {
+        term.session.resize(rows, cols);
+    }
+
+    let (rect, response) = ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+    if response.clicked() {
+        response.request_focus();
+    }
+
+    let contents = app
+        .shells
+        .get(agent_id)
+        .map(|term| term.session.contents())
+        .unwrap_or_default();
+    let alive = app
+        .shells
+        .get(agent_id)
+        .map(|term| term.session.alive())
+        .unwrap_or(false);
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, egui::Color32::from_rgb(18, 20, 24));
+    let mut cursor = rect.min + egui::vec2(4.0, 2.0);
+    for line in contents.lines() {
+        painter.text(
+            cursor,
+            egui::Align2::LEFT_TOP,
+            line,
+            mono.clone(),
+            egui::Color32::from_rgb(210, 214, 220),
+        );
+        cursor.y += row_height;
+        if cursor.y > rect.max.y {
+            break;
+        }
+    }
+    if !alive {
+        painter.text(
+            rect.right_top() + egui::vec2(-6.0, 4.0),
+            egui::Align2::RIGHT_TOP,
+            "exited",
+            mono.clone(),
+            egui::Color32::from_rgb(180, 120, 120),
+        );
+    }
+
+    if response.has_focus() {
+        let mut pending = Vec::new();
+        ui.ctx().input(|input| {
+            for event in &input.events {
+                if let Some(bytes) = terminal_input_bytes(event) {
+                    pending.push(bytes);
+                }
+            }
+        });
+        if let Some(term) = app.shells.get(agent_id) {
+            for bytes in pending {
+                term.session.send_input(&bytes);
+            }
+        }
+    }
+}
+
+fn terminal_input_bytes(event: &egui::Event) -> Option<Vec<u8>> {
+    match event {
+        egui::Event::Text(text) => Some(text.as_bytes().to_vec()),
+        egui::Event::Paste(text) => Some(text.as_bytes().to_vec()),
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } => {
+            if modifiers.command || modifiers.ctrl || modifiers.alt {
+                return None;
+            }
+            match key {
+                egui::Key::Enter => Some(b"\r".to_vec()),
+                egui::Key::Backspace => Some(vec![0x7f]),
+                egui::Key::Tab => Some(b"\t".to_vec()),
+                egui::Key::Escape => Some(b"\x1b".to_vec()),
+                egui::Key::ArrowUp => Some(b"\x1b[A".to_vec()),
+                egui::Key::ArrowDown => Some(b"\x1b[B".to_vec()),
+                egui::Key::ArrowRight => Some(b"\x1b[C".to_vec()),
+                egui::Key::ArrowLeft => Some(b"\x1b[D".to_vec()),
+                egui::Key::Home => Some(b"\x1b[H".to_vec()),
+                egui::Key::End => Some(b"\x1b[F".to_vec()),
+                egui::Key::Delete => Some(b"\x1b[3~".to_vec()),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 

@@ -1,5 +1,9 @@
 //! Start and stop `next dev`, and clone an existing repo onto disk.
 
+mod shell;
+
+pub use shell::ShellSession;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
