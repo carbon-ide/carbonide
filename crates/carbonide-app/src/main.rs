@@ -12,7 +12,7 @@ use carbonide_agent::{
     run_hook,
 };
 use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
-use carbonide_run::{clone_repo, DevProcess};
+use carbonide_run::DevProcess;
 use carbonide_scene::{is_folder_id, Focus, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
@@ -56,55 +56,45 @@ struct CarbonideApp {
     view: View,
     focus_key: String,
     root: Option<PathBuf>,
-    open_path: String,
-    git_url: String,
-    clone_dest: String,
     status: String,
     dev: Option<DevProcess>,
     watch: Option<ProjectWatch>,
     presence: Option<PresenceServer>,
     graph_tx: Sender<Result<Graph, String>>,
     graph_rx: Receiver<Result<Graph, String>>,
-    clone_tx: Sender<Result<PathBuf, String>>,
-    clone_rx: Receiver<Result<PathBuf, String>>,
     reloading: bool,
     reload_queued: bool,
-    cloning: bool,
     previous: Graph,
     touches: HashMap<String, Touch>,
     edge_flags: HashMap<String, bool>,
     layout_dirty: bool,
     last_save: Instant,
+    /// Fit the camera to visible nodes once (on focus change / project open).
+    fit_view: bool,
 }
 
 impl CarbonideApp {
     fn new() -> Self {
         let (graph_tx, graph_rx) = mpsc::channel();
-        let (clone_tx, clone_rx) = mpsc::channel();
         Self {
             scene: Scene::default(),
             view: fresh_view(),
             focus_key: "app".into(),
             root: None,
-            open_path: String::new(),
-            git_url: String::new(),
-            clone_dest: String::new(),
-            status: "Open a Next.js checkout, or clone one.".into(),
+            status: String::new(),
             dev: None,
             watch: None,
             presence: None,
             graph_tx,
             graph_rx,
-            clone_tx,
-            clone_rx,
             reloading: false,
             reload_queued: false,
-            cloning: false,
             previous: Graph::default(),
             touches: HashMap::new(),
             edge_flags: HashMap::new(),
             layout_dirty: false,
             last_save: Instant::now(),
+            fit_view: true,
         }
     }
 
@@ -127,6 +117,7 @@ impl CarbonideApp {
                 return;
             }
         };
+        self.status.clear();
         self.dev = None;
         self.scene = Scene::from_graph(graph);
         if self.scene.load_layout(&root).is_err() {
@@ -134,6 +125,7 @@ impl CarbonideApp {
         }
         self.view = fresh_view();
         self.focus_key = focus_key(&self.scene);
+        self.fit_view = true;
         self.previous = self.scene.graph.clone();
         self.touches.clear();
         self.edge_flags.clear();
@@ -163,29 +155,6 @@ impl CarbonideApp {
             Err(err) => self.status = format!("file watcher: {err}"),
         }
         self.root = Some(root);
-        if !self.status.starts_with("presence")
-            && !self.status.starts_with("file watcher")
-            && !self.status.contains("settings.json")
-            && !self.status.starts_with("could not find")
-        {
-            self.status = "Project open. Claude Code hooks will tint the file being edited.".into();
-        }
-    }
-
-    fn start_clone(&mut self) {
-        let url = self.git_url.trim().to_string();
-        let dest = PathBuf::from(self.clone_dest.trim());
-        if dest.as_os_str().is_empty() {
-            self.status = "Pick a destination folder for the clone.".into();
-            return;
-        }
-        self.cloning = true;
-        self.status = format!("Cloning {url}...");
-        let tx = self.clone_tx.clone();
-        thread::spawn(move || {
-            let result = clone_repo(&url, &dest).map(|()| dest);
-            let _ = tx.send(result);
-        });
     }
 
     fn kick_reload(&mut self) {
@@ -243,13 +212,6 @@ impl CarbonideApp {
     }
 
     fn poll_background(&mut self) {
-        if let Ok(result) = self.clone_rx.try_recv() {
-            self.cloning = false;
-            match result {
-                Ok(path) => self.open_root(path),
-                Err(err) => self.status = err,
-            }
-        }
         if let Some(watch) = &self.watch {
             let mut dirty = false;
             while watch.try_recv() {
@@ -309,41 +271,25 @@ impl eframe::App for CarbonideApp {
         let key = focus_key(&self.scene);
         if key != self.focus_key {
             self.focus_key = key;
-            let layout = std::mem::take(&mut self.view.layout);
             self.view = fresh_view();
-            self.view.layout = layout;
+            self.fit_view = true;
         }
 
         egui::Panel::top("toolbar").show_inside(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Folder");
-                ui.add(egui::TextEdit::singleline(&mut self.open_path).desired_width(280.0));
-                if ui.button("Browse").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.open_path = path.display().to_string();
+            ui.horizontal(|ui| {
+                let mut open_project = false;
+                ui.menu_button("File", |ui| {
+                    if ui.button("Open Project…").clicked() {
+                        ui.close();
+                        open_project = true;
                     }
-                }
-                if ui.button("Open").clicked() && !self.open_path.trim().is_empty() {
-                    self.open_root(PathBuf::from(self.open_path.trim()));
+                });
+                if open_project {
+                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                        self.open_root(path);
+                    }
                 }
                 ui.separator();
-                ui.label("Git URL");
-                ui.add(egui::TextEdit::singleline(&mut self.git_url).desired_width(260.0));
-                ui.label("Dest");
-                ui.add(egui::TextEdit::singleline(&mut self.clone_dest).desired_width(200.0));
-                if ui.button("Browse dest").clicked() {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.clone_dest = path.display().to_string();
-                    }
-                }
-                if ui
-                    .add_enabled(!self.cloning, egui::Button::new("Clone"))
-                    .clicked()
-                {
-                    self.start_clone();
-                }
-            });
-            ui.horizontal(|ui| {
                 for crumb in self.scene.crumbs() {
                     if ui.button(&crumb.label).clicked() {
                         self.scene.jump(crumb.index);
@@ -373,7 +319,9 @@ impl eframe::App for CarbonideApp {
                     }
                 }
             });
-            ui.weak(&self.status);
+            if !self.status.is_empty() {
+                ui.weak(&self.status);
+            }
         });
 
         egui::Panel::bottom("log")
@@ -418,7 +366,7 @@ impl eframe::App for CarbonideApp {
                 .get(id)
                 .is_some_and(|display| display != target)
         });
-        if animating || self.dev.is_some() || self.reloading || self.cloning {
+        if animating || self.dev.is_some() || self.reloading {
             ctx.request_repaint();
         } else if self.root.is_some() {
             ctx.request_repaint_after(Duration::from_millis(150));
@@ -464,9 +412,11 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
     let mut flags = std::mem::take(&mut app.edge_flags);
     let mut clicked = None;
 
+    let fit_view = app.fit_view;
     GraphView::new("carbonide")
         .snap(None)
         .zoom_range(0.12..=2.8)
+        .center_view(fit_view)
         .show(&mut app.view, ui, |ui, show| {
             show.nodes(ui, |nctx, ui| {
                 for node in &draw {
@@ -509,6 +459,9 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
                 }
             });
         });
+    if fit_view {
+        app.fit_view = false;
+    }
 
     app.edge_flags = flags;
     for node in &draw {
