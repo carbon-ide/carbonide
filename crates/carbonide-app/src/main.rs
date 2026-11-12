@@ -11,9 +11,11 @@ use carbonide_agent::{
     install_hooks, watch_project, write_port_file, PresenceEvent, PresenceServer, ProjectWatch,
     run_hook,
 };
-use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
+use carbonide_graph::{
+    is_next_project, load_project, EdgeKind, Graph, LoadError, NodeKind, StableId,
+};
 use carbonide_run::DevProcess;
-use carbonide_scene::{is_group_id, Scene};
+use carbonide_scene::{is_group_id, Focus, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
 
@@ -102,6 +104,8 @@ struct DrawNode {
     badges: String,
     snippet: String,
     tint: Option<String>,
+    /// Flow role for Scratch-like block chrome (`if`, `loop`, …).
+    flow_role: Option<String>,
 }
 
 struct CarbonideApp {
@@ -488,6 +492,7 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
             .layout
             .insert(NodeId::new(id.as_str()), egui::pos2(pos[0], pos[1]));
     }
+    let logic_view = matches!(app.scene.focus(), Focus::Function(_));
     let draw: Vec<DrawNode> = ids
         .iter()
         .filter_map(|id| {
@@ -499,16 +504,28 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
                     badges: format!("{} leaves", group.leaf_count),
                     snippet: group.snippet,
                     tint: group.tint_agent,
+                    flow_role: None,
                 });
             }
             let node = app.scene.graph.node_by_id(id)?;
             let tint = app.scene.tint_agent_for(id.as_str());
+            if node.kind == NodeKind::Flow {
+                return Some(DrawNode {
+                    id: id.0.clone(),
+                    title: node.label.clone(),
+                    badges: String::new(),
+                    snippet: String::new(),
+                    tint,
+                    flow_role: Some(node.role.clone()),
+                });
+            }
             Some(DrawNode {
                 id: id.0.clone(),
                 title: format!("{}  {}", node.kind.as_str(), node.label),
                 badges: node.badges.join("  "),
                 snippet: node.snippet.clone(),
                 tint,
+                flow_role: None,
             })
         })
         .collect();
@@ -529,8 +546,13 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
                         .outputs(1)
                         .flow(egui::Direction::TopDown)
                         .show(nctx, ui, |node_ctx| {
-                            node_ctx.framed_with(node_frame(node.tint.as_deref()), |ui, _| {
-                                ui.label(&node.title);
+                            let frame = node_frame(node.flow_role.as_deref(), node.tint.as_deref());
+                            node_ctx.framed_with(frame, |ui, _| {
+                                if node.flow_role.as_deref() == Some("merge") {
+                                    ui.weak(&node.title);
+                                } else {
+                                    ui.label(&node.title);
+                                }
                                 if !node.badges.is_empty() {
                                     ui.weak(&node.badges);
                                 }
@@ -554,12 +576,30 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
                         edge.to
                     );
                     let selected = flags.entry(key).or_insert(false);
+                    let label = edge.label.clone();
+                    let show_label = logic_view
+                        && edge.kind == EdgeKind::Control
+                        && branch_label_visible(&label);
                     Edge::new(
                         (NodeId::new(edge.from.as_str()), 0),
                         (NodeId::new(edge.to.as_str()), 0),
                         selected,
                     )
-                    .show(ectx, ui);
+                    .show_with(ectx, ui, |ui, cx| {
+                        ui.painter()
+                            .add(egui::Shape::line(cx.points.to_vec(), cx.stroke));
+                        if show_label {
+                            if let Some(mid) = cx.points.get(cx.points.len() / 2) {
+                                ui.painter().text(
+                                    *mid,
+                                    egui::Align2::CENTER_CENTER,
+                                    &label,
+                                    egui::FontId::proportional(11.0),
+                                    egui::Color32::from_rgb(196, 202, 214),
+                                );
+                            }
+                        }
+                    });
                 }
             });
         });
@@ -581,20 +621,77 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
     clicked
 }
 
-fn node_frame(tint: Option<&str>) -> egui::Frame {
+fn branch_label_visible(label: &str) -> bool {
+    !label.is_empty() && label != "next"
+}
+
+fn node_frame(flow_role: Option<&str>, tint: Option<&str>) -> egui::Frame {
+    let (fill, stroke, margin) = if let Some(role) = flow_role {
+        let (fill, stroke) = flow_role_colors(role);
+        let margin = if role == "merge" { 4 } else { 8 };
+        (fill, stroke, margin)
+    } else {
+        (
+            egui::Color32::from_rgb(32, 34, 38),
+            egui::Color32::from_rgb(78, 84, 96),
+            8,
+        )
+    };
     let mut frame = egui::Frame::new()
-        .inner_margin(egui::Margin::same(8))
-        .corner_radius(egui::CornerRadius::same(6))
-        .fill(egui::Color32::from_rgb(32, 34, 38))
-        .stroke(egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(78, 84, 96)));
+        .inner_margin(egui::Margin::same(margin))
+        .corner_radius(egui::CornerRadius::same(if flow_role == Some("merge") {
+            10
+        } else {
+            6
+        }))
+        .fill(fill)
+        .stroke(egui::Stroke::new(
+            if flow_role.is_some() { 1.5_f32 } else { 1.0_f32 },
+            stroke,
+        ));
     if let Some(agent) = tint {
         let color = agent_color(agent);
-        let [r, g, b, _] = color.to_array();
-        frame = frame
-            .fill(egui::Color32::from_rgba_unmultiplied(r, g, b, 90))
-            .stroke(egui::Stroke::new(2.0_f32, color));
+        if flow_role.is_none() {
+            let [r, g, b, _] = color.to_array();
+            frame = frame.fill(egui::Color32::from_rgba_unmultiplied(r, g, b, 90));
+        }
+        // Agent stroke wins so presence stays visible on role-colored blocks.
+        frame = frame.stroke(egui::Stroke::new(2.0_f32, color));
     }
     frame
+}
+
+fn flow_role_colors(role: &str) -> (egui::Color32, egui::Color32) {
+    match role {
+        "if" => (
+            egui::Color32::from_rgb(72, 48, 28),
+            egui::Color32::from_rgb(232, 148, 72),
+        ),
+        "loop" => (
+            egui::Color32::from_rgb(52, 36, 72),
+            egui::Color32::from_rgb(176, 132, 220),
+        ),
+        "try" | "catch" | "finally" => (
+            egui::Color32::from_rgb(64, 52, 28),
+            egui::Color32::from_rgb(220, 180, 88),
+        ),
+        "return" | "throw" => (
+            egui::Color32::from_rgb(68, 32, 36),
+            egui::Color32::from_rgb(220, 110, 110),
+        ),
+        "merge" => (
+            egui::Color32::from_rgb(28, 30, 34),
+            egui::Color32::from_rgb(90, 96, 108),
+        ),
+        "statement" => (
+            egui::Color32::from_rgb(32, 48, 72),
+            egui::Color32::from_rgb(96, 156, 214),
+        ),
+        _ => (
+            egui::Color32::from_rgb(36, 40, 48),
+            egui::Color32::from_rgb(120, 128, 144),
+        ),
+    }
 }
 
 fn agent_color(id: &str) -> egui::Color32 {

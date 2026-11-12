@@ -359,14 +359,11 @@ fn attach_flow(graph: &mut Graph, fn_id: &StableId, file: &str, fun: &ParsedFn, 
             id: id.clone(),
             kind: NodeKind::Flow,
             role: draft.role.clone(),
-            label: if draft.snippet.is_empty() {
-                draft.role.clone()
-            } else {
-                draft.snippet.clone()
-            },
+            label: flow_display_label(&draft.role, &draft.snippet),
             file: Some(file.to_string()),
+            // Fingerprints / LCS reconciliation key off role+snippet — keep full text.
             snippet: draft.snippet.clone(),
-            badges: vec![draft.role.clone()],
+            badges: Vec::new(),
             parent: Some(fn_id.clone()),
             span: Some(draft.span),
             lane: draft.lane,
@@ -390,6 +387,55 @@ fn attach_flow(graph: &mut Graph, fn_id: &StableId, file: &str, fun: &ParsedFn, 
             });
         }
     }
+}
+
+/// Short logic-oriented card title. Does not change `snippet` (id fingerprints).
+fn flow_display_label(role: &str, snippet: &str) -> String {
+    let glance = truncate_chars(snippet, 48);
+    match role {
+        "merge" => "merge".into(),
+        "statement" => {
+            if glance.is_empty() {
+                "do".into()
+            } else {
+                glance
+            }
+        }
+        "if" | "loop" | "try" | "catch" | "finally" | "return" | "throw" => {
+            if glance.is_empty() || glance == role {
+                role.into()
+            } else if glance.starts_with(role)
+                || (role == "loop"
+                    && (glance.starts_with("for")
+                        || glance.starts_with("while")
+                        || glance.starts_with("do")))
+                || ((role == "return" || role == "throw") && glance.starts_with(role))
+            {
+                glance
+            } else {
+                format!("{role}  {glance}")
+            }
+        }
+        _ => {
+            if glance.is_empty() {
+                role.into()
+            } else {
+                glance
+            }
+        }
+    }
+}
+
+fn truncate_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let end = text
+        .char_indices()
+        .nth(max.saturating_sub(3))
+        .map(|(idx, _)| idx)
+        .unwrap_or(text.len());
+    format!("{}...", &text[..end])
 }
 
 fn assign_flow_ids(fn_id: &StableId, drafts: &[FlowDraft], previous: Option<&Graph>) -> Vec<StableId> {

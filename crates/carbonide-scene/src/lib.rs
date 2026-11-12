@@ -631,7 +631,8 @@ impl Scene {
                 continue;
             };
             let pos = if node.kind == NodeKind::Flow {
-                [node.lane as f32 * 280.0, node.depth as f32 * 120.0]
+                // Slightly tighter than file-symbol spacing so branches read top-down.
+                [node.lane as f32 * 260.0, node.depth as f32 * 110.0]
             } else {
                 let column = kind_column(node.kind);
                 let row = rows.entry(column).or_insert(0);

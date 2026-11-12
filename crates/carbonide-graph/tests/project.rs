@@ -94,6 +94,30 @@ fn projects_the_mini_next_app() {
         "{summary}"
     );
     assert!(!if_node.id.0.is_empty());
+    assert_eq!(if_node.label, "if  (name)", "{summary}");
+    assert_eq!(if_node.snippet, "(name)", "{summary}");
+    let merge = graph
+        .nodes
+        .iter()
+        .find(|node| node.role == "merge" && node.parent.as_ref() == Some(&page.id))
+        .expect(&summary);
+    assert_eq!(merge.label, "merge", "{summary}");
+    assert!(
+        graph.edges.iter().any(|edge| {
+            edge.kind == carbonide_graph::EdgeKind::Control
+                && edge.from == if_node.id
+                && edge.label == "then"
+        }),
+        "expected then branch from if\n{summary}"
+    );
+    assert!(
+        graph.edges.iter().any(|edge| {
+            edge.kind == carbonide_graph::EdgeKind::Control
+                && edge.from == if_node.id
+                && edge.label == "else"
+        }),
+        "expected else branch from if\n{summary}"
+    );
 }
 
 #[test]
