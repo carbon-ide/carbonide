@@ -8,7 +8,7 @@ use std::path::Path;
 use carbonide_graph::{affected_nodes, Edge, EdgeKind, Graph, Node, NodeKind, StableId};
 use serde::{Deserialize, Serialize};
 
-const LAYOUT_VERSION: u32 = 2;
+const LAYOUT_VERSION: u32 = 3;
 const ROOT_FEATURE: &str = "(root)";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,8 +89,13 @@ pub struct GroupInfo {
 pub struct Scene {
     pub graph: Graph,
     pub stack: Vec<Focus>,
+    /// Working positions for the active canvas only.
     pub positions: HashMap<String, [f32; 2]>,
     pub display: HashMap<String, [f32; 2]>,
+    /// Saved layouts keyed by [`Self::canvas_key`].
+    pub canvases: HashMap<String, HashMap<String, [f32; 2]>>,
+    active_canvas: String,
+    expand_all: bool,
     pub tints: HashMap<String, Tint>,
     pub agents: HashMap<String, Agent>,
 }
@@ -102,6 +107,9 @@ impl Default for Scene {
             stack: vec![Focus::App],
             positions: HashMap::new(),
             display: HashMap::new(),
+            canvases: HashMap::new(),
+            active_canvas: "app".into(),
+            expand_all: false,
             tints: HashMap::new(),
             agents: HashMap::new(),
         }
@@ -125,14 +133,63 @@ impl Scene {
         while self.stack.len() > 1 && !self.focus_exists(self.stack.last().unwrap()) {
             self.stack.pop();
         }
-        self.display
-            .retain(|id, _| self.graph.node(id).is_some() || is_group_id(id));
-        self.positions
-            .retain(|id, _| self.graph.node(id).is_some() || is_group_id(id));
+        let keep = |id: &str| self.graph.node(id).is_some() || is_group_id(id);
+        self.display.retain(|id, _| keep(id));
+        self.positions.retain(|id, _| keep(id));
+        for canvas in self.canvases.values_mut() {
+            canvas.retain(|id, _| keep(id));
+        }
         self.tints.retain(|id, _| self.graph.node(id).is_some());
     }
 
+    /// Stable id for the current drill + expand-all state (one layout canvas).
+    pub fn canvas_key(&self) -> String {
+        let path: Vec<String> = self
+            .stack
+            .iter()
+            .map(|focus| match focus {
+                Focus::App => "app".to_string(),
+                Focus::Cap(cap) => format!("cap:{}", cap.as_str()),
+                Focus::Feature { cap, key } => format!("feat:{}:{key}", cap.as_str()),
+                Focus::File(id) | Focus::Function(id) => id.0.clone(),
+            })
+            .collect();
+        let base = path.join("/");
+        if self.expand_all {
+            format!("{base}#all")
+        } else {
+            base
+        }
+    }
+
+    pub fn expand_all(&self) -> bool {
+        self.expand_all
+    }
+
+    pub fn set_expand_all(&mut self, on: bool) {
+        self.expand_all = on;
+    }
+
+    /// Switch to a canvas: stash the current layout, load the target (or empty), clear display.
+    pub fn activate_canvas(&mut self, key: &str) {
+        if key == self.active_canvas {
+            return;
+        }
+        self.canvases
+            .insert(self.active_canvas.clone(), self.positions.clone());
+        self.active_canvas = key.to_string();
+        self.positions = self
+            .canvases
+            .get(key)
+            .cloned()
+            .unwrap_or_default();
+        self.display.clear();
+    }
+
     pub fn visible_ids(&self) -> Vec<StableId> {
+        if self.expand_all {
+            return self.expanded_ids();
+        }
         match self.focus() {
             Focus::App => self.cap_ids(),
             Focus::Cap(cap) => self.feature_ids(*cap),
@@ -150,7 +207,7 @@ impl Scene {
 
     pub fn visible_edges(&self) -> Vec<Edge> {
         let focus = self.focus().clone();
-        if matches!(focus, Focus::App | Focus::Cap(_)) {
+        if !self.expand_all && matches!(focus, Focus::App | Focus::Cap(_)) {
             return Vec::new();
         }
         let ids: HashSet<StableId> = self.visible_ids().into_iter().collect();
@@ -160,7 +217,7 @@ impl Scene {
             .filter(|edge| {
                 ids.contains(&edge.from)
                     && ids.contains(&edge.to)
-                    && edge_matches(&focus, edge.kind)
+                    && edge_matches(&focus, edge.kind, self.expand_all)
             })
             .cloned()
             .collect()
@@ -268,6 +325,10 @@ impl Scene {
     pub fn commit_drag(&mut self, id: &str, pos: [f32; 2]) {
         self.positions.insert(id.to_string(), pos);
         self.display.insert(id.to_string(), pos);
+        self.canvases
+            .entry(self.active_canvas.clone())
+            .or_default()
+            .insert(id.to_string(), pos);
     }
 
     pub fn apply_presence(
@@ -313,9 +374,11 @@ impl Scene {
     pub fn save_layout(&self, root: &Path) -> std::io::Result<()> {
         let dir = root.join(".carbonide");
         fs::create_dir_all(&dir)?;
+        let mut canvases = self.canvases.clone();
+        canvases.insert(self.active_canvas.clone(), self.positions.clone());
         let file = LayoutFile {
             version: LAYOUT_VERSION,
-            positions: self.positions.clone(),
+            canvases,
         };
         fs::write(dir.join("layout.json"), serde_json::to_vec_pretty(&file)?)?;
         Ok(())
@@ -330,7 +393,10 @@ impl Scene {
                 "layout version mismatch",
             ));
         }
-        self.positions = file.positions;
+        self.canvases = file.canvases;
+        let key = self.canvas_key();
+        self.active_canvas = key.clone();
+        self.positions = self.canvases.get(&key).cloned().unwrap_or_default();
         self.display.clone_from(&self.positions);
         Ok(())
     }
@@ -369,6 +435,36 @@ impl Scene {
             return self.group_tint_agent(cap, Some(&key));
         }
         self.tints.get(id).map(|tint| tint.agent_id.clone())
+    }
+
+    fn expanded_ids(&self) -> Vec<StableId> {
+        match self.focus() {
+            Focus::App => {
+                let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
+                for cap in [CapKind::Pages, CapKind::Api, CapKind::Shared] {
+                    for node in self.cap_members(cap) {
+                        leaves.insert(node.id.0.clone(), node.id.clone());
+                    }
+                }
+                leaves.into_values().collect()
+            }
+            Focus::Cap(cap) => {
+                let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
+                for node in self.cap_members(*cap) {
+                    leaves.insert(node.id.0.clone(), node.id.clone());
+                }
+                leaves.into_values().collect()
+            }
+            Focus::Feature { cap, key } => self.feature_leaves(*cap, key),
+            Focus::File(file_id) => self.file_symbols(file_id),
+            Focus::Function(fn_id) => self
+                .graph
+                .nodes
+                .iter()
+                .filter(|node| node.kind == NodeKind::Flow && node.parent.as_ref() == Some(fn_id))
+                .map(|node| node.id.clone())
+                .collect(),
+        }
     }
 
     fn cap_ids(&self) -> Vec<StableId> {
@@ -444,17 +540,7 @@ impl Scene {
             la.cmp(lb)
         });
 
-        let visible: HashSet<&str> = ids.iter().map(|id| id.as_str()).collect();
         let mut next_row = 0i32;
-        for id in visible.iter() {
-            if let Some(pos) = self.positions.get(*id) {
-                let row = (pos[1] / 130.0).floor() as i32 + 1;
-                if row > next_row {
-                    next_row = row;
-                }
-            }
-        }
-
         for id in groups.into_iter().chain(leaves) {
             if self.positions.contains_key(id.as_str()) {
                 continue;
@@ -662,8 +748,11 @@ fn is_route_group(seg: &str) -> bool {
     seg.starts_with('(') && seg.ends_with(')') && !seg.starts_with("(.")
 }
 
-fn edge_matches(focus: &Focus, kind: EdgeKind) -> bool {
+fn edge_matches(focus: &Focus, kind: EdgeKind, expand_all: bool) -> bool {
     match focus {
+        Focus::App | Focus::Cap(_) if expand_all => {
+            matches!(kind, EdgeKind::Wraps | EdgeKind::Imports)
+        }
         Focus::App | Focus::Cap(_) => false,
         Focus::Feature { .. } => matches!(kind, EdgeKind::Wraps | EdgeKind::Imports),
         Focus::File(_) => matches!(kind, EdgeKind::Calls | EdgeKind::Contains),
@@ -690,7 +779,8 @@ fn kind_column(kind: NodeKind) -> i32 {
 struct LayoutFile {
     #[serde(default)]
     version: u32,
-    positions: HashMap<String, [f32; 2]>,
+    #[serde(default)]
+    canvases: HashMap<String, HashMap<String, [f32; 2]>>,
 }
 
 #[cfg(test)]
@@ -841,6 +931,7 @@ mod tests {
         scene.commit_drag("cap:pages", [12.0, 34.0]);
         scene.save_layout(&temp).unwrap();
         scene.positions.clear();
+        scene.canvases.clear();
         scene.load_layout(&temp).unwrap();
         assert_eq!(scene.positions["cap:pages"], [12.0, 34.0]);
 
@@ -856,12 +947,45 @@ mod tests {
         fs::create_dir_all(temp.join(".carbonide")).unwrap();
         fs::write(
             temp.join(".carbonide/layout.json"),
-            r#"{"positions":{"route:/":[0.0,4400.0]}}"#,
+            r#"{"version":2,"positions":{"route:/":[0.0,4400.0]}}"#,
         )
         .unwrap();
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
         assert!(scene.load_layout(&temp).is_err());
+    }
+
+    #[test]
+    fn drill_opens_a_fresh_canvas_near_origin() {
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+        scene.ensure_layout();
+        scene.commit_drag("cap:pages", [0.0, 5000.0]);
+
+        scene.drill(&StableId("cap:pages".into()));
+        scene.activate_canvas(&scene.canvas_key());
+        scene.ensure_layout();
+        for id in scene.visible_ids() {
+            let pos = scene.positions[id.as_str()];
+            assert!(
+                pos[1] < 2000.0,
+                "{} placed far away at {:?}",
+                id.as_str(),
+                pos
+            );
+        }
+    }
+
+    #[test]
+    fn expand_all_flattens_app_leaves() {
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+        scene.set_expand_all(true);
+        let ids: Vec<_> = scene.visible_ids().into_iter().map(|id| id.0).collect();
+        assert!(ids.iter().any(|id| id == "route:/"));
+        assert!(ids.iter().any(|id| id == "endpoint:/api/hello"));
+        assert!(!ids.iter().any(|id| id.starts_with("cap:")));
+        assert!(!ids.iter().any(|id| id.starts_with("feat:")));
     }
 
     fn tempfile_dir() -> PathBuf {

@@ -13,7 +13,7 @@ use carbonide_agent::{
 };
 use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
 use carbonide_run::DevProcess;
-use carbonide_scene::{is_group_id, Focus, Scene};
+use carbonide_scene::{is_group_id, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
 
@@ -352,8 +352,9 @@ impl eframe::App for CarbonideApp {
         self.poll_native_menu();
         self.poll_background();
         self.scene.tick(ctx.input(|input| input.stable_dt));
-        let key = focus_key(&self.scene);
+        let key = self.scene.canvas_key();
         if key != self.focus_key {
+            self.scene.activate_canvas(&key);
             self.focus_key = key;
             self.view = fresh_view();
             self.fit_view = true;
@@ -380,6 +381,19 @@ impl eframe::App for CarbonideApp {
                         self.scene.jump(crumb.index);
                     }
                     ui.label("/");
+                }
+                ui.separator();
+                let expand_label = if self.scene.expand_all() {
+                    "Collapse"
+                } else {
+                    "Expand all"
+                };
+                if ui
+                    .add_enabled(self.root.is_some(), egui::Button::new(expand_label))
+                    .on_hover_text("Show every leaf under this level on one canvas")
+                    .clicked()
+                {
+                    self.scene.set_expand_all(!self.scene.expand_all());
                 }
                 ui.separator();
                 let running = self.dev.is_some();
@@ -602,17 +616,7 @@ fn fresh_view() -> View {
 }
 
 fn focus_key(scene: &Scene) -> String {
-    scene
-        .stack
-        .iter()
-        .map(|focus| match focus {
-            Focus::App => "app".to_string(),
-            Focus::Cap(cap) => format!("cap:{}", cap.as_str()),
-            Focus::Feature { cap, key } => format!("feat:{}:{key}", cap.as_str()),
-            Focus::File(id) | Focus::Function(id) => id.0.clone(),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
+    scene.canvas_key()
 }
 
 impl Clone for Touch {
