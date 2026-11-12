@@ -13,7 +13,7 @@ use carbonide_agent::{
 };
 use carbonide_graph::{is_next_project, load_project, Graph, LoadError, StableId};
 use carbonide_run::DevProcess;
-use carbonide_scene::{is_folder_id, Focus, Scene};
+use carbonide_scene::{is_group_id, Focus, Scene};
 use eframe::egui;
 use egui_graph::{edge::Edge, node::Node, Graph as GraphView, NodeId, View};
 
@@ -32,8 +32,61 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Carbonide",
         options,
-        Box::new(|_cc| Ok(Box::new(CarbonideApp::new()))),
+        Box::new(|cc| Ok(Box::new(CarbonideApp::new(cc)))),
     )
+}
+
+#[cfg(target_os = "macos")]
+struct NativeMenu {
+    /// Kept alive so the system menu bar stays attached.
+    _menu: muda::Menu,
+    open_id: muda::MenuId,
+    rx: Receiver<muda::MenuEvent>,
+}
+
+#[cfg(target_os = "macos")]
+fn install_native_menu(ctx: egui::Context) -> NativeMenu {
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+
+    let menu = Menu::new();
+    let (tx, rx) = mpsc::channel();
+    MenuEvent::set_event_handler(Some(move |event| {
+        let _ = tx.send(event);
+        ctx.request_repaint();
+    }));
+
+    // First submenu becomes the app menu (About / Quit) next to the Apple logo.
+    let app_menu = Submenu::new("Carbonide", true);
+    let _ = app_menu.append(&PredefinedMenuItem::about(Some("Carbonide"), None));
+    let _ = app_menu.append(&PredefinedMenuItem::separator());
+    let _ = app_menu.append(&PredefinedMenuItem::services(None));
+    let _ = app_menu.append(&PredefinedMenuItem::separator());
+    let _ = app_menu.append(&PredefinedMenuItem::hide(None));
+    let _ = app_menu.append(&PredefinedMenuItem::hide_others(None));
+    let _ = app_menu.append(&PredefinedMenuItem::show_all(None));
+    let _ = app_menu.append(&PredefinedMenuItem::separator());
+    let _ = app_menu.append(&PredefinedMenuItem::quit(None));
+    let _ = menu.append(&app_menu);
+
+    let file_menu = Submenu::new("File", true);
+    let open_item = MenuItem::new(
+        "Open Project…",
+        true,
+        Some(Accelerator::new(Some(Modifiers::SUPER), Code::KeyO)),
+    );
+    let open_id = open_item.id().clone();
+    let _ = file_menu.append(&open_item);
+    let _ = file_menu.append(&PredefinedMenuItem::separator());
+    let _ = file_menu.append(&PredefinedMenuItem::close_window(None));
+    let _ = menu.append(&file_menu);
+
+    menu.init_for_nsapp();
+    NativeMenu {
+        _menu: menu,
+        open_id,
+        rx,
+    }
 }
 
 struct Touch {
@@ -71,10 +124,12 @@ struct CarbonideApp {
     last_save: Instant,
     /// Fit the camera to visible nodes once (on focus change / project open).
     fit_view: bool,
+    #[cfg(target_os = "macos")]
+    native_menu: Option<NativeMenu>,
 }
 
 impl CarbonideApp {
-    fn new() -> Self {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let (graph_tx, graph_rx) = mpsc::channel();
         Self {
             scene: Scene::default(),
@@ -95,6 +150,33 @@ impl CarbonideApp {
             layout_dirty: false,
             last_save: Instant::now(),
             fit_view: true,
+            #[cfg(target_os = "macos")]
+            native_menu: Some(install_native_menu(cc.egui_ctx.clone())),
+        }
+    }
+
+    fn pick_open_project(&mut self) {
+        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+            self.open_root(path);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn poll_native_menu(&mut self) {
+        let open = {
+            let Some(menu) = self.native_menu.as_ref() else {
+                return;
+            };
+            let mut open = false;
+            while let Ok(event) = menu.rx.try_recv() {
+                if event.id == menu.open_id {
+                    open = true;
+                }
+            }
+            open
+        };
+        if open {
+            self.pick_open_project();
         }
     }
 
@@ -266,6 +348,8 @@ impl CarbonideApp {
 impl eframe::App for CarbonideApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_os = "macos")]
+        self.poll_native_menu();
         self.poll_background();
         self.scene.tick(ctx.input(|input| input.stable_dt));
         let key = focus_key(&self.scene);
@@ -277,19 +361,20 @@ impl eframe::App for CarbonideApp {
 
         egui::Panel::top("toolbar").show_inside(ui, |ui| {
             ui.horizontal(|ui| {
-                let mut open_project = false;
-                ui.menu_button("File", |ui| {
-                    if ui.button("Open Project…").clicked() {
-                        ui.close();
-                        open_project = true;
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let mut open_project = false;
+                    ui.menu_button("File", |ui| {
+                        if ui.button("Open Project…").clicked() {
+                            ui.close();
+                            open_project = true;
+                        }
+                    });
+                    if open_project {
+                        self.pick_open_project();
                     }
-                });
-                if open_project {
-                    if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                        self.open_root(path);
-                    }
+                    ui.separator();
                 }
-                ui.separator();
                 for crumb in self.scene.crumbs() {
                     if ui.button(&crumb.label).clicked() {
                         self.scene.jump(crumb.index);
@@ -387,14 +472,14 @@ fn draw_graph(ui: &mut egui::Ui, app: &mut CarbonideApp) -> Option<String> {
     let draw: Vec<DrawNode> = ids
         .iter()
         .filter_map(|id| {
-            if is_folder_id(id.as_str()) {
-                let folder = app.scene.folder_info(id)?;
+            if is_group_id(id.as_str()) {
+                let group = app.scene.group_info(id)?;
                 return Some(DrawNode {
                     id: id.0.clone(),
-                    title: format!("folder  {}", folder.label),
-                    badges: format!("{} leaves", folder.leaf_count),
-                    snippet: folder.path,
-                    tint: folder.tint_agent,
+                    title: format!("{}  {}", group.kind, group.label),
+                    badges: format!("{} leaves", group.leaf_count),
+                    snippet: group.snippet,
+                    tint: group.tint_agent,
                 });
             }
             let node = app.scene.graph.node_by_id(id)?;
@@ -522,7 +607,8 @@ fn focus_key(scene: &Scene) -> String {
         .iter()
         .map(|focus| match focus {
             Focus::App => "app".to_string(),
-            Focus::Folder(path) => format!("folder:{path}"),
+            Focus::Cap(cap) => format!("cap:{}", cap.as_str()),
+            Focus::Feature { cap, key } => format!("feat:{}:{key}", cap.as_str()),
             Focus::File(id) | Focus::Function(id) => id.0.clone(),
         })
         .collect::<Vec<_>>()

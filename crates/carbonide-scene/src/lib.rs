@@ -8,11 +8,48 @@ use std::path::Path;
 use carbonide_graph::{affected_nodes, Edge, EdgeKind, Graph, Node, NodeKind, StableId};
 use serde::{Deserialize, Serialize};
 
+const LAYOUT_VERSION: u32 = 2;
+const ROOT_FEATURE: &str = "(root)";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CapKind {
+    Pages,
+    Api,
+    Shared,
+}
+
+impl CapKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pages => "pages",
+            Self::Api => "api",
+            Self::Shared => "shared",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pages => "Pages",
+            Self::Api => "API",
+            Self::Shared => "Shared",
+        }
+    }
+
+    fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "pages" => Some(Self::Pages),
+            "api" => Some(Self::Api),
+            "shared" => Some(Self::Shared),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
     App,
-    /// Path prefix such as `api` or `api/admin` (no leading slash).
-    Folder(String),
+    Cap(CapKind),
+    Feature { cap: CapKind, key: String },
     File(StableId),
     Function(StableId),
 }
@@ -37,14 +74,15 @@ pub struct Crumb {
     pub label: String,
 }
 
-/// Synthetic folder node shown on App / Folder canvases.
+/// Synthetic capability or feature chip on App / Cap canvases.
 #[derive(Clone, Debug)]
-pub struct FolderInfo {
+pub struct GroupInfo {
     pub id: StableId,
-    pub path: String,
+    pub kind: &'static str,
     pub label: String,
     pub leaf_count: usize,
     pub tint_agent: Option<String>,
+    pub snippet: String,
 }
 
 #[derive(Clone, Debug)]
@@ -88,16 +126,17 @@ impl Scene {
             self.stack.pop();
         }
         self.display
-            .retain(|id, _| self.graph.node(id).is_some() || is_folder_id(id));
+            .retain(|id, _| self.graph.node(id).is_some() || is_group_id(id));
         self.positions
-            .retain(|id, _| self.graph.node(id).is_some() || is_folder_id(id));
+            .retain(|id, _| self.graph.node(id).is_some() || is_group_id(id));
         self.tints.retain(|id, _| self.graph.node(id).is_some());
     }
 
     pub fn visible_ids(&self) -> Vec<StableId> {
         match self.focus() {
-            Focus::App => self.children_at(""),
-            Focus::Folder(path) => self.children_at(path),
+            Focus::App => self.cap_ids(),
+            Focus::Cap(cap) => self.feature_ids(*cap),
+            Focus::Feature { cap, key } => self.feature_leaves(*cap, key),
             Focus::File(file_id) => self.file_symbols(file_id),
             Focus::Function(fn_id) => self
                 .graph
@@ -111,7 +150,7 @@ impl Scene {
 
     pub fn visible_edges(&self) -> Vec<Edge> {
         let focus = self.focus().clone();
-        if matches!(focus, Focus::App | Focus::Folder(_)) {
+        if matches!(focus, Focus::App | Focus::Cap(_)) {
             return Vec::new();
         }
         let ids: HashSet<StableId> = self.visible_ids().into_iter().collect();
@@ -128,8 +167,12 @@ impl Scene {
     }
 
     pub fn drill(&mut self, id: &StableId) {
-        if let Some(path) = folder_path(id.as_str()) {
-            self.stack.push(Focus::Folder(path.to_string()));
+        if let Some(cap) = parse_cap_id(id.as_str()) {
+            self.stack.push(Focus::Cap(cap));
+            return;
+        }
+        if let Some((cap, key)) = parse_feat_id(id.as_str()) {
+            self.stack.push(Focus::Feature { cap, key });
             return;
         }
         let Some(node) = self.graph.node_by_id(id).cloned() else {
@@ -143,7 +186,10 @@ impl Scene {
             | NodeKind::Slot
             | NodeKind::Convention
             | NodeKind::Module
-            | NodeKind::Content => {
+            | NodeKind::Content
+            | NodeKind::Style
+            | NodeKind::Config
+            | NodeKind::Asset => {
                 if let Some(file) = node.file {
                     let file_id = StableId(format!("file:{file}"));
                     if self.graph.node_by_id(&file_id).is_some() {
@@ -171,11 +217,8 @@ impl Scene {
             .map(|(index, focus)| {
                 let label = match focus {
                     Focus::App => "App".to_string(),
-                    Focus::Folder(path) => path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(path)
-                        .to_string(),
+                    Focus::Cap(cap) => cap.label().to_string(),
+                    Focus::Feature { key, .. } => key.clone(),
                     Focus::File(id) | Focus::Function(id) => self
                         .graph
                         .node_by_id(id)
@@ -190,7 +233,9 @@ impl Scene {
     pub fn ensure_layout(&mut self) {
         let ids = self.visible_ids();
         match self.focus() {
-            Focus::App | Focus::Folder(_) => self.ensure_folder_layout(&ids),
+            Focus::App | Focus::Cap(_) | Focus::Feature { .. } => {
+                self.ensure_group_layout(&ids);
+            }
             Focus::File(_) | Focus::Function(_) => self.ensure_kind_layout(&ids),
         }
     }
@@ -269,6 +314,7 @@ impl Scene {
         let dir = root.join(".carbonide");
         fs::create_dir_all(&dir)?;
         let file = LayoutFile {
+            version: LAYOUT_VERSION,
             positions: self.positions.clone(),
         };
         fs::write(dir.join("layout.json"), serde_json::to_vec_pretty(&file)?)?;
@@ -278,92 +324,93 @@ impl Scene {
     pub fn load_layout(&mut self, root: &Path) -> std::io::Result<()> {
         let text = fs::read_to_string(root.join(".carbonide/layout.json"))?;
         let file: LayoutFile = serde_json::from_str(&text)?;
+        if file.version != LAYOUT_VERSION {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "layout version mismatch",
+            ));
+        }
         self.positions = file.positions;
         self.display.clone_from(&self.positions);
         Ok(())
     }
 
-    pub fn folder_info(&self, id: &StableId) -> Option<FolderInfo> {
-        let path = folder_path(id.as_str())?.to_string();
-        let label = path.rsplit('/').next().unwrap_or(&path).to_string();
-        let prefix = split_path(&path);
-        let leaf_count = self
-            .tree_nodes()
-            .filter(|node| {
-                node_path_segments(node)
-                    .map(|segs| segs.starts_with(&prefix) && !segs.is_empty())
-                    .unwrap_or(false)
-            })
-            .count();
-        let tint_agent = self.folder_tint_agent(&prefix);
-        Some(FolderInfo {
-            id: id.clone(),
-            path,
-            label,
-            leaf_count,
-            tint_agent,
-        })
+    pub fn group_info(&self, id: &StableId) -> Option<GroupInfo> {
+        if let Some(cap) = parse_cap_id(id.as_str()) {
+            let leaf_count = self.cap_members(cap).count();
+            return Some(GroupInfo {
+                id: id.clone(),
+                kind: "cap",
+                label: cap.label().to_string(),
+                leaf_count,
+                tint_agent: self.group_tint_agent(cap, None),
+                snippet: cap.as_str().to_string(),
+            });
+        }
+        if let Some((cap, key)) = parse_feat_id(id.as_str()) {
+            let leaf_count = self.feature_leaves(cap, &key).len();
+            return Some(GroupInfo {
+                id: id.clone(),
+                kind: "feat",
+                label: key.clone(),
+                leaf_count,
+                tint_agent: self.group_tint_agent(cap, Some(&key)),
+                snippet: format!("{}/{}", cap.as_str(), key),
+            });
+        }
+        None
     }
 
     pub fn tint_agent_for(&self, id: &str) -> Option<String> {
-        if let Some(path) = folder_path(id) {
-            return self.folder_tint_agent(&split_path(path));
+        if let Some(cap) = parse_cap_id(id) {
+            return self.group_tint_agent(cap, None);
+        }
+        if let Some((cap, key)) = parse_feat_id(id) {
+            return self.group_tint_agent(cap, Some(&key));
         }
         self.tints.get(id).map(|tint| tint.agent_id.clone())
     }
 
-    fn children_at(&self, prefix: &str) -> Vec<StableId> {
-        let prefix_segs = split_path(prefix);
-        let mut folders: BTreeMap<String, usize> = BTreeMap::new();
-        let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
+    fn cap_ids(&self) -> Vec<StableId> {
+        [CapKind::Pages, CapKind::Api, CapKind::Shared]
+            .into_iter()
+            .filter(|cap| self.cap_members(*cap).next().is_some())
+            .map(cap_id)
+            .collect()
+    }
 
-        for node in self.tree_nodes() {
-            let Some(segs) = node_path_segments(node) else {
-                continue;
-            };
-            if !segs.starts_with(&prefix_segs) {
-                continue;
-            }
-            let rest = &segs[prefix_segs.len()..];
-            match rest {
-                [] => {
-                    // Path equals this prefix exactly (e.g. `/` at App, or
-                    // `app/blog/layout.tsx` inside folder `blog`).
-                    leaves.insert(node.id.0.clone(), node.id.clone());
-                }
-                [_] => {
-                    leaves.insert(node.id.0.clone(), node.id.clone());
-                }
-                [next, ..] => {
-                    let child_path = if prefix_segs.is_empty() {
-                        next.clone()
-                    } else {
-                        format!("{prefix}/{next}")
-                    };
-                    *folders.entry(child_path).or_insert(0) += 1;
-                }
+    fn feature_ids(&self, cap: CapKind) -> Vec<StableId> {
+        let mut features: BTreeMap<String, usize> = BTreeMap::new();
+        for node in self.cap_members(cap) {
+            let key = feature_key(cap, node);
+            *features.entry(key).or_insert(0) += 1;
+        }
+        features
+            .into_keys()
+            .map(|key| feat_id(cap, &key))
+            .collect()
+    }
+
+    fn feature_leaves(&self, cap: CapKind, key: &str) -> Vec<StableId> {
+        let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
+        for node in self.cap_members(cap) {
+            if feature_key(cap, node) == key {
+                leaves.insert(node.id.0.clone(), node.id.clone());
             }
         }
-
-        let mut ids: Vec<StableId> = folders
-            .into_keys()
-            .map(|path| folder_id(&path))
-            .collect();
-        ids.extend(leaves.into_values());
-        ids
+        leaves.into_values().collect()
     }
 
-    fn tree_nodes(&self) -> impl Iterator<Item = &Node> {
-        self.graph.nodes.iter().filter(|node| is_tree_kind(node.kind))
+    fn cap_members(&self, cap: CapKind) -> impl Iterator<Item = &Node> {
+        self.graph.nodes.iter().filter(move |node| node_cap(node) == Some(cap))
     }
 
-    fn folder_tint_agent(&self, prefix: &[String]) -> Option<String> {
-        for node in self.tree_nodes() {
-            let Some(segs) = node_path_segments(node) else {
-                continue;
-            };
-            if !segs.starts_with(prefix) {
-                continue;
+    fn group_tint_agent(&self, cap: CapKind, key: Option<&str>) -> Option<String> {
+        for node in self.cap_members(cap) {
+            if let Some(want) = key {
+                if feature_key(cap, node) != want {
+                    continue;
+                }
             }
             if let Some(tint) = self.tints.get(node.id.as_str()) {
                 return Some(tint.agent_id.clone());
@@ -372,17 +419,17 @@ impl Scene {
         None
     }
 
-    fn ensure_folder_layout(&mut self, ids: &[StableId]) {
-        let mut folders = Vec::new();
+    fn ensure_group_layout(&mut self, ids: &[StableId]) {
+        let mut groups = Vec::new();
         let mut leaves = Vec::new();
         for id in ids {
-            if is_folder_id(id.as_str()) {
-                folders.push(id.clone());
+            if is_group_id(id.as_str()) {
+                groups.push(id.clone());
             } else {
                 leaves.push(id.clone());
             }
         }
-        folders.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        groups.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         leaves.sort_by(|a, b| {
             let la = self
                 .graph
@@ -397,15 +444,25 @@ impl Scene {
             la.cmp(lb)
         });
 
-        let mut row = 0i32;
-        for id in folders.into_iter().chain(leaves) {
+        let visible: HashSet<&str> = ids.iter().map(|id| id.as_str()).collect();
+        let mut next_row = 0i32;
+        for id in visible.iter() {
+            if let Some(pos) = self.positions.get(*id) {
+                let row = (pos[1] / 130.0).floor() as i32 + 1;
+                if row > next_row {
+                    next_row = row;
+                }
+            }
+        }
+
+        for id in groups.into_iter().chain(leaves) {
             if self.positions.contains_key(id.as_str()) {
                 continue;
             }
-            let column = if is_folder_id(id.as_str()) { 0 } else { 1 };
-            let pos = [column as f32 * 320.0, row as f32 * 130.0];
+            let column = if is_group_id(id.as_str()) { 0 } else { 1 };
+            let pos = [column as f32 * 320.0, next_row as f32 * 130.0];
             self.positions.insert(id.0.clone(), pos);
-            row += 1;
+            next_row += 1;
         }
     }
 
@@ -465,52 +522,109 @@ impl Scene {
     fn focus_exists(&self, focus: &Focus) -> bool {
         match focus {
             Focus::App => true,
-            Focus::Folder(path) => {
-                let prefix = split_path(path);
-                self.tree_nodes().any(|node| {
-                    node_path_segments(node)
-                        .map(|segs| segs.starts_with(&prefix))
-                        .unwrap_or(false)
-                })
-            }
+            Focus::Cap(cap) => self.cap_members(*cap).next().is_some(),
+            Focus::Feature { cap, key } => !self.feature_leaves(*cap, key).is_empty(),
             Focus::File(id) | Focus::Function(id) => self.graph.node_by_id(id).is_some(),
         }
     }
 }
 
-pub fn is_folder_id(id: &str) -> bool {
-    id.starts_with("folder:")
+pub fn is_group_id(id: &str) -> bool {
+    id.starts_with("cap:") || id.starts_with("feat:")
 }
 
-fn folder_id(path: &str) -> StableId {
-    StableId(format!("folder:{path}"))
+fn cap_id(cap: CapKind) -> StableId {
+    StableId(format!("cap:{}", cap.as_str()))
 }
 
-fn folder_path(id: &str) -> Option<&str> {
-    id.strip_prefix("folder:")
+fn feat_id(cap: CapKind, key: &str) -> StableId {
+    StableId(format!("feat:{}:{key}", cap.as_str()))
 }
 
-fn is_tree_kind(kind: NodeKind) -> bool {
-    matches!(
-        kind,
-        NodeKind::Route
-            | NodeKind::Endpoint
-            | NodeKind::Layout
-            | NodeKind::Convention
-            | NodeKind::Slot
-            | NodeKind::Middleware
-    )
+fn parse_cap_id(id: &str) -> Option<CapKind> {
+    CapKind::parse(id.strip_prefix("cap:")?)
 }
 
-fn node_path_segments(node: &Node) -> Option<Vec<String>> {
+fn parse_feat_id(id: &str) -> Option<(CapKind, String)> {
+    let rest = id.strip_prefix("feat:")?;
+    let (cap_raw, key) = rest.split_once(':')?;
+    Some((CapKind::parse(cap_raw)?, key.to_string()))
+}
+
+fn node_cap(node: &Node) -> Option<CapKind> {
     match node.kind {
-        NodeKind::Route | NodeKind::Endpoint => Some(url_segments(&node.label)),
-        NodeKind::Layout
-        | NodeKind::Convention
-        | NodeKind::Slot
-        | NodeKind::Middleware => node.file.as_deref().and_then(file_app_segments),
+        NodeKind::Route | NodeKind::Layout | NodeKind::Convention | NodeKind::Slot => {
+            Some(CapKind::Pages)
+        }
+        NodeKind::Endpoint | NodeKind::Middleware => Some(CapKind::Api),
+        NodeKind::Module
+        | NodeKind::Content
+        | NodeKind::Style
+        | NodeKind::Config
+        | NodeKind::Asset
+            if node.show_on_app =>
+        {
+            Some(CapKind::Shared)
+        }
         _ => None,
     }
+}
+
+fn feature_key(cap: CapKind, node: &Node) -> String {
+    match cap {
+        CapKind::Pages => pages_feature_key(node),
+        CapKind::Api => api_feature_key(node),
+        CapKind::Shared => shared_feature_key(node),
+    }
+}
+
+fn pages_feature_key(node: &Node) -> String {
+    match node.kind {
+        NodeKind::Route => {
+            let segs = url_segments(&node.label);
+            segs.first().cloned().unwrap_or_else(|| ROOT_FEATURE.to_string())
+        }
+        NodeKind::Layout | NodeKind::Convention | NodeKind::Slot => node
+            .file
+            .as_deref()
+            .and_then(file_app_segments)
+            .and_then(|segs| segs.first().cloned())
+            .unwrap_or_else(|| ROOT_FEATURE.to_string()),
+        _ => ROOT_FEATURE.to_string(),
+    }
+}
+
+fn api_feature_key(node: &Node) -> String {
+    match node.kind {
+        NodeKind::Endpoint => {
+            let segs = url_segments(&node.label);
+            // `/api/chat/...` → `chat`; bare `/api` → `(root)`.
+            if segs.first().map(String::as_str) == Some("api") {
+                segs.get(1)
+                    .cloned()
+                    .unwrap_or_else(|| ROOT_FEATURE.to_string())
+            } else {
+                segs.first()
+                    .cloned()
+                    .unwrap_or_else(|| ROOT_FEATURE.to_string())
+            }
+        }
+        NodeKind::Middleware => ROOT_FEATURE.to_string(),
+        _ => ROOT_FEATURE.to_string(),
+    }
+}
+
+fn shared_feature_key(node: &Node) -> String {
+    let Some(file) = node.file.as_deref() else {
+        return ROOT_FEATURE.to_string();
+    };
+    let path = Path::new(file);
+    path.components()
+        .next()
+        .and_then(|seg| seg.as_os_str().to_str())
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .map(str::to_string)
+        .unwrap_or_else(|| ROOT_FEATURE.to_string())
 }
 
 fn url_segments(label: &str) -> Vec<String> {
@@ -541,7 +655,6 @@ fn file_app_segments(file: &str) -> Option<Vec<String>> {
         }
         segs.push(name.to_string());
     }
-    // Parallel route slots keep the @segment as a path part.
     Some(segs)
 }
 
@@ -549,16 +662,10 @@ fn is_route_group(seg: &str) -> bool {
     seg.starts_with('(') && seg.ends_with(')') && !seg.starts_with("(.")
 }
 
-fn split_path(path: &str) -> Vec<String> {
-    path.split('/')
-        .filter(|seg| !seg.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
 fn edge_matches(focus: &Focus, kind: EdgeKind) -> bool {
     match focus {
-        Focus::App | Focus::Folder(_) => false,
+        Focus::App | Focus::Cap(_) => false,
+        Focus::Feature { .. } => matches!(kind, EdgeKind::Wraps | EdgeKind::Imports),
         Focus::File(_) => matches!(kind, EdgeKind::Calls | EdgeKind::Contains),
         Focus::Function(_) => kind == EdgeKind::Control,
     }
@@ -581,6 +688,8 @@ fn kind_column(kind: NodeKind) -> i32 {
 
 #[derive(Serialize, Deserialize)]
 struct LayoutFile {
+    #[serde(default)]
+    version: u32,
     positions: HashMap<String, [f32; 2]>,
 }
 
@@ -598,14 +707,18 @@ mod tests {
     fn drills_from_the_route_into_the_if() {
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
-        assert!(scene.visible_ids().iter().any(|id| id.as_str() == "route:/"));
-        assert!(scene.visible_ids().iter().all(|id| {
-            is_folder_id(id.as_str())
-                || scene
-                    .graph
-                    .node_by_id(id)
-                    .is_some_and(|node| node.kind != NodeKind::Flow)
-        }));
+        assert!(scene
+            .visible_ids()
+            .iter()
+            .any(|id| id.as_str() == "cap:pages"));
+
+        scene.drill(&StableId("cap:pages".into()));
+        assert!(matches!(scene.focus(), Focus::Cap(CapKind::Pages)));
+        scene.drill(&StableId(format!("feat:pages:{ROOT_FEATURE}")));
+        assert!(scene
+            .visible_ids()
+            .iter()
+            .any(|id| id.as_str() == "route:/"));
 
         scene.drill(&StableId("route:/".into()));
         assert!(matches!(scene.focus(), Focus::File(_)));
@@ -624,13 +737,13 @@ mod tests {
             .visible_ids()
             .iter()
             .any(|id| scene.graph.node_by_id(id).is_some_and(|node| node.role == "if")));
-        assert_eq!(scene.crumbs().len(), 3);
+        assert_eq!(scene.crumbs().len(), 5);
         scene.jump(0);
         assert!(matches!(scene.focus(), Focus::App));
     }
 
     #[test]
-    fn app_shows_path_folders_not_nested_endpoints() {
+    fn app_shows_caps_then_features_not_nested_endpoints() {
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
         let ids: Vec<_> = scene
@@ -638,22 +751,69 @@ mod tests {
             .into_iter()
             .map(|id| id.0)
             .collect();
-        assert!(ids.iter().any(|id| id == "route:/"));
-        assert!(ids.iter().any(|id| id == "folder:api"));
-        assert!(ids.iter().any(|id| id == "folder:blog"));
+        assert!(ids.iter().any(|id| id == "cap:pages"));
+        assert!(ids.iter().any(|id| id == "cap:api"));
+        assert!(ids.iter().any(|id| id == "cap:shared"));
         assert!(!ids.iter().any(|id| id == "endpoint:/api/hello"));
         assert!(!ids.iter().any(|id| id.starts_with("file:")));
+        assert!(!ids.iter().any(|id| id.starts_with("folder:")));
 
-        scene.drill(&StableId("folder:api".into()));
-        assert!(matches!(scene.focus(), Focus::Folder(path) if path == "api"));
-        let api_ids: Vec<_> = scene
+        scene.drill(&StableId("cap:api".into()));
+        assert!(matches!(scene.focus(), Focus::Cap(CapKind::Api)));
+        let api_feats: Vec<_> = scene
             .visible_ids()
             .into_iter()
             .map(|id| id.0)
             .collect();
-        assert!(api_ids.iter().any(|id| id == "endpoint:/api/hello"));
-        assert_eq!(scene.crumbs().len(), 2);
-        assert_eq!(scene.crumbs()[1].label, "api");
+        assert!(api_feats.iter().any(|id| id == "feat:api:hello"));
+        assert!(!api_feats.iter().any(|id| id == "endpoint:/api/hello"));
+
+        scene.drill(&StableId("feat:api:hello".into()));
+        let leaves: Vec<_> = scene
+            .visible_ids()
+            .into_iter()
+            .map(|id| id.0)
+            .collect();
+        assert!(leaves.iter().any(|id| id == "endpoint:/api/hello"));
+        assert_eq!(scene.crumbs().len(), 3);
+        assert_eq!(scene.crumbs()[1].label, "API");
+        assert_eq!(scene.crumbs()[2].label, "hello");
+    }
+
+    #[test]
+    fn pages_groups_blog_and_shared_groups_components() {
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+
+        scene.drill(&StableId("cap:pages".into()));
+        let feats: Vec<_> = scene.visible_ids().into_iter().map(|id| id.0).collect();
+        assert!(feats.iter().any(|id| id == "feat:pages:blog"));
+        assert!(feats.iter().any(|id| id.as_str() == format!("feat:pages:{ROOT_FEATURE}")));
+        assert!(feats.iter().any(|id| id == "feat:pages:about"));
+
+        scene.jump(0);
+        scene.drill(&StableId("cap:shared".into()));
+        let shared: Vec<_> = scene.visible_ids().into_iter().map(|id| id.0).collect();
+        assert!(shared.iter().any(|id| id == "feat:shared:components"));
+        assert!(shared.iter().any(|id| id == "feat:shared:lib"));
+    }
+
+    #[test]
+    fn feature_view_shows_wraps_or_imports_edges() {
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+        scene.drill(&StableId("cap:pages".into()));
+        scene.drill(&StableId(format!("feat:pages:{ROOT_FEATURE}")));
+        let kinds: HashSet<_> = scene
+            .visible_edges()
+            .into_iter()
+            .map(|edge| edge.kind)
+            .collect();
+        assert!(
+            kinds.contains(&EdgeKind::Wraps) || kinds.contains(&EdgeKind::Imports),
+            "expected wraps/imports among {:?}",
+            kinds
+        );
     }
 
     #[test]
@@ -661,7 +821,7 @@ mod tests {
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
         scene.ensure_layout();
-        let id = "route:/".to_string();
+        let id = "cap:pages".to_string();
         let target = scene.positions[&id];
         scene.tick(0.05);
         let display = scene.display[&id];
@@ -678,16 +838,30 @@ mod tests {
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
         scene.ensure_layout();
-        scene.commit_drag("route:/", [12.0, 34.0]);
+        scene.commit_drag("cap:pages", [12.0, 34.0]);
         scene.save_layout(&temp).unwrap();
         scene.positions.clear();
         scene.load_layout(&temp).unwrap();
-        assert_eq!(scene.positions["route:/"], [12.0, 34.0]);
+        assert_eq!(scene.positions["cap:pages"], [12.0, 34.0]);
 
         scene.apply_presence("agent-1", "Explore", "writing", Some("app/page.tsx"), None);
         assert!(scene.tints.contains_key("route:/"));
         scene.apply_presence("agent-1", "Explore", "stop", None, None);
         assert!(scene.tints.is_empty());
+    }
+
+    #[test]
+    fn rejects_stale_layout_version() {
+        let temp = tempfile_dir();
+        fs::create_dir_all(temp.join(".carbonide")).unwrap();
+        fs::write(
+            temp.join(".carbonide/layout.json"),
+            r#"{"positions":{"route:/":[0.0,4400.0]}}"#,
+        )
+        .unwrap();
+        let graph = load_project(&fixture(), None).unwrap();
+        let mut scene = Scene::from_graph(graph);
+        assert!(scene.load_layout(&temp).is_err());
     }
 
     fn tempfile_dir() -> PathBuf {
