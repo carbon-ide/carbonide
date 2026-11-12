@@ -383,17 +383,22 @@ impl eframe::App for CarbonideApp {
                     ui.label("/");
                 }
                 ui.separator();
-                let expand_label = if self.scene.expand_all() {
+                let expand_label = if self.scene.any_expanded() {
                     "Collapse"
                 } else {
                     "Expand all"
                 };
                 if ui
                     .add_enabled(self.root.is_some(), egui::Button::new(expand_label))
-                    .on_hover_text("Show every leaf under this level on one canvas")
+                    .on_hover_text("Fan group children out to the right with links")
                     .clicked()
                 {
-                    self.scene.set_expand_all(!self.scene.expand_all());
+                    if self.scene.any_expanded() {
+                        self.scene.collapse_all();
+                    } else {
+                        self.scene.expand_all();
+                    }
+                    self.fit_view = true;
                 }
                 ui.separator();
                 let running = self.dev.is_some();

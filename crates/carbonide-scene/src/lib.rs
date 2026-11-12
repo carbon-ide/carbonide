@@ -95,7 +95,8 @@ pub struct Scene {
     /// Saved layouts keyed by [`Self::canvas_key`].
     pub canvases: HashMap<String, HashMap<String, [f32; 2]>>,
     active_canvas: String,
-    expand_all: bool,
+    /// Group ids (`cap:*` / `feat:*`) fanned out horizontally on the current canvas.
+    expanded: HashSet<String>,
     pub tints: HashMap<String, Tint>,
     pub agents: HashMap<String, Agent>,
 }
@@ -109,7 +110,7 @@ impl Default for Scene {
             display: HashMap::new(),
             canvases: HashMap::new(),
             active_canvas: "app".into(),
-            expand_all: false,
+            expanded: HashSet::new(),
             tints: HashMap::new(),
             agents: HashMap::new(),
         }
@@ -142,10 +143,9 @@ impl Scene {
         self.tints.retain(|id, _| self.graph.node(id).is_some());
     }
 
-    /// Stable id for the current drill + expand-all state (one layout canvas).
+    /// Stable id for the current drill stack (one layout canvas).
     pub fn canvas_key(&self) -> String {
-        let path: Vec<String> = self
-            .stack
+        self.stack
             .iter()
             .map(|focus| match focus {
                 Focus::App => "app".to_string(),
@@ -153,21 +153,44 @@ impl Scene {
                 Focus::Feature { cap, key } => format!("feat:{}:{key}", cap.as_str()),
                 Focus::File(id) | Focus::Function(id) => id.0.clone(),
             })
-            .collect();
-        let base = path.join("/");
-        if self.expand_all {
-            format!("{base}#all")
-        } else {
-            base
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    pub fn any_expanded(&self) -> bool {
+        !self.expanded.is_empty()
+    }
+
+    /// Fan out every group on this canvas (recursively) so children sit to the right with links.
+    pub fn expand_all(&mut self) {
+        loop {
+            let mut added = false;
+            for id in self.visible_ids() {
+                if !is_group_id(id.as_str()) {
+                    continue;
+                }
+                if self.expanded.insert(id.0.clone()) {
+                    added = true;
+                    for child in self.group_children(id.as_str()) {
+                        self.positions.remove(child.as_str());
+                        self.display.remove(child.as_str());
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
         }
     }
 
-    pub fn expand_all(&self) -> bool {
-        self.expand_all
-    }
-
-    pub fn set_expand_all(&mut self, on: bool) {
-        self.expand_all = on;
+    pub fn collapse_all(&mut self) {
+        let groups: Vec<String> = self.expanded.drain().collect();
+        for group in groups {
+            for child in self.group_children(&group) {
+                self.positions.remove(child.as_str());
+                self.display.remove(child.as_str());
+            }
+        }
     }
 
     /// Switch to a canvas: stash the current layout, load the target (or empty), clear display.
@@ -184,43 +207,63 @@ impl Scene {
             .cloned()
             .unwrap_or_default();
         self.display.clear();
+        self.expanded.clear();
     }
 
     pub fn visible_ids(&self) -> Vec<StableId> {
-        if self.expand_all {
-            return self.expanded_ids();
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut ids = Vec::new();
+        for id in self.base_ids() {
+            if seen.insert(id.0.clone()) {
+                ids.push(id);
+            }
         }
-        match self.focus() {
-            Focus::App => self.cap_ids(),
-            Focus::Cap(cap) => self.feature_ids(*cap),
-            Focus::Feature { cap, key } => self.feature_leaves(*cap, key),
-            Focus::File(file_id) => self.file_symbols(file_id),
-            Focus::Function(fn_id) => self
-                .graph
-                .nodes
-                .iter()
-                .filter(|node| node.kind == NodeKind::Flow && node.parent.as_ref() == Some(fn_id))
-                .map(|node| node.id.clone())
-                .collect(),
+        let mut i = 0;
+        while i < ids.len() {
+            let id = ids[i].0.clone();
+            if self.expanded.contains(&id) {
+                for child in self.group_children(&id) {
+                    if seen.insert(child.0.clone()) {
+                        ids.push(child);
+                    }
+                }
+            }
+            i += 1;
         }
+        ids
     }
 
     pub fn visible_edges(&self) -> Vec<Edge> {
         let focus = self.focus().clone();
-        if !self.expand_all && matches!(focus, Focus::App | Focus::Cap(_)) {
-            return Vec::new();
-        }
         let ids: HashSet<StableId> = self.visible_ids().into_iter().collect();
-        self.graph
+        let mut edges: Vec<Edge> = self
+            .graph
             .edges
             .iter()
             .filter(|edge| {
                 ids.contains(&edge.from)
                     && ids.contains(&edge.to)
-                    && edge_matches(&focus, edge.kind, self.expand_all)
+                    && edge_matches(&focus, edge.kind)
             })
             .cloned()
-            .collect()
+            .collect();
+        for group in &self.expanded {
+            if !ids.iter().any(|id| id.as_str() == group) {
+                continue;
+            }
+            for child in self.group_children(group) {
+                if !ids.contains(&child) {
+                    continue;
+                }
+                edges.push(Edge {
+                    kind: EdgeKind::Contains,
+                    from: StableId(group.clone()),
+                    to: child,
+                    label: String::new(),
+                });
+            }
+        }
+        edges
     }
 
     pub fn drill(&mut self, id: &StableId) {
@@ -292,6 +335,7 @@ impl Scene {
         match self.focus() {
             Focus::App | Focus::Cap(_) | Focus::Feature { .. } => {
                 self.ensure_group_layout(&ids);
+                self.layout_expanded_children();
             }
             Focus::File(_) | Focus::Function(_) => self.ensure_kind_layout(&ids),
         }
@@ -437,24 +481,10 @@ impl Scene {
         self.tints.get(id).map(|tint| tint.agent_id.clone())
     }
 
-    fn expanded_ids(&self) -> Vec<StableId> {
+    fn base_ids(&self) -> Vec<StableId> {
         match self.focus() {
-            Focus::App => {
-                let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
-                for cap in [CapKind::Pages, CapKind::Api, CapKind::Shared] {
-                    for node in self.cap_members(cap) {
-                        leaves.insert(node.id.0.clone(), node.id.clone());
-                    }
-                }
-                leaves.into_values().collect()
-            }
-            Focus::Cap(cap) => {
-                let mut leaves: BTreeMap<String, StableId> = BTreeMap::new();
-                for node in self.cap_members(*cap) {
-                    leaves.insert(node.id.0.clone(), node.id.clone());
-                }
-                leaves.into_values().collect()
-            }
+            Focus::App => self.cap_ids(),
+            Focus::Cap(cap) => self.feature_ids(*cap),
             Focus::Feature { cap, key } => self.feature_leaves(*cap, key),
             Focus::File(file_id) => self.file_symbols(file_id),
             Focus::Function(fn_id) => self
@@ -465,6 +495,16 @@ impl Scene {
                 .map(|node| node.id.clone())
                 .collect(),
         }
+    }
+
+    fn group_children(&self, id: &str) -> Vec<StableId> {
+        if let Some(cap) = parse_cap_id(id) {
+            return self.feature_ids(cap);
+        }
+        if let Some((cap, key)) = parse_feat_id(id) {
+            return self.feature_leaves(cap, &key);
+        }
+        Vec::new()
     }
 
     fn cap_ids(&self) -> Vec<StableId> {
@@ -516,9 +556,14 @@ impl Scene {
     }
 
     fn ensure_group_layout(&mut self, ids: &[StableId]) {
+        // Only pack the base (non-expanded-child) column; expanded kids are anchored later.
+        let base: HashSet<String> = self.base_ids().into_iter().map(|id| id.0).collect();
         let mut groups = Vec::new();
         let mut leaves = Vec::new();
         for id in ids {
+            if !base.contains(id.as_str()) {
+                continue;
+            }
             if is_group_id(id.as_str()) {
                 groups.push(id.clone());
             } else {
@@ -549,6 +594,30 @@ impl Scene {
             let pos = [column as f32 * 320.0, next_row as f32 * 130.0];
             self.positions.insert(id.0.clone(), pos);
             next_row += 1;
+        }
+    }
+
+    fn layout_expanded_children(&mut self) {
+        loop {
+            let mut placed = false;
+            let groups: Vec<String> = self.expanded.iter().cloned().collect();
+            for group in groups {
+                let Some(parent) = self.positions.get(&group).copied() else {
+                    continue;
+                };
+                let children = self.group_children(&group);
+                for (index, child) in children.into_iter().enumerate() {
+                    if self.positions.contains_key(child.as_str()) {
+                        continue;
+                    }
+                    let pos = [parent[0] + 360.0, parent[1] + index as f32 * 110.0];
+                    self.positions.insert(child.0, pos);
+                    placed = true;
+                }
+            }
+            if !placed {
+                break;
+            }
         }
     }
 
@@ -748,12 +817,9 @@ fn is_route_group(seg: &str) -> bool {
     seg.starts_with('(') && seg.ends_with(')') && !seg.starts_with("(.")
 }
 
-fn edge_matches(focus: &Focus, kind: EdgeKind, expand_all: bool) -> bool {
+fn edge_matches(focus: &Focus, kind: EdgeKind) -> bool {
     match focus {
-        Focus::App | Focus::Cap(_) if expand_all => {
-            matches!(kind, EdgeKind::Wraps | EdgeKind::Imports)
-        }
-        Focus::App | Focus::Cap(_) => false,
+        Focus::App | Focus::Cap(_) => matches!(kind, EdgeKind::Wraps | EdgeKind::Imports),
         Focus::Feature { .. } => matches!(kind, EdgeKind::Wraps | EdgeKind::Imports),
         Focus::File(_) => matches!(kind, EdgeKind::Calls | EdgeKind::Contains),
         Focus::Function(_) => kind == EdgeKind::Control,
@@ -977,15 +1043,41 @@ mod tests {
     }
 
     #[test]
-    fn expand_all_flattens_app_leaves() {
+    fn expand_all_fans_features_out_with_contains_edges() {
         let graph = load_project(&fixture(), None).unwrap();
         let mut scene = Scene::from_graph(graph);
-        scene.set_expand_all(true);
-        let ids: Vec<_> = scene.visible_ids().into_iter().map(|id| id.0).collect();
-        assert!(ids.iter().any(|id| id == "route:/"));
-        assert!(ids.iter().any(|id| id == "endpoint:/api/hello"));
-        assert!(!ids.iter().any(|id| id.starts_with("cap:")));
-        assert!(!ids.iter().any(|id| id.starts_with("feat:")));
+        scene.drill(&StableId("cap:api".into()));
+        scene.activate_canvas(&scene.canvas_key());
+        scene.ensure_layout();
+        scene.expand_all();
+        scene.ensure_layout();
+
+        assert!(scene.any_expanded());
+        assert!(scene
+            .visible_ids()
+            .iter()
+            .any(|id| id.as_str() == "feat:api:hello"));
+        assert!(scene
+            .visible_ids()
+            .iter()
+            .any(|id| id.as_str() == "endpoint:/api/hello"));
+
+        let parent = scene.positions["feat:api:hello"];
+        let child = scene.positions["endpoint:/api/hello"];
+        assert!(child[0] > parent[0], "child should sit to the right of feat");
+
+        assert!(scene.visible_edges().iter().any(|edge| {
+            edge.kind == EdgeKind::Contains
+                && edge.from.as_str() == "feat:api:hello"
+                && edge.to.as_str() == "endpoint:/api/hello"
+        }));
+
+        scene.collapse_all();
+        assert!(!scene.any_expanded());
+        assert!(!scene
+            .visible_ids()
+            .iter()
+            .any(|id| id.as_str() == "endpoint:/api/hello"));
     }
 
     fn tempfile_dir() -> PathBuf {
