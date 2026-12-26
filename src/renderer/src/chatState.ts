@@ -1,5 +1,5 @@
 import type { AdapterEvent, AdapterUsagePause } from '../../shared/adapters'
-import { MAX_ANSWER_FILES } from '../../shared/chat'
+import { MAX_ANSWER_FILES, type ModelChoice } from '../../shared/chat'
 import type { ThreadItem, ThreadSubagent, ThreadText, ThreadTool } from '../../shared/threads'
 
 export type ChatTool = ThreadTool
@@ -31,6 +31,8 @@ export type ChatState = {
   prompt: string
   /** The request that `prompt` goes on with. Null when the prompt is a request of its own. */
   original: string | null
+  /** The models that the turn can delegate to. The host prefers the first one. */
+  delegateTo: ModelChoice[]
   /** The agent did something in this turn, so its conversation has the prompt. */
   began: boolean
   /** Replies to an approval in this turn that did not reach the agent. */
@@ -40,7 +42,12 @@ export type ChatState = {
   /** How the last turn ended. Null while one runs, and before the first. */
   outcome: 'completed' | 'cancelled' | 'error' | null
   /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
-  recovery: { prompt: string; original: string | null; pause: AdapterUsagePause | null } | null
+  recovery: {
+    prompt: string
+    original: string | null
+    delegateTo: ModelChoice[]
+    pause: AdapterUsagePause | null
+  } | null
   /** How full the context window was when the vendor last reported it. */
   context: Extract<AdapterEvent, { type: 'context-usage' }> | null
 }
@@ -56,6 +63,7 @@ export const EMPTY_CHAT: ChatState = {
   split: false,
   prompt: '',
   original: null,
+  delegateTo: [],
   began: false,
   unsent: [],
   step: null,
@@ -136,12 +144,18 @@ function withSubagentItem(state: ChatState, id: string, item: ChatText | ChatToo
   })
 }
 
-export function startTurn(state: ChatState, prompt: string, original: string | null = null): ChatState {
+export function startTurn(
+  state: ChatState,
+  prompt: string,
+  original: string | null = null,
+  delegateTo: ModelChoice[] = []
+): ChatState {
   return {
     ...withItem(state, { kind: 'user', text: prompt }),
     status: 'running',
     prompt,
     original,
+    delegateTo,
     began: false,
     unsent: [],
     step: null,
@@ -191,7 +205,10 @@ export function endTurn(
     split: true,
     step: null,
     outcome,
-    recovery: cutOff || (unsent && outcome === 'completed') ? { prompt, original, pause } : null
+    recovery:
+      cutOff || (unsent && outcome === 'completed')
+        ? { prompt, original, delegateTo: state.delegateTo, pause }
+        : null
   }
 }
 

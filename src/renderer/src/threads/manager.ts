@@ -199,7 +199,12 @@ type Turn = {
 }
 
 /** What to send to go on with a thread whose last turn ended early. */
-type Recovery = { prompt: string; original: string | null }
+type Recovery = {
+  prompt: string
+  original: string | null
+  /** The models that the turn could delegate to. Not known for a thread from an earlier launch. */
+  delegateTo?: ModelChoice[]
+}
 
 /** Reads it from the transcript, for a thread from an earlier launch. */
 function savedRecovery({ items }: Thread): Recovery | null {
@@ -558,6 +563,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       files = [],
       links = [],
       original = null,
+      delegateTo: kept,
       again = false,
       atReset = false
     }: {
@@ -565,6 +571,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       links?: ThreadLink[]
       /** The request that the prompt goes on with. */
       original?: string | null
+      /** The models of the turn that the prompt goes on with. Without them, `original` is searched. */
+      delegateTo?: ModelChoice[]
       /** The agent did not get the last message, and this is the same one. */
       again?: boolean
       /** The thread goes on by itself, because its limit was reset. */
@@ -603,15 +611,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const delegates = thread.parentId === null && !thread.delegated
     const named = (text: string): ModelChoice[] => (delegates ? namedModels(text, state.target.models ?? []) : [])
     const inPrompt = named(prompt)
-    const inOriginal = named(original ?? '').filter(
+    const earlier = (kept ?? named(original ?? '')).filter(
       ({ provider, model }) => !inPrompt.some((entry) => entry.provider === provider && entry.model === model)
     )
-    // The host prefers the first one, so a model in a reply wins over one in the request that it goes on with.
-    const delegateTo = [...inPrompt, ...inOriginal]
+    // The host prefers the first one, so a model in a reply wins over those of the turn that it goes on with.
+    const delegateTo = [...inPrompt, ...earlier]
     updateChat(
       id,
       (current) => ({
-        ...startTurn(current, prompt, original),
+        ...startTurn(current, prompt, original, delegateTo),
         items: [
           ...current.items,
           {
@@ -701,13 +709,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (choice) {
       update(id, (current) => withChoice(current, choice))
     }
-    const { prompt, original } = recovery
+    const { prompt, original, delegateTo } = recovery
     const at = thread.items.findLastIndex(isPrompt)
     const last = thread.items[at]
     // The agent did not get this message, so its files and threads go with it again.
     const again = last !== undefined && isPrompt(last) && last.text === prompt && !hasWork(thread.items.slice(at))
     return post(id, prompt, {
       original,
+      delegateTo,
       atReset,
       ...(again ? { files: last.files, links: last.threads, again } : {})
     })

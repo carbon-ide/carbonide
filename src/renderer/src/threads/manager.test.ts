@@ -1038,9 +1038,26 @@ describe('child threads', () => {
     emit(id, { type: 'warning', message: 'Not taken.', unsent: reply })
     emit(id, { type: 'session.ended', reason: 'completed' })
     manager.resume(id)
-    const request = api.send.mock.lastCall?.[0]
-    expect(request).toMatchObject({ prompt: reply, original: 'Let @claude/opus test this' })
-    expect(request?.delegateTo?.map(({ model }) => model)).toEqual(models)
+    const sentModels = () => api.send.mock.lastCall?.[0].delegateTo?.map(({ model }) => model)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: reply, original: 'Let @claude/opus test this' })
+    expect(sentModels()).toEqual(models)
+
+    // A Retry of that turn keeps the order, although the request comes first in the text that it goes on with.
+    emit(id, { type: 'text', text: 'On it.' })
+    emit(id, { type: 'session.ended', reason: 'error', error: 'Failed.' })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Continue where you stopped.',
+      original: `Let @claude/opus test this\n\n${reply}`
+    })
+    expect(sentModels()).toEqual(models)
+
+    // So does a second reply that names no model.
+    emit(id, { type: 'warning', message: 'Not taken.', unsent: 'Use npm' })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Use npm' })
+    expect(sentModels()).toEqual(models)
   })
 
   it('remembers Always allow for the next thread, until the user takes it back', async () => {
