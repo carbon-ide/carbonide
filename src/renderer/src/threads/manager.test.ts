@@ -900,6 +900,25 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual(choice === 'dismissed' ? undefined : pieces(false, part))
     })
 
+    it('comes back with its own choice when the user chose to send other text of its thread', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, id: other }
+      const changed: LeftOutContext = {
+        ...part,
+        messages: [{ from: 'context', text: 'The user wrote in that thread:\nNew', linked: true, rest: true }]
+      }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [changed] })
+      await sendText(rail, id, 'Look again')
+      rail.manager.setSendLeftOut(id, other, true)
+      expect(rail.get(id).leftOut).toEqual(pieces(true, changed))
+      rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+      expect(rail.get(id).leftOut).toEqual(pieces(false, part))
+    })
+
     it('comes back when the user only dismissed another part', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')

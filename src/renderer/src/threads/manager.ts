@@ -1294,10 +1294,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (state.waiting.includes(id)) {
         return
       }
-      const choose = (entries?: ThreadLeftOut[]): ThreadLeftOut[] | undefined =>
-        entries?.map((entry) => (entry.id === sourceId ? { ...entry, send } : entry))
-      // What went with the running turn can come back, and this is the user's latest choice about it.
-      update(id, (thread) => ({ ...thread, leftOut: choose(thread.leftOut), sentRest: choose(thread.sentRest) }))
+      update(id, (thread) => {
+        const shown = thread.leftOut?.find((entry) => entry.id === sourceId)
+        if (!shown) {
+          return thread
+        }
+        const choose = (entries?: ThreadLeftOut[]): ThreadLeftOut[] | undefined =>
+          entries?.map((entry) => (isSamePiece(entry, shown) ? { ...entry, send } : entry))
+        // What went with the running turn can come back. The user's latest choice is also about that when it is the same
+        // text. Other text of the same source is not what the user saw, so it keeps its own choice.
+        return { ...thread, leftOut: choose(thread.leftOut), sentRest: choose(thread.sentRest) }
+      })
     },
     /** What the notice does not show can still come back when the running turn ends early. */
     dismissLeftOut: (id: string): void => {
