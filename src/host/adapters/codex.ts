@@ -32,6 +32,7 @@ import {
   type CodexRateLimits
 } from './codex-events'
 import { isSkillPointer } from './instructions'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -298,7 +299,7 @@ export function createCodexAdapter(
    * The last message and the last reasoning item of each agent, by session. A subagent can go on in a later turn, where
    * the chat adds to the same entry.
    */
-  const lastItems = new Map<string, Map<string, string>>()
+  const lastItems = new Map<string, LastWritten>()
 
   async function usageLimits(): Promise<AdapterUsageWindow[]> {
     const connection = await connectCodex(launch, SILENT_HANDLERS)
@@ -352,7 +353,7 @@ export function createCodexAdapter(
     const streamed = new Set<string>()
     /** Which text of a reasoning item is shown. Codex can stream a summary and the raw text of the same one. */
     const reasoning = new Map<string, string>()
-    const lastWritten = lastItems.get(sessionId) ?? new Map<string, string>()
+    const lastWritten: LastWritten = lastItems.get(sessionId) ?? new Map()
     lastItems.set(sessionId, lastWritten)
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
@@ -494,17 +495,13 @@ export function createCodexAdapter(
       }
     }
 
-    /** The chat can show two messages or two reasoning items in a row as one, so a blank line keeps them apart. */
     function onWritten(
       type: 'text' | 'reasoning',
       itemId: string,
       text: string,
       subagent: { subagentId?: string } = {}
     ): void {
-      const writer = `${type}:${subagent.subagentId ?? ''}`
-      const last = lastWritten.get(writer)
-      lastWritten.set(writer, itemId)
-      const gap = last !== undefined && last !== itemId ? '\n\n' : ''
+      const gap = gapBefore(lastWritten, type, itemId, subagent.subagentId)
       emit({ type, sessionId, text: gap + text, ...subagent })
     }
 

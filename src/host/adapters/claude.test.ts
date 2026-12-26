@@ -1193,6 +1193,38 @@ describe('createClaudeAdapter', () => {
     )
   })
 
+  it('keeps the texts of a subagent apart, also when it goes on in a later turn', async () => {
+    const { host, events, waitFor, start } = setup({
+      script: (turn, index) => {
+        const write = (agent_id: string, content: unknown[]): void =>
+          turn.send(assistant(content, { parent_tool_use_id: 'agent-call', agent_id }))
+        if (index === 0) {
+          write('sub-1', [{ type: 'thinking', thinking: 'Where?' }])
+          write('sub-1', [{ type: 'text', text: 'Found two callers.' }])
+          write('sub-2', [{ type: 'text', text: 'No tests.' }])
+          write('sub-1', [{ type: 'text', text: 'Both are tests.' }])
+        } else {
+          write('sub-1', [{ type: 'text', text: 'One more.' }])
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Again' })
+    await waitFor('session.ended', 2)
+    const written = events.flatMap((event) =>
+      event.type === 'text' || event.type === 'reasoning' ? [[event.subagentId, event.text]] : []
+    )
+    expect(written).toEqual([
+      ['sub-1', 'Where?'],
+      ['sub-1', 'Found two callers.'],
+      ['sub-2', 'No tests.'],
+      ['sub-1', '\n\nBoth are tests.'],
+      ['sub-1', '\n\nOne more.']
+    ])
+  })
+
   it('resumes the same Claude session, compacts it, and reports subagents', async () => {
     const { host, calls, turns, events, waitFor, start } = setup({
       script: (turn, index) => {

@@ -31,6 +31,7 @@ import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterRewindRequest,
   AdapterSessionContext,
@@ -57,6 +58,8 @@ type Conversation = {
   checkpoints: Array<{ id: string; keep: string | null }>
   /** The last answers came from a model that the user chose. Claude keeps it on resume unless another one is named. */
   modelChosen: boolean
+  /** What the subagents wrote last. Claude can resume one in a later turn, where the chat adds to the same entry. */
+  lastWritten: LastWritten
 }
 
 type Ask = { requestId: string; settle: (answer: string | null) => void }
@@ -795,7 +798,9 @@ export function createClaudeAdapter(
           const text = block.type === 'text' ? block.text : block.thinking
           if (text && message.agent_id) {
             const type = block.type === 'text' ? 'text' : 'reasoning'
-            emit({ type, sessionId, text, subagentId: message.agent_id })
+            // Each text is an item of its own.
+            const gap = gapBefore(conversation.lastWritten, type, randomUUID(), message.agent_id)
+            emit({ type, sessionId, text: gap + text, subagentId: message.agent_id })
           }
         } else if (block.type === 'text') {
           // The stream already carried this text, except when Claude sends a message whole.
@@ -1068,7 +1073,8 @@ export function createClaudeAdapter(
         resumeAt: null,
         lastEntry: null,
         checkpoints: [],
-        modelChosen: false
+        modelChosen: false,
+        lastWritten: new Map()
       }
       conversations.set(context.sessionId, conversation)
       return runTurn(context, conversation)
