@@ -224,7 +224,7 @@ function RewindDialog({
               plainCopy
                 ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
                 : 'a rule added to .gitignore since then ignores them.'
-            } Only the isolated copy changes, not the open project.`
+            } Tool folders such as node_modules stay as they are. Only the isolated copy changes, not the open project.`
           : 'The files from before this message are not available, so the files stay as they are.'}
       </p>
     </Dialog>

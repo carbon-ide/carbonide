@@ -392,6 +392,7 @@ describe('Edit from here', () => {
     const rail = await setup(['Rename it'], [{ ...RUN, isolation: 'copy' }])
     await editFrom(rail, 0)
     expect(screen.getByText(/ignored files such as \.env\.local are put back too/)).toBeInTheDocument()
+    expect(screen.getByText(/Tool folders such as node_modules stay as they are/)).toBeInTheDocument()
   })
 
   it('cannot put files back once the run was accepted', async () => {

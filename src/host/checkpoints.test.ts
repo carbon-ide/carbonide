@@ -175,4 +175,16 @@ describe('a restore', () => {
     expect(readFileSync(join(cwd, '.env.local'), 'utf8')).toBe('KEY=1\n')
     expect(existsSync(join(cwd, 'new.log'))).toBe(false)
   })
+
+  it('leaves tool folders as they are when the run works in a plain copy', () => {
+    const project = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    writeNextFiles(project, 'one')
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(workspace().isolation).toBe('copy')
+    expect(checkpoints.save(workspace(), 'before')).toEqual({ ok: true })
+    mkdirSync(join(cwd, 'node_modules/some-lib'), { recursive: true })
+    writeFileSync(join(cwd, 'node_modules/some-lib/index.js'), 'x\n')
+    expect(checkpoints.restore(workspace(), 'before')).toEqual({ ok: true })
+    expect(existsSync(join(cwd, 'node_modules/some-lib/index.js'))).toBe(true)
+  })
 })
