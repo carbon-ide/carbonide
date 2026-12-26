@@ -124,8 +124,10 @@ describe('ending processes where the list is made by a program', () => {
 
   it.each([
     ['in the same round', [3000, Infinity], 4000],
-    ['in the next round', [4500, Infinity], 5500]
-  ])('kills a leftover as soon as the wait is over %s, although the list hangs', async (_name, times, killedAt) => {
+    ['in the next round', [4500, Infinity], 5500],
+    // The second list ends at 4.12 seconds and still shows the process. The third is cut off at 5 seconds.
+    ['before the list ends that still shows it', [3000, 1100, Infinity], 4000]
+  ])('kills a leftover only once, as soon as the wait is over %s, although a list is slow', async (_name, times, killedAt) => {
     listed = [OTHER, LEFTOVER].join('\n')
     listTimes = [...times]
     const child = Object.assign(new EventEmitter(), { pid: 501 })
@@ -139,6 +141,15 @@ describe('ending processes where the list is made by a program', () => {
     // Another process can have the number by the time the next round ends.
     await vi.advanceTimersByTimeAsync(LONGEST_LIST_MS)
     expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+  })
+
+  it('does not kill a process again that a complete list has killed, when the next lists are late', async () => {
+    listed = [OTHER, LEFTOVER].join('\n')
+    listTimes = [100, Infinity]
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 0, ended: true }], tags: [] }))
+    await expect(result(tree.end(5000, { force: true }))).resolves.toBe('running')
+    await expect(result(tree.end(5000))).resolves.toBe('running')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGKILL']])
   })
 
   it.each([
