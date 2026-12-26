@@ -595,6 +595,66 @@ describe('the files of a run', () => {
     expect(readFileSync(join(root, 'list.txt'), 'utf8')).toBe('user\nb\nc\nagent\n')
   })
 
+  it.skipIf(!canCreateSymlink()).each([
+    ['a link', 'Keep the text of the agent', 'agent\n'],
+    ['a folder', 'Leave it deleted', null]
+  ])('lets the user keep what the agent did when it put %s in place of a saved file', async (kind, answer, agentText) => {
+    let finish: (() => void) | undefined
+    const agent = scripted(async (context) => {
+      const { cwd, prompt } = context
+      say(context, 'Working')
+      if (prompt === 'Put the file back') {
+        rmSync(join(cwd, PAGE))
+        writeFileSync(join(cwd, PAGE), page('agent'))
+        return
+      }
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      rmSync(join(cwd, PAGE))
+      if (kind === 'a link') {
+        writeFileSync(join(cwd, 'app/other.tsx'), 'agent\n')
+        symlinkSync('other.tsx', join(cwd, PAGE))
+      } else {
+        mkdirSync(join(cwd, PAGE))
+      }
+    })
+    const { send, started, call, cwd, waitFor, request, runs } = await openReview(agent)
+    await send('Work')
+    const { runId } = started()
+    const read = await call('read', { runId, path: PAGE })
+    await call('save', { runId, path: PAGE, text: page('user'), base: read.ok ? read.file.hash : '' })
+    finish?.()
+    await waitFor('session.ended')
+    await runs()
+
+    const asked = await call('conflicts', { runId })
+    expect(asked).toMatchObject({ conflicts: [{ path: PAGE, mine: page('user'), agent: agentText }] })
+    const hash = asked.ok ? asked.conflicts[0]!.hash : null
+    const choice = { runId, path: PAGE, text: page('user'), hash }
+    await expect(call('resolve', { ...choice, keep: 'mine' })).resolves.toEqual({
+      ok: false,
+      error: expect.stringContaining(`Choose "${answer}" instead.`)
+    })
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
+      error: expect.stringContaining('which text to keep')
+    })
+    const before = lstatSync(join(await cwd(), PAGE))
+    await expect(call('resolve', { ...choice, keep: 'agent' })).resolves.toEqual({ ok: true })
+    expect(lstatSync(join(await cwd(), PAGE))).toEqual(before)
+    await expect(call('conflicts', { runId })).resolves.toEqual({ ok: true, conflicts: [] })
+    if (kind === 'a link') {
+      // Accept takes no run with a changed link, but the question is out of its way.
+      await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
+        error: expect.stringContaining('changed a symbolic link')
+      })
+      await send('Put the file back')
+      await waitFor('session.ended', 1)
+      await runs()
+    }
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({ type: 'agent-run.accepted' })
+  })
+
   it('opens files of the project only to read them, and no files outside the workspace', async () => {
     const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'notes.md')
     writeFileSync(outside, '# Notes\n')

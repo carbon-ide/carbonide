@@ -68,7 +68,8 @@ describe('a path on Windows', () => {
       { method: 'read', request: { runId: null, path } },
       { method: 'read', request: { runId: 'run', path } },
       { method: 'save', request: { ...request, base: 'x' } },
-      { method: 'resolve', request: { ...request, keep: 'mine', hash: null } }
+      { method: 'resolve', request: { ...request, keep: 'mine', hash: null } },
+      { method: 'resolve', request: { ...request, keep: 'agent', hash: null } }
     ] as WorkspaceCall[]) {
       expect(handle(call)).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
     }

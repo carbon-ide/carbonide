@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, relative, sep } from 'node:path'
 import type {
   EditConflict,
   FileKind,
@@ -333,16 +333,20 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     }
   }
 
+  /** What is at the path of an edit now. Null when the file is gone, also when the agent put a folder there. */
+  function readAgentText(run: RunWorkspace, path: string): DiskText | null {
+    try {
+      return readDisk(join(run.cwd, path))
+    } catch {
+      return null
+    }
+  }
+
   function conflicts(runId: string): EditConflict[] {
     const run = agentRuns.workspace(runId)
     const found: EditConflict[] = []
     for (const [path, edit] of run ? (edits.get(runId) ?? []) : []) {
-      let current: DiskText | null = null
-      try {
-        current = readDisk(resolve(run!.cwd, path))
-      } catch {
-        // The agent put something else there, so its file is gone.
-      }
+      const current = readAgentText(run!, path)
       if (current?.text !== edit.mine && !(current && keepsUserEdit(edit, current.text))) {
         found.push({ path, mine: edit.mine, agent: current?.text ?? null, hash: current?.hash ?? null })
       }
@@ -356,27 +360,35 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     if (!run) {
       return failed(RUN_GONE, RUN_GONE)
     }
-    const target = editablePath(run, request.path)
-    if (!target.ok) {
-      return target
+    const place = placeInside([run.cwd], request.path)
+    if (!place) {
+      return failed('This file is outside the workspace, so it can only be read.', '')
     }
-    const { path } = target
+    const path = toSlashes(place)
+    const target = editablePath(run, path)
+    if (keep === 'mine' && !target.ok) {
+      const other = readAgentText(run, path) ? 'Keep the text of the agent' : 'Leave it deleted'
+      return failed(run.locked ?? `${target.error} Your text cannot be saved there. Choose "${other}" instead.`, '')
+    }
     try {
-      const current = readDisk(target.absolute)
+      const absolute = join(run.cwd, place)
+      // A file that cannot be read must not be replaced as if it were gone.
+      const current = keep === 'mine' ? readDisk(absolute) : readAgentText(run, path)
       if ((current?.hash ?? null) !== hash) {
         return {
           ok: false,
           conflict: { path, mine: text, agent: current?.text ?? null, hash: current?.hash ?? null }
         }
       }
-      if (keep === 'mine') {
-        writeText(target.absolute, text)
+      if (keep === 'agent') {
+        // This changes nothing on the disk, so it also answers for a path that is a link or a folder by now.
+        edits.get(runId)?.delete(path)
+        return { ok: true }
       }
+      writeText(absolute, text)
       // Only now, because the text of the user is nowhere else when the write fails.
       edits.get(runId)?.delete(path)
-      if (keep === 'mine') {
-        finishSave(run, path, current?.text ?? '', text)
-      }
+      finishSave(run, path, current?.text ?? '', text)
       return { ok: true }
     } catch (error) {
       return failed(error, 'The file could not be saved.')
