@@ -38,7 +38,7 @@ it('says where each file is when a failed restore cannot be undone', () => {
   const result = checkpoints.restore(workspace(), 'before')
   const error = result.ok ? '' : result.error
   expect(error).toContain('The file is in use.')
-  expect(error).toContain('before you discard the run')
+  expect(error).toContain('before you accept or discard the run')
   for (const path of paths) {
     const kept = error.split(`${path} is now `)[1]?.split(/, |\. /)[0] ?? ''
     expect(readFileSync(kept, 'utf8')).toBe(`newer ${path}\n`)

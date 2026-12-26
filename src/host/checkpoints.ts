@@ -437,7 +437,7 @@ export function createCheckpoints(): Checkpoints {
           const places = lost.map(({ path, kept }) => `${path} is now ${kept}`).join(', ')
           return {
             ok: false,
-            error: `${reason} These files could not be put back either: ${places}. Copy them before you discard the run.`
+            error: `${reason} These files could not be put back either: ${places}. Copy them before you accept or discard the run.`
           }
         }
         changes.forget()
