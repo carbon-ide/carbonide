@@ -141,6 +141,7 @@ const LIMIT_GIVE_UP_MS = 30 * 60_000
 const MAX_SAVED_DETAIL = 10_000
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
+const GOES_ON_FROM = 'This thread goes on from'
 const CHAT_CLOSED = 'The chat was closed.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
 const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
@@ -1343,7 +1344,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const order = threadSections(state).flatMap(({ section, threads }) =>
       section === 'Pinned' || section === 'Active' ? threads : []
     )
-    const added = others.map((choice) => withChoice(newThread({ now: now() }), choice))
+    // A fork that has not sent anything yet is the start of each of the threads.
+    const start: Partial<Thread> =
+      isDraft(thread) && thread.context.length > 0
+        ? {
+            context: thread.context,
+            forkOf: thread.forkOf,
+            items: thread.items.filter((item) => item.kind === 'note' && item.text.startsWith(GOES_ON_FROM))
+          }
+        : {}
+    const added = others.map((choice) => withChoice(newThread({ ...start, now: now() }), choice))
     set({
       threads: [...added, ...state.threads.map((entry) => (entry.id === id ? { ...entry, draft: EMPTY_DRAFT } : entry))]
     })
@@ -1633,7 +1643,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }))
       if (context.length > 0) {
         // The transcript does not show the context, so this says that it is there.
-        note(next, `This thread goes on from "${threadTitle(from)}". The agent gets that conversation.`)
+        note(next, `${GOES_ON_FROM} "${threadTitle(from)}". The agent gets that conversation.`)
       }
       editMessage(next, () => draft)
       wantsFocus.add(next)

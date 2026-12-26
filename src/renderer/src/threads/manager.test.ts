@@ -923,6 +923,28 @@ describe('side chats and forks', () => {
     )
   })
 
+  it('gives the conversation of a new fork to each model that its first message goes to, and only that message', async () => {
+    const { manager, api, get, talk, openId } = await setup()
+    const from = await talk('Build it', 'Built.')
+    manager.clear(from, { text: 'Try another approach', files: [], chips: [] }, true)
+    const fork = openId()
+    const { context, items } = get(fork)
+    manager.note(fork, 'The folder is /project.')
+    const sendToBoth = (): Thread => {
+      manager.send(fork, 'stay', [{ provider: 'claude' }, { provider: 'codex' }])
+      return get(api.send.mock.lastCall?.[0].chatId ?? '')
+    }
+    const added = sendToBoth()
+    expect(added).toMatchObject({ provider: 'codex', context, forkOf: { id: from, copied: 0 } })
+    expect(texts(added.items)).toEqual([...texts(items), 'Try another approach'])
+    expect(api.send.mock.calls.slice(-2).map(([{ history }]) => history)).toEqual([context, context])
+
+    manager.setDraft(fork, { text: 'And now' })
+    const later = sendToBoth()
+    expect(later.context).toEqual([])
+    expect(texts(later.items)).toEqual(['And now'])
+  })
+
   it('sends only the own messages of a thread that goes on from the one that refers to it', async () => {
     const { manager, api, emit, store, talk, openId } = await setup()
     const ask = async (id: string, text: string): Promise<void> => {
