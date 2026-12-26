@@ -191,12 +191,15 @@ function Chip({ children, title, onRemove }: { children: string; title?: string;
 function RewindDialog({
   canRevert,
   plainCopy,
+  usedClaude,
   onRewind,
   onClose
 }: {
   canRevert: boolean
   /** The run works in a copied folder, where no file counts as ignored. */
   plainCopy: boolean
+  /** Claude's own rewind also restores files that no checkpoint has, such as those in tool folders. */
+  usedClaude: boolean
   onRewind: (revertFiles: boolean) => void
   onClose: () => void
 }): ReactElement {
@@ -223,8 +226,12 @@ function RewindDialog({
           ? `This also undoes your own edits since then. Newer files are deleted, even if ${
               plainCopy
                 ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
-                : 'a rule added to .gitignore since then ignores them.'
-            } Tool folders such as node_modules stay as they are. Only the isolated copy changes, not the open project.`
+                : 'a rule added to .gitignore since then ignores them. Files that the earlier rules ignore stay as they are.'
+            } Tool folders such as node_modules stay as they are. Carbonide changes only the isolated copy, not the open project.${
+              usedClaude
+                ? ' When Claude goes back in its own session, it also puts back the files that it changed itself with its edit tools, wherever they are, and deletes the ones it created.'
+                : ''
+            }`
           : 'The files from before this message are not available, so the files stay as they are.'}
       </p>
     </Dialog>
@@ -460,6 +467,8 @@ function ChatTranscript({
         <RewindDialog
           canRevert={hasCheckpoint(rewindItem)}
           plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
+          // Another agent can already be picked for the next message while the session is still Claude's.
+          usedClaude={thread?.provider === 'claude' || thread?.sent?.claude !== undefined}
           onRewind={(revertFiles) => withThread((to, id) => void to.rewind(id, rewindIndex, revertFiles))}
           onClose={() => setRewindIndex(null)}
         />

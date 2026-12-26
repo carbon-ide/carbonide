@@ -381,6 +381,48 @@ describe('a rewind of the conversation', () => {
     expect(agent.turns.at(-1)?.kind).toBe('start')
   })
 
+  it('keeps what the vendor restored in a tool folder, and leaves the other files there alone', async () => {
+    const patched = 'node_modules/some-lib/index.js'
+    const created = 'node_modules/some-lib/new.js'
+    const installed = 'node_modules/some-lib/other.js'
+    const restore = vi.fn(async ({ cwd }: { cwd: string }) => {
+      writeFileSync(join(cwd, patched), 'old\n')
+      rmSync(join(cwd, created))
+      return { changed: [patched, created], skipped: 0 }
+    })
+    let turns = 0
+    const agent = {
+      ...scripted((context) => {
+        turns += 1
+        const write = (path: string, text: string): void => writeFileSync(join(context.cwd, path), text)
+        context.emit({ type: 'checkpoint', sessionId: context.sessionId, checkpointId: `vendor-${turns}` })
+        say(context, 'Done')
+        if (turns === 1) {
+          mkdirSync(join(context.cwd, 'node_modules/some-lib'), { recursive: true })
+          write(patched, 'old\n')
+          return
+        }
+        write(patched, 'patched\n')
+        write(created, 'new\n')
+        // A shell command wrote this one, so the vendor does not know it.
+        write(installed, 'installed\n')
+        write(PAGE, page('two'))
+      }),
+      capabilities: () => ({ ...FAKE_CAPABILITIES, rewind: true }),
+      rewind: restore
+    }
+    const { turn, rewind, cwd } = await openReview(agent)
+    await turn('Install')
+    const { runId, checkpointId } = await turn('Patch the package')
+    expect(await rewind({ runId, checkpointId, history: kept })).toEqual({ ok: true, note: null })
+    expect(restore).toHaveBeenCalledTimes(1)
+    const copy = await cwd()
+    expect(readFileSync(join(copy, patched), 'utf8')).toBe('old\n')
+    expect(existsSync(join(copy, created))).toBe(false)
+    expect(readFileSync(join(copy, installed), 'utf8')).toBe('installed\n')
+    expect(readFileSync(join(copy, PAGE), 'utf8')).toBe(page('one'))
+  })
+
   it('goes back without the files when the user keeps them', async () => {
     const agent = steps(({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')))
     const { turn, rewind, cwd } = await openReview(agent)

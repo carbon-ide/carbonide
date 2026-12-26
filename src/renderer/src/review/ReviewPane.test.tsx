@@ -53,14 +53,19 @@ const textFile = (text: string, hash: string, fields: Partial<WorkspaceFile> = {
 })
 
 /** A thread with finished turns, each with a checkpoint. */
-async function setup(prompts = ['Rename it'], runs = [RUN], store = memoryStore()) {
+async function setup(
+  prompts = ['Rename it'],
+  runs = [RUN],
+  store = memoryStore(),
+  provider: 'claude' | 'codex' = 'claude'
+) {
   const rail = await setupRail('/tmp/one', store, { runs })
   rail.workspace.diff.mockResolvedValue({ ok: true, files: [PAGE, NOTES] })
   let id = ''
   for (const [index, prompt] of prompts.entries()) {
     id = await rail.send(prompt)
     const checkpointId = [FIRST, SECOND][index]
-    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null, checkpointId } })
+    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider, branch: null, checkpointId } })
     rail.emit(id, { type: 'text', text: `Did ${index + 1}, see \`app/page.tsx:2\`.` })
     rail.emit(id, { type: 'session.ended', reason: 'completed' })
   }
@@ -393,6 +398,21 @@ describe('Edit from here', () => {
     await editFrom(rail, 0)
     expect(screen.getByText(/ignored files such as \.env\.local are put back too/)).toBeInTheDocument()
     expect(screen.getByText(/Tool folders such as node_modules stay as they are/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['claude', true],
+    ['codex', false]
+  ] as const)('says what going back does to the files in a thread with %s', async (provider, restoresItself) => {
+    const rail = await setup(['Rename it', 'Add a note'], [RUN], memoryStore(), provider)
+    await editFrom(rail, 1)
+    const text = screen.getByText(/Tool folders such as node_modules stay as they are/).textContent ?? ''
+    expect(text).toContain('Files that the earlier rules ignore stay as they are.')
+    expect(text).toContain('Carbonide changes only the isolated copy, not the open project.')
+    const exception =
+      'it also puts back the files that it changed itself with its edit tools, wherever they are, and deletes the ones it created.'
+    expect(text.includes(exception)).toBe(restoresItself)
+    expect(text.includes('Claude')).toBe(restoresItself)
   })
 
   it('cannot put files back once the run was accepted', async () => {
