@@ -11,7 +11,7 @@ import { createCodexAdapter } from './adapters/codex'
 import type { AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { createHostRuntime } from './runtime'
-import { CLOSE_LIMIT_MS } from './stop-times'
+import { CLOSE_LIMIT_MS, CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS, TERM_GRACE_MS } from './stop-times'
 import { isRunning, writeStubborn } from './stubborn.fixtures'
 
 const CODEX_SERVER = resolve(__dirname, 'adapters/fake-codex-app-server.mjs')
@@ -171,12 +171,13 @@ describe('an agent process that outlives every wait', () => {
       100
     )
     await run.work('codex', 'orphan')
-    // Longer than Carbonide waits for Codex and its signals in total.
-    await new Promise((done) => setTimeout(done, 6000))
+    // Longer than Carbonide waits for Codex and its signals in total. The rest is for a busy computer.
+    const longestWait = 2 * CODEX_EXIT_GRACE_MS + TERM_GRACE_MS + EXIT_WAIT_MS
+    await new Promise((done) => setTimeout(done, longestWait + 2000))
     await expectRefused(run, 'early')
     release()
     await expectAccepted(run)
-  })
+  }, 30_000)
 
   it('keeps the run of a Claude that survives SIGKILL for a while, until it is gone', async () => {
     const stubborn = writeStubborn()

@@ -104,7 +104,8 @@ describe('endProcesses', () => {
   // Windows has no SIGTERM. Node ends the process at once there.
   it.skipIf(process.platform === 'win32')('lets a process clean up before it is killed', async () => {
     const program = `
-      process.on('SIGTERM', () => setTimeout(() => { console.log('cleaned'); process.exit() }, 200))
+      // A second SIGTERM would end it before the cleanup is done.
+      process.once('SIGTERM', () => setTimeout(() => { console.log('cleaned'); process.exit() }, 200))
       setTimeout(() => process.exit(), 30000)
       console.log('ready')`
     const child = spawn(process.execPath, ['-e', program], { stdio: ['ignore', 'pipe', 'ignore'] })
