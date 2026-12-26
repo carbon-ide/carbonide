@@ -919,6 +919,26 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual(pieces(false, part))
     })
 
+    it('comes back still selected when the user dismissed other text of the same source', async () => {
+      const rail = await setup()
+      const remainder: LeftOutContext = {
+        ...result,
+        whole: false,
+        messages: [{ from: 'context', text: 'Only the end of it', rest: true }]
+      }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, result.id, true)
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [remainder] })
+      await sendText(rail, id, 'With it')
+      expect(rail.api.send.mock.lastCall?.[0].added).toEqual(result.messages)
+      expect(rail.get(id).leftOut).toEqual(pieces(false, remainder))
+      rail.manager.dismissLeftOut(id)
+      expect(rail.get(id).leftOut).toBeUndefined()
+      rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+      expect(rail.get(id).leftOut).toEqual(pieces(true, result))
+    })
+
     it('comes back when the user only dismissed another part', async () => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')

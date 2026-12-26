@@ -1312,7 +1312,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       update(id, ({ leftOut = [], ...thread }) => {
-        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => dismissed.id === entry.id))
+        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => isSamePiece(dismissed, entry)))
         return { ...thread, sentRest: sentRest?.length ? sentRest : undefined }
       })
     },
