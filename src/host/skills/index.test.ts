@@ -959,6 +959,23 @@ describe('a failed write', () => {
     expect(tree(root)).toEqual(before)
   })
 
+  // Windows keeps only whether a file can be written.
+  it.skipIf(process.platform === 'win32')('never lets others read the temporary copy of a private AGENTS.md', async () => {
+    const root = project({ [AGENTS]: '# Mine\n' })
+    chmodSync(join(root, AGENTS), 0o600)
+    const modes: number[] = []
+    disk.before = (path, operation) => {
+      // The copy already has its content here, and still the mode that it was created with.
+      if (operation === 'chmodSync') {
+        modes.push(statSync(path).mode & 0o777)
+      }
+    }
+    expect(await add(root)).toMatchObject({ ok: true })
+    expect(await remove(root)).toMatchObject({ ok: true })
+    expect(modes).toEqual([0o600, 0o600])
+    expect(statSync(join(root, AGENTS)).mode & 0o777).toBe(0o600)
+  })
+
   it('still adds, updates and removes on a disk that refuses the mode', async () => {
     const root = project({ [AGENTS]: '# Mine\n' })
     let refusals = 0

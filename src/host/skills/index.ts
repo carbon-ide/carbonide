@@ -511,7 +511,8 @@ function replaceFile(root: string, path: string, approved: string | null, conten
       // Swapping would get around a file that is write-protected.
       accessSync(full, constants.W_OK)
     }
-    writeFileSync(temp, content, { flag: 'wx' })
+    // Created with the old mode, so nobody can read the copy who could not read the file. The umask can take bits away.
+    writeFileSync(temp, content, { flag: 'wx', mode: old ? old.mode & 0o777 : 0o666 })
     if (old) {
       try {
         chmodSync(temp, old.mode)
