@@ -415,7 +415,11 @@ export function Composer({
     if (!ready || declining || runCommand(draft.text)) {
       return
     }
-    const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
+    if (draft.threads?.length) {
+      setProblem('A reply to an approval cannot refer to a thread. Remove the thread, or send this after the approval.')
+      return
+    }
+    const reply = { decision: 'deny' as const,feedback: toReply(draft, catalog.skills) }
     // The message leaves the composer when the host took it. What the user typed since then stays.
     chat.answer(approval, reply, leftOutNotes(draft.text, catalog))
     setRecalled(null)
@@ -649,12 +653,13 @@ export function Composer({
               <Chip
                 key={link.id}
                 label={`Thread: ${link.title}`}
-                onRemove={() =>
+                onRemove={() => {
+                  setProblem(null)
                   setDraft((current) => ({
                     ...current,
                     threads: current.threads?.filter((other) => other.id !== link.id)
                   }))
-                }
+                }}
               />
             ))}
           </ul>

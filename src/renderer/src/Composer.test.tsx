@@ -1660,6 +1660,29 @@ describe('pickers', () => {
     )
   })
 
+  it('does not decline an approval with a message that refers to a thread', async () => {
+    const { api, user, begin, emit, end } = await setup()
+    await begin('Fix login')
+    end()
+    await user.type(message(), '/clear{Enter}')
+    await begin('Work')
+    emit({ type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    await user.type(message(), 'Do it as in @Fix')
+    await user.click(await screen.findByRole('option', { name: /Fix login/ }))
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('alert')).toHaveTextContent('A reply to an approval cannot refer to a thread.')
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(message()).toHaveValue('Do it as in ')
+    expect(button('Decline and send')).toBeEnabled()
+
+    await user.click(button('Remove Thread: Fix login'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    await user.click(button('Decline and send'))
+    expect(api.answer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: 'p1', decision: 'deny', feedback: 'Do it as in' })
+    )
+  })
+
   it('still sends when the skills cannot be read', async () => {
     const { api, user } = await setup()
     api.catalog.mockRejectedValue(new Error('The host exited'))
