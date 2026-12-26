@@ -115,6 +115,12 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   runId?: string
   /** For this turn. The host refuses a mode the agent does not enforce. Without it the turn is Supervised. */
   permissionMode?: PermissionMode
+  /** The mode of the parent thread, for a message to a child thread. The host refuses a wider `permissionMode`. */
+  maxMode?: PermissionMode
+  /** The agent gets the tool that starts child threads. */
+  delegates?: true
+  /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
+  delegateTo?: ModelChoice[]
 }
 
 export type ChatSteerRequest = ChatPrompt & {
@@ -187,9 +193,27 @@ export type ChatStartedEvent = {
   branch: string | null
 }
 
+/** The agent of the chat started a child thread, whose events carry the `chatId` of the child. */
+export type ChatDelegatedEvent = {
+  type: 'chat.delegated'
+  child: ModelChoice & {
+    chatId: string
+    /** Null when the agent gave none. */
+    title: string | null
+    prompt: string
+    permissionMode: PermissionMode
+  }
+}
+
 export type ChatEvent = {
   chatId: string
-  event: AdapterEvent | ChatReleasedEvent | ChatStartedEvent | ChatAgentEvent | ChatTurnEvent
+  event:
+    | AdapterEvent
+    | ChatReleasedEvent
+    | ChatStartedEvent
+    | ChatAgentEvent
+    | ChatTurnEvent
+    | ChatDelegatedEvent
 }
 
 export type ChatSkill = {
@@ -415,6 +439,10 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isOptionalText(request.goal) &&
     isOptionalText(request.original) &&
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
+    (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
+    (request.delegates === undefined || request.delegates === true) &&
+    (request.delegateTo === undefined ||
+      (Array.isArray(request.delegateTo) && request.delegateTo.every(isModelChoice))) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
@@ -528,6 +556,20 @@ function isChatStartedEvent(value: unknown): value is ChatStartedEvent {
   )
 }
 
+function isChatDelegatedEvent(value: unknown): value is ChatDelegatedEvent {
+  const event = value as ChatDelegatedEvent | null | undefined
+  if (event?.type !== 'chat.delegated' || !isModelChoice(event.child)) {
+    return false
+  }
+  const { chatId, title, prompt, permissionMode } = event.child
+  return (
+    isChatId(chatId) &&
+    (title === null || typeof title === 'string') &&
+    isNonEmptyString(prompt) &&
+    isPermissionMode(permissionMode)
+  )
+}
+
 export function isChatEvent(value: unknown): value is ChatEvent {
   if (!value || typeof value !== 'object') {
     return false
@@ -541,5 +583,8 @@ export function isChatEvent(value: unknown): value is ChatEvent {
   }
   return event?.type === 'chat.agent'
     ? isChatAgentEvent(event as Partial<ChatAgentEvent>)
-    : event?.type === 'chat.released' || isChatStartedEvent(event) || isAdapterEvent(event)
+    : event?.type === 'chat.released' ||
+        isChatStartedEvent(event) ||
+        isChatDelegatedEvent(event) ||
+        isAdapterEvent(event)
 }

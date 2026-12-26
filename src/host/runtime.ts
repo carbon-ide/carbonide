@@ -82,6 +82,7 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  delegateWaitMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
   /** The home folder with the user's own skills and MCP servers. */
@@ -185,7 +186,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
     publishRuns,
-    home: options.home
+    home: options.home,
+    delegateWaitMs: options.delegateWaitMs
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {

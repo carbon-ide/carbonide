@@ -77,7 +77,7 @@ const listed = (section: string) =>
     .map((row) => row.textContent)
 
 /** What every message has while no folder is known and no other mode is chosen. */
-const COMMON = { root: ROOT, folder: null, permissionMode: 'supervised' }
+const COMMON = { root: ROOT, folder: null, permissionMode: 'supervised', delegates: true }
 
 const value = async (label: string) => (await screen.findByRole('combobox', { name: label })).textContent
 
@@ -120,6 +120,27 @@ describe('the model picker', () => {
     await pick('Provider', 'Claude')
     expect(await value('Model')).toBe('Opus')
     expect(await send('Second')).toMatchObject({ provider: 'claude', model: 'opus', effort: 'high' })
+  })
+
+  it('suggests the models to delegate to, and keeps the model of the thread', async () => {
+    const { user, send } = await setup({ claude: 'ready', codex: 'ready' })
+    await screen.findByRole('combobox', { name: 'Provider' })
+    const names = () =>
+      within(screen.getByRole('group', { name: 'Models to delegate to' }))
+        .getAllByRole('button')
+        .map((button) => button.textContent)
+    await user.type(screen.getByLabelText('Message'), 'Ask @')
+    expect(names()).toContain('@codex/gpt')
+    await user.type(screen.getByLabelText('Message'), 'gp')
+    expect(names()).toEqual(['@codex/gpt'])
+    await user.click(screen.getByRole('button', { name: '@codex/gpt' }))
+    expect(screen.getByLabelText('Message')).toHaveFocus()
+    expect(screen.queryByRole('group', { name: 'Models to delegate to' })).not.toBeInTheDocument()
+    expect(await send('to test it')).toMatchObject({
+      prompt: 'Ask @codex/gpt to test it',
+      provider: 'claude',
+      delegateTo: [{ provider: 'codex', model: 'gpt' }]
+    })
   })
 
   it('keeps the model of a thread that started before the vendors answered', async () => {

@@ -35,13 +35,18 @@ function intermediateMessages(items: ChatItem[]): Set<ChatItem> {
   return found
 }
 
+/** A subagent can complete its work although one of its calls failed. */
+function hasFailedCall(item: Activity): boolean {
+  return item.kind === 'subagent' && (item.items ?? []).some((step) => step.kind === 'tool' && step.status === 'error')
+}
+
 /** Approvals and questions are not items, so no display mode can hide them. */
 function isShown(item: ChatItem, display: ToolDisplay, intermediate: Set<ChatItem>): boolean {
   if (display === 'all') {
     return true
   }
   if (isActivity(item)) {
-    return display === 'hide-successful' && item.status !== 'completed'
+    return display === 'hide-successful' && (item.status !== 'completed' || hasFailedCall(item))
   }
   if (display !== 'zen') {
     return true
@@ -56,7 +61,10 @@ export function matches(item: ChatItem, query: string): boolean {
     return false
   }
   const texts = item.kind === 'tool' ? [item.name, item.target, item.output, item.diff] : [item.text]
-  return texts.some((text) => text?.toLowerCase().includes(wanted))
+  return (
+    texts.some((text) => text?.toLowerCase().includes(wanted)) ||
+    (item.kind === 'subagent' && (item.items ?? []).some((step) => matches(step, query)))
+  )
 }
 
 /** What the transcript shows. A search also shows the hidden items it finds, for as long as it is there. */

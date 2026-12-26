@@ -28,8 +28,11 @@ export type ChatRequest = {
   draft: Draft
   /** The message as the agent gets it. */
   text: string
-  /** The request that the message goes on with. Null when it is a request of its own. */
-  original: string | null
+  /**
+   * What the message goes on with, oldest first: the request, then each reply that was sent again. Empty when the message
+   * is a request of its own.
+   */
+  earlier: string[]
   /** Set when the turn also gives the agent this goal. */
   goal?: string
 }
@@ -164,28 +167,67 @@ export function markUnknown(state: ChatState, messageId: string): ChatState | nu
     : null
 }
 
+/** An adapter can put a blank line before a message to keep it apart from the last one. A new entry needs none. */
+function withoutGap(text: string): string {
+  return text.replace(/^\n+/, '')
+}
+
 function withText(state: ChatState, kind: 'agent' | 'reasoning', text: string): ChatState {
   const last = state.items.at(-1)
   return !state.split && last?.kind === kind
     ? { ...state, items: [...state.items.slice(0, -1), { kind, text: last.text + text }] }
-    : { ...withItem(state, { kind, text }), split: false }
+    : { ...withItem(state, { kind, text: withoutGap(text) }), split: false }
 }
 
-/** Changes the running call with that id. Returns null when there is none. */
+/** Changes the running call with that id, also one of a subagent. Returns null when there is none. */
+function changeRunningTool<Item extends ChatItem>(
+  items: Item[],
+  callId: string,
+  change: (tool: ChatTool) => ChatTool
+): Item[] | null {
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index] as ChatItem
+    if (item.kind === 'tool' && item.callId === callId && item.status === 'running') {
+      return items.with(index, change(item) as Item)
+    }
+    const inner = item.kind === 'subagent' && item.items ? changeRunningTool(item.items, callId, change) : null
+    if (inner) {
+      return items.with(index, { ...item, items: inner } as ChatItem as Item)
+    }
+  }
+  return null
+}
+
 function withRunningTool(state: ChatState, callId: string, change: (tool: ChatTool) => ChatTool): ChatState | null {
-  const index = state.items.findLastIndex(
-    (item) => item.kind === 'tool' && item.callId === callId && item.status === 'running'
-  )
-  const tool = state.items[index]
-  return tool?.kind === 'tool' ? { ...state, items: state.items.with(index, change(tool)) } : null
+  const items = changeRunningTool(state.items, callId, change)
+  return items && { ...state, items }
 }
 
-function withSubagent(state: ChatState, event: Extract<AdapterEvent, { type: 'subagent' }>): ChatState {
-  const index = state.items.findLastIndex((item) => item.kind === 'subagent' && item.id === event.subagentId)
+/** Changes the last entry of a subagent. One that the vendor did not announce yet gets an entry first. */
+function changeSubagent(state: ChatState, id: string, change: (subagent: ChatSubagent) => ChatSubagent): ChatState {
+  const index = state.items.findLastIndex((item) => item.kind === 'subagent' && item.id === id)
   const known = state.items[index]
-  const text = event.description ?? (known?.kind === 'subagent' ? known.text : 'Subagent')
-  const item: ChatSubagent = { kind: 'subagent', id: event.subagentId, status: event.status, text }
-  return known ? { ...state, items: state.items.with(index, item) } : withItem(state, item)
+  return known?.kind === 'subagent'
+    ? { ...state, items: state.items.with(index, change(known)) }
+    : withItem(state, change({ kind: 'subagent', id, status: 'running', text: 'Subagent' }))
+}
+
+/** Adds to the timeline of a subagent. The text that the main agent writes at the same time stays one message. */
+function withSubagentItem(state: ChatState, id: string, item: ChatText | ChatTool): ChatState {
+  return changeSubagent(state, id, (subagent) => {
+    const items = subagent.items ?? []
+    const last = items.at(-1)
+    if (item.kind === 'tool') {
+      return { ...subagent, items: [...items, item] }
+    }
+    return {
+      ...subagent,
+      items:
+        last?.kind === item.kind
+          ? [...items.slice(0, -1), { ...item, text: last.text + item.text }]
+          : [...items, { ...item, text: withoutGap(item.text) }]
+    }
+  })
 }
 
 export function isSending(state: ChatState, item: ChatItem): boolean {
@@ -304,12 +346,12 @@ export function wholeText({ prompt, context }: ChatPrompt): string {
 export function startTurn(
   current: ChatState,
   item: ChatText,
-  { draft, original, goal }: Omit<ChatRequest, 'text'>,
+  { draft, earlier, goal }: Omit<ChatRequest, 'text'>,
   queuedId?: string
 ): ChatState {
   const state = queuedId ? markSending(current, queuedId, item) : current
   return {
-    ...startWork(withItem(state, item), { draft, text: wholeText(toMessage(draft)), original, goal }),
+    ...startWork(withItem(state, item), { draft, text: wholeText(toMessage(draft)), earlier, goal }),
     starting: item,
     urgentTurn: queuedId !== undefined && state.urgent.includes(queuedId),
     paused: staysPaused(state, queuedId)
@@ -317,20 +359,19 @@ export function startTurn(
 }
 
 /** Everything that the user asked for in the turn, also when it went on with an earlier one. */
-function requestOf({ draft, text, original }: ChatRequest): string {
-  if (original === null) {
-    return text
-  }
-  return draft.text === CONTINUE_PROMPT ? original : `${original}\n\n${text}`
+function requestOf({ draft, text, earlier }: ChatRequest): string[] {
+  return draft.text === CONTINUE_PROMPT && earlier.length > 0 ? earlier : [...earlier, text]
 }
 
 /** Calls and subagents that still ran when their turn ended get no result any more. */
-export function stopCalls(items: ChatItem[]): ChatItem[] {
-  return items.map((item) =>
-    (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
-      ? { ...item, status: 'stopped' }
-      : item
-  )
+export function stopCalls<Item extends ChatItem>(items: Item[]): Item[] {
+  return items.map((item) => {
+    if (item.kind !== 'tool' && item.kind !== 'subagent') {
+      return item
+    }
+    const ended = item.status === 'running' ? { ...item, status: 'stopped' as const } : item
+    return ended.kind === 'subagent' && ended.items ? { ...ended, items: stopCalls(ended.items) } : ended
+  })
 }
 
 function recoveryOf(
@@ -345,10 +386,10 @@ function recoveryOf(
     return null
   }
   if (!unsent && !began) {
-    const { draft, original, goal } = request
-    return { draft, original, goal, pause }
+    const { draft, earlier, goal } = request
+    return { draft, earlier, goal, pause }
   }
-  return { draft: { ...EMPTY_DRAFT, text: unsent || CONTINUE_PROMPT }, original: requestOf(request), pause }
+  return { draft: { ...EMPTY_DRAFT, text: unsent || CONTINUE_PROMPT }, earlier: requestOf(request), pause }
 }
 
 export function endTurn(
@@ -474,11 +515,11 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
   }
 
   const state = { ...current, began: true }
-  if (event.type === 'text') {
-    return withText(state, 'agent', event.text)
-  }
-  if (event.type === 'reasoning') {
-    return withText(state, 'reasoning', event.text)
+  if (event.type === 'text' || event.type === 'reasoning') {
+    const kind = event.type === 'text' ? 'agent' : 'reasoning'
+    return event.subagentId
+      ? withSubagentItem(state, event.subagentId, { kind, text: event.text })
+      : withText(state, kind, event.text)
   }
   if (event.type === 'media') {
     const last = state.items.at(-1)
@@ -498,26 +539,25 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
     return { ...state, asks: [...state.asks, event], split: true }
   }
   if (event.type === 'subagent') {
-    return withSubagent(state, event)
+    const { status, description } = event
+    return changeSubagent(state, event.subagentId, (known) => ({ ...known, status, text: description ?? known.text }))
   }
   if (event.type === 'tool') {
     const { callId = null, name, target, subagentId = null } = event
     const updated = callId && withRunningTool(state, callId, (tool) => ({ ...tool, name, target }))
-    return (
-      updated ||
-      withItem(state, {
-        kind: 'tool',
-        callId,
-        name,
-        target,
-        subagentId,
-        // Without an id, no result can follow.
-        status: callId ? 'running' : 'completed',
-        output: '',
-        exitCode: null,
-        diff: null
-      })
-    )
+    const call: ChatTool = {
+      kind: 'tool',
+      callId,
+      name,
+      target,
+      subagentId,
+      // Without an id, no result can follow.
+      status: callId ? 'running' : 'completed',
+      output: '',
+      exitCode: null,
+      diff: null
+    }
+    return updated || (subagentId ? withSubagentItem(state, subagentId, call) : withItem(state, call))
   }
   if (event.type === 'tool.output') {
     const append = (tool: ChatTool): ChatTool => ({ ...tool, output: (tool.output + event.text).slice(-MAX_OUTPUT) })

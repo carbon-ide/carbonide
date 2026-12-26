@@ -20,7 +20,15 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
-import { permissionModeOptions, type Chat, type FollowUp, type SendMode } from './chat'
+import {
+  mentionOf,
+  permissionModeOptions,
+  suggestedModels,
+  type Chat,
+  type DelegateModel,
+  type FollowUp,
+  type SendMode
+} from './chat'
 import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
@@ -51,6 +59,9 @@ import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
  * takes both slashes for one.
  */
 const ONE_PATH = /^(?:~?\/(?![\\/])|[A-Za-z]:[\\/])[^\n]*$/
+
+/** The most models for a child thread that the composer suggests at once. */
+const MAX_SUGGESTED = 8
 
 type Selection = { start: number; end: number }
 
@@ -118,6 +129,9 @@ export function Composer({
   const { status, suggestion, asks, answering } = state
   // A question for a side chat does not wait for the turn.
   const isSideQuestion = quote === null && sideCommand(draft.text) !== null
+  const sideLabel = chat.delegated ? 'Child' : 'Side'
+  /** The models that fit the name at the end of the message. The agent can hand a task to them. */
+  const delegateModels = isSideQuestion ? [] : suggestedModels(draft.text, chat.delegateModels).slice(0, MAX_SUGGESTED)
   /** A typed message declines this request and says what to do instead. */
   const approval =
     status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
@@ -447,6 +461,12 @@ export function Composer({
     input.current?.focus()
   }
 
+  const nameDelegate = (model: DelegateModel): void => {
+    replaceDraft({ ...draft, text: draft.text.replace(/@\S*$/, () => `${mentionOf(model)} `) })
+    setRecalled(null)
+    input.current?.focus()
+  }
+
   /** Goes to an earlier or later prompt. Going past the newest one brings the unsent draft back. */
   const recall = (step: -1 | 1): boolean => {
     const history = chat.history()
@@ -570,7 +590,7 @@ export function Composer({
       <ChatQueue chat={chat} />
       <form
         className="chat-composer"
-        aria-label={isSide ? 'Side composer' : 'Composer'}
+        aria-label={isSide ? `${sideLabel} composer` : 'Composer'}
         onSubmit={(event) => {
           event.preventDefault()
           submit()
@@ -662,6 +682,21 @@ export function Composer({
             ))}
           </ul>
         ) : null}
+        {delegateModels.length > 0 ? (
+          <div className="chat-rail__actions" role="group" aria-label="Models to delegate to">
+            {delegateModels.map((model) => (
+              <Button
+                key={mentionOf(model)}
+                size="small"
+                kind="ghost"
+                title={`Delegate to ${model.label}`}
+                onClick={() => nameDelegate(model)}
+              >
+                {mentionOf(model)}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         <div className="chat-composer__field">
           {options.length > 0 ? (
             <ul id={menuId} className="chat-composer__menu" role="listbox" aria-label="Suggestions">
@@ -684,7 +719,7 @@ export function Composer({
             </ul>
           ) : null}
           <label className="chat-composer__label" htmlFor={inputId}>
-            {isSide ? 'Side message' : 'Message'}
+            {isSide ? `${sideLabel} message` : 'Message'}
           </label>
           <div className={`chat-composer__text${styled ? ' chat-composer__text--styled' : ''}`}>
             {styled ? (
@@ -764,9 +799,16 @@ export function Composer({
           ) : null}
           <span className="chat-composer__space" />
           {status === 'idle' ? (
-            <Button type="submit" size="small" disabled={!ready}>
-              {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
-            </Button>
+            <>
+              <Button type="submit" size="small" disabled={!ready}>
+                {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
+              </Button>
+              {chat.canStop ? (
+                <Button size="small" kind="secondary" onClick={chat.stop}>
+                  Stop child threads
+                </Button>
+              ) : null}
+            </>
           ) : (
             <>
               {approval ? (
@@ -812,11 +854,11 @@ export function Composer({
         ) : null}
         {enabled && agent ? (
           <Select
-            label={`${isSide ? 'Side permissions' : 'Permissions'} for ${agent.label}`}
+            label={`${isSide ? `${sideLabel} permissions` : 'Permissions'} for ${agent.label}`}
             disabled={status !== 'idle'}
             value={mode ?? ''}
             placeholder="Choose a permission mode"
-            options={permissionModeOptions(agent)}
+            options={permissionModeOptions(agent, chat.modeLimit)}
             onValueChange={(value) => {
               const next = PERMISSION_MODES.find((entry) => entry === value)
               if (next) {

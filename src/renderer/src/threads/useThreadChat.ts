@@ -3,11 +3,12 @@ import type { Thread } from '../../../shared/threads'
 import { EMPTY_CATALOG, type Chat } from '../chat'
 import { EMPTY_CHAT } from '../chatState'
 import { EMPTY_DRAFT, draftOf } from '../draft'
-import { chatState, type ThreadManager, type ThreadsState } from './manager'
+import { canStop, chatState, type ThreadManager, type ThreadsState } from './manager'
 import { choiceOf } from './model'
 
 const NOTHING_SENT: Chat['sent'] = {}
 const NO_CITATIONS: string[] = []
+const NO_MODELS: Chat['delegateModels'] = []
 
 type Shown =
   | 'activeId'
@@ -16,6 +17,11 @@ type Shown =
   | 'sent'
   | 'enabled'
   | 'isSide'
+  | 'delegated'
+  | 'canStop'
+  | 'delegateModels'
+  | 'modeLimit'
+  | 'allowDelegates'
   | 'agent'
   | 'mode'
   | 'draft'
@@ -54,6 +60,7 @@ function actionsOf(manager: ThreadManager | null, id: string | null): Omit<Chat,
     takeFocus: ask((to, thread) => to.takeFocus(thread), false),
     findThread: (thread) => manager?.find(thread),
     openThread: (thread) => manager?.open(thread),
+    openSubagent: run((to, thread, subagent) => to.openSubagent(thread, subagent)),
     fork: run((to, thread, index) => to.fork(thread, index)),
     sendToEach: run((to, thread, followUp, picked, others, mode) =>
       to.submit(thread, { followUp, picked, others, mode })
@@ -102,6 +109,12 @@ export function useThreadChat(manager: ThreadManager | null, state: ThreadsState
     sent: thread?.sent ?? NOTHING_SENT,
     enabled,
     isSide: thread !== null && thread.parentId !== null,
+    delegated: thread?.delegated === true,
+    canStop: enabled && state !== null && canStop(state, thread),
+    // Only a thread of the list can delegate.
+    delegateModels: (enabled && thread.parentId === null && !thread.delegated && state?.target.models) || NO_MODELS,
+    modeLimit: enabled ? manager.modeLimit(thread.id) : undefined,
+    allowDelegates: manager?.canAllowDelegates() ? manager.allowDelegates : null,
     agent: enabled ? manager.agentOf(thread.id) : null,
     mode: enabled ? manager.modeOf(thread.id) : null,
     draft,

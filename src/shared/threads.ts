@@ -40,7 +40,7 @@ export type ContextChip = {
 }
 
 export type ThreadText = {
-  /** `side` is a result that the user added from a side chat. */
+  /** `side` is a result that the user added from a side chat or a child thread. */
   kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
   /** Absolute paths of the files sent with a user message. */
@@ -57,6 +57,10 @@ export type ThreadText = {
   linked?: ChatMessage[]
   /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
   asked?: true
+  /** Set on a reply that was sent again. What it goes on with, oldest first: the request, then each such reply. */
+  earlier?: string[]
+  /** The result comes from a child thread and not from a side chat. */
+  delegated?: true
 }
 
 export type ThreadTool = {
@@ -73,7 +77,14 @@ export type ThreadTool = {
   diff: string | null
 }
 
-export type ThreadSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+export type ThreadSubagent = {
+  kind: 'subagent'
+  id: string
+  status: SubagentStatus
+  text: string
+  /** What the subagent did, as far as the vendor reports it. */
+  items?: Array<ThreadText | ThreadTool>
+}
 
 /** An image or video from the agent. The text is its path. */
 export type ThreadMedia = { kind: 'media'; text: string }
@@ -139,13 +150,15 @@ export type Thread = {
    * resets, but only with that provider.
    */
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
-  /** Set on a side chat. */
+  /** Set on a side chat and on a child thread. */
   parentId: string | null
   /**
    * The thread whose conversation this one goes on from, when `parentId` does not name it. `copied` is how many of the
    * first items came from there.
    */
   forkOf?: { id: string; copied: number }
+  /** The agent of the parent started this child thread. Its permission mode is never wider than that of the parent. */
+  delegated?: true
 }
 
 export type ThreadStore = {
@@ -328,7 +341,14 @@ function isThreadItem(value: unknown): value is ThreadItem {
     )
   }
   if (value.kind === 'subagent') {
-    return typeof value.id === 'string' && CALL_STATUSES.includes(value.status) && typeof value.text === 'string'
+    return (
+      typeof value.id === 'string' &&
+      CALL_STATUSES.includes(value.status) &&
+      typeof value.text === 'string' &&
+      (value.items === undefined ||
+        (Array.isArray(value.items) &&
+          value.items.every((item) => isThreadItem(item) && item.kind !== 'subagent')))
+    )
   }
   return (
     TEXT_KINDS.includes(value.kind) &&
@@ -340,7 +360,9 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.delivery === undefined || value.delivery === 'unknown' || value.delivery === 'resent') &&
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
-    (value.asked === undefined || value.asked === true)
+    (value.asked === undefined || value.asked === true) &&
+    (value.earlier === undefined || isStrings(value.earlier)) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 
@@ -402,7 +424,8 @@ export function isThread(value: unknown): value is Thread {
     isThreadLimit(value.limit) &&
     isTextOrNull(value.parentId) &&
     (value.forkOf === undefined ||
-      (isRecord(value.forkOf) && isChatId(value.forkOf.id) && isTime(value.forkOf.copied)))
+      (isRecord(value.forkOf) && isChatId(value.forkOf.id) && isTime(value.forkOf.copied))) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 

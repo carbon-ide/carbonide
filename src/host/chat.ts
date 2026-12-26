@@ -5,8 +5,10 @@ import { join } from 'node:path'
 import {
   PERMISSION_MODE_LABELS,
   VENDOR_PROVIDERS,
+  isWiderMode,
   type AdapterCapabilities,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type PermissionMode
 } from '../shared/adapters'
@@ -34,6 +36,7 @@ import type { AgentRunHost } from './agent-runs'
 import { agentSetup, loadsProjectServers, projectSetup, type ProjectSetup } from './agent-setup'
 import { gitHead } from './briefs/git'
 import { prepareMessage, type PreparedMessage } from './chat-message'
+import { createDelegation } from './delegation'
 import {
   buildHandoff,
   estimateTokens,
@@ -75,6 +78,8 @@ export type ChatHostOptions = {
   publishRuns: () => void
   /** The home folder with the user's own skills and MCP servers. */
   home?: string
+  /** How long a delegate tool waits for its task before the agent has to ask again. */
+  delegateWaitMs?: number
 }
 
 type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
@@ -117,11 +122,15 @@ type Chat = {
   history: HistoryMessage[]
   /** A private folder outside the project, once a session needed the whole history. */
   historyDir: string | null
+  /** The subagents that events have named. One can go on in a later turn. */
+  subagents: Set<string>
   turn: Turn | null
   released: boolean
 }
 
 type Turn = {
+  /** Stays the same when the agent goes on to another turn by itself, so its child threads still belong to it. */
+  key: string
   chat: Chat
   /** What a steered message has to name. It changes when the agent goes on to another turn by itself. */
   id: string
@@ -141,12 +150,17 @@ type Turn = {
   request: HistoryMessage[]
   /** The message that the agent is writing. Null when its next text starts a new one. */
   reply: HistoryMessage | null
+  /** The tool calls of subagents. The output and the end of a call do not name the subagent. */
+  subagentCalls: Set<string>
   /** The questions that the agent asked, by request id. */
   questions: Map<string, Question>
   /** How many files the answers of each set of questions had so far. */
   files: Map<string, number>
   /** What the answers of the user added to the history, by request id. */
   answers: Map<string, HistoryMessage[]>
+  permissionMode: PermissionMode
+  /** The models that the user named for child threads. */
+  delegateTo: ModelChoice[]
 }
 
 type Started = {
@@ -172,6 +186,8 @@ const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
   'usage-limits',
   'context-usage'
 ])
+
+const REPLY_NOT_READ = 'The agent did not read your reply to the declined task. Send it as a new message.'
 
 /** The newest messages up to this length are passed on. A longer history would not fit next to the work itself. */
 const MAX_HISTORY_LENGTH = 200_000
@@ -285,6 +301,15 @@ function answerMessages(request: ChatAnswerRequest, question: Question | undefin
   ]
 }
 
+function choiceOf({ provider, model, effort, serviceTier }: ModelChoice): ModelChoice {
+  return {
+    provider,
+    ...(model ? { model } : {}),
+    ...(effort ? { effort } : {}),
+    ...(serviceTier ? { serviceTier } : {})
+  }
+}
+
 function modelKey({ provider, model = '' }: ModelChoice): string {
   return `${provider}:${model}`
 }
@@ -303,6 +328,53 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!chat.released) {
       publish({ chatId: chat.id, event: { type: 'chat.turn', turnId: id } })
     }
+  }
+
+  const delegation = createDelegation({
+    waitMs: options.delegateWaitMs,
+    turnOf: (chatId) => {
+      const chat = chats.get(chatId)
+      const { turn, agent } = chat ?? {}
+      return chat && agent && turn?.sessionId && !turn.cancelled
+        ? {
+            ...turn,
+            id: turn.key,
+            sessionId: turn.sessionId,
+            root: chat.root,
+            folder: chat.folder,
+            agent: choiceOf(agent)
+          }
+        : null
+    },
+    describe: (provider) => sessions.describe(provider),
+    publish,
+    start: async (request) => {
+      const starting = send(request)
+      // A turn that does not start is gone from its chat when `send` resolves.
+      const turn = chats.get(request.chatId)?.turn
+      return { result: await starting, stopped: turn?.cancelled === true }
+    },
+    stop: (chatId) => stopTurn(chatId),
+    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null
+  })
+
+  function stopTurn(chatId: string): boolean {
+    const turn = chats.get(chatId)?.turn
+    if (!turn) {
+      return false
+    }
+    const again = turn.cancelled
+    turn.cancelled = true
+    if (turn.sessionId && !again) {
+      sessions.cancel(turn.sessionId)
+    }
+    return true
+  }
+
+  /** The agent did not get this reply, and the user is told to send it again. */
+  function forgetReply(chat: Chat, reply: string): void {
+    const lost = chat.history.filter(({ role, text }) => role === 'user' && text === reply).at(-1)
+    chat.history = chat.history.filter((message) => message !== lost)
   }
 
   /** Undefined when it is not known, so the handoff assumes a small one. */
@@ -339,6 +411,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       session: null,
       history: [],
       historyDir: null,
+      subagents: new Set(),
       turn: null,
       released: false
     }
@@ -434,7 +507,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     agent: Agent,
     branch: string | null,
     permissionMode: PermissionMode,
-    turn: Turn
+    turn: Turn,
+    mcpServers: AdapterMcpServers | undefined
   ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
     if (turn.cancelled) {
@@ -568,10 +642,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         note(projectNote(changed))
       }
     }
-    // Every turn starts the vendor's own process, so a resumed turn already loads what changed.
+    if (turn.delegateTo.length > 0 && !mcpServers) {
+      note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
+    }
+    // Every turn starts the vendor's own process, so a resumed turn already loads what changed. The agent can also support
+    // the delegate tool only since the session started, for example after an update.
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, replaceModel: true, reloaded })
-      : sessions.start({ provider, permissionMode, ...options, cwd: run.cwd, prompt: text }, sessionId)
+      ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, mcpServers, replaceModel: true, reloaded })
+      : sessions.start({ provider, permissionMode, ...options, mcpServers, cwd: run.cwd, prompt: text }, sessionId)
     return {
       ok: true,
       sessionId,
@@ -616,7 +694,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       agent = { ...agent, model, effort, serviceTier }
     }
     const next = agent
-    const permissionMode = request.permissionMode ?? DEFAULT_MODE
+    const { permissionMode } = turn
+    const limit = request.maxMode ?? delegation.startedMode(chat.id)
+    if (limit && isWiderMode(permissionMode, limit)) {
+      return failed(
+        `A child thread cannot use ${PERMISSION_MODE_LABELS[permissionMode]}, because its parent uses ${PERMISSION_MODE_LABELS[limit]}. Choose another permission mode.`
+      )
+    }
     if (!next.permissionModes.includes(permissionMode)) {
       return failed(
         `${next.label} does not offer ${PERMISSION_MODE_LABELS[permissionMode]}. Choose another permission mode.`
@@ -626,8 +710,16 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!prepared.ok) {
       return prepared
     }
-    const branch = await projectBranch(chat.root)
-    const started = await inProjectQueue(() => startTurn(request, prepared, next, branch, permissionMode, turn))
+    const [branch, mcpServers] = await Promise.all([
+      projectBranch(chat.root),
+      request.delegates && sessions.takesMcpServers(next.provider)
+        ? // The turn goes on without the tool when its server cannot start.
+          delegation.serversFor(chat.id).catch(() => undefined)
+        : undefined
+    ])
+    const started = await inProjectQueue(() =>
+      startTurn(request, prepared, next, branch, permissionMode, turn, mcpServers)
+    )
     if (!started.ok) {
       return started
     }
@@ -668,8 +760,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Only a command names its session here. A message gets one when its turn starts. */
-  function newTurn(chat: Chat, sessionId: string | null = null): Turn {
+  function newTurn(chat: Chat, sessionId: string | null = null, request?: ChatSendRequest): Turn {
     const turn: Turn = {
+      key: randomUUID(),
       chat,
       id: randomUUID(),
       vendorTurn: null,
@@ -681,9 +774,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       began: false,
       request: [],
       reply: null,
+      subagentCalls: new Set(),
       questions: new Map(),
       files: new Map(),
-      answers: new Map()
+      answers: new Map(),
+      permissionMode: request?.permissionMode ?? DEFAULT_MODE,
+      delegateTo: request?.delegateTo ?? []
     }
     chat.turn = turn
     return turn
@@ -750,6 +846,35 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
+  async function send(request: ChatSendRequest): Promise<ChatResult> {
+    const chat = chatFor(request)
+    if (!chat) {
+      return failed(OTHER_PROJECT)
+    }
+    if (chat.turn) {
+      return failed(TURN_RUNNING)
+    }
+    const turn = newTurn(chat, null, request)
+    let result: ChatResult
+    try {
+      result = await runTurn(request, turn)
+    } catch (error) {
+      result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
+    }
+    if (!result.ok) {
+      // The agent did not get the message, so no later session may hear of it.
+      chat.history = chat.history.filter((message) => !turn.request.includes(message))
+      if (chat.turn === turn) {
+        chat.turn = null
+      }
+    }
+    if (!result.ok && !chat.session && !chat.turn) {
+      // Nothing started, so the next turn can go to another vendor.
+      chat.agent = null
+    }
+    return result
+  }
+
   return {
     steer: async (request) => {
       const chat = chats.get(request.chatId)
@@ -803,47 +928,26 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return failed(error instanceof Error ? error.message : 'The agents could not be checked.')
       }
     },
-    send: async (request) => {
-      const chat = chatFor(request)
-      if (!chat) {
-        return failed(OTHER_PROJECT)
-      }
-      if (chat.turn) {
-        return failed(TURN_RUNNING)
-      }
-      const turn = newTurn(chat)
-      let result: ChatResult
-      try {
-        result = await runTurn(request, turn)
-      } catch (error) {
-        result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
-      }
-      if (!result.ok) {
-        // The agent did not get the message, so no later session may hear of it.
-        chat.history = chat.history.filter((message) => !turn.request.includes(message))
-        if (chat.turn === turn) {
-          chat.turn = null
-        }
-      }
-      if (!result.ok && !chat.session && !chat.turn) {
-        // Nothing started, so the next turn can go to another vendor.
-        chat.agent = null
-      }
-      return result
-    },
+    send,
     stop: (chatId) => {
-      const turn = chats.get(chatId)?.turn
-      if (!turn) {
-        return failed(NO_TURN)
-      }
-      turn.cancelled = true
-      if (turn.sessionId) {
-        sessions.cancel(turn.sessionId)
-      }
-      return { ok: true }
+      // The child work can go on after the turn that started it, and Stop ends that too.
+      const stopped = [stopTurn(chatId), delegation.stopTasks(chatId)]
+      return stopped.includes(true) ? { ok: true } : failed(NO_TURN)
     },
     answer: (request) => {
-      const turn = chats.get(request.chatId)?.turn
+      const asking = chats.get(request.chatId)
+      const delegated = delegation.answer(request)
+      if (delegated) {
+        const noted = delegated.ok ? answerMessages(request, undefined) : []
+        if (asking && noted.length > 0) {
+          asking.history.push(...noted)
+          if (asking.turn) {
+            asking.turn.reply = null
+          }
+        }
+        return delegated
+      }
+      const turn = asking?.turn
       if (!turn?.sessionId) {
         return failed(NO_TURN)
       }
@@ -896,12 +1000,39 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         const lost = turn.answers.get(event.messageId) ?? []
         chat.history = chat.history.filter((message) => !lost.includes(message))
       }
-      if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
+      if (event.type === 'session.ended') {
+        // The window decides at the end of the turn what can be sent again, so it has to know this before.
+        for (const unsent of delegation.takeUnread(chat.id)) {
+          forgetReply(chat, unsent)
+          if (!chat.released) {
+            const { sessionId } = event
+            publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: REPLY_NOT_READ, unsent } })
+          }
+        }
+      }
+      if (event.type === 'tool' && event.subagentId && event.callId) {
+        turn.subagentCalls.add(event.callId)
+      }
+      const subagentId = 'subagentId' in event ? event.subagentId : undefined
+      const fromSubagent =
+        event.type === 'tool.output' || event.type === 'tool.ended'
+          ? turn.subagentCalls.has(event.callId)
+          : event.type === 'subagent'
+            ? // Only a new subagent takes a place of its own in the conversation.
+              chat.subagents.has(event.subagentId)
+            : Boolean(subagentId)
+      if (subagentId) {
+        chat.subagents.add(subagentId)
+      }
+      if (fromSubagent) {
+        // The work of a subagent is not part of the conversation, and the agent can be writing next to it.
+      } else if (event.type === 'text' || (event.type === 'plan' && event.explanation && event.steps.length === 0)) {
         const text = event.type === 'text' ? event.text : (event.explanation ?? '')
         if (turn.reply && event.type === 'text') {
           turn.reply.text += text
         } else {
-          const message: HistoryMessage = { role: 'agent', text }
+          // An adapter can put a blank line before a message to keep it apart from the last one.
+          const message: HistoryMessage = { role: 'agent', text: text.replace(/^\n+/, '') }
           chat.history.push(message)
           turn.reply = event.type === 'text' ? message : null
         }
@@ -934,6 +1065,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (!chat.released) {
         publish({ chatId: chat.id, event })
       }
+      if (event.type === 'session.ended') {
+        delegation.ended(chat.id, event)
+      }
       return true
     },
     releaseOthers: (openRoot) => {
@@ -949,12 +1083,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (replaced || chat.canonicalRoot !== openRoot) {
           chat.released = true
           chats.delete(chat.id)
+          delegation.forget(chat.id)
           forgetHistory(chat)
           publish({ chatId: chat.id, event: { type: 'chat.released' } })
         }
       }
     },
     close: () => {
+      delegation.close()
       for (const chat of chats.values()) {
         forgetHistory(chat)
       }

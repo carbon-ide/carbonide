@@ -1,6 +1,7 @@
 import {
   PERMISSION_MODES,
   PERMISSION_MODE_LABELS,
+  isWiderMode,
   type AdapterDescriptor,
   type AdapterProvider,
   type PermissionDecision,
@@ -27,6 +28,40 @@ export type ChatTarget = {
   provider: AdapterProvider | null
   /** The agents that can take a message. */
   agents: ChatAgent[]
+  /** The models that a message can name for a child thread. */
+  models?: DelegateModel[]
+}
+
+export type DelegateModel = { provider: AdapterProvider; model: string; label: string }
+
+/** How the user writes a model in a message. */
+export function mentionOf({ provider, model }: Pick<DelegateModel, 'provider' | 'model'>): string {
+  return `@${provider}/${model}`
+}
+
+/** The models that a message names, in the order of the message. */
+export function namedModels(text: string, models: DelegateModel[]): ModelChoice[] {
+  return models
+    .flatMap(({ provider, model }) => {
+      const name = mentionOf({ provider, model }).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      // A longer name can start with this one, but a sentence can also end after it.
+      const at = text.search(new RegExp(`(?<![\\w@/.-])${name}(?![\\w/@[-]|[.:]\\w)`, 'i'))
+      return at < 0 ? [] : [{ at, choice: { provider, model } }]
+    })
+    .sort((left, right) => left.at - right.at)
+    .map(({ choice }) => choice)
+}
+
+/** The models that fit the name that the user is writing at the end of a message. */
+export function suggestedModels(text: string, models: DelegateModel[]): DelegateModel[] {
+  const typed = /(?:^|\s)(@\S*)$/.exec(text)?.[1]?.toLowerCase()
+  if (typed === undefined) {
+    return []
+  }
+  return models.filter((entry) => {
+    const name = mentionOf(entry).toLowerCase()
+    return name !== typed && (name.startsWith(typed) || `@${entry.model}`.toLowerCase().startsWith(typed))
+  })
 }
 
 export const NO_TARGET: ChatTarget = { provider: null, agents: [] }
@@ -56,6 +91,18 @@ export type Chat = {
   /** False when the thread can only be read. */
   enabled: boolean
   isSide: boolean
+  /** The agent of another thread started this one. */
+  delegated: boolean
+  /** Stop has something to end: the turn, or the work of a child thread. */
+  canStop: boolean
+  /** The models that a message can name for a child thread. Empty when the thread cannot start one. */
+  delegateModels: DelegateModel[]
+  /** The widest mode of a child thread. Undefined for a thread that can use any mode. */
+  modeLimit: PermissionMode | undefined
+  /** Shows what a subagent did next to the thread. */
+  openSubagent: (id: string) => void
+  /** Lets every thread of the project start child threads. Null when that cannot be remembered. */
+  allowDelegates: (() => void) | null
   /** The agent of the next message. Null until it is known, and while none is ready. */
   agent: ChatAgent | null
   /** Null when the agent offers neither the wanted mode nor Supervised, so the user must choose. */
@@ -156,9 +203,14 @@ export function effectiveMode(wanted: PermissionMode, agent: ChatAgent | null): 
   return agent.permissionModes.includes('supervised') ? 'supervised' : null
 }
 
-/** Only the modes that the agent enforces. */
-export function permissionModeOptions(agent: ChatAgent): Array<{ value: PermissionMode; label: string }> {
-  return PERMISSION_MODES.filter((mode) => agent.permissionModes.includes(mode)).map((mode) => ({
+/** Only the modes that the agent enforces, and for a child thread only those that are not wider than `limit`. */
+export function permissionModeOptions(
+  agent: ChatAgent,
+  limit: PermissionMode = 'full-access'
+): Array<{ value: PermissionMode; label: string }> {
+  return PERMISSION_MODES.filter(
+    (mode) => agent.permissionModes.includes(mode) && !isWiderMode(mode, limit)
+  ).map((mode) => ({
     value: mode,
     label: PERMISSION_MODE_LABELS[mode]
   }))

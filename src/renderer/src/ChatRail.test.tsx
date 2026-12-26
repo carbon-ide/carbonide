@@ -24,7 +24,8 @@ describe('the chat rail', () => {
       root: '/tmp/one',
       folder: null,
       prompt: 'Explain the Pages node',
-      permissionMode: 'supervised'
+      permissionMode: 'supervised',
+      delegates: true
     })
     expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
 
@@ -466,6 +467,22 @@ describe('the activity log', () => {
     expect(open()).toEqual([false, true])
   })
 
+  it('keeps a completed subagent with Hide successful only when one of its calls failed', async () => {
+    const { send, emit } = await setup('/tmp/one', { view: { toolDisplay: 'hide-successful' } })
+    const chatId = await send('Work')
+    for (const [subagentId, description, status] of [
+      ['s1', 'Run the tests', 'error'],
+      ['s2', 'Find callers', 'completed']
+    ] as const) {
+      emit(chatId, { type: 'subagent', subagentId, status: 'running', description })
+      emit(chatId, { type: 'tool', callId: subagentId, name: 'Bash', target: 'npm test', subagentId })
+      emit(chatId, { type: 'tool.ended', callId: subagentId, status })
+      emit(chatId, { type: 'subagent', subagentId, status: 'completed', description })
+    }
+    expect(screen.getByRole('button', { name: /Subagent Run the tests/ })).toBeInTheDocument()
+    expect(screen.queryByText('Find callers')).not.toBeInTheDocument()
+  })
+
   it('reveals hidden messages and calls only while Find matches them', async () => {
     const rig = await setup('/tmp/one', { view: { toolDisplay: 'zen' } })
     const { user, send, emit } = rig
@@ -483,6 +500,119 @@ describe('the activity log', () => {
     expect(log()).toHaveTextContent('two matches')
     await user.clear(find)
     expect(lines()).toEqual(['Work', 'All done.'])
+  })
+})
+
+describe('a native subagent', () => {
+  async function withSubagent() {
+    const rig = await setup()
+    const chatId = await rig.send('Work')
+    rig.emit(chatId, { type: 'text', text: 'I will ' })
+    rig.emit(chatId, { type: 'subagent', subagentId: 'a', status: 'running', description: 'Find callers' })
+    rig.emit(chatId, { type: 'text', text: 'Reading b.ts.', subagentId: 'a' })
+    rig.emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'ls', subagentId: 'a' })
+    rig.emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', output: 'b.ts' })
+    return { ...rig, chatId }
+  }
+
+  it('opens its timeline in the turn, apart from the text of the agent', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'text', text: 'Waiting ' })
+    emit(chatId, { type: 'text', text: 'Two callers.', subagentId: 'a' })
+    emit(chatId, { type: 'text', text: 'for it.' })
+    expect(lines()).toEqual(['Work', 'I will ', 'Waiting for it.'])
+
+    await user.click(screen.getByRole('button', { name: 'Subagent Find callers Running' }))
+    const timeline = within(log()).getByRole('group', { name: 'Timeline of Find callers' })
+    expect([...timeline.querySelectorAll('p')].map((line) => line.textContent)).toEqual([
+      'Reading b.ts.',
+      'Two callers.'
+    ])
+    expect(within(timeline).getByRole('button', { name: 'Bash ls Done' })).toBeInTheDocument()
+  })
+
+  it('drops the blank line before a message that starts a new entry', async () => {
+    const { emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'text', text: '\n\nWaiting.' })
+    expect(lines()).toEqual(['Work', 'I will ', 'Waiting.'])
+  })
+
+  it('joins the parts of its text, and drops the blank line only at the start of an entry', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    for (const text of ['\n\nTwo ', 'callers.', '\n\nOne is a test.']) {
+      emit(chatId, { type: 'text', text, subagentId: 'a' })
+    }
+    await user.click(screen.getByRole('button', { name: 'Subagent Find callers Running' }))
+    const timeline = within(log()).getByRole('group', { name: 'Timeline of Find callers' })
+    expect([...timeline.querySelectorAll('p')].map((line) => line.textContent)).toEqual([
+      'Reading b.ts.',
+      'Two callers.\n\nOne is a test.'
+    ])
+  })
+
+  it('keeps two reasoning items around a call to it apart', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'reasoning', text: '\n\nWait for the agent.' })
+    emit(chatId, { type: 'subagent', subagentId: 'a', status: 'running', description: null })
+    emit(chatId, { type: 'reasoning', text: '\n\nCheck the result.' })
+    emit(chatId, { type: 'text', text: 'Done.' })
+    await user.click(screen.getByRole('button', { name: 'Reasoning' }))
+    expect(screen.getByText(/Wait for the agent/).textContent).toBe('Wait for the agent.\n\nCheck the result.')
+  })
+
+  it('opens beside the thread or in the main view, and takes no messages', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    await user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))
+    await user.click(screen.getByRole('button', { name: 'Open subagent' }))
+    const pane = screen.getByRole('region', { name: 'Subagent' })
+    expect(pane).toHaveTextContent('Reading b.ts.')
+    expect(within(pane).queryByRole('textbox')).not.toBeInTheDocument()
+    expect(pane).toHaveTextContent('Write to "Work" instead.')
+    expect(screen.getByLabelText('Message')).toBeInTheDocument()
+
+    await user.click(within(pane).getByRole('button', { name: 'Open in main view' }))
+    expect(screen.queryByRole('log', { name: 'Conversation' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Message')).not.toBeInTheDocument()
+    emit(chatId, { type: 'text', text: 'Done.', subagentId: 'a' })
+    expect(screen.getByRole('region', { name: 'Subagent' })).toHaveTextContent('Done.')
+
+    await user.click(screen.getByRole('button', { name: 'Open beside' }))
+    expect(log()).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close subagent' }))
+    expect(screen.queryByRole('region', { name: 'Subagent' })).not.toBeInTheDocument()
+  })
+
+  it('asks for approval in the thread, with its name', async () => {
+    const { api, user, emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'rm b.ts', subagent: 'Find callers' })
+    const card = within(log()).getByRole('region', { name: 'Permission request' })
+    expect(card).toHaveTextContent('The subagent Find callers asks to use Bash.')
+    await user.click(within(card).getByRole('button', { name: 'Deny' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'deny' })
+  })
+
+  it('stops its calls with the turn', async () => {
+    const { user, emit, chatId } = await withSubagent()
+    emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test', subagentId: 'a' })
+    emit(chatId, { type: 'session.ended', reason: 'cancelled' })
+    await user.click(screen.getByRole('button', { name: 'Subagent Find callers Stopped' }))
+    await user.click(screen.getByRole('button', { name: '2 commands' }))
+    expect(screen.getByText('npm test').closest('li')).toHaveTextContent('Bash npm test Stopped')
+  })
+})
+
+describe('a side chat', () => {
+  it('opens in the main view when the user wants that, and stays there for its next message', async () => {
+    const { user, send } = await setup()
+    await send('Work')
+    await user.type(screen.getByLabelText('Message'), '/side What is this?{Enter}')
+    expect(log()).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Open in main view' }))
+    expect(screen.queryByRole('log', { name: 'Conversation' })).not.toBeInTheDocument()
+    expect(lines('Side conversation')).toEqual(['What is this?'])
+    await user.click(screen.getByRole('button', { name: 'Open beside' }))
+    expect(log()).toBeInTheDocument()
+    expect(log('Side conversation')).toBeInTheDocument()
   })
 })
 

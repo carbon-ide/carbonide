@@ -491,19 +491,29 @@ export function ProductWindow(): ReactElement {
       }
     }
   }
-  const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
-    defaultMode,
-    folder: projectFolder,
-    reopen: openRecent,
-    onLeftOut: reportLeftOut
-  })
-  const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
-  const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
+  const delegatesAllowed = projectRoot
+    ? matchesFolder(projectFolder, settings.delegateApprovals[projectRoot])
+    : false
 
   const saveSettings = (patch: SettingsPatch): void => {
     // Changed chat preferences can still wait to be saved, so the answer may not have them yet.
     void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat })))
   }
+  const allowDelegates = (allowed: boolean): void => {
+    if (projectRoot && projectFolder) {
+      saveSettings({ delegateApproval: { root: projectRoot, folder: allowed ? projectFolder : null } })
+    }
+  }
+
+  const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
+    defaultMode,
+    folder: projectFolder,
+    delegates: { allowed: delegatesAllowed, allow: () => allowDelegates(true) },
+    reopen: openRecent,
+    onLeftOut: reportLeftOut
+  })
+  const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+  const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -862,6 +872,11 @@ export function ProductWindow(): ReactElement {
             />
           ) : null}
           {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
+          {projectRoot && projectFolder ? (
+            <Checkbox checked={delegatesAllowed} onChange={(event) => allowDelegates(event.target.checked)}>
+              Let agents start child threads in this project without asking
+            </Checkbox>
+          ) : null}
           <Checkbox
             checked={settings.chatView.announceMessages}
             onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}

@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
+import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
   type BriefSnapshot,
@@ -186,9 +187,14 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
-      set: vi.fn().mockImplementation(async ({ theme, chat, chatView, permissionMode }: SettingsPatch) => {
+      set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
+        const { theme, chat, chatView, permissionMode, delegateApproval } = patch
+        const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
+          delegateApprovals: delegateApproval?.folder
+            ? { ...delegateApprovals, [delegateApproval.root]: delegateApproval.folder }
+            : delegateApprovals,
           theme: theme ?? settings.theme,
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
@@ -529,6 +535,79 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { toolDisplay: 'zen' } })
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
+  })
+
+  it('remembers Always allow for child threads in the next thread, until the settings take it back', async () => {
+    stubApi()
+    const { chat, settings } = window.carbonide
+    let emit: (event: ChatEvent) => void = () => undefined
+    chat.onEvent = (listener) => {
+      emit = listener
+      return () => undefined
+    }
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    /** Sends a message in a new thread, whose agent then asks to start a child thread. */
+    const ask = async (requestId: string): Promise<string> => {
+      await user.click(screen.getByRole('button', { name: 'New thread' }))
+      await user.type(screen.getByLabelText('Message'), `Work ${requestId}{Enter}`)
+      const { chatId } = vi.mocked(chat.send).mock.lastCall![0]
+      const request = { requestId, sessionId: 's', tool: 'Delegate', detail: 'Codex', delegate: true } as const
+      await act(async () => emit({ chatId, event: { type: 'permission', ...request } }))
+      return chatId
+    }
+    const asked = () => screen.queryByRole('region', { name: 'Permission request' })
+
+    await ask('a')
+    expect(asked()).toHaveTextContent('The agent asks to start a child thread.')
+    await user.click(screen.getByRole('button', { name: 'Always allow in this project' }))
+    expect(settings.set).toHaveBeenLastCalledWith({ delegateApproval: { root: '/tmp/mini-next', folder: FOLDER } })
+    expect(asked()).not.toBeInTheDocument()
+
+    const next = await ask('b')
+    expect(chat.answer).toHaveBeenLastCalledWith({ chatId: next, requestId: 'b', decision: 'allow' })
+    expect(asked()).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const box = screen.getByRole('checkbox', { name: 'Let agents start child threads in this project without asking' })
+    expect(box).toBeChecked()
+    await user.click(box)
+    expect(box).not.toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    await ask('c')
+    expect(asked()).toBeInTheDocument()
+    expect(chat.answer).toHaveBeenCalledTimes(2)
+  })
+
+  it.each([
+    ['counts for the folder that it was chosen for', FOLDER, true],
+    ['does not count for another folder at the same path', { ino: '2', birthtime: '2' }, false]
+  ])('Always allow for child threads %s', async (_name, folder, allowed) => {
+    stubApi()
+    const { chat, project, settings } = window.carbonide
+    let emit: (event: ChatEvent) => void = () => undefined
+    chat.onEvent = (listener) => {
+      emit = listener
+      return () => undefined
+    }
+    settings.get = vi
+      .fn()
+      .mockResolvedValue({ ...DEFAULT_SETTINGS, delegateApprovals: { '/tmp/mini-next': FOLDER } })
+    const opened = { root: '/tmp/mini-next', folder }
+    project.open = vi.fn().mockResolvedValue({ ok: true, ...opened })
+    project.get = vi.fn().mockResolvedValue(opened)
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+    const { chatId } = vi.mocked(chat.send).mock.lastCall![0]
+    const request = { requestId: 'a', sessionId: 's', tool: 'Delegate', detail: 'Codex', delegate: true } as const
+    await act(async () => emit({ chatId, event: { type: 'permission', ...request } }))
+    expect(vi.mocked(chat.answer).mock.calls).toEqual(allowed ? [[{ chatId, requestId: 'a', decision: 'allow' }]] : [])
+    expect(screen.queryAllByRole('region', { name: 'Permission request' })).toHaveLength(allowed ? 0 : 1)
   })
 
   it.each(['default', 'chosen'])('forgets the %s mode when another folder is opened at the path', async (kind) => {

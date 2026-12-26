@@ -234,6 +234,8 @@ export type CarbonideSettings = {
    * repository cannot give an agent more access.
    */
   permissionModes: Record<string, SavedPermissionMode>
+  /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
+  delegateApprovals: Record<string, FolderIdentity>
 }
 
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
@@ -250,6 +252,8 @@ export type SettingsPatch = {
   /** Changes only the fields it has. */
   chatView?: Partial<ChatViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
+  /** Null takes the approval of the project back. */
+  delegateApproval?: { root: string; folder: FolderIdentity | null }
 }
 
 export type CarbonideApi = {
@@ -432,7 +436,8 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
-  permissionModes: {}
+  permissionModes: {},
+  delegateApprovals: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -462,6 +467,11 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
   return Object.fromEntries(
     entries.filter((entry): entry is [string, SavedPermissionMode] => isSavedPermissionMode(entry[1]))
   )
+}
+
+function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
 }
 
 export function isThemeName(value: unknown): value is ThemeName {
@@ -658,6 +668,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
-    permissionModes: readPermissionModes(raw.permissionModes)
+    permissionModes: readPermissionModes(raw.permissionModes),
+    delegateApprovals: readDelegateApprovals(raw.delegateApprovals)
   }
 }

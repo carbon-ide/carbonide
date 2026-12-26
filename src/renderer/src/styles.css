@@ -2083,6 +2083,11 @@ body,
   transform: rotate(180deg);
 }
 
+.chat-pane__note {
+  margin: 0;
+  padding: 12px;
+}
+
 .chat-pane__extra {
   padding: 8px 12px 0;
 }
@@ -2724,6 +2729,13 @@ video.chat-media {
   padding: 4px 0 4px 18px;
 }
 
+.chat-rail__timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chat-rail__disclosed > .chat-rail__timeline,
 .chat-rail__disclosed > .chat-rail__detail,
 .chat-rail__calls {
   box-sizing: border-box;

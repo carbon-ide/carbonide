@@ -4,17 +4,34 @@ import { TOOL_DISPLAYS, type ChatSettings, type ChatViewPreferences, type ToolDi
 import { APP_NAME } from '../../shared/shell'
 import type { Thread } from '../../shared/threads'
 import type { Chat, ChatReply } from './chat'
-import { ChatReasoning, ChatToolGroup, DiffDialog } from './ChatActivity'
+import { ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { ChatFind } from './ChatFind'
-import { EMPTY_CHAT, type ChatAsk, type ChatMedia, type ChatState, type ChatText } from './chatState'
-import { TOOL_DISPLAY_LABELS, announcements, chatEntries, chatStatus, matches } from './chatView'
+import {
+  EMPTY_CHAT,
+  type ChatAsk,
+  type ChatMedia,
+  type ChatState,
+  type ChatSubagent,
+  type ChatText,
+  type ChatTool
+} from './chatState'
+import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
 import { CommentForm } from './CommentForm'
 import { Composer } from './Composer'
 import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
 import type { ModelChoices } from './modelChoice'
-import { chatState, statusOf, type ThreadManager, type ThreadsState } from './threads/manager'
-import { STATUS_LABELS, canResumeAtReset, fileName, hasWork, isPrompt, isReply, threadTitle } from './threads/model'
+import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
+import {
+  STATUS_LABELS,
+  canResumeAtReset,
+  fileName,
+  hasWork,
+  isPrompt,
+  isReply,
+  sideName,
+  threadTitle
+} from './threads/model'
 import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
 import { shownMedia, textParts } from './transcriptText'
@@ -24,22 +41,31 @@ import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
 function PermissionCard({
   ask,
   answering,
-  onAnswer
+  onAnswer,
+  onAlwaysAllow
 }: {
   ask: Extract<ChatAsk, { type: 'permission' }>
   answering: boolean
   onAnswer: (ask: ChatAsk, reply: ChatReply) => void
+  /** Null when the answer cannot be remembered. */
+  onAlwaysAllow: (() => void) | null
 }): ReactElement {
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
       <p className="chat-rail__item">
-        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to use {ask.tool}.
+        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to{' '}
+        {ask.delegate ? 'start a child thread' : `use ${ask.tool}`}.
       </p>
       <pre className="chat-rail__detail">{ask.detail}</pre>
       <div className="chat-rail__actions">
         <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
           Allow
         </Button>
+        {onAlwaysAllow ? (
+          <Button size="small" kind="secondary" disabled={answering} onClick={onAlwaysAllow}>
+            Always allow in this project
+          </Button>
+        ) : null}
         <Button
           size="small"
           kind="secondary"
@@ -211,7 +237,9 @@ const TranscriptItem = memo(function TranscriptItem({
   const attached = filesOf(item.files, item.attached)
   const message = (
     <>
-      {item.kind === 'side' ? <span className="chat-rail__source">From a side chat</span> : null}
+      {item.kind === 'side' ? (
+        <span className="chat-rail__source">{`From a ${sideName(item).toLowerCase()}`}</span>
+      ) : null}
       <p
         ref={line}
         data-item={index}
@@ -339,9 +367,8 @@ export function ChatTranscript({
   const [query, setQuery] = useState('')
   /** How often the user asked for the search since it was closed. Zero when it is closed. */
   const [finding, setFinding] = useState(0)
-  /** The index of the call whose diff is open. */
-  const [diffIndex, setDiffIndex] = useState<number | null>(null)
-  const diffCall = diffIndex === null ? undefined : items[diffIndex]
+  /** The call whose diff is open. */
+  const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   const log = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -420,7 +447,7 @@ export function ChatTranscript({
         ref={log}
         className="chat-rail__transcript"
         role="log"
-        aria-label={isSide ? 'Side conversation' : 'Conversation'}
+        aria-label={isSide ? (chat.delegated ? 'Child conversation' : 'Side conversation') : 'Conversation'}
         aria-live="off"
       >
         {chatEntries(items, display, query).map((entry) => {
@@ -437,7 +464,13 @@ export function ChatTranscript({
               data-items={entry.kind === 'group' ? entry.calls.map(({ index }) => index).join(' ') : entry.index}
             >
               {entry.kind === 'group' ? (
-                <ChatToolGroup group={entry} subagentName={subagentName} query={query} onOpenDiff={setDiffIndex} />
+                <ChatToolGroup
+                  group={entry}
+                  subagentName={subagentName}
+                  query={query}
+                  onOpenDiff={setDiffCall}
+                  onOpenSubagent={enabled ? chat.openSubagent : undefined}
+                />
               ) : (
                 renderText(entry.item, entry.index)
               )}
@@ -461,6 +494,7 @@ export function ChatTranscript({
               ask={ask}
               answering={answering.includes(ask.requestId)}
               onAnswer={chat.answer}
+              onAlwaysAllow={ask.delegate ? chat.allowDelegates : null}
             />
           ) : (
             <QuestionCard
@@ -474,10 +508,73 @@ export function ChatTranscript({
           )
         )}
       </div>
-      {diffCall?.kind === 'tool' && diffCall.diff ? (
-        <DiffDialog tool={diffCall} onClose={() => setDiffIndex(null)} />
-      ) : null}
+      {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
     </>
+  )
+}
+
+/** Moves what is open next to a thread to the place of the thread, and back. */
+function PlaceButton({ wide, manager }: { wide: boolean; manager: ThreadManager }): ReactElement {
+  return (
+    <Button size="small" kind="ghost" onClick={() => manager.setWide(!wide)}>
+      {wide ? 'Open beside' : 'Open in main view'}
+    </Button>
+  )
+}
+
+/** A subagent of a turn. It takes no messages, because only the agent that started it can talk to it. */
+export function SubagentPane({
+  subagent,
+  thread,
+  waitsFor,
+  manager,
+  wide,
+  lead,
+  children
+}: {
+  subagent: ChatSubagent
+  thread: Thread
+  /** What the thread needs from the user. Null when it needs nothing, or when its requests are on screen. */
+  waitsFor: 'approval' | 'input' | null
+  manager: ThreadManager | null
+  wide: boolean
+  lead?: ReactNode
+  children?: ReactNode
+}): ReactElement {
+  const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
+  return (
+    <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
+      <div className="chat-pane__top">
+        {lead}
+        <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
+        {manager ? (
+          <>
+            <PlaceButton wide={wide} manager={manager} />
+            <IconButton label="Close subagent" onClick={() => manager.closeSubagent()}>
+              <XCircleIcon size={16} />
+            </IconButton>
+          </>
+        ) : null}
+      </div>
+      <div className="product-shell__chat-body">
+        <SubagentTimeline subagent={subagent} onOpenDiff={setDiffCall} />
+        {children}
+      </div>
+      {waitsFor && manager ? (
+        <div className="chat-rail__actions chat-pane__extra">
+          <span className="chat-rail__item">
+            {waitsFor === 'approval' ? 'The thread waits for your approval.' : 'The thread waits for your answer.'}
+          </span>
+          <Button size="small" onClick={() => manager.open(thread.id)}>
+            Go to thread
+          </Button>
+        </div>
+      ) : null}
+      <p className="chat-rail__weak chat-pane__note">
+        {`${callStatus(subagent)}. A subagent takes no messages. Write to "${threadTitle(thread)}" instead.`}
+      </p>
+      {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
+    </div>
   )
 }
 
@@ -606,18 +703,19 @@ export function ChatAnnouncer({
     if (!state) {
       return
     }
+    const { main, side } = visiblePanes(state)
     const said = state.threads.flatMap((thread) => {
       const known = before?.threads.find(({ id }) => id === thread.id)
       if (known ? known === thread && before?.live[thread.id] === state.live[thread.id] : !thread.running) {
         // Nothing happened in it, or it was only loaded.
         return []
       }
-      const isOpen = thread.id === state.openId
-      const isSide = thread.id === state.sideId
+      const isOpen = thread === main
+      const isSide = thread === side
       // A thread that is not on screen can still need the user, but its messages would mix with the ones on screen.
       const wanted = isOpen || isSide ? { announceMessages, announceSteps } : { announceMessages: false, announceSteps: false }
       const texts = announcements(before && known ? chatState(before, known) : EMPTY_CHAT, chatState(state, thread), wanted)
-      const name = isOpen ? '' : isSide ? 'Side chat: ' : `${threadTitle(thread)}: `
+      const name = isOpen ? '' : isSide ? `${sideName(thread)}: ` : `${threadTitle(thread)}: `
       return texts.map((text) => name + text)
     })
     if (said.length > 0) {
@@ -670,6 +768,8 @@ export type ThreadPaneProps = {
   onCopy: (text: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
   lead?: ReactNode
+  /** The side chat takes the place of its parent. */
+  wide?: boolean
   /** The run reviews of this thread. */
   children?: ReactNode
 }
@@ -691,6 +791,7 @@ export function ThreadPane({
   onPreview,
   onCopy,
   lead,
+  wide = false,
   children
 }: ThreadPaneProps): ReactElement {
   const body = useRef<HTMLDivElement>(null)
@@ -699,6 +800,7 @@ export function ThreadPane({
   // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const { isSide, root } = chat
+  const name = sideName(thread ?? {})
   const { items, status } = chat.state
   // The agent names files in its own copy first. A file it did not change is also in the project.
   const bases = useMemo(() => [folder, root].filter((base): base is string => base !== null), [folder, root])
@@ -727,9 +829,9 @@ export function ThreadPane({
 
   return (
     <div
-      className={['chat-pane', isSide ? 'chat-pane--side' : ''].filter(Boolean).join(' ')}
+      className={isSide && !wide ? 'chat-pane chat-pane--side' : 'chat-pane'}
       role={isSide ? 'region' : undefined}
-      aria-label={isSide ? 'Side chat' : undefined}
+      aria-label={isSide ? name : undefined}
       onKeyDown={(event) => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault()
@@ -740,7 +842,7 @@ export function ThreadPane({
       <div className="chat-pane__top">
         {lead}
         <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
-          {thread ? `${isSide ? 'Side chat: ' : ''}${threadTitle(thread)}` : 'Start the first graph'}
+          {thread ? `${isSide ? `${name}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
         </div>
         {hasTurns ? (
           <>
@@ -758,9 +860,12 @@ export function ThreadPane({
           </IconButton>
         ) : null}
         {isSide && manager ? (
-          <IconButton label="Close side chat" onClick={() => manager.closeSide()}>
-            <XCircleIcon size={16} />
-          </IconButton>
+          <>
+            <PlaceButton wide={wide} manager={manager} />
+            <IconButton label={`Close ${name.toLowerCase()}`} onClick={() => manager.closeSide()}>
+              <XCircleIcon size={16} />
+            </IconButton>
+          </>
         ) : null}
       </div>
       <div className="product-shell__chat-body" ref={body} onMouseUp={readSelection} onKeyUp={readSelection}>
@@ -798,7 +903,7 @@ export function ThreadPane({
             const sideStatus = state ? statusOf(state, side) : 'idle'
             return (
               <Button key={side.id} size="small" kind="ghost" onClick={() => manager.open(side.id)}>
-                {`Side chat: ${threadTitle(side)}${sideStatus === 'idle' ? '' : ` (${STATUS_LABELS[sideStatus]})`}`}
+                {`${sideName(side)}: ${threadTitle(side)}${sideStatus === 'idle' ? '' : ` (${STATUS_LABELS[sideStatus]})`}`}
               </Button>
             )
           })}
