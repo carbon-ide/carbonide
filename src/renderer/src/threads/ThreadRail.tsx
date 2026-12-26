@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
-import type { FilesResult } from '../../../shared/chat'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
@@ -121,10 +120,9 @@ export function ThreadRail({
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
   const onAttach = (id: string, paths: string[]): void => {
-    void api?.files
-      .describe(paths)
-      .catch((): FilesResult => ({ files: [], errors: ['The files could not be read.'] }))
-      .then((result) => manager?.attach(id, result))
+    if (api) {
+      void manager?.attach(id, () => api.files.describe(paths))
+    }
   }
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))

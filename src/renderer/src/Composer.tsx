@@ -114,7 +114,7 @@ export function Composer({
   onPreview
 }: ComposerProps): ReactElement {
   const { state, root, loadCatalog, loadAgents, agent, mode, enabled, isSide } = chat
-  const { draft, setDraft, quote, citations } = chat
+  const { draft, setDraft, reading, quote, citations } = chat
   const { status, suggestion, asks, answering } = state
   // A question for a side chat does not wait for the turn.
   const isSideQuestion = quote === null && sideCommand(draft.text) !== null
@@ -124,8 +124,6 @@ export function Composer({
   const declining = approval !== undefined && answering.includes(approval.requestId)
   const [caret, setCaret] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
-  /** Files that are still being read. A message sent now would leave them out. */
-  const [reading, setReading] = useState(0)
   const [recalled, setRecalled] = useState<{ index: number; original: Draft } | null>(null)
   const [stash, setStash] = useState<StashedDraft[]>([])
   const [stashOpen, setStashOpen] = useState(false)
@@ -238,13 +236,13 @@ export function Composer({
         apply()
       }
     }
-    setReading((count) => count + 1)
+    chat.countReading(1)
     try {
       applyIfOpen(await read())
     } catch {
       applyIfOpen(() => setProblem('The files could not be read.'))
     } finally {
-      setReading((count) => count - 1)
+      chat.countReading(-1)
     }
   }
 
@@ -384,7 +382,7 @@ export function Composer({
   const empty = isEmptyDraft(draft)
   // While a turn runs, the message can wait in the queue until an agent is ready again.
   const blocked = (models?.blocked === true || mode === null) && (status === 'idle' || isSideQuestion)
-  const ready = enabled && !blocked && !empty && reading === 0 && limitProblem === null
+  const ready = enabled && !blocked && !empty && !reading && limitProblem === null
   const caution = enabled ? chat.cautionFor(draft) : null
   const named = draftModel(draft)
   /** The other models that get this message, without the one that the message itself names. */
@@ -747,7 +745,7 @@ export function Composer({
             <FolderIcon size={16} />
           </IconButton>
           {enabled && !empty ? (
-            <Button size="small" kind="ghost" disabled={reading > 0} onClick={stashDraft}>
+            <Button size="small" kind="ghost" disabled={reading} onClick={stashDraft}>
               Stash
             </Button>
           ) : null}

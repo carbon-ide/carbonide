@@ -19,6 +19,7 @@ type Shown =
   | 'agent'
   | 'mode'
   | 'draft'
+  | 'reading'
   | 'quote'
   | 'citations'
   | 'root'
@@ -45,6 +46,7 @@ function actionsOf(manager: ThreadManager | null, id: string | null): Omit<Chat,
     setMode: run((to, thread, mode) => to.setMode(thread, mode)),
     findAgent: run((to, thread) => to.findAgent(thread)),
     setDraft: run((to, thread, change) => to.editMessage(thread, change)),
+    countReading: run((to, thread, change) => to.countReading(thread, change)),
     dropQuote: run((to, thread) => to.setDraft(thread, { quote: null })),
     cite: run((to, thread, text) => to.cite(thread, text)),
     uncite: run((to, thread, index) => to.uncite(thread, index)),
@@ -103,6 +105,7 @@ export function useThreadChat(manager: ThreadManager | null, state: ThreadsState
     agent: enabled ? manager.agentOf(thread.id) : null,
     mode: enabled ? manager.modeOf(thread.id) : null,
     draft,
+    reading: id !== null && (state?.reading[id] ?? 0) > 0,
     quote: written?.quote ?? null,
     citations: written?.citations ?? NO_CITATIONS,
     root: manager?.root ?? null,

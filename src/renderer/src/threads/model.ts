@@ -82,8 +82,8 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
 }
 
 /**
- * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. One that was
- * a side chat does not keep the conversation of its parent, and the notes of commands go away too.
+ * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. The notes of
+ * commands and what is left of a side chat go away too.
  */
 export function renewDraft(thread: Thread): Thread {
   return { ...withChoice(thread, null), mode: undefined, context: [], items: [], forkOf: undefined }

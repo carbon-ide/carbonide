@@ -2,9 +2,10 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createEvent, fireEvent, screen, within } from '@testing-library/react'
+import { act as settle, createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import type { FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
@@ -119,6 +120,54 @@ describe('the thread list', () => {
     expect(lines()).toEqual(['Alpha', 'Done.', 'gone.txt could not be read.'])
     await rail.send('Look')
     expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'folder', path: '/files/designs' }])
+  })
+
+  it('opens the thread at the drop, holds its send until the files are read, and does not open it again', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(openRow('Alpha').closest('li')!, { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    await rail.user.type(screen.getByLabelText('Message'), 'Look{Enter}')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    // The other thread does not wait, and the first one still does when the user comes back.
+    await rail.user.click(openRow('Beta'))
+    await rail.user.type(screen.getByLabelText('Message'), 'More')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    await rail.user.click(openRow('Alpha'))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await rail.user.click(openRow('Beta'))
+    expect(rail.api.send).toHaveBeenCalledTimes(2)
+
+    await settle(async () => read({ files: [fileOf('/files/shot.png')], errors: [] }))
+    expect(lines()).toEqual(['Beta', 'Done.'])
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    await rail.user.click(openRow('Alpha'))
+    await rail.user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(rail.api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Look',
+      attachments: [{ kind: 'image', path: '/files/shot.png' }]
+    })
+  })
+
+  it('keeps an unused draft while files that were dropped on it are read', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(section('Active').getByText('New thread').closest('li')!, {
+      files: [new File([''], 'a.txt')],
+      types: ['Files'],
+      getData: () => ''
+    })
+    await rail.user.click(openRow('Alpha'))
+    await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
+    await rail.user.click(section('Active').getByText('New thread'))
+    expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
   })
 
   it('can be resized and hidden', async () => {

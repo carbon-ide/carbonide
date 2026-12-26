@@ -66,6 +66,10 @@ export type Chat = {
   /** The message that the user is writing, without the passages that it quotes. */
   draft: Draft
   setDraft: (change: (draft: Draft) => Draft) => void
+  /** Files for the message are still being read. A message sent now would leave them out. */
+  reading: boolean
+  /** Counts a read that starts or ends. */
+  countReading: (change: 1 | -1) => void
   /** The passage that a side chat asks about. */
   quote: string | null
   dropQuote: () => void

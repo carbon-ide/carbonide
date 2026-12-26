@@ -178,6 +178,8 @@ export type ThreadsState = {
   openId: string | null
   /** The side chat that is open next to its parent. */
   sideId: string | null
+  /** How many reads of files are under way for the message of each thread. A message sent now would leave them out. */
+  reading: Record<string, number>
   /** The last action that can still be undone. */
   undo: string | null
   /** What the model picker shows for the open thread. */
@@ -214,6 +216,7 @@ const EMPTY_STATE: ThreadsState = {
   live: {},
   openId: null,
   sideId: null,
+  reading: {},
   undo: null,
   target: NO_TARGET,
   catalog: EMPTY_CATALOG,
@@ -1203,8 +1206,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
       openId: main.id,
       sideId: kept?.id ?? null,
       threads: state.threads
-        // An unused draft that nobody looks at has nothing to come back for.
-        .filter((entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry))
+        // An unused draft that nobody looks at has nothing to come back for, unless files are on their way to it.
+        .filter(
+          (entry) =>
+            entry.id === main.id ||
+            entry.id === kept?.id ||
+            state.reading[entry.id] ||
+            !isUnused(state.threads, entry)
+        )
         .map((entry) => (entry.unread && (entry.id === main.id || entry.id === kept?.id) ? { ...entry, unread: false } : entry))
     })
     appeared.forEach((entry) => entry && findAgent(entry))
@@ -1381,6 +1390,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...threadDraftOf(change(draftOf(thread.draft))) } }))
   }
 
+  function countReading(id: string, change: 1 | -1): void {
+    set({ reading: { ...state.reading, [id]: (state.reading[id] ?? 0) + change } })
+  }
+
   /** `asks` is whether a due thread whose agent is not listed makes it ask for the agents again. */
   function sweep(asks = true): void {
     const time = now()
@@ -1516,18 +1529,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
     setDraft: (id: string, change: Partial<ThreadDraft>) =>
       update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),
 
-    /** Opens the thread with the files in its message, and says there which ones it cannot take. */
-    attach: (id: string, result: FilesResult): void => {
-      const thread = find(id)
-      if (!thread) {
-        return
-      }
-      const { accepted, problem } = acceptFiles(draftOf(thread.draft).files, result)
-      editMessage(id, (draft) => ({ ...draft, files: [...draft.files, ...accepted] }))
-      if (problem) {
-        note(id, problem)
-      }
+    countReading,
+    /**
+     * Opens the thread and puts the files in its message when they are read. The thread says which ones it cannot take.
+     * The user can be in another thread by then, and stays there.
+     */
+    attach: async (id: string, read: () => Promise<FilesResult>): Promise<void> => {
       open(id)
+      countReading(id, 1)
+      const result = await read().catch((): FilesResult => ({ files: [], errors: ['The files could not be read.'] }))
+      const thread = find(id)
+      if (thread) {
+        const { accepted, problem } = acceptFiles(draftOf(thread.draft).files, result)
+        editMessage(id, (draft) => ({ ...draft, files: [...draft.files, ...accepted] }))
+        if (problem) {
+          note(id, problem)
+        }
+      }
+      countReading(id, -1)
     },
 
     /** Picks the model for the next message of a thread. Another provider ends a resume at the reset. */
