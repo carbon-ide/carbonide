@@ -189,8 +189,15 @@ export function selectProcesses(
   self = process.pid
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
-  // Once another process has the number of one that ended, that number says nothing about the target any more.
-  const usable = new Map(roots.filter((root) => !root.ended || !byPid.has(root.pid)).map((root) => [root.pid, root]))
+  // Once another process has the number of one that ended, that number says nothing about the target any more. A start
+  // that differs from the known one shows the same, also when nobody has reported the end of the root.
+  const usable = new Map(
+    roots.flatMap((root) => {
+      const started = byPid.get(root.pid)?.started
+      const reused = started !== undefined && (root.ended || (known.get(root.pid) ?? started) !== started)
+      return reused ? [] : [[root.pid, root] as const]
+    })
+  )
   const earlier = new Set(
     [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
   )
@@ -265,10 +272,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   /** When SIGKILL replaces SIGTERM. Set once, so a later round does not start with SIGTERM again. */
   let killFrom: number | null = null
   /**
-   * The numbers that got SIGKILL. None gets a second one, because another process can have the number by then. A list
-   * that was begun before can still show the process that is gone.
+   * The processes that got SIGKILL: the starts of each number, undefined when it was not known. None gets a second
+   * one, because another process can have the number by then. A list that was begun before can still show the process
+   * that is gone. A different start shows a later process of the target, which gets its own SIGKILL.
    */
-  const killed = new Set<number>()
+  const killed = new Map<number, (string | undefined)[]>()
   /**
    * What the last complete list of `end` found, until it got SIGKILL. That is sent when it is due, also while the next
    * list is still being made. Always empty on Windows, where the first signal already ends a process and its number
@@ -294,23 +302,30 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return found
   }
 
-  function kill(pid: number): void {
-    if (!killed.has(pid)) {
-      killed.add(pid)
+  function kill(pid: number, started: string | undefined): void {
+    const starts = killed.get(pid) ?? []
+    // Without both starts, nothing tells the process that was killed from a later one.
+    const comparable = started !== undefined && !starts.includes(undefined)
+    if (starts.length === 0 || (comparable && !starts.includes(started))) {
+      killed.set(pid, [...starts, started])
       signal(pid, 'SIGKILL')
     }
+  }
+
+  function killRoot(pid: number): void {
+    kill(pid, known.get(pid))
   }
 
   function killLast(): void {
     const due = last
     last = []
-    due.forEach(({ pid }) => kill(pid))
+    due.forEach(({ pid, started }) => kill(pid, started))
   }
 
   function stop({ pid, started }: ProcessEntry, force: boolean): void {
     const id = `${pid} ${started}`
     if (force) {
-      kill(pid)
+      kill(pid, started)
     } else if (!asked.has(id)) {
       asked.add(id)
       signal(pid, 'SIGTERM')
@@ -328,7 +343,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         taskkill(pid, () => {
           // The failure is reported a moment later. If the root ended by then, another process can have its number.
           if (liveRoots().includes(pid)) {
-            kill(pid)
+            killRoot(pid)
           }
         })
       )
@@ -349,7 +364,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         }
         // On Windows only a list that was just made tells whose number it is. The roots were ended above.
         if (process.platform !== 'win32') {
-          liveRoots().forEach(kill)
+          liveRoots().forEach(killRoot)
         }
         return result
       }

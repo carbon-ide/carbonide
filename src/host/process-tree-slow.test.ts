@@ -206,6 +206,56 @@ describe('ending processes where the list is made by a program', () => {
     expect(process.kill).not.toHaveBeenCalled()
   })
 
+  it('kills a process of the agent that has the number of a killed one, and then knows the agent is gone', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    vi.setSystemTime(1000)
+    listTimes = [50]
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    const agent = startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)
+    let gone = false
+    void agent.gone.then(() => (gone = true))
+    listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')
+    agent.end()
+    // Several lists still show the processes with the old starts.
+    await vi.advanceTimersByTimeAsync(1000)
+    const first = [[501, 'SIGKILL'], [502, 'SIGKILL']]
+    expect(vi.mocked(process.kill).mock.calls).toEqual(first)
+
+    // A shell that the first list missed has started a server, which got the number 502.
+    child.emit('exit', 0)
+    listed = ['4 0 500', '503 501 2100', '502 503 3000'].join('\n')
+    await vi.advanceTimersByTimeAsync(2000)
+    const all = [...first, [503, 'SIGKILL'], [502, 'SIGKILL']]
+    expect(vi.mocked(process.kill).mock.calls).toEqual(all)
+    expect(gone).toBe(false)
+
+    listed = '4 0 500'
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(gone).toBe(true)
+    expect(vi.mocked(process.kill).mock.calls).toEqual(all)
+  })
+
+  it('sends nothing to another program that has the number of a killed root, whose end nobody reported', async () => {
+    listed = [OTHER, SERVER].join('\n')
+    listTimes = [50]
+    const tree = processTree(() => TARGET)
+    const ending = tree.end(5000, { force: true })
+    await vi.advanceTimersByTimeAsync(60)
+    listed = [OTHER, SERVER.replace('10:00:01', '10:05:00')].join('\n')
+    await expect(result(ending)).resolves.toBe('gone')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGKILL']])
+  })
+
+  it('sends nothing more to a number that was killed while its start was not known', async () => {
+    listTimes = [Infinity]
+    const tree = processTree(() => TARGET)
+    await expect(result(tree.end(1500))).resolves.toBe('running')
+    listed = [OTHER, SERVER].join('\n')
+    listTimes = [50]
+    await expect(result(tree.end(1500, { force: true }))).resolves.toBe('running')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGKILL']])
+  })
+
   it('waits for the list before it stops a harness, but not long', async () => {
     listed = [OTHER, SERVER].join('\n')
     for (const [time, stoppedAfter] of [[300, 300], [4000, 1000]] as const) {
