@@ -11,6 +11,7 @@ import {
   type ChatPrompt,
   type ChatResult,
   type ChatStartedEvent,
+  type FilesResult,
   type LeftOutSkill,
   type ModelChoice
 } from '../../../shared/chat'
@@ -86,6 +87,7 @@ import {
 } from '../chatState'
 import {
   EMPTY_DRAFT as EMPTY_MESSAGE,
+  acceptFiles,
   draftOf,
   isEmptyDraft as isEmptyMessage,
   leftOutNotes,
@@ -1499,12 +1501,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
     setDraft: (id: string, change: Partial<ThreadDraft>) =>
       update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),
 
-    /** Opens the thread with the files in its message. */
-    attach: (id: string, files: string[]) => {
-      update(id, (thread) => ({
-        ...thread,
-        draft: { ...thread.draft, files: [...new Set([...thread.draft.files, ...files])] }
-      }))
+    /** Opens the thread with the files in its message, and says there which ones it cannot take. */
+    attach: (id: string, result: FilesResult): void => {
+      const thread = find(id)
+      if (!thread) {
+        return
+      }
+      const { accepted, problem } = acceptFiles(draftOf(thread.draft).files, result)
+      editMessage(id, (draft) => ({ ...draft, files: [...draft.files, ...accepted] }))
+      if (problem) {
+        note(id, problem)
+      }
       open(id)
     },
 

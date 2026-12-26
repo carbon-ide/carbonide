@@ -7,7 +7,8 @@ import {
   type ChatCatalog,
   type ChatFile,
   type ChatPrompt,
-  type ChatSkill
+  type ChatSkill,
+  type FilesResult
 } from '../../shared/chat'
 import type { ChosenModel, ContextChip, ThreadDraft, ThreadLink } from '../../shared/threads'
 
@@ -63,6 +64,24 @@ export function draftModel(draft: Draft): ChosenModel | null {
 export function withChip(draft: Draft, chip: ContextChip): Draft {
   const others = draft.chips.filter((other) => other.id !== chip.id && (chip.kind !== 'model' || other.kind !== 'model'))
   return { ...draft, chips: [...others, chip] }
+}
+
+/** Which of the described files the message can still take, and why it cannot take the others. */
+export function acceptFiles(files: ChatFile[], result: FilesResult): { accepted: ChatFile[]; problem: string | null } {
+  const accepted: ChatFile[] = []
+  const problems = [...result.errors]
+  for (const file of result.files) {
+    if ([...files, ...accepted].some((other) => other.path === file.path)) {
+      continue
+    }
+    const refused = attachmentsProblem([...files, ...accepted, file])
+    if (refused) {
+      problems.push(refused)
+    } else {
+      accepted.push(file)
+    }
+  }
+  return { accepted, problem: problems.length > 0 ? [...new Set(problems)].join(' ') : null }
 }
 
 /** Refers to other threads of the project. The agent gets their messages with this one. */

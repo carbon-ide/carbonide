@@ -6,6 +6,7 @@ import { createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
+import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
 
 const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
@@ -87,6 +88,7 @@ describe('the thread list', () => {
     const moved = await finished(rail, 'Beta')
     const row = (title: string) => openRow(title).closest('li')!
     drop(row('Alpha'), { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('shot.png')
     expect(lines()).toEqual(['Alpha', 'Done.'])
     const id = await rail.send('Look')
     expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'image', path: '/files/shot.png' }])
@@ -99,6 +101,24 @@ describe('the thread list', () => {
       .getAllByRole('button', { name: /^(Alpha|Beta)/ })
       .map((button) => button.querySelector('.thread-list__title')?.textContent)
     expect(titles).toEqual(['Beta', 'Alpha'])
+  })
+
+  it('keeps a folder that is dropped on a row a folder, and says in the thread what it cannot take', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    const names = ['designs', 'gone.txt']
+    rail.files.describe.mockResolvedValueOnce({ files: [fileOf('/files/designs/')], errors: ['gone.txt could not be read.'] })
+    drop(openRow('Alpha').closest('li')!, {
+      files: names.map((name) => new File([''], name)),
+      types: ['Files'],
+      getData: () => ''
+    })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('designs')
+    expect(rail.files.describe).toHaveBeenCalledExactlyOnceWith(names.map((name) => `/files/${name}`))
+    expect(lines()).toEqual(['Alpha', 'Done.', 'gone.txt could not be read.'])
+    await rail.send('Look')
+    expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'folder', path: '/files/designs' }])
   })
 
   it('can be resized and hidden', async () => {
@@ -368,7 +388,7 @@ describe('the open thread', () => {
     await finished(rail, 'Alpha')
     const name = `${'W'.repeat(180)}.png`
     drop(openRow('Alpha').closest('li')!, { files: [new File([''], name)], types: ['Files'], getData: () => '' })
-    const label = getComputedStyle(screen.getByText(name))
+    const label = getComputedStyle(await screen.findByText(name))
     expect([label.minWidth, label.overflow, label.textOverflow]).toEqual([
       expect.stringMatching(/^0(px)?$/),
       'hidden',

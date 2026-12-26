@@ -86,7 +86,7 @@ export type ThreadDraft = {
   /** The passage that a side chat asks about. */
   quote: string | null
   files: string[]
-  /** What the composer knows about those files. One that was dropped on the thread list is not in here. */
+  /** What is known about those files. */
   attached?: ChatFile[]
   chips?: ContextChip[]
   threads: ThreadLink[]

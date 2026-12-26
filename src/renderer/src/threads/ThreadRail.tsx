@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactElement } from 'react'
+import type { FilesResult } from '../../../shared/chat'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
@@ -119,6 +120,12 @@ export function ThreadRail({
   const sideChat = useThreadChat(manager, state, side)
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
+  const onAttach = (id: string, paths: string[]): void => {
+    void api?.files
+      .describe(paths)
+      .catch((): FilesResult => ({ files: [], errors: ['The files could not be read.'] }))
+      .then((result) => manager?.attach(id, result))
+  }
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
@@ -179,7 +186,14 @@ export function ThreadRail({
     <aside className="product-shell__chat" aria-label="Chat">
       {manager && state && !listHidden ? (
         <>
-          <ThreadList manager={manager} state={state} width={width} pathOf={pathOf} onCopy={onCopy} />
+          <ThreadList
+            manager={manager}
+            state={state}
+            width={width}
+            pathOf={pathOf}
+            onAttach={onAttach}
+            onCopy={onCopy}
+          />
           <ListResizer
             width={width}
             onChange={(next, done) => {

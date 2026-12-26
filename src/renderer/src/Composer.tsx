@@ -14,10 +14,8 @@ import { PERMISSION_MODES } from '../../shared/adapters'
 import {
   LARGE_PASTE_BYTES,
   MESSAGE_LIMIT,
-  attachmentsProblem,
   fileProblem,
   mediaKind,
-  type ChatFile,
   type FilesApi,
   type FilesResult
 } from '../../shared/chat'
@@ -27,6 +25,7 @@ import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
   EMPTY_DRAFT,
+  acceptFiles,
   chipProblem,
   draftModel,
   draftProblem,
@@ -224,20 +223,8 @@ export function Composer({
 
   const addFiles = (result: FilesResult): void => {
     const { files } = latest.current
-    const accepted: ChatFile[] = []
-    const problems = [...result.errors]
-    for (const file of result.files) {
-      if ([...files, ...accepted].some((other) => other.path === file.path)) {
-        continue
-      }
-      const refused = attachmentsProblem([...files, ...accepted, file])
-      if (refused) {
-        problems.push(refused)
-      } else {
-        accepted.push(file)
-      }
-    }
-    setProblem(problems.length > 0 ? [...new Set(problems)].join(' ') : null)
+    const { accepted, problem: refused } = acceptFiles(files, result)
+    setProblem(refused)
     if (accepted.length > 0) {
       latest.current = { ...latest.current, files: [...files, ...accepted] }
       setDraft((current) => ({ ...current, files: [...current.files, ...accepted] }))
