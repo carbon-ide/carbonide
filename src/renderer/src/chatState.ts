@@ -155,10 +155,6 @@ export function endTurn(
 }
 
 export function refuseTurn(state: ChatState, error: string): ChatState {
-  // The end of the turn can arrive as an event first. It already said why.
-  if (state.status === 'idle') {
-    return state
-  }
   const outcome = state.status === 'stopping' ? 'cancelled' : 'error'
   return withItem(endTurn(state, outcome), { kind: 'error', text: error })
 }

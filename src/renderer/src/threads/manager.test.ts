@@ -500,25 +500,20 @@ describe('sending', () => {
     expect(section(id)).toBe(place)
   })
 
-  it('does not let a late refusal of an earlier send or stop change the next turn', async () => {
-    const { manager, api, emit, get, openId } = await setup()
-    const late: Array<() => void> = []
-    const refusal = () =>
-      new Promise<{ ok: false; error: string }>((resolve) => {
-        late.push(() => resolve({ ok: false, error: 'Too late.' }))
-      })
-    api.send.mockImplementationOnce(refusal)
-    api.stop.mockImplementationOnce(refusal)
-    const id = openId()
-    manager.setDraft(id, { text: 'First' })
-    manager.send(id)
+  it('does not let a late refusal of an earlier stop change the next turn', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    let refuse: () => void = () => undefined
+    api.stop.mockReturnValueOnce(
+      new Promise((resolve) => (refuse = () => resolve({ ok: false, error: 'Too late.' })))
+    )
+    const id = await talk('First', null)
     manager.stop(id)
     emit(id, { type: 'session.ended', reason: 'cancelled' })
     manager.setDraft(id, { text: 'Second' })
     manager.send(id)
     manager.stop(id)
 
-    late.forEach((refuse) => refuse())
+    refuse()
     await vi.advanceTimersByTimeAsync(0)
     expect(get(id).running).toBe(true)
     expect(manager.getState().live[id]?.stopping).toBe(true)
@@ -831,91 +826,59 @@ describe('sending', () => {
       expect(idsOf(after)).not.toContain(undefined)
     })
 
-    it('leaves a piece alone that a later message took along when an earlier answer comes late', async () => {
-      const rail = await setup()
-      const ids = [await rail.talk('Pick a color', 'Blue.'), await rail.talk('Pick a font', 'Switzer.'), await rail.talk('Pick a size', 'Ten.')]
-      const [full, short, only] = ids.map((source) => ({ ...lost, id: source })) as [LeftOutContext, LeftOutContext, LeftOutContext]
-      const links = ids.map((source) => ({ id: source, title: 'A thread' }))
-      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [full, short] })
-      const id = await rail.talk('Use it')
-      rail.manager.setSendLeftOut(id, short.id, true)
-      let answer: () => void = () => undefined
-      rail.api.send.mockReturnValueOnce(
-        new Promise((resolve) => (answer = () => resolve({ ok: true, leftOut: [full, short, only] })))
-      )
-      rail.manager.setDraft(id, { threads: links })
-      await sendText(rail, id, 'Look at all three')
-      // The turn ends before the host confirms it, and the next message is accepted first.
-      rail.emit(id, { type: 'session.ended', reason: 'completed' })
-      const shorter = { ...short, whole: true }
-      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [shorter] })
-      rail.manager.setDraft(id, { threads: links.slice(0, 2) })
-      await sendText(rail, id, 'Look at two again')
-      expect(rail.get(id).leftOut).toEqual(pieces(true, shorter))
-
-      answer()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(rail.get(id).leftOut).toEqual([...pieces(true, shorter), ...pieces(false, only)])
-    })
-
-    it.each<[string, ChatSendResult, number[]]>([
-      ['accepted after it', { ok: true }, [0, 1]],
-      ['accepted before it', { ok: true }, [1, 0]],
-      ['refused after it', { ok: false, error: 'No agent is ready.' }, [0, 1]],
-      ['refused before it', { ok: false, error: 'No agent is ready.' }, [1, 0]]
-    ])('stays offered after a late answer when the next message, %s, does not arrive', async (_name, last, order) => {
-      const rail = await setup()
-      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [result] })
-      const id = await rail.talk('Use it')
-      rail.manager.setSendLeftOut(id, result.id, true)
-      const answers: Array<() => void> = []
-      for (const answer of [{ ok: true } as const, last]) {
-        rail.api.send.mockReturnValueOnce(new Promise((resolve) => answers.push(() => resolve(answer))))
-        await sendText(rail, id, 'With it')
-        expect(rail.api.send.mock.lastCall?.[0].added).toEqual(result.messages)
-        if (answers.length === 1) {
-          // The first turn ends before the host confirms it.
-          rail.emit(id, limit)
-        }
-      }
-      for (const index of order) {
-        answers[index]?.()
-        await vi.advanceTimersByTimeAsync(0)
-      }
-      rail.emit(id, limit)
-      expect(rail.get(id).leftOut).toEqual(pieces(true, result))
-    })
-
-    it.each<[string, () => Promise<ChatSendResult>]>([
-      ['accepted', async () => ({ ok: true })],
-      ['refused', async () => ({ ok: false, error: 'No agent is ready.' })],
-      ['lost, because the host stopped', () => Promise.reject(new Error('Host process exited'))]
-    ])('cannot be changed until every waiting message is answered, with the last one %s', async (_name, last) => {
+    const shorter = { ...result, whole: false }
+    it.each<[string, boolean, () => Promise<ChatSendResult>, ReturnType<typeof pieces>]>([
+      ['accepted, and the agent worked', true, async () => ({ ok: true, leftOut: [shorter] }), pieces(false, lost, shorter)],
+      [
+        'accepted, but the agent did not begin',
+        false,
+        async () => ({ ok: true, leftOut: [shorter] }),
+        [...pieces(true, result), ...pieces(false, lost)]
+      ],
+      [
+        'refused',
+        false,
+        async () => ({ ok: false, error: 'No agent is ready.' }),
+        [...pieces(false, lost), ...pieces(true, result)]
+      ],
+      [
+        'lost, because the host stopped',
+        true,
+        () => Promise.reject(new Error('Host process exited')),
+        [...pieces(false, lost), ...pieces(true, result)]
+      ]
+    ])('waits for the answer when the turn ends first, with the message %s', async (_name, works, answer, offered) => {
       const rail = await setup()
       rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [lost, result] })
       const id = await rail.talk('Use it')
-      const change = () => {
-        rail.manager.setSendLeftOut(id, lost.id, true)
-        const { leftOut } = rail.get(id)
-        rail.manager.dismissLeftOut(id)
-        return [leftOut, rail.get(id).leftOut]
+      rail.manager.setSendLeftOut(id, result.id, true)
+      const before = rail.get(id).leftOut
+      let settle: () => void = () => undefined
+      rail.api.send.mockImplementationOnce(() => new Promise<void>((resolve) => (settle = resolve)).then(answer))
+      await sendText(rail, id, 'With it')
+      if (works) {
+        rail.emit(id, { type: 'text', text: 'Looking.' })
       }
-      const offered = pieces(false, lost, result)
-      const answers: Array<() => void> = []
-      for (const answer of [async () => ({ ok: true as const }), last]) {
-        rail.api.send.mockImplementationOnce(() => new Promise<void>((resolve) => answers.push(resolve)).then(answer))
-        await sendText(rail, id, 'Go on')
-        expect(change()).toEqual([offered, offered])
-        // The turn can end before its message is answered.
-        rail.emit(id, { type: 'session.ended', reason: 'completed' })
-        expect(change()).toEqual([offered, offered])
-      }
-      answers[0]?.()
+      rail.emit(id, limit)
+
+      // The thread stays busy, so nothing is sent and the pieces cannot be changed.
+      const sent = rail.api.send.mock.calls.length
+      await sendText(rail, id, 'Too early')
+      expect(rail.manager.resume(id)).toBe(false)
+      rail.manager.setSendLeftOut(id, lost.id, true)
+      rail.manager.dismissLeftOut(id)
+      expect(rail.api.send).toHaveBeenCalledTimes(sent)
+      expect(rail.get(id)).toMatchObject({ running: true, leftOut: before, draft: { text: 'Too early' } })
+
+      settle()
       await vi.advanceTimersByTimeAsync(0)
-      expect(change()).toEqual([offered, offered])
-      answers[1]?.()
-      await vi.advanceTimersByTimeAsync(0)
-      expect(change()).toEqual([[...pieces(true, lost), ...pieces(false, result)], undefined])
+      expect(rail.get(id)).toMatchObject({ running: false, leftOut: offered, limit: { resetsAt: null } })
+      // The end says why the turn ended, also when the host refused the message.
+      expect(rail.get(id).items.filter(({ kind }) => kind === 'error')).toEqual([{ kind: 'error', text: 'Limit' }])
+      rail.manager.send(id)
+      expect(rail.api.send).toHaveBeenCalledTimes(sent + 1)
+      const added = offered.filter(({ send }) => send).flatMap(({ messages }) => messages)
+      expect(rail.api.send.mock.lastCall?.[0].added ?? []).toEqual(added)
     })
 
     it.each(['turned off', 'dismissed'])('stays %s after the host accepted a message that did not arrive', async (choice) => {
@@ -1267,6 +1230,7 @@ describe('usage limits', () => {
     expect(api.send).toHaveBeenCalledOnce()
     manager.resume(id)
     expect(api.send).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(0)
 
     emit(id, limitAt(Date.now() + HOUR))
     manager.setResumeAtReset(id, true)
@@ -1295,11 +1259,12 @@ describe('usage limits', () => {
     const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
     vi.setSystemTime(1_800_000_000_000)
     const id = await talk('Work')
-    const ask = (question: string): string => {
+    const ask = async (question: string): Promise<string> => {
       manager.startSide(id, { text: question })
+      await vi.advanceTimersByTimeAsync(0)
       return manager.getState().sideId ?? ''
     }
-    const [limited, running] = [ask('Why?'), ask('How?')]
+    const [limited, running] = [await ask('Why?'), await ask('How?')]
     emit(limited, limitAt(Date.now() + HOUR))
     manager[action](id)
     expect(get(limited).limit?.resume).toBe(false)
@@ -1321,6 +1286,7 @@ describe('usage limits', () => {
     await vi.advanceTimersByTimeAsync(1000)
     manager.startSide(id, { text: 'Why?' })
     const side = manager.getState().sideId ?? ''
+    await vi.advanceTimersByTimeAsync(0)
     emit(side, limitAt(Date.now() + HOUR))
     expect(get(side).limit?.resume).toBe(true)
     await vi.advanceTimersByTimeAsync(HOUR + 20_000)
@@ -1335,6 +1301,7 @@ describe('usage limits', () => {
     manager.startSide(id, { text: 'Why?' })
     const side = manager.getState().sideId ?? ''
     manager.settle(id)
+    await vi.advanceTimersByTimeAsync(0)
     emit(side, limitAt(reset))
     expect(get(side).limit?.resume).toBe(false)
     manager.setResumeAtReset(side, true)
@@ -1419,6 +1386,7 @@ describe('usage limits', () => {
     const id = await talk('Work')
     manager.startSide(id, { text: 'Why?' })
     const side = manager.getState().sideId ?? ''
+    await vi.advanceTimersByTimeAsync(0)
     vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
     manager.sweep()
     expect(section(id)).toBe('Active')
@@ -1725,6 +1693,8 @@ describe('usage limits', () => {
         await vi.advanceTimersByTimeAsync(0)
       }
       emit(id, limitAt(reset + later))
+      accept()
+      await vi.advanceTimersByTimeAsync(0)
       expect(get(id).limit).toEqual({ resetsAt: reset + later, resume: false })
       await vi.advanceTimersByTimeAsync(3 * HOUR)
       expect(api.send).toHaveBeenCalledTimes(2)
@@ -1734,6 +1704,11 @@ describe('usage limits', () => {
       const again = await waiting()
       again.manager.setResumeAtReset(again.id, true)
       again.emit(again.id, limitAt(again.reset))
+      // The limit from before is due, but the thread is busy until the host answers.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(again.api.send).toHaveBeenCalledTimes(2)
+      again.accept()
+      await vi.advanceTimersByTimeAsync(0)
       expect(again.get(again.id).limit?.resume).toBe(true)
 
       const next = await waiting()
@@ -1758,6 +1733,7 @@ describe('usage limits', () => {
 
     manager.setDraft(id, { text: 'And then this' })
     manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
     emit(id, limitAt(reset))
     expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
     await vi.advanceTimersByTimeAsync(HOUR)

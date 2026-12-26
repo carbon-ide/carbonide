@@ -158,12 +158,16 @@ describe('the runs to review', () => {
     expect(screen.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
 
     // The host has not accepted this message yet.
-    rail.api.send.mockImplementationOnce(() => new Promise(() => undefined))
+    let refuse: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(
+      new Promise((resolve) => (refuse = () => resolve({ ok: false, error: 'The turn was stopped.' })))
+    )
     await rail.send('A mistake')
     const review = within(screen.getByRole('region', { name: 'Agent run review' }))
     await rail.user.click(review.getByRole('button', { name: action }))
     rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
-    expect(screen.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    refuse()
+    expect(await screen.findByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
   })
 })
 
