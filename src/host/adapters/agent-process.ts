@@ -74,7 +74,7 @@ export function startAgentProcess(
     // What it started can still write files. Without a process list, its own end is all that can be known.
     // Each round has more time, for a computer that is slow to list its processes.
     let round = END_ROUND_MS
-    while ((await tree.end(round)) === 'running') {
+    while ((await tree.end(round, { callsAgain: true })) === 'running') {
       round = Math.min(round * 2, LONGEST_LIST_MS)
     }
     running.delete(agent)

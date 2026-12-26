@@ -252,9 +252,10 @@ export type ProcessTree = {
   remember: () => Promise<void>
   /**
    * Ends every process of the target until none is left, or until the time is over. Each gets one SIGTERM, so that it
-   * can clean up, and SIGKILL a moment later. With `force` SIGKILL comes at once.
+   * can clean up, and SIGKILL a moment later. With `force` SIGKILL comes at once. Set `callsAgain` when another call
+   * follows a `running`. SIGKILL is then left to that call if this one has too little time for the full wait.
    */
-  end: (timeoutMs: number, options?: { force?: boolean }) => Promise<EndResult>
+  end: (timeoutMs: number, options?: { force?: boolean; callsAgain?: boolean }) => Promise<EndResult>
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
@@ -292,7 +293,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  async function end(timeoutMs: number, { force = false } = {}): Promise<EndResult> {
+  async function end(timeoutMs: number, { force = false, callsAgain = false } = {}): Promise<EndResult> {
     const deadline = Date.now() + timeoutMs
     if (force) {
       killFrom = 0
@@ -305,16 +306,18 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const found = await find(deadline - Date.now())
       if (!found || found === 'late') {
-        // No other list follows in this time, so what the last one found is killed too.
-        new Set([...liveRoots(), ...last.map(({ pid }) => pid)]).forEach((pid) => signal(pid, 'SIGKILL'))
-        return found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
+        const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
+        // When no other list follows, what the last one found is killed too.
+        const rest = callsAgain && result === 'running' ? [] : last.map(({ pid }) => pid)
+        new Set([...liveRoots(), ...rest]).forEach((pid) => signal(pid, 'SIGKILL'))
+        return result
       }
       if (found.length === 0) {
         return 'gone'
       }
       last = found
-      // Half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
-      killFrom ??= Date.now() + Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2)
+      // In the only call, half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
+      killFrom ??= Date.now() + (callsAgain ? TERM_GRACE_MS : Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2))
       const untilKill = killFrom - Date.now()
       found.forEach((entry) => stop(entry, untilKill <= 0))
       const left = deadline - Date.now()

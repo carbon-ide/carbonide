@@ -32,6 +32,8 @@ const OTHER = '    1     0     1 Ss   Fri Dec 26 10:00:00 2026     /sbin/launchd
 const SERVER = '  501     1   501 S    Fri Dec 26 10:00:01 2026     node server.js'
 /** Below the server, in a process group of its own. */
 const WORKER = '  502   501   502 S    Fri Dec 26 10:00:02 2026     node worker.js'
+/** In the group of the server, which is gone. */
+const LEFTOVER = '  502     1   501 S    Fri Dec 26 10:00:02 2026     node worker.js'
 const TARGET ={ roots: [{ pid: 501, startedAt: 0 }], tags: [] }
 
 describe('ending processes where the list is made by a program', () => {
@@ -101,6 +103,21 @@ describe('ending processes where the list is made by a program', () => {
     expect(gone).toBe(false)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(gone).toBe(true)
+  })
+
+  it.each([
+    ['the next list is cut off', [4500]],
+    ['the next lists are fast', [4500, 50]]
+  ])('gives a leftover the full time to clean up at the end of a round when %s', async (_name, times) => {
+    listed = [OTHER, LEFTOVER].join('\n')
+    listTimes = [...times]
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)
+    child.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(5499)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM']])
+    await vi.advanceTimersByTimeAsync(4501)
+    expect(process.kill).toHaveBeenCalledWith(502, 'SIGKILL')
   })
 
   it('waits for the list before it stops a harness, but not long', async () => {
