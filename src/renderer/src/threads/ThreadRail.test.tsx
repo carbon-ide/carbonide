@@ -148,6 +148,26 @@ describe('the runs to review', () => {
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
   })
 
+  it('give links, images and comments their folder before a session starts again', async () => {
+    const changed: AgentRunSnapshot = { ...run('a'), changes: [{ kind: 'edited', path: 'app/page.tsx' }] }
+    const store = memoryStore()
+    const before = await setupRail('/tmp/one', store, { runs: [changed] })
+    before.publish({
+      chatId: await finished(before, 'Alpha', 'See [the page](app/page.tsx) ![shot](shot.png)'),
+      event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null }
+    })
+    before.close()
+
+    const rail = await setupRail('/tmp/one', memoryStore(store.saved), { runs: [changed] })
+    const bases = ['/runs/a', '/tmp/one']
+    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases })
+    await rail.user.click(within(log()).getByRole('button', { name: /the page/ }))
+    expect(rail.files.preview).toHaveBeenLastCalledWith({ path: 'app/page.tsx', bases })
+    await rail.user.keyboard('{Escape}')
+    await rail.user.click(screen.getByRole('button', { name: 'Comment on app/page.tsx' }))
+    expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument()
+  })
+
   it('keep their error and question in reach when another thread is open', async () => {
     const kept: AgentRunSnapshot = { ...run('a'), settled: 'accepted', copyLeft: true, copyKept: true }
     const rail = await setupRail('/tmp/one', memoryStore(), {

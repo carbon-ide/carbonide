@@ -123,8 +123,13 @@ export function ThreadRail({
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
 
+  /** Where the agent of a thread works. Until a session starts in this window, only the run of the thread knows it. */
+  const folderOf = ({ activeId, state: { cwd } }: Chat): string | null => {
+    const runId = state?.threads.find((entry) => entry.id === activeId)?.runId
+    return cwd ?? runs.find((run) => run.id === runId)?.cwd ?? null
+  }
   /** Only the agent that works in the folder of a run knows its changes. */
-  const reviewIn = ({ enabled, state: { cwd }, addChip }: Chat, run: AgentRunSnapshot): ReactElement => (
+  const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
       run={run}
@@ -133,7 +138,7 @@ export function ThreadRail({
       question={copyQuestions[run.id]?.text}
       onHideError={() => onHideRunError(run.id)}
       onComment={
-        enabled && run.cwd === cwd ? (path, comment) => addChip(reviewChip(path, comment)) : undefined
+        of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
       }
       onAction={(action, copyQuestionShown) => {
         // Stop and Discard both end the turn of a run that is still at work.
@@ -190,6 +195,7 @@ export function ThreadRail({
         {...pane}
         thread={thread}
         chat={chat}
+        folder={folderOf(chat)}
         lost={open?.lost}
         models={models}
         picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
@@ -215,7 +221,7 @@ export function ThreadRail({
         ))}
       </ThreadPane>
       {side ? (
-        <ThreadPane {...pane} thread={side} chat={sideChat}>
+        <ThreadPane {...pane} thread={side} chat={sideChat} folder={folderOf(sideChat)}>
           {sideRuns.map((run) => reviewIn(sideChat, run))}
         </ThreadPane>
       ) : null}

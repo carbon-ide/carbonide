@@ -663,6 +663,8 @@ export type ThreadPaneProps = {
   /** How the composer works. */
   composer: ChatSettings
   files?: FilesApi
+  /** Where the agent of the thread works. Null while it has no copy of the project. */
+  folder: string | null
   /** `bases` are the folders that a relative path can belong to. */
   onPreview: (path: string, bases: string[]) => void
   onCopy: (text: string) => void
@@ -685,6 +687,7 @@ export function ThreadPane({
   onDisplayChange,
   composer,
   files,
+  folder,
   onPreview,
   onCopy,
   lead,
@@ -696,9 +699,9 @@ export function ThreadPane({
   // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const { isSide, root } = chat
-  const { cwd, items, status } = chat.state
+  const { items, status } = chat.state
   // The agent names files in its own copy first. A file it did not change is also in the project.
-  const bases = useMemo(() => [cwd, root].filter((folder): folder is string => folder !== null), [cwd, root])
+  const bases = useMemo(() => [folder, root].filter((base): base is string => base !== null), [folder, root])
   const preview = useCallback((path: string) => onPreview(path, bases), [bases, onPreview])
   const hasTurns = items.some((item) => item.kind === 'user')
   const sides = state?.threads.filter((entry) => thread && entry.parentId === thread.id) ?? []

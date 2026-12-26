@@ -205,6 +205,7 @@ export async function setupRail(
   await act(async () => undefined)
   return {
     api: chat.api,
+    files,
     store,
     user,
     notice,
