@@ -265,9 +265,14 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   /** When SIGKILL replaces SIGTERM. Set once, so a later round does not start with SIGTERM again. */
   let killFrom: number | null = null
   /**
-   * What the last complete list of `end` found, until it got SIGKILL. Kept for a later round whose list is late. Each
-   * is killed from here only once, because another process can have its number after that. Always empty on Windows,
-   * where the first signal already ends a process and its number can be used again at once.
+   * The numbers that got SIGKILL. None gets a second one, because another process can have the number by then. A list
+   * that was begun before can still show the process that is gone.
+   */
+  const killed = new Set<number>()
+  /**
+   * What the last complete list of `end` found, until it got SIGKILL. That is sent when it is due, also while the next
+   * list is still being made. Always empty on Windows, where the first signal already ends a process and its number
+   * can be used again at once.
    */
   let last: ProcessEntry[] = []
   /** The last complete list still had a process of the target. */
@@ -289,10 +294,23 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return found
   }
 
+  function kill(pid: number): void {
+    if (!killed.has(pid)) {
+      killed.add(pid)
+      signal(pid, 'SIGKILL')
+    }
+  }
+
+  function killLast(): void {
+    const due = last
+    last = []
+    due.forEach(({ pid }) => kill(pid))
+  }
+
   function stop({ pid, started }: ProcessEntry, force: boolean): void {
     const id = `${pid} ${started}`
     if (force) {
-      signal(pid, 'SIGKILL')
+      kill(pid)
     } else if (!asked.has(id)) {
       asked.add(id)
       signal(pid, 'SIGTERM')
@@ -309,18 +327,22 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       liveRoots().forEach((pid) => taskkill(pid))
     }
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
-      const found = await find(deadline - Date.now())
+      const listing = find(deadline - Date.now())
+      // A slow list must not hold back a SIGKILL that is due.
+      const timer =
+        killFrom !== null && last.length > 0 ? setTimeout(killLast, Math.max(0, killFrom - Date.now())) : undefined
+      const found = await listing
+      clearTimeout(timer)
       if (!found || found === 'late') {
         const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
-        const rest = waits ? [] : last.map(({ pid }) => pid)
+        if (!waits) {
+          killLast()
+        }
         // On Windows only a list that was just made tells whose number it is. The roots were left to taskkill above.
         if (process.platform !== 'win32') {
-          new Set([...liveRoots(), ...rest]).forEach((pid) => signal(pid, 'SIGKILL'))
-        }
-        if (!waits) {
-          last = []
+          liveRoots().forEach(kill)
         }
         return result
       }

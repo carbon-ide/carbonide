@@ -186,15 +186,22 @@ describe('an agent process that outlives every wait', () => {
     await run.work('claude', 'Work')
     const pids = await stubborn.started()
     const kill = process.kill.bind(process)
-    const blocked = vi
-      .spyOn(process, 'kill')
-      .mockImplementation((pid, signal) => (signal === 'SIGKILL' ? true : kill(pid, signal)))
+    // SIGKILL is sent only once, so it is held back here and takes effect later.
+    const held = new Set<number>()
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (signal !== 'SIGKILL') {
+        return kill(pid, signal)
+      }
+      held.add(pid)
+      return true
+    })
     await expectRefused(run, 'early')
     await vi.waitFor(() => expect(blocked).toHaveBeenCalledWith(pids[0], 'SIGKILL'), { timeout: 12_000, interval: 50 })
     // Longer than the time that a killed process gets.
     await new Promise((done) => setTimeout(done, 1200))
     await expectRefused(run, 'late')
     blocked.mockRestore()
+    ;[...held].filter(isRunning).forEach((pid) => process.kill(pid, 'SIGKILL'))
     await expectAccepted(run)
   }, 40_000)
 })

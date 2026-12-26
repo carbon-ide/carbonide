@@ -123,9 +123,9 @@ describe('ending processes where the list is made by a program', () => {
   })
 
   it.each([
-    ['at the end of the round when the wait is over by then', [3000], 5000],
-    ['in a later round when the lists of all later rounds are late', [4500, Infinity], 15_000]
-  ])('kills a leftover without another list %s', async (_name, times, killedAt) => {
+    ['in the same round', [3000, Infinity], 4000],
+    ['in the next round', [4500, Infinity], 5500]
+  ])('kills a leftover as soon as the wait is over %s, although the list hangs', async (_name, times, killedAt) => {
     listed = [OTHER, LEFTOVER].join('\n')
     listTimes = [...times]
     const child = Object.assign(new EventEmitter(), { pid: 501 })
@@ -136,11 +136,9 @@ describe('ending processes where the list is made by a program', () => {
     await vi.advanceTimersByTimeAsync(1)
     const signals = [[502, 'SIGTERM'], [502, 'SIGKILL']]
     expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
-    if (times.includes(Infinity)) {
-      // Another process can have the number by the time the next round ends.
-      await vi.advanceTimersByTimeAsync(LONGEST_LIST_MS)
-      expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
-    }
+    // Another process can have the number by the time the next round ends.
+    await vi.advanceTimersByTimeAsync(LONGEST_LIST_MS)
+    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
   })
 
   it.each([

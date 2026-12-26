@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isRunning } from '../stubborn.fixtures'
 import { connectCodex, endProcess } from './codex-connection'
 
 const platform = process.platform
@@ -43,12 +44,18 @@ describe.skipIf(platform === 'win32')('closeAndWait', () => {
       { command: process.execPath, args: ['-e', server], env: { PATH: process.env.PATH } },
       { onNotification: () => undefined, onRequest: () => undefined, onExit: () => undefined }
     )
-    const blocked = vi.spyOn(process, 'kill').mockReturnValue(true)
+    const held = new Set<number>()
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+      held.add(pid)
+      return true
+    })
     try {
       await expect(connection.closeAndWait()).resolves.toBe(false)
       expect(blocked).toHaveBeenCalledWith(expect.any(Number), 'SIGKILL')
     } finally {
       blocked.mockRestore()
+      // SIGKILL is sent only once, so what was held back is sent here.
+      ;[...held].filter(isRunning).forEach((pid) => process.kill(pid, 'SIGKILL'))
     }
     await connection.exited
   })
