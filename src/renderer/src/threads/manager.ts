@@ -1574,11 +1574,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const context = fork ? historyOf(from) : []
+      const { quote, citations } = from.draft
       // The draft held the command.
       update(id, (thread) => ({ ...thread, draft: EMPTY_DRAFT }))
       openDraft()
       const next = state.openId ?? ''
-      update(next, (thread) => (fork ? { ...withChoice(thread, choiceOf(from)), context } : thread))
+      update(next, (thread) => ({
+        ...(fork ? { ...withChoice(thread, choiceOf(from)), context } : thread),
+        draft: { ...thread.draft, quote, citations }
+      }))
       if (context.length > 0) {
         // The transcript does not show the context, so this says that it is there.
         note(next, `This thread goes on from "${threadTitle(from)}". The agent gets that conversation.`)

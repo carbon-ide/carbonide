@@ -867,6 +867,21 @@ describe('side chats and forks', () => {
     )
   })
 
+  it.each([
+    ['/clear', false],
+    ['/fork', true]
+  ])('moves the cited plans and the passage to the new thread with %s', async (_name, fork) => {
+    const { manager, api, get, talk, openId } = await setup()
+    const id = await talk('Build it')
+    manager.cite(id, 'The plan')
+    manager.setDraft(id, { quote: 'A passage' })
+    manager.clear(id, { text: 'Implement this', files: [], chips: [] }, fork)
+    expect(get(id).draft).toEqual({ text: '', quote: null, files: [], threads: [] })
+    expect(openId()).not.toBe(id)
+    manager.send(openId())
+    expect(api.send.mock.lastCall?.[0].prompt).toBe('About this passage:\n> A passage\n\n> The plan\n\nImplement this')
+  })
+
   it('forks the conversation up to the chosen reply', async () => {
     const { manager, api, emit, get, talk, openId } = await setup()
     const id = await talk('One', 'First reply')
