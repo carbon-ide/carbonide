@@ -233,6 +233,38 @@ describe('a restart', () => {
     })
   })
 
+  it('puts the messages that waited in the queue before the one that the user was writing', async () => {
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    const queue = (text: string, files: string[] = []): void => {
+      before.manager.setDraft(id, { text, files })
+      before.manager.send(id)
+    }
+    queue('First', ['/a.png'])
+    queue('Second')
+    before.manager.setDraft(id, { text: 'Third', files: ['/b.txt', '/a.png'] })
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    expect(after.get(id).draft).toMatchObject({ text: 'First\n\nSecond\n\nThird', files: ['/a.png', '/b.txt'] })
+    after.manager.send(id)
+    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'First\n\nSecond\n\nThird',
+      attachments: [
+        { kind: 'image', path: '/a.png' },
+        { kind: 'file', path: '/b.txt' }
+      ]
+    })
+
+    // The host has not taken the first one yet, but it is on its way, so it must not go out again.
+    before.api.send.mockReturnValueOnce(new Promise(() => undefined))
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(before.api.send.mock.lastCall?.[0].prompt).toBe('First')
+    before.manager.flush()
+    const later = await setup({ store: memoryStore(before.store.saved) })
+    expect(later.get(id).draft).toMatchObject({ text: 'Second\n\nThird', files: ['/b.txt', '/a.png'] })
+  })
+
   it('ends the calls of a turn that was cut off, and saves only a part of a long output', async () => {
     const before = await setup()
     const id = await before.talk('Work', null)
