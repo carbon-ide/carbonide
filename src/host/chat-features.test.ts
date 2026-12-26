@@ -206,6 +206,22 @@ describe('attachments', () => {
   })
 })
 
+describe('the agent of a turn', () => {
+  it('is named at the start of every turn, for a window that was loaded again', async () => {
+    const { adapter } = agent()
+    const { send, events, ended } = await open(adapter)
+    await send('One')
+    await ended(1)
+    events.length = 0
+    await send('Two')
+    await ended(1)
+    const types = events.map(({ type }) => type)
+    expect(types.filter((type) => type === 'chat.agent')).toHaveLength(1)
+    expect(types.indexOf('chat.agent')).toBeLessThan(types.indexOf('chat.turn'))
+    expect(events[0]).toMatchObject({ type: 'chat.agent', provider: 'fake', capabilities: { steer: true } })
+  })
+})
+
 describe('steer', () => {
   it('gives a message with its files to the running turn', async () => {
     const { adapter, steer } = agent()

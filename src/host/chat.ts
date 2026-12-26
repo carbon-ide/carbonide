@@ -522,9 +522,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       project: handingOff && run.reused && previous ? previous.setup.project : offered
     }
     const reloaded = resuming && previous.setup.agent !== setup.agent
-    if (before?.provider !== provider) {
-      publish({ chatId: chat.id, event: agentEvent(agent) })
-    }
+    // Also when it is the same one, because a window that was loaded again does not know it.
+    publish({ chatId: chat.id, event: agentEvent(agent) })
     chat.agent = agent
     chat.session = {
       id: sessionId,
