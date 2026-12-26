@@ -38,6 +38,8 @@ export type AdapterControlContext = {
   cwd: string
   signal: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the action was answered, until the process that worked in it is gone. */
+  hold: (gone: Promise<void>) => void
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string }

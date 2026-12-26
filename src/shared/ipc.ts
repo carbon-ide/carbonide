@@ -265,7 +265,9 @@ export const HOST_MESSAGE = {
   response: 'carbonide.host.response',
   event: 'carbonide.host.event',
   /** Sent to the host process itself, not over its port. */
-  shutdown: 'carbonide.host.shutdown'
+  shutdown: 'carbonide.host.shutdown',
+  /** Sent by the host process itself, not over its port: the agent processes that run now. */
+  processes: 'carbonide.host.processes'
 } as const
 
 export type HostRequest =

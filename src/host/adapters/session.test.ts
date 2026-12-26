@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
 import { createSessionHost, type SessionHost } from './session'
@@ -245,7 +246,7 @@ describe('createSessionHost', () => {
     await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
   })
 
-  it('closes after five seconds when a session never ends', async () => {
+  it('closes after a short time when a session never ends, so that the host can kill it', async () => {
     const cancel = vi.fn()
     const host = createSessionHost({
       adapters: [
@@ -269,7 +270,7 @@ describe('createSessionHost', () => {
         closed = true
       })
       expect(cancel).toHaveBeenCalledOnce()
-      await vi.advanceTimersByTimeAsync(4999)
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_CANCEL_MS - 1)
       expect(closed).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       await closing

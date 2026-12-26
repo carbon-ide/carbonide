@@ -1,11 +1,10 @@
-import { spawn, type ChildProcess } from 'node:child_process'
-import { join } from 'node:path'
+import type { ChildProcess } from 'node:child_process'
+import { taskkill } from '../process-tree'
+import { CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS } from '../stop-times'
+import { startAgentProcess, type AgentProcess } from './agent-process'
 import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
-const EXIT_GRACE_MS = 2000
-/** How long a process may take to exit once close has sent the last signal. */
-const EXIT_WAIT_MS = 1000
 const METHOD_NOT_FOUND = -32601
 
 export type CodexLaunch = {
@@ -33,8 +32,8 @@ export type CodexConnection = {
   refuse: (id: RpcId, message: string) => void
   close: () => void
   /**
-   * Resolves once every process holding the output is gone and can no longer change a thread.
-   * This can take longer than the signals: a process below the one they reach may outlive it.
+   * Resolves once Codex, everything it started, and every process holding the output are gone and can no longer
+   * change a file or a thread. This can take longer than the signals: a process they do not reach may outlive them.
    */
   exited: Promise<void>
   /** Closes the connection and waits a limited time for `exited`. Returns whether it happened. */
@@ -64,12 +63,12 @@ type RpcMessage = {
   error?: { code?: number; message?: string }
 }
 
-function spawnCodex(launch: CodexLaunch, cwd: string | undefined): ChildProcess {
+function spawnCodex(launch: CodexLaunch, cwd: string | undefined): AgentProcess {
   const env = envForVendor('codex', launch.env)
   delete env.ELECTRON_RUN_AS_NODE
   const resolved = resolveVendorCommand(launch.command, env)
   const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)
-  return spawn(
+  return startAgentProcess(
     windowsShim ? (env.ComSpec ?? 'cmd.exe') : resolved,
     windowsShim ? ['/d', '/s', '/c', windowsShimCommand(resolved, launch.args)] : launch.args,
     { cwd, env, stdio: ['pipe', 'pipe', 'inherit'], windowsVerbatimArguments: windowsShim }
@@ -88,26 +87,30 @@ export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.exitCode !== null || child.signalCode !== null) {
     return
   }
-  const taskkill = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'taskkill.exe')
-  try {
-    spawn(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).on('error', () =>
-      child.kill(signal)
-    )
-  } catch {
-    // Node reports only some launch failures through the event. A blocked taskkill makes spawn itself throw.
-    child.kill(signal)
-  }
+  taskkill(child.pid, () => child.kill(signal))
 }
 
-/** Starts `codex app-server` and finishes the initialize handshake. Traffic is one JSON message per line on stdio. */
+/**
+ * Starts `codex app-server` and finishes the initialize handshake. Traffic is one JSON message per line on stdio.
+ * With a `cwd` Codex works in a run's folder, so a failed start is reported only once the process is gone.
+ */
 export async function connectCodex(
   launch: CodexLaunch,
   handlers: CodexHandlers,
   options: { cwd?: string; signal?: AbortSignal } = {}
 ): Promise<CodexConnection> {
   options.signal?.throwIfAborted()
-  const child = spawnCodex(launch, options.cwd)
-  const processExited = new Promise<void>((resolve) => child.once('close', () => resolve()))
+  const agent = spawnCodex(launch, options.cwd)
+  const { child } = agent
+  const outputEnded = new Promise<void>((resolve) => {
+    child.once('close', () => resolve())
+    child.once('error', () => {
+      if (child.pid === undefined) {
+        resolve()
+      }
+    })
+  })
+  const processExited = Promise.all([outputEnded, agent.gone]).then(() => undefined)
   let markSignalsSent = (): void => undefined
   const signalsSent = new Promise<void>((resolve) => {
     markSignalsSent = resolve
@@ -138,13 +141,14 @@ export async function connectCodex(
     options.signal?.removeEventListener('abort', close)
     rejectPending(new Error('Codex was stopped.'))
     // The app-server exits when its input ends. The signals are for one that does not.
+    agent.remember()
     child.stdin?.end()
     const timers = [
-      setTimeout(() => endProcess(child, 'SIGTERM'), EXIT_GRACE_MS),
+      setTimeout(() => endProcess(child, 'SIGTERM'), CODEX_EXIT_GRACE_MS),
       setTimeout(() => {
-        endProcess(child, 'SIGKILL')
+        agent.end()
         markSignalsSent()
-      }, EXIT_GRACE_MS * 2)
+      }, CODEX_EXIT_GRACE_MS * 2)
     ]
     timers.forEach((timer) => timer.unref?.())
     child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
@@ -268,6 +272,9 @@ export async function connectCodex(
   } catch (error) {
     // The caller reports the failure as the end of the session, so the process must be gone by then.
     await closeAndWait()
+    if (options.cwd !== undefined) {
+      await processExited
+    }
     throw error
   }
   write({ method: 'initialized' })

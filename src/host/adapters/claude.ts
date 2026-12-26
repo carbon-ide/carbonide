@@ -24,6 +24,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
@@ -127,7 +128,6 @@ function windowByName(name: string): number {
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
-const CANCEL_GRACE_MS = 3000
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -248,7 +248,7 @@ export function createClaudeAdapter(
   const env = options.env ?? process.env
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
-  const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null

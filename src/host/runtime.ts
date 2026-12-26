@@ -12,6 +12,7 @@ import {
   type HostResponse
 } from '../shared/ipc'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
@@ -38,6 +39,7 @@ import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
+import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 
 export type HostPort = {
@@ -75,8 +77,6 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-/** Longer than an agent that ignores the interrupt, its closed input and SIGTERM can take: up to 10 seconds. */
-const SESSION_END_TIMEOUT_MS = 15000
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
@@ -86,7 +86,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
   saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
-  /** Resolves when the agent sessions have ended, so their processes do not outlive the host. */
+  /** Ends the agent sessions, and kills the agent processes that do not end by themselves in a short time. */
   stop(): Promise<void>
 } {
   const compilers = options.compilers
@@ -1100,11 +1100,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     getSourceHashes,
     saveBriefs: async (request) =>
       briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
-    stop: () => {
+    stop: async () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
       chat.close()
-      return sessions.close()
+      await sessions.close()
+      await endAgentProcesses(SHUTDOWN_END_MS)
     }
   }
 }

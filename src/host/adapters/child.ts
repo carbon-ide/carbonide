@@ -1,10 +1,11 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import type {
   AdapterCapabilities,
   AdapterEvent,
   AdapterProvider,
   PermissionDecision
 } from '../../shared/adapters'
+import { HARNESS_CANCEL_GRACE_MS, HARNESS_KILL_GRACE_MS } from '../stop-times'
+import { startAgentProcess, type AgentProcess, type StartProcess } from './agent-process'
 import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter } from './types'
 
 export const HARNESS_CHILD_MESSAGE = {
@@ -16,37 +17,18 @@ export const HARNESS_CHILD_MESSAGE = {
 } as const
 
 const OUTPUT_GRACE_MS = 1000
-/** How long a harness may take to end by itself after a cancel, and then after SIGTERM. */
-const CANCEL_GRACE_MS = 4000
-const KILL_GRACE_MS = 2000
 
 export type HarnessChildHandle = {
   pid: number | undefined
   send: (message: unknown) => void
   kill: () => void
   onEvent: (listener: (event: AdapterEvent) => void) => void
+  /** Called once the process and everything it started are gone. */
   onExit: (listener: (code: number | null) => void) => void
 }
 
-export type HarnessSpawn = (
-  command: string,
-  args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv }
-) => ChildProcess
-
-export function spawnHarnessProcess(
-  command: string,
-  args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv }
-): ChildProcess {
-  return spawn(command, args, {
-    cwd: options.cwd,
-    env: options.env,
-    stdio: ['pipe', 'pipe', 'inherit']
-  })
-}
-
-export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
+export function attachHarnessChild(agent: AgentProcess): HarnessChildHandle {
+  const { child } = agent
   const eventListeners = new Set<(event: AdapterEvent) => void>()
   const exitListeners = new Set<(code: number | null) => void>()
   let buffer = ''
@@ -91,16 +73,19 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
   child.stdout?.on('error', () => {
     // The process end handler reports the failed session.
   })
-  child.on('error', () => {
-    finish(null)
+  const outputEnded = new Promise<number | null>((resolve) => {
+    child.once('error', () => {
+      if (child.pid === undefined) {
+        resolve(null)
+      }
+    })
+    child.once('close', resolve)
+    child.once('exit', (code) => {
+      // Another process can hold the output open after the harness itself is gone.
+      setTimeout(() => resolve(code), OUTPUT_GRACE_MS)
+    })
   })
-  child.on('close', (code) => {
-    finish(code)
-  })
-  child.on('exit', (code) => {
-    // Another process can hold the output open after the harness itself is gone.
-    setTimeout(() => finish(code), OUTPUT_GRACE_MS)
-  })
+  void Promise.all([outputEnded, agent.gone]).then(([code]) => finish(code))
 
   return {
     pid: child.pid,
@@ -108,12 +93,13 @@ export function attachHarnessChild(child: ChildProcess): HarnessChildHandle {
       child.stdin?.write(`${JSON.stringify(message)}\n`)
     },
     kill: () => {
+      agent.remember()
       child.kill('SIGTERM')
       setTimeout(() => {
         if (!finished) {
-          child.kill('SIGKILL')
+          agent.end()
         }
-      }, KILL_GRACE_MS).unref()
+      }, HARNESS_KILL_GRACE_MS).unref()
     },
     onEvent: (listener) => {
       eventListeners.add(listener)
@@ -129,17 +115,22 @@ export function startHarnessChild(options: {
   args: string[]
   cwd: string
   env?: NodeJS.ProcessEnv
-  spawn?: HarnessSpawn
+  spawn?: StartProcess
 }): HarnessChildHandle {
-  const spawnChild = options.spawn ?? spawnHarnessProcess
-  const child = spawnChild(options.command, options.args, {
-    cwd: options.cwd,
-    env: {
-      ...(options.env ?? process.env),
-      ELECTRON_RUN_AS_NODE: '1'
-    }
-  })
-  return attachHarnessChild(child)
+  const agent = startAgentProcess(
+    options.command,
+    options.args,
+    {
+      cwd: options.cwd,
+      env: {
+        ...(options.env ?? process.env),
+        ELECTRON_RUN_AS_NODE: '1'
+      },
+      stdio: ['pipe', 'pipe', 'inherit']
+    },
+    options.spawn
+  )
+  return attachHarnessChild(agent)
 }
 
 function childCommand(): { command: string; env: NodeJS.ProcessEnv } {
@@ -153,7 +144,7 @@ export function createChildAdapter(options: {
   provider: AdapterProvider
   capabilities: AdapterCapabilities
   modulePath: string
-  spawn?: HarnessSpawn
+  spawn?: StartProcess
 }): AgentAdapter {
   async function startInChild(context: AdapterSessionContext): Promise<AdapterSessionHandle> {
     const runtime = childCommand()
@@ -218,7 +209,7 @@ export function createChildAdapter(options: {
         }
         cancelled = true
         child.send({ type: HARNESS_CHILD_MESSAGE.cancel, sessionId: context.sessionId })
-        const timer = setTimeout(() => child.kill(), CANCEL_GRACE_MS)
+        const timer = setTimeout(() => child.kill(), HARNESS_CANCEL_GRACE_MS)
         child.onExit(() => clearTimeout(timer))
       }
     }

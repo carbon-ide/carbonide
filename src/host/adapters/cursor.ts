@@ -35,7 +35,6 @@ import {
 import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
-const DISPOSE_TIMEOUT_MS = 5000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -213,12 +212,12 @@ async function toImage(
   return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
 }
 
+/**
+ * Waits for as long as it takes, because the commands of the agent can write files until then. The host kills them when
+ * the app closes. After a failure the SDK reports nothing more, so waiting on would only block the run.
+ */
 async function closeAgent(agent: CursorAgent): Promise<void> {
-  await withTimeout(
-    agent[Symbol.asyncDispose](),
-    DISPOSE_TIMEOUT_MS,
-    'Cursor did not close the agent in time.'
-  ).catch(() => undefined)
+  await agent[Symbol.asyncDispose]().catch(() => undefined)
 }
 
 /**

@@ -1,0 +1,107 @@
+import { spawn } from 'node:child_process'
+import { afterEach, describe, expect, it } from 'vitest'
+import { isRunning, startStubborn } from './stubborn.fixtures'
+import {
+  AGENT_TAG,
+  endProcesses,
+  parsePs,
+  parseWindowsList,
+  selectProcesses,
+  type ProcessEntry,
+  type ProcessRoot
+} from './process-tree'
+
+const SELF = 1000
+
+function entry(pid: number, parent: number, fields: Partial<ProcessEntry> = {}): ProcessEntry {
+  return { pid, parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
+}
+
+function select(entries: ProcessEntry[], roots: ProcessRoot[], known?: Map<number, string>): number[] {
+  return selectProcesses(entries, roots, known, SELF).map(({ pid }) => pid)
+}
+
+describe('selectProcesses', () => {
+  const root: ProcessRoot = { pid: 10, startedAt: 5000 }
+
+  it('takes a root with everything below it, in any order, and nothing else', () => {
+    expect(select([entry(12, 11), entry(11, 10), entry(10, SELF), entry(20, SELF), entry(SELF, 1)], [root])).toEqual([
+      12, 11, 10
+    ])
+  })
+
+  it('takes a process that lost its parent by its tag, its group, or an earlier list', () => {
+    const entries = [
+      entry(11, 1, { tagged: true }),
+      entry(12, 1, { group: 10 }),
+      entry(13, 1),
+      entry(14, 1, { group: 13 }),
+      entry(15, 1)
+    ]
+    expect(select(entries, [{ ...root, ended: true }], new Map([[13, 'start-13']]))).toEqual([11, 12, 13, 14])
+  })
+
+  it('never takes the group that Carbonide itself is in, or Carbonide', () => {
+    const entries = [entry(10, SELF, { group: 900 }), entry(900, 1, { group: 900 }), entry(SELF, 900, { group: 900 })]
+    expect(select(entries, [root])).toEqual([10])
+    expect(select([entry(SELF, 1, { tagged: true })], [{ pid: SELF, startedAt: 0 }])).toEqual([])
+  })
+
+  it('leaves a later process alone that got the number of one that ended', () => {
+    const reused = [entry(10, 1, { group: 10, started: 'later' }), entry(11, 10, { group: 10 })]
+    expect(select(reused, [{ ...root, ended: true }], new Map([[10, 'start-10']]))).toEqual([])
+  })
+
+  it('compares the start on Windows, where a process keeps the number of a parent that is gone', () => {
+    const windows = (pid: number, parent: number, startedAt: number): ProcessEntry =>
+      entry(pid, parent, { group: null, startedAt })
+    const entries = [windows(11, 10, 6000), windows(12, 10, 1000), windows(13, 11, 7000), windows(14, 11, 2000)]
+    expect(select(entries, [{ ...root, ended: true }])).toEqual([11, 13])
+  })
+})
+
+describe('reading the process list', () => {
+  it('reads ps, with the environment after the command, and skips zombies', () => {
+    const output = [
+      '    1     0     1 Ss   Fri Dec 26 10:00:00 2026     /sbin/launchd',
+      '  501     1   500 S+   Sat Dec  6 09:01:02 2026     node agent.js PATH=/bin CARBONIDE_AGENT_TAG=one LANG=C',
+      '  502   501   500 Z    Fri Dec 26 10:00:02 2026     (node)',
+      '  503     1   503 S    Fri Dec 26 10:00:03 2026     node CARBONIDE_AGENT_TAG=one-more'
+    ].join('\n')
+    expect(parsePs(output, [`${AGENT_TAG}=one`])).toEqual([
+      { pid: 1, parent: 0, group: 1, started: 'Fri Dec 26 10:00:00 2026', startedAt: null, tagged: false },
+      { pid: 501, parent: 1, group: 500, started: 'Sat Dec  6 09:01:02 2026', startedAt: null, tagged: true },
+      { pid: 503, parent: 1, group: 503, started: 'Fri Dec 26 10:00:03 2026', startedAt: null, tagged: false }
+    ])
+  })
+
+  it('reads the list of Windows', () => {
+    expect(parseWindowsList('4 0 1766743200000\r\n812 4 1766743201500\r\nGet-CimInstance : failed\r\n')).toEqual([
+      { pid: 4, parent: 0, group: null, started: '1766743200000', startedAt: 1766743200000, tagged: false },
+      { pid: 812, parent: 4, group: null, started: '1766743201500', startedAt: 1766743201500, tagged: false }
+    ])
+  })
+})
+
+describe('endProcesses', () => {
+  const cleanUp: Array<() => void> = []
+
+  afterEach(() => {
+    cleanUp.splice(0).forEach((end) => end())
+  })
+
+  it('ends a process and what it started, although both ignore SIGTERM, and leaves others alone', async () => {
+    const tree = await startStubborn()
+    const other = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore' })
+    cleanUp.push(tree.cleanUp, () => other.kill('SIGKILL'))
+    expect(tree.pids).toHaveLength(2)
+    const [pid = 0] = tree.pids
+    await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
+    expect(tree.pids.filter(isRunning)).toEqual([])
+    expect(isRunning(other.pid ?? 0)).toBe(true)
+  })
+
+  it('answers at once when nothing is left', async () => {
+    await expect(endProcesses({ roots: [], tags: [`${AGENT_TAG}=nobody`] }, 10_000)).resolves.toBe('gone')
+  })
+})

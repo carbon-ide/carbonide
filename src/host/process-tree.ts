@@ -1,0 +1,303 @@
+import { execFile, spawn } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+/** In the environment of the host, and so of everything it starts. A new value for each host. */
+export const HOST_TAG = 'CARBONIDE_HOST_TAG'
+/** In the environment of one agent process and of everything it starts. */
+export const AGENT_TAG = 'CARBONIDE_AGENT_TAG'
+
+export type ProcessRoot = {
+  pid: number
+  /** When it was started, in milliseconds. */
+  startedAt: number
+  /** It is known to be gone, so another process can have its number by now. */
+  ended?: boolean
+}
+
+export type ProcessTarget = {
+  roots: ProcessRoot[]
+  /** Entries of the environment, as `NAME=value`, that mark a process as one of the target. */
+  tags: string[]
+}
+
+/** `unknown` when the running processes cannot be listed. */
+export type EndResult = 'gone' | 'running' | 'unknown'
+
+export type ProcessEntry = {
+  pid: number
+  parent: number
+  /** Null on Windows, which has no process groups. */
+  group: number | null
+  /** Tells a process from a later one with the same number. */
+  started: string
+  /** In milliseconds. Known only on Windows, where a parent number can belong to a process that is long gone. */
+  startedAt: number | null
+  tagged: boolean
+}
+
+const LIST_TIMEOUT_MS = 5000
+const MAX_LIST_BYTES = 256 * 1024 * 1024
+/** The clock of the process list and the one of Node can differ a little. */
+const CLOCK_SLACK_MS = 1000
+
+function hasTag(pid: string, tags: string[]): boolean {
+  try {
+    const environment = readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0')
+    return tags.some((tag) => environment.includes(tag))
+  } catch {
+    // The process of another user.
+    return false
+  }
+}
+
+function listFromProc(tags: string[]): ProcessEntry[] | null {
+  let names: string[]
+  try {
+    names = readdirSync('/proc')
+  } catch {
+    return null
+  }
+  const entries: ProcessEntry[] = []
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) {
+      continue
+    }
+    try {
+      const stat = readFileSync(`/proc/${name}/stat`, 'latin1')
+      // The command is in parentheses and can contain spaces and parentheses itself.
+      const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
+      // A zombie does nothing any more. It only waits for its parent to read the exit code.
+      if (fields[0] === 'Z' || fields[0] === 'X') {
+        continue
+      }
+      entries.push({
+        pid: Number(name),
+        parent: Number(fields[1]),
+        group: Number(fields[2]),
+        started: fields[19] ?? '',
+        startedAt: null,
+        tagged: tags.length > 0 && hasTag(name, tags)
+      })
+    } catch {
+      // It ended while the list was read.
+    }
+  }
+  return entries.length > 0 ? entries : null
+}
+
+/** Reads `ps -o pid=,ppid=,pgid=,stat=,lstart=,command=`. With `-E` the environment follows the command. */
+export function parsePs(output: string, tags: string[]): ProcessEntry[] {
+  return output.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)(.*)$/.exec(line)
+    if (!match || match[4]?.startsWith('Z')) {
+      return []
+    }
+    const words = (match[6] ?? '').split(/\s+/)
+    return [
+      {
+        pid: Number(match[1]),
+        parent: Number(match[2]),
+        group: Number(match[3]),
+        started: match[5] ?? '',
+        startedAt: null,
+        tagged: tags.some((tag) => words.includes(tag))
+      }
+    ]
+  })
+}
+
+const WINDOWS_LIST = [
+  'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate',
+  'Where-Object CreationDate',
+  'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }'
+].join(' | ')
+
+/** Reads the lines of `WINDOWS_LIST`: number, parent, start time. */
+export function parseWindowsList(output: string): ProcessEntry[] {
+  return output.split('\n').flatMap((line) => {
+    const match = /^\s*(\d+) (\d+) (\d+)\s*$/.exec(line)
+    return match
+      ? [
+          {
+            pid: Number(match[1]),
+            parent: Number(match[2]),
+            group: null,
+            started: match[3] ?? '',
+            startedAt: Number(match[3]),
+            tagged: false
+          }
+        ]
+      : []
+  })
+}
+
+function systemProgram(...path: string[]): string {
+  return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...path)
+}
+
+/** Every running process, or null when they cannot be listed. */
+function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[] | null> {
+  if (process.platform === 'linux') {
+    return Promise.resolve(listFromProc(tags))
+  }
+  const windows = process.platform === 'win32'
+  const command = windows ? systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/ps'
+  const args = windows
+    ? ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LIST]
+    : ['-A', '-E', '-ww', '-o', 'pid=,ppid=,pgid=,stat=,lstart=,command=']
+  return new Promise((resolve) => {
+    try {
+      const lister = execFile(
+        command,
+        args,
+        {
+          timeout: Math.min(LIST_TIMEOUT_MS, Math.max(1, timeoutMs)),
+          killSignal: 'SIGKILL',
+          maxBuffer: MAX_LIST_BYTES,
+          windowsHide: true,
+          env: { ...process.env, LC_ALL: 'C' }
+        },
+        (error, stdout) => {
+          const entries = error ? [] : windows ? parseWindowsList(stdout) : parsePs(stdout, tags)
+          // The list also contains the program that made it, and on Windows the console of that program.
+          const others = entries.filter(({ pid, parent }) => pid !== lister.pid && parent !== lister.pid)
+          resolve(others.length > 0 ? others : null)
+        }
+      )
+    } catch {
+      resolve(null)
+    }
+  })
+}
+
+/**
+ * The processes of the target: its roots, all that carry a tag, and everything below or in the group of those.
+ * `known` holds the start of each process that an earlier list showed to belong to the target, by number.
+ */
+export function selectProcesses(
+  entries: ProcessEntry[],
+  roots: ProcessRoot[],
+  known: ReadonlyMap<number, string> = new Map(),
+  self = process.pid
+): ProcessEntry[] {
+  const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
+  // Once another process has the number of one that ended, that number says nothing about the target any more.
+  const usable = new Map(roots.filter((root) => !root.ended || !byPid.has(root.pid)).map((root) => [root.pid, root]))
+  const earlier = new Set(
+    [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
+  )
+  const selected = new Set<number>()
+
+  /** Only the leader of a group has its number, so a group that merely contains a process is never taken. */
+  function inGroup({ group }: ProcessEntry): boolean {
+    return group !== null && (usable.has(group) || earlier.has(group) || selected.has(group))
+  }
+
+  function isBelow({ parent, startedAt }: ProcessEntry): boolean {
+    const root = usable.get(parent)
+    if (!root && !selected.has(parent)) {
+      return false
+    }
+    const parentStart = byPid.has(parent) ? byPid.get(parent)?.startedAt : root?.startedAt
+    return startedAt === null || parentStart == null || startedAt >= parentStart - CLOCK_SLACK_MS
+  }
+
+  let before = -1
+  while (selected.size > before) {
+    before = selected.size
+    for (const entry of entries) {
+      const { pid, tagged } = entry
+      if (pid === self || selected.has(pid)) {
+        continue
+      }
+      if (tagged || usable.has(pid) || earlier.has(pid) || inGroup(entry) || isBelow(entry)) {
+        selected.add(pid)
+      }
+    }
+  }
+  return entries.filter((entry) => selected.has(entry.pid))
+}
+
+function kill(pid: number): void {
+  try {
+    process.kill(pid, 'SIGKILL')
+  } catch {
+    // It is gone already. If it is not, the next list shows it.
+  }
+}
+
+/** Ends a process on Windows with everything below it. This works only while the process itself still runs. */
+export function taskkill(pid: number, onFailure: () => void = () => undefined): void {
+  try {
+    spawn(systemProgram('taskkill.exe'), ['/pid', String(pid), '/T', '/F'], {
+      stdio: 'ignore',
+      windowsHide: true
+    }).on('error', onFailure)
+  } catch {
+    // Node reports only some launch failures through the event. A blocked taskkill makes spawn itself throw.
+    onFailure()
+  }
+}
+
+export type ProcessTree = {
+  /** Remembers the processes that belong to the target now, so they are still found when their parent is gone. */
+  remember: () => Promise<void>
+  /** Kills every process of the target until none is left, or until the time is over. */
+  end: (timeoutMs: number) => Promise<EndResult>
+}
+
+export function processTree(target: () => ProcessTarget): ProcessTree {
+  const known = new Map<number, string>()
+
+  function liveRoots(): number[] {
+    return target().roots.flatMap(({ pid, ended }) => (ended || pid === process.pid ? [] : [pid]))
+  }
+
+  async function find(timeoutMs: number): Promise<ProcessEntry[] | null> {
+    const entries = await listProcesses(target().tags, timeoutMs)
+    if (!entries) {
+      return null
+    }
+    // The target is read again, because a root can end while the list is made.
+    const found = selectProcesses(entries, target().roots, known)
+    found.forEach(({ pid, started }) => known.set(pid, started))
+    return found
+  }
+
+  async function end(timeoutMs: number): Promise<EndResult> {
+    const deadline = Date.now() + timeoutMs
+    if (process.platform === 'win32') {
+      // The list takes about a second there, and this needs none.
+      liveRoots().forEach((pid) => taskkill(pid))
+    }
+    for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
+      const found = await find(deadline - Date.now())
+      if (!found) {
+        liveRoots().forEach(kill)
+        return 'unknown'
+      }
+      if (found.length === 0) {
+        return 'gone'
+      }
+      found.forEach(({ pid }) => kill(pid))
+      const left = deadline - Date.now()
+      if (left <= 0) {
+        return 'running'
+      }
+      await new Promise((resolve) => setTimeout(resolve, Math.min(pause, left)))
+    }
+  }
+
+  return {
+    remember: async () => {
+      await find(LIST_TIMEOUT_MS)
+    },
+    end
+  }
+}
+
+/** Kills every process of the target. Resolves when none is left, or when the time is over. */
+export function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
+  return processTree(() => target).end(timeoutMs)
+}
