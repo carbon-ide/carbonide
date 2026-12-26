@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { AGENT_TAG, processTree, type ProcessRoot } from '../process-tree'
+import { AGENT_TAG, LONGEST_LIST_MS, processTree, type ProcessRoot } from '../process-tree'
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
@@ -11,7 +11,7 @@ export type AgentProcess = {
   gone: Promise<void>
   /** Remembers what the process has started so far. Call it before the process can end. */
   remember: () => void
-  /** Kills the process and everything it started. Goes on until they are gone. */
+  /** Kills the process and everything it started, without SIGTERM first. Goes on until they are gone. */
   end: () => void
 }
 
@@ -67,8 +67,10 @@ export function startAgentProcess(
   async function untilGone(): Promise<void> {
     await exited
     // What it started can still write files. Without a process list, its own end is all that can be known.
-    while ((await tree.end(END_ROUND_MS)) === 'running') {
-      // The next round kills them again.
+    // Each round has more time, for a computer that is slow to list its processes.
+    let round = END_ROUND_MS
+    while ((await tree.end(round)) === 'running') {
+      round = Math.min(round * 2, LONGEST_LIST_MS)
     }
     running.delete(agent)
     changed()
@@ -76,7 +78,7 @@ export function startAgentProcess(
 
   async function killUntilExit(): Promise<void> {
     while (!root.ended) {
-      if ((await tree.end(END_ROUND_MS)) !== 'running') {
+      if ((await tree.end(END_ROUND_MS, { force: true })) !== 'running') {
         // The exit is reported a moment after the process is gone.
         await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, EXIT_EVENT_MS))])
       }
@@ -87,7 +89,8 @@ export function startAgentProcess(
     child,
     gone: untilGone(),
     remember: () => {
-      // On Windows the list takes about a second, and a process there keeps the number of its parent anyway.
+      // On Windows the list takes about a second. A process there keeps the number of its parent, which finds it only
+      // while every process between it and the agent still runs. One that lost such a parent is not found.
       if (process.platform !== 'win32') {
         void tree.remember()
       }

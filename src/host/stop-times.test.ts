@@ -12,12 +12,14 @@ import {
   LEFTOVER_END_MS,
   SESSION_END_TIMEOUT_MS,
   SHUTDOWN_CANCEL_MS,
-  SHUTDOWN_END_MS
+  SHUTDOWN_END_MS,
+  TERM_GRACE_MS
 } from './stop-times'
 
 describe('the times for stopping an agent', () => {
   it('lets the host kill its agents before the main process gives up on it', () => {
     expect(SHUTDOWN_CANCEL_MS + SHUTDOWN_END_MS).toBeLessThan(HOST_STOP_TIMEOUT_MS)
+    expect(TERM_GRACE_MS).toBeLessThan(SHUTDOWN_END_MS)
   })
 
   it('leaves the main process time to end the agents of a stuck host, and still closes in about 5 seconds', () => {
@@ -31,6 +33,6 @@ describe('the times for stopping an agent', () => {
     ['Codex', CODEX_INTERRUPT_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS],
     ['a harness', HARNESS_CANCEL_GRACE_MS + HARNESS_KILL_GRACE_MS]
   ])('waits longer in Stop, Accept and Discard than it takes to kill %s', (_name, untilKilled) => {
-    expect(SESSION_END_TIMEOUT_MS).toBeGreaterThan(untilKilled + EXIT_WAIT_MS)
+    expect(SESSION_END_TIMEOUT_MS).toBeGreaterThan(untilKilled + TERM_GRACE_MS + EXIT_WAIT_MS)
   })
 })

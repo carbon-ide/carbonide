@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { TERM_GRACE_MS } from './stop-times'
 
 /** In the environment of the host, and so of everything it starts. A new value for each host. */
 export const HOST_TAG = 'CARBONIDE_HOST_TAG'
@@ -21,7 +22,7 @@ export type ProcessTarget = {
   tags: string[]
 }
 
-/** `unknown` when the running processes cannot be listed. */
+/** `running` also when the time was too short to tell. `unknown` when the running processes cannot be listed. */
 export type EndResult = 'gone' | 'running' | 'unknown'
 
 export type ProcessEntry = {
@@ -37,6 +38,8 @@ export type ProcessEntry = {
 }
 
 const LIST_TIMEOUT_MS = 5000
+/** A list that takes longer than this counts as one that cannot be made. */
+export const LONGEST_LIST_MS = 20_000
 const MAX_LIST_BYTES = 256 * 1024 * 1024
 /** The clock of the process list and the one of Node can differ a little. */
 const CLOCK_SLACK_MS = 1000
@@ -136,8 +139,8 @@ function systemProgram(...path: string[]): string {
   return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...path)
 }
 
-/** Every running process, or null when they cannot be listed. */
-function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[] | null> {
+/** Every running process, `late` when the time was too short for the list, or null when they cannot be listed. */
+function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
   if (process.platform === 'linux') {
     return Promise.resolve(listFromProc(tags))
   }
@@ -152,13 +155,17 @@ function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[
         command,
         args,
         {
-          timeout: Math.min(LIST_TIMEOUT_MS, Math.max(1, timeoutMs)),
+          timeout: Math.max(1, timeoutMs),
           killSignal: 'SIGKILL',
           maxBuffer: MAX_LIST_BYTES,
           windowsHide: true,
           env: { ...process.env, LC_ALL: 'C' }
         },
         (error, stdout) => {
+          if (error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            resolve('late')
+            return
+          }
           const entries = error ? [] : windows ? parseWindowsList(stdout) : parsePs(stdout, tags)
           // The list also contains the program that made it, and on Windows the console of that program.
           const others = entries.filter(({ pid, parent }) => pid !== lister.pid && parent !== lister.pid)
@@ -219,9 +226,9 @@ export function selectProcesses(
   return entries.filter((entry) => selected.has(entry.pid))
 }
 
-function kill(pid: number): void {
+function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
   try {
-    process.kill(pid, 'SIGKILL')
+    process.kill(pid, name)
   } catch {
     // It is gone already. If it is not, the next list shows it.
   }
@@ -243,49 +250,76 @@ export function taskkill(pid: number, onFailure: () => void = () => undefined): 
 export type ProcessTree = {
   /** Remembers the processes that belong to the target now, so they are still found when their parent is gone. */
   remember: () => Promise<void>
-  /** Kills every process of the target until none is left, or until the time is over. */
-  end: (timeoutMs: number) => Promise<EndResult>
+  /**
+   * Ends every process of the target until none is left, or until the time is over. Each gets one SIGTERM, so that it
+   * can clean up, and SIGKILL a moment later. With `force` SIGKILL comes at once.
+   */
+  end: (timeoutMs: number, options?: { force?: boolean }) => Promise<EndResult>
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
   const known = new Map<number, string>()
+  /** The processes that got SIGTERM. A second one makes some programs give up their cleanup. */
+  const asked = new Set<string>()
+  /** When SIGKILL replaces SIGTERM. Set once, so a later round does not start with SIGTERM again. */
+  let killFrom: number | null = null
+  /** The last complete list still had a process of the target. */
+  let leftover = false
 
   function liveRoots(): number[] {
     return target().roots.flatMap(({ pid, ended }) => (ended || pid === process.pid ? [] : [pid]))
   }
 
-  async function find(timeoutMs: number): Promise<ProcessEntry[] | null> {
+  async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
     const entries = await listProcesses(target().tags, timeoutMs)
-    if (!entries) {
-      return null
+    if (!entries || entries === 'late') {
+      return entries
     }
     // The target is read again, because a root can end while the list is made.
     const found = selectProcesses(entries, target().roots, known)
     found.forEach(({ pid, started }) => known.set(pid, started))
+    leftover = found.length > 0
     return found
   }
 
-  async function end(timeoutMs: number): Promise<EndResult> {
+  function stop({ pid, started }: ProcessEntry, force: boolean): void {
+    const id = `${pid} ${started}`
+    if (force) {
+      signal(pid, 'SIGKILL')
+    } else if (!asked.has(id)) {
+      asked.add(id)
+      signal(pid, 'SIGTERM')
+    }
+  }
+
+  async function end(timeoutMs: number, { force = false } = {}): Promise<EndResult> {
     const deadline = Date.now() + timeoutMs
+    if (force) {
+      killFrom = 0
+    }
     if (process.platform === 'win32') {
       // The list takes about a second there, and this needs none.
       liveRoots().forEach((pid) => taskkill(pid))
     }
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const found = await find(deadline - Date.now())
-      if (!found) {
-        liveRoots().forEach(kill)
-        return 'unknown'
+      if (!found || found === 'late') {
+        liveRoots().forEach((pid) => signal(pid, 'SIGKILL'))
+        return found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
       }
       if (found.length === 0) {
         return 'gone'
       }
-      found.forEach(({ pid }) => kill(pid))
+      // Half of a short time stays for SIGKILL.
+      killFrom ??= Date.now() + Math.min(TERM_GRACE_MS, timeoutMs / 2)
+      const untilKill = killFrom - Date.now()
+      found.forEach((entry) => stop(entry, untilKill <= 0))
       const left = deadline - Date.now()
       if (left <= 0) {
         return 'running'
       }
-      await new Promise((resolve) => setTimeout(resolve, Math.min(pause, left)))
+      const wait = Math.min(pause, left, untilKill > 0 ? untilKill : pause)
+      await new Promise((resolve) => setTimeout(resolve, wait))
     }
   }
 
@@ -297,7 +331,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   }
 }
 
-/** Kills every process of the target. Resolves when none is left, or when the time is over. */
+/** Ends every process of the target. Resolves when none is left, or when the time is over. */
 export function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
   return processTree(() => target).end(timeoutMs)
 }

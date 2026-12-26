@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isRunning, startStubborn } from './stubborn.fixtures'
 import {
   AGENT_TAG,
@@ -99,6 +99,24 @@ describe('endProcesses', () => {
     await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
     expect(tree.pids.filter(isRunning)).toEqual([])
     expect(isRunning(other.pid ?? 0)).toBe(true)
+  })
+
+  // Windows has no SIGTERM. Node ends the process at once there.
+  it.skipIf(process.platform === 'win32')('lets a process clean up before it is killed', async () => {
+    const program = `
+      process.on('SIGTERM', () => setTimeout(() => { console.log('cleaned'); process.exit() }, 200))
+      setTimeout(() => process.exit(), 30000)
+      console.log('ready')`
+    const child = spawn(process.execPath, ['-e', program], { stdio: ['ignore', 'pipe', 'ignore'] })
+    cleanUp.push(() => child.kill('SIGKILL'))
+    let output = ''
+    child.stdout.on('data', (chunk) => (output += chunk))
+    const closed = new Promise((resolve) => child.once('close', resolve))
+    await vi.waitFor(() => expect(output).toBe('ready\n'), { timeout: 10_000 })
+    const roots = [{ pid: child.pid ?? 0, startedAt: Date.now() }]
+    await expect(endProcesses({ roots, tags: [] }, 10_000)).resolves.toBe('gone')
+    await closed
+    expect(output).toBe('ready\ncleaned\n')
   })
 
   it('answers at once when nothing is left', async () => {

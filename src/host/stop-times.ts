@@ -28,6 +28,8 @@ export const CODEX_EXIT_GRACE_MS = 2000
 /** How long a harness may take to end by itself after a cancel, and then after SIGTERM. */
 export const HARNESS_CANCEL_GRACE_MS = 4000
 export const HARNESS_KILL_GRACE_MS = 2000
+/** How long the processes that an agent left behind get between SIGTERM and SIGKILL. */
+export const TERM_GRACE_MS = 1000
 /** How long a process may take to be gone once it was killed. */
 export const EXIT_WAIT_MS = 1000
 
@@ -37,6 +39,8 @@ export const LONGEST_STOP_MS =
     CLAUDE_CANCEL_GRACE_MS + CLAUDE_KILL_AFTER_MS,
     CODEX_INTERRUPT_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS,
     HARNESS_CANCEL_GRACE_MS + HARNESS_KILL_GRACE_MS
-  ) + EXIT_WAIT_MS
+  ) +
+  TERM_GRACE_MS +
+  EXIT_WAIT_MS
 /** How long Stop, Accept, Discard and leaving a project wait for an agent. The rest is for a busy computer. */
 export const SESSION_END_TIMEOUT_MS = LONGEST_STOP_MS + 5000
