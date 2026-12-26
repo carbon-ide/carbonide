@@ -594,15 +594,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
         const sent = sentIds.filter((sourceId) => !isOver(sourceId))
         const returned = leftOut.filter((entry) => !isOver(entry.id))
         sent.forEach((sourceId) => delivered.set(`${id} ${sourceId}`, turn.step))
+        // A later message can carry the same pieces and still not arrive, so only the answer to the last one removes any
+        // from the offer. An earlier one only adds what is not offered yet.
+        const isCurrent = turns.get(id) === turn
         update(id, (current) => {
           const known = current.leftOut ?? []
-          const replaced = [...sent, ...returned.map((entry) => entry.id)]
+          const replaced = isCurrent ? [...sent, ...returned.map((entry) => entry.id)] : []
           const kept = known.filter((entry) => !replaced.includes(entry.id))
+          const fresh = returned.filter((entry) => !kept.some((before) => before.id === entry.id))
           const items = [
             ...kept,
             // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with
             // the next message that does not refer to the thread. The user did not choose that for anything new.
-            ...returned.map((entry) => ({
+            ...fresh.map((entry) => ({
               ...entry,
               send: isCovered(entry.id) && known.some((before) => before.id === entry.id && before.send)
             }))
@@ -613,7 +617,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
             ...current,
             undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
             leftOut: items.length > 0 ? items : undefined,
-            ...(sentItems.length > 0 && turns.get(id) === turn ? { sentRest: sentItems } : {})
+            ...(sentItems.length > 0 && isCurrent ? { sentRest: sentItems } : {})
           }
           return settleRest(accepted, state.live[id]?.began ?? false)
         })

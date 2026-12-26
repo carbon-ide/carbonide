@@ -836,6 +836,34 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toEqual([...pieces(true, shorter), ...pieces(false, only)])
     })
 
+    it.each<[string, ChatSendResult, number[]]>([
+      ['accepted after it', { ok: true }, [0, 1]],
+      ['accepted before it', { ok: true }, [1, 0]],
+      ['refused after it', { ok: false, error: 'No agent is ready.' }, [0, 1]],
+      ['refused before it', { ok: false, error: 'No agent is ready.' }, [1, 0]]
+    ])('stays offered after a late answer when the next message, %s, does not arrive', async (_name, last, order) => {
+      const rail = await setup()
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [result] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, result.id, true)
+      const answers: Array<() => void> = []
+      for (const answer of [{ ok: true } as const, last]) {
+        rail.api.send.mockReturnValueOnce(new Promise((resolve) => answers.push(() => resolve(answer))))
+        await sendText(rail, id, 'With it')
+        expect(rail.api.send.mock.lastCall?.[0].added).toEqual(result.messages)
+        if (answers.length === 1) {
+          // The first turn ends before the host confirms it.
+          rail.emit(id, limit)
+        }
+      }
+      for (const index of order) {
+        answers[index]?.()
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      rail.emit(id, limit)
+      expect(rail.get(id).leftOut).toEqual(pieces(true, result))
+    })
+
     it.each<[string, () => Promise<ChatSendResult>]>([
       ['accepted', async () => ({ ok: true })],
       ['refused', async () => ({ ok: false, error: 'No agent is ready.' })],
