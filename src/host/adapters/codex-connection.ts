@@ -1,6 +1,6 @@
 import type { ChildProcess } from 'node:child_process'
 import { taskkill } from '../process-tree'
-import { CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS } from '../stop-times'
+import { CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS, TERM_GRACE_MS } from '../stop-times'
 import { startAgentProcess, type AgentProcess } from './agent-process'
 import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
 
@@ -151,17 +151,22 @@ export async function connectCodex(
       }, CODEX_EXIT_GRACE_MS * 2)
     ]
     timers.forEach((timer) => timer.unref?.())
-    child.once('close', () => timers.forEach((timer) => clearTimeout(timer)))
+    child.once('close', () => {
+      timers.forEach((timer) => clearTimeout(timer))
+      // Codex is gone, but something it started can still run, and the wait for that has a limit too.
+      markSignalsSent()
+    })
   }
 
   async function closeAndWait(): Promise<boolean> {
     close()
     let timer: ReturnType<typeof setTimeout> | undefined
-    // The wait starts at the last signal. A timer of its own could end first when a busy computer delays both.
+    // The wait starts at the last signal to Codex, or at its exit, when what it left gets SIGTERM and then SIGKILL.
+    // A timer of its own could end first when a busy computer delays both.
     const timedOut = signalsSent.then(
       () =>
         new Promise<boolean>((resolve) => {
-          timer = setTimeout(() => resolve(false), EXIT_WAIT_MS)
+          timer = setTimeout(() => resolve(false), TERM_GRACE_MS + EXIT_WAIT_MS)
         })
     )
     const gone = await Promise.race([processExited.then(() => true), timedOut])

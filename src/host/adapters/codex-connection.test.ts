@@ -30,6 +30,28 @@ describe.skipIf(platform === 'win32')('closeAndWait', () => {
     vi.advanceTimersByTime(10_000)
     await expect(gone).resolves.toBe(true)
   })
+
+  it('stops waiting when Codex exits but leaves a process that Carbonide may not kill', async () => {
+    const server = `
+      const { spawn } = require('node:child_process')
+      process.stdin.once('data', () => {
+        spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], { stdio: 'ignore', detached: true })
+        console.log(JSON.stringify({ id: 1, result: {} }))
+      })
+      process.stdin.once('end', () => process.exit())`
+    const connection = await connectCodex(
+      { command: process.execPath, args: ['-e', server], env: { PATH: process.env.PATH } },
+      { onNotification: () => undefined, onRequest: () => undefined, onExit: () => undefined }
+    )
+    const blocked = vi.spyOn(process, 'kill').mockReturnValue(true)
+    try {
+      await expect(connection.closeAndWait()).resolves.toBe(false)
+      expect(blocked).toHaveBeenCalledWith(expect.any(Number), 'SIGKILL')
+    } finally {
+      blocked.mockRestore()
+    }
+    await connection.exited
+  })
 })
 
 function fakeChild(exitCode: number | null = null) {
