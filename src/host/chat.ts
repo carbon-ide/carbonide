@@ -154,6 +154,8 @@ const SILENT_EVENTS: ReadonlySet<AdapterEvent['type']> = new Set([
   'context-usage'
 ])
 
+const REPLY_NOT_READ = 'The agent did not read your reply to the declined task. Send it as a new message.'
+
 /** The newest messages up to this length are passed on. A longer history would not fit next to the work itself. */
 const MAX_HISTORY_LENGTH = 200_000
 /** The part of the window that added context leaves to the history of a handoff. */
@@ -293,6 +295,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       sessions.cancel(turn.sessionId)
     }
     return true
+  }
+
+  /** The agent did not get this reply, and the user is told to send it again. */
+  function forgetReply(chat: Chat, reply: string): void {
+    const lost = chat.history.filter(({ role, text }) => role === 'user' && text === reply).at(-1)
+    chat.history = chat.history.filter((message) => message !== lost)
   }
 
   /** Undefined when it is not known, so the handoff assumes a small one. */
@@ -777,9 +785,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         }
       }
       if (event.type === 'warning' && event.unsent) {
-        // The agent did not get this reply, and the user is told to send it again.
-        const lost = chat.history.filter(({ role, text }) => role === 'user' && text === event.unsent).at(-1)
-        chat.history = chat.history.filter((message) => message !== lost)
+        forgetReply(chat, event.unsent)
+      }
+      if (event.type === 'session.ended') {
+        // The window decides at the end of the turn what can be sent again, so it has to know this before.
+        for (const unsent of delegation.takeUnread(chat.id)) {
+          forgetReply(chat, unsent)
+          if (!chat.released) {
+            const { sessionId } = event
+            publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: REPLY_NOT_READ, unsent } })
+          }
+        }
       }
       if (event.type === 'tool' && event.subagentId && event.callId) {
         turn.subagentCalls.add(event.callId)

@@ -1946,6 +1946,43 @@ describe('a delegated child thread', () => {
     await rig.ended(CHAT)
     expect(rig.results).toEqual([{ text: 'The user denied this task and wrote: Do it yourself', isError: true }])
     expect(rig.agent.turns).toHaveLength(1)
+    expect(unsent(rig)).toEqual([])
+  })
+
+  /** The replies that the window is told to send again. */
+  const unsent = ({ chatEvents }: Pick<Awaited<ReturnType<typeof delegating>>, 'chatEvents'>) =>
+    chatEvents.flatMap(({ event }) => (event.type === 'warning' && event.unsent ? [event.unsent] : []))
+
+  it.each([true, false])('reports a reply to a late denial as unsent unless the agent reads it (reads: %s)', async (reads) => {
+    let goOn: (() => void) | undefined
+    const codex = vendor('codex', 'ready')
+    const rig = await delegating({
+      others: [codex],
+      options: { delegateWaitMs: 20 },
+      onParent: async (context, { text }) => {
+        await new Promise<void>((resolve) => {
+          goOn = resolve
+        })
+        if (reads) {
+          await callTool(context, 'wait_for_task', { task_id: /task_id "([^"]+)"/.exec(text)?.[1] })
+        }
+      }
+    })
+    await rig.start()
+    await until(() => goOn)
+    await expect(rig.allow('deny', 'Do not touch the API')).resolves.toEqual({ ok: true })
+    expect(unsent(rig)).toEqual([])
+    goOn?.()
+    await rig.ended(CHAT)
+    expect(unsent(rig)).toEqual(reads ? [] : ['Do not touch the API'])
+    // The window decides at the end of the turn whether it offers to send the reply again.
+    expect(rig.chatEvents.filter(({ chatId }) => chatId === CHAT).at(-1)?.event.type).toBe('session.ended')
+
+    // The user sends a lost reply again, so another agent must not get it twice.
+    await rig.send('Go on', { provider: 'codex' })
+    await until(() => codex.turns[0])
+    expect(codex.turns[0]?.context.prompt.includes('Do not touch the API')).toBe(reads)
+    expect(unsent(rig)).toHaveLength(reads ? 0 : 1)
   })
 
   it('hands over what the user wrote when denying it', async () => {

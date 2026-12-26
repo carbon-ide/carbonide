@@ -45,6 +45,8 @@ type Task = {
   ask: { requestId: string; settle: (answer: Approval) => void } | null
   /** The mode that the child started in. */
   permissionMode: PermissionMode
+  /** What the user wrote when declining the task. Null once a call of the agent returned it. */
+  unread: string | null
   done: boolean
   finished: Promise<ToolReply>
   finish: (reply: ToolReply) => void
@@ -166,6 +168,7 @@ export function createDelegation(options: DelegationOptions) {
       parentId,
       ask: null,
       permissionMode: planned.permissionMode,
+      unread: null,
       done: false,
       finished,
       finish: (reply) => {
@@ -222,6 +225,7 @@ export function createDelegation(options: DelegationOptions) {
     const reply = await Promise.race([task.finished, late])
     clearTimeout(timer)
     if (reply) {
+      task.unread = null
       return reply
     }
     const state = task.ask ? 'The user has not approved the task yet.' : 'The task still works.'
@@ -259,8 +263,8 @@ export function createDelegation(options: DelegationOptions) {
     /** Takes the answer to an approval of a task. Null when the request is not one. */
     answer: (request: ChatAnswerRequest): ChatResult | null => {
       const { chatId, requestId } = request
-      const ask = tasksOf(chatId).find((task) => task.ask?.requestId === requestId)?.ask
-      if (!ask) {
+      const task = tasksOf(chatId).find((entry) => entry.ask?.requestId === requestId)
+      if (!task?.ask) {
         return requestId.startsWith('delegate:')
           ? { ok: false, error: 'That permission request is not waiting for an answer.' }
           : null
@@ -269,7 +273,8 @@ export function createDelegation(options: DelegationOptions) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
       const feedback = request.feedback?.trim()
-      ask.settle(
+      task.unread = (request.decision === 'deny' && feedback) || null
+      task.ask.settle(
         request.decision === 'allow'
           ? { allowed: true }
           : {
@@ -279,6 +284,14 @@ export function createDelegation(options: DelegationOptions) {
       )
       return { ok: true }
     },
+
+    /** The replies to declined tasks that no call of the agent returned. Each one is given only once. */
+    takeUnread: (chatId: string): string[] =>
+      tasksOf(chatId).flatMap((task) => {
+        const { unread } = task
+        task.unread = null
+        return unread === null ? [] : [unread]
+      }),
 
     /** A turn of any chat ended. */
     ended: (chatId: string, event: Extract<AdapterEvent, { type: 'session.ended' }>): void => {
