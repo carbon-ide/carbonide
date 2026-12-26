@@ -943,6 +943,57 @@ describe('follow-ups', () => {
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'A']))
   })
 
+  it('keeps a queued message paused after Stop when the agent compacts', async () => {
+    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), '/compact{Enter}')
+    expect(api.control).toHaveBeenCalledOnce()
+    end()
+    expect(waiting()).toEqual(['Next'])
+    expect(sent(api)).toEqual(['Work'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Next']))
+  })
+
+  it('lets a steered message wait for Resume when it is refused after Stop and a compaction', async () => {
+    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' }, capabilities: { compact: true } })
+    await begin()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.steer.mockResolvedValueOnce({ ok: false, error: 'The turn is over.' })
+    fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), '/compact{Enter}')
+    expect(api.control).toHaveBeenCalledOnce()
+    await act(async () => answer({ files: [], skills: [] }))
+    expect(waiting()).toEqual(['Print $HOME here'])
+    end()
+    expect(sent(api)).toEqual(['Work'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Print $HOME here']))
+  })
+
+  it('sends a message queued during a goal change by itself after a Stop with an empty queue', async () => {
+    const { api, user, begin, emit, end } = setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    let settle: (result: ChatResult) => void = () => undefined
+    api.control.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+    await user.type(message(), '/goal clear{Enter}')
+    await user.type(message(), 'Next{Enter}')
+    expect(waiting()).toEqual(['Next'])
+    expect(sent(api)).toEqual(['Work'])
+    await act(async () => settle({ ok: true }))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Next']))
+  })
+
   /** Sends A now, and its start is refused. B still waits in the queue. */
   const failStart = async ({ api, user, begin, end }: ReturnType<typeof setup>) => {
     await begin()

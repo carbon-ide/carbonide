@@ -38,6 +38,7 @@ import {
   sendsUrgent,
   startTurn,
   startWork,
+  staysPaused,
   taken,
   wholeText,
   withItem,
@@ -1052,7 +1053,13 @@ export function useChat(api: ChatApi | undefined, root: string | null, options: 
       }
       if (holds) {
         // This is not the message of a turn, so its end must not offer the last message again.
-        updateState(id, (current) => ({ ...current, status: 'running', changingGoal: true, request: null }))
+        updateState(id, (current) => ({
+          ...current,
+          status: 'running',
+          changingGoal: true,
+          request: null,
+          paused: staysPaused(current)
+        }))
       }
       // The end of the session can arrive as an event first, and a queued message may have started by then.
       const settled = (current: ChatState): ChatState =>
