@@ -53,16 +53,23 @@ afterEach(async () => {
   hosts.length = 0
 })
 
+/** Git can take many seconds on a busy computer. This stays below the time limit of a test. */
+const WAIT_MS = 15_000
+
 async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
   const started = Date.now()
-  while (Date.now() - started < 5000) {
+  for (;;) {
+    // The host runs git synchronously, so the time can be over when its answer is already here. Look before giving up.
+    const expired = Date.now() - started >= WAIT_MS
     const match = find()
     if (match) {
       return match
     }
+    if (expired) {
+      throw new Error('Timed out.')
+    }
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error('Timed out.')
 }
 
 /** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */
