@@ -1,5 +1,7 @@
-import type { execFile } from 'node:child_process'
+import type { ChildProcess, execFile } from 'node:child_process'
+import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { startAgentProcess } from './adapters/agent-process'
 import { endProcesses, LONGEST_LIST_MS, processTree } from './process-tree'
 
 type Listed = (error: Error | null, stdout: string) => void
@@ -27,7 +29,9 @@ vi.mock('node:child_process', async (original) => ({
 const platform = process.platform
 const OTHER = '    1     0     1 Ss   Fri Dec 26 10:00:00 2026     /sbin/launchd'
 const SERVER = '  501     1   501 S    Fri Dec 26 10:00:01 2026     node server.js'
-const TARGET = { roots: [{ pid: 501, startedAt: 0 }], tags: [] }
+/** Below the server, in a process group of its own. */
+const WORKER = '  502   501   502 S    Fri Dec 26 10:00:02 2026     node worker.js'
+const TARGET ={ roots: [{ pid: 501, startedAt: 0 }], tags: [] }
 
 describe('ending processes where the list is made by a program', () => {
   beforeEach(() => {
@@ -62,6 +66,40 @@ describe('ending processes where the list is made by a program', () => {
     await expect(result(tree.end(5000))).resolves.toBe('running')
     listed = OTHER
     await expect(result(tree.end(10_000))).resolves.toBe('gone')
+  })
+
+  it.each([
+    ['another list still fits', 600],
+    ['no other list fits', 800]
+  ])('kills what ignores SIGTERM within a short time when %s', async (_name, time) => {
+    listed = [OTHER, SERVER, WORKER].join('\n')
+    listTimes = [time]
+    await expect(result(endProcesses(TARGET, 1500))).resolves.toBe('running')
+    for (const pid of [501, 502]) {
+      const signals = vi.mocked(process.kill).mock.calls.flatMap(([to, name]) => (to === pid ? [name] : []))
+      expect(signals[0]).toBe('SIGTERM')
+      expect(signals).toContain('SIGKILL')
+    }
+  })
+
+  it('says that a process still runs after the longest time too, when an earlier list showed it', async () => {
+    listed = [OTHER, SERVER].join('\n')
+    listTimes = [50]
+    await expect(result(endProcesses(TARGET, LONGEST_LIST_MS))).resolves.toBe('running')
+  })
+
+  it('gives each round more time, so an agent is known to be gone although every list is slow', async () => {
+    listed = OTHER
+    listTimes = [7000]
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    const agent = startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)
+    let gone = false
+    void agent.gone.then(() => (gone = true))
+    child.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(gone).toBe(false)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(gone).toBe(true)
   })
 
   it('gives up on a list that never comes', async () => {

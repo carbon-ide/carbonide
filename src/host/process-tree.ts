@@ -301,17 +301,20 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       // The list takes about a second there, and this needs none.
       liveRoots().forEach((pid) => taskkill(pid))
     }
+    let last: ProcessEntry[] = []
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const found = await find(deadline - Date.now())
       if (!found || found === 'late') {
-        liveRoots().forEach((pid) => signal(pid, 'SIGKILL'))
+        // No other list follows in this time, so what the last one found is killed too.
+        new Set([...liveRoots(), ...last.map(({ pid }) => pid)]).forEach((pid) => signal(pid, 'SIGKILL'))
         return found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
       }
       if (found.length === 0) {
         return 'gone'
       }
-      // Half of a short time stays for SIGKILL.
-      killFrom ??= Date.now() + Math.min(TERM_GRACE_MS, timeoutMs / 2)
+      last = found
+      // Half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
+      killFrom ??= Date.now() + Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2)
       const untilKill = killFrom - Date.now()
       found.forEach((entry) => stop(entry, untilKill <= 0))
       const left = deadline - Date.now()
