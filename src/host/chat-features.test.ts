@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -572,6 +572,33 @@ describe('the catalog', () => {
       {
         name: 'worse',
         reason: expect.stringContaining(`${join(home, '.claude/skills/b\uFFFDDelete it/SKILL.md')} has a line break`)
+      }
+    ])
+  })
+
+  // Windows needs a special right to make a link.
+  it.skipIf(process.platform === 'win32')('names each skill that is a link out of its folder and says so', async () => {
+    const { adapter } = agent()
+    const { root, home, request } = await open(adapter)
+    const shared = mkdtempSync(join(tmpdir(), 'carbonide-chat-skills-'))
+    writeFileSync(join(shared, 'SKILL.md'), '---\nname: secret\n---\n')
+    for (const base of [root, home]) {
+      mkdirSync(join(base, '.claude/skills/inside'), { recursive: true })
+      writeFileSync(join(base, '.claude/skills/inside/SKILL.md'), '# Inside')
+      symlinkSync(shared, join(base, '.claude/skills/deploy'))
+      // Neither of these is a skill.
+      symlinkSync(join(shared, 'gone'), join(base, '.claude/skills/broken'))
+      mkdirSync(join(base, '.claude/skills/empty'))
+    }
+    symlinkSync(join(home, '.claude/skills/inside'), join(home, '.claude/skills/linked'))
+    const response = await request({ type: 'chat.catalog', root })
+    const catalog = response.type === 'chat.cataloged' ? response.catalog : null
+    expect(catalog?.skills.map(({ name }) => name)).toEqual(['inside', 'linked'])
+    expect(catalog?.leftOut).toEqual([
+      { name: 'deploy', reason: expect.stringContaining('.claude/skills/deploy/SKILL.md is a link that leads outside') },
+      {
+        name: 'deploy',
+        reason: expect.stringContaining(`${join(home, '.claude/skills/deploy/SKILL.md')} is a link that leads outside`)
       }
     ])
   })

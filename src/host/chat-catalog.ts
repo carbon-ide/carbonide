@@ -11,6 +11,7 @@ import {
 } from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
 import { readSkillHeader } from './adapters/instructions'
+import { containedPath } from './contained-file'
 import { RUN_SKIP_DIRS } from './run-files'
 
 const MAX_FILES = 10_000
@@ -45,7 +46,19 @@ async function projectFiles(root: string): Promise<string[]> {
   return found.slice(0, MAX_FILES)
 }
 
-/** A skill whose path cannot be put in a message goes to `leftOut`, so the window can say why it is missing. */
+/** The file is there, but a link leads to it from inside `root`. */
+function leadsOutside(root: string, path: string): boolean {
+  try {
+    return containedPath(root, path) === null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A skill whose path cannot be put in a message, or that is a link out of `root`, goes to `leftOut`, so the window can
+ * say why it is missing.
+ */
 function skillsIn(root: string, dirs: string[], absolute: boolean, leftOut: LeftOutSkill[]): ChatSkill[] {
   return dirs.flatMap((dir) => {
     let names: string[]
@@ -57,12 +70,19 @@ function skillsIn(root: string, dirs: string[], absolute: boolean, leftOut: Left
     return names.flatMap((folder) => {
       const relative = `${dir}/${folder}/SKILL.md`
       const header = readSkillHeader(root, relative)
+      const path = absolute ? join(root, relative) : relative
+      const shown = replaceControlCharacters(path, '\uFFFD')
       if (!header) {
+        if (leadsOutside(root, join(root, relative))) {
+          leftOut.push({
+            // What the file says about itself is not read.
+            name: replaceControlCharacters(folder, '\uFFFD'),
+            reason: `The path ${shown} is a link that leads outside the folder ${replaceControlCharacters(root, '\uFFFD')}. Copy the skill into that folder to use it.`
+          })
+        }
         return []
       }
-      const path = absolute ? join(root, relative) : relative
       if (pathProblem(path) !== null) {
-        const shown = replaceControlCharacters(path, '\uFFFD')
         leftOut.push({
           name: header.name,
           reason: `The path ${shown} has a line break or another control character. Rename the folder to use the skill.`
