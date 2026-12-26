@@ -35,6 +35,7 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
   ChatAnswerRequest,
@@ -102,6 +103,10 @@ export const IPC_CHANNELS = {
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
+  skillsCheck: 'carbonide:skills:check',
+  skillsAdd: 'carbonide:skills:add',
+  skillsRemove: 'carbonide:skills:remove',
+  skillsNotNow: 'carbonide:skills:not-now',
   chatOptions: 'carbonide:chat:options',
   chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
@@ -225,6 +230,7 @@ export type CarbonideApi = {
     get: () => Promise<BriefSnapshot | null>
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
+  skills: SkillsApi
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -275,6 +281,7 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'briefs.get' }
+  | ({ id: string } & SkillsHostRequest)
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
@@ -323,6 +330,8 @@ export type HostResponse =
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
+  | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
+  | { id: string; type: 'skills.done'; result: SkillsResult }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | {
       id: string

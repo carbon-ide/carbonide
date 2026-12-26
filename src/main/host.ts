@@ -33,6 +33,14 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import {
+  SKILLS_CHECK_FAILED,
+  type SkillApproval,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -62,6 +70,12 @@ export type HostRuntime = {
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
+  /** Null when that project is not open. */
+  checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
+  /** Refused when `folder` is not the folder that is open, or when `changes` is not what there is to do. */
+  addSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
+  /** Refused for the same reasons as `addSkills`. */
+  removeSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
@@ -287,7 +301,7 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.') || type.startsWith('skills.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -333,6 +347,13 @@ export function createHostRuntime(options: {
   async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  async function changeSkills(payload: SkillsHostRequest): Promise<SkillsResult> {
+    const response = await request({ ...payload, id: randomUUID() })
+    return response.type === 'skills.done'
+      ? response.result
+      : { ok: false, changed: [], error: 'The host could not change the files.' }
   }
 
   function stopChat(chatId: string): Promise<ChatResult> {
@@ -545,6 +566,12 @@ export function createHostRuntime(options: {
     onBriefsUpdated: (listener) => {
       briefsUpdatedListeners.add(listener)
     },
+    checkSkills: async (root) => {
+      const response = await request({ id: randomUUID(), type: 'skills.check', root })
+      return response.type === 'skills.state' ? response.state : { error: SKILLS_CHECK_FAILED }
+    },
+    addSkills: (root, folder, changes) => changeSkills({ type: 'skills.add', root, folder, changes }),
+    removeSkills: (root, folder, changes) => changeSkills({ type: 'skills.remove', root, folder, changes }),
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })
       if (response.type === 'agent-run.started') {

@@ -22,6 +22,8 @@ import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
+import { useSkills } from './skills'
+import { SkillsDialog } from './SkillsDialog'
 import { threadSections } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
@@ -87,8 +89,12 @@ export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
+  /** The same as `projectRoot`, for answers that arrive before the next render. */
+  const currentProject = useRef<string | null>(null)
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
+  const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
+  const error = shownError?.text ?? null
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
@@ -126,9 +132,34 @@ export function ProductWindow(): ReactElement {
     document.documentElement.dataset.theme = theme
   }, [])
 
+  const showProject = useCallback((root: string | null) => {
+    currentProject.current = root
+    setProjectRoot(root)
+  }, [])
+
   const pushLine = useCallback((text: string) => {
     setLines((current) => [...current, { text, tone: 'output' }])
   }, [])
+
+  const setError = useCallback((text: string | null, fromGitCheck = false) => {
+    setShownError(text === null ? null : { text, fromGitCheck })
+  }, [])
+
+  const clearGitCheckError = useCallback(() => {
+    setShownError((current) => (current?.fromGitCheck ? null : current))
+  }, [])
+
+  const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
+  const skillsRoot = mapShown ? projectRoot : null
+  const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
+  const refreshSkills = skills.refresh
+
+  // The commands depend on which files are there now.
+  useEffect(() => {
+    if (paletteOpen) {
+      refreshSkills()
+    }
+  }, [paletteOpen, refreshSkills])
 
   const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
@@ -274,7 +305,7 @@ export function ProductWindow(): ReactElement {
     }
     const snapshot = await api.project.get()
     if (!snapshot.unknown) {
-      setProjectRoot(snapshot.root)
+      showProject(snapshot.root)
       setProjectFolder(snapshot.folder ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
@@ -317,7 +348,7 @@ export function ProductWindow(): ReactElement {
       return
     }
     await loadGraph(Boolean(current))
-  }, [api, loadGraph])
+  }, [api, loadGraph, showProject])
 
   useEffect(() => {
     applyTheme(settings.theme)
@@ -423,14 +454,14 @@ export function ProductWindow(): ReactElement {
         return result.error
       }
       setError(null)
-      setProjectRoot(result.root)
+      showProject(result.root)
       setProjectFolder(result.folder ?? null)
       pushLine(`Opened ${result.root}`)
       setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
       return null
     },
-    [api, loadGraph, pushLine]
+    [api, loadGraph, pushLine, setError, showProject]
   )
 
   const openProject = useCallback(async () => {
@@ -523,12 +554,28 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  const skillsRun = skills.running?.root === projectRoot ? skills.running : null
+  const skillsRunning = skillsRun !== null
+  // When git could not be read, both commands are there to say so.
+  const gitFailed = Boolean(skills.state?.gitError)
+  const offerTitle =
+    skills.state?.offer === 'update'
+      ? 'Update brief skills'
+      : skills.state?.offer === 'add' || skills.state?.paste || gitFailed
+        ? 'Add brief skills'
+        : null
+  const canRemoveSkills = gitFailed || (skills.state?.removals.length ?? 0) > 0
+
   const commands = useMemo(() => {
-    const items: CommandItem[] = [
-      { id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' },
-      { id: 'settings', title: 'Settings', group: 'App' },
-      { id: 'about', title: 'About Carbonide', group: 'App' }
-    ]
+    // The arrow keys follow this order, so the items of a group stay together.
+    const items: CommandItem[] = [{ id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' }]
+    if (offerTitle && !skillsRunning) {
+      items.push({ id: 'skills:offer', title: offerTitle, group: 'Project' })
+    }
+    if (canRemoveSkills && !skillsRunning) {
+      items.push({ id: 'skills:remove', title: 'Remove brief skills', group: 'Project' })
+    }
+    items.push({ id: 'settings', title: 'Settings', group: 'App' }, { id: 'about', title: 'About Carbonide', group: 'App' })
     for (const path of recents) {
       items.push({
         id: `recent:${path}`,
@@ -541,7 +588,7 @@ export function ProductWindow(): ReactElement {
       items.push({ id: 'galleries', title: 'Open component galleries', group: 'Dev' })
     }
     return items
-  }, [recents])
+  }, [canRemoveSkills, offerTitle, recents, skillsRunning])
 
   // Built only for an open palette, because every part of a reply changes the threads.
   const threadCommands = useMemo<CommandItem[]>(
@@ -577,6 +624,10 @@ export function ProductWindow(): ReactElement {
       setSettingsOpen(true)
       return
     }
+    if (id === 'skills:offer' || id === 'skills:remove') {
+      skills.ask(id === 'skills:remove' ? 'remove' : 'offer')
+      return
+    }
     if (id === 'about') {
       void api?.app.about()
       return
@@ -590,8 +641,14 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const statusKind = error ? 'error' : projectRoot ? 'ready' : 'idle'
-  const statusLabel = error ? 'Needs attention' : projectRoot ? 'Ready' : 'Idle'
+  const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
+  const statusLabel = skillsRun
+    ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
+    : error
+      ? 'Needs attention'
+      : projectRoot
+        ? 'Ready'
+        : 'Idle'
 
   return (
     <div className="product-shell">
@@ -637,7 +694,7 @@ export function ProductWindow(): ReactElement {
       <div className="product-shell__mid">
         <section className="product-shell__center" aria-label="Canvas">
           {projectRoot ? (
-            graph && layoutRoot === graph.root && projectRoot === graph.root ? (
+            mapShown ? (
               <GraphCanvas
                 snapshot={graph}
                 briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
@@ -728,6 +785,7 @@ export function ProductWindow(): ReactElement {
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}
       />
+      <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen} />
       <Dialog
         open={settingsOpen}
         title="Settings"

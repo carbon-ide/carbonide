@@ -22,10 +22,18 @@ import {
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { APP_NAME } from '../shared/shell'
+import {
+  SKILLS_CHECK_FAILED,
+  isSkillApprovals,
+  type SkillsCheck,
+  type SkillsRefusal,
+  type SkillsResult
+} from '../shared/skills'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { declinedSkills, declineSkills, shouldAsk } from './skills'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
 
@@ -128,6 +136,70 @@ export function registerIpc(context: IpcContext): void {
       return await context.host.getBriefs()
     } catch {
       return null
+    }
+  })
+
+  /** Every folder that the host checked. "Not now" names one of them, wherever the project path leads by then. */
+  const checkedFolders = new Set<string>()
+
+  ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | SkillsRefusal | null> => {
+    if (typeof root !== 'string') {
+      return null
+    }
+    try {
+      const state = await context.host.checkSkills(root)
+      if (!state || 'error' in state) {
+        return state
+      }
+      checkedFolders.add(state.folder)
+      return { ...state, ask: shouldAsk(state, declinedSkills(context.userDataDir, state.folder)) }
+    } catch {
+      return { error: SKILLS_CHECK_FAILED }
+    }
+  })
+
+  const changeSkills = async (
+    root: unknown,
+    folder: unknown,
+    work: (root: string, folder: string) => Promise<SkillsResult>
+  ): Promise<SkillsResult> => {
+    if (typeof root !== 'string' || typeof folder !== 'string') {
+      return { ok: false, changed: [], error: 'Open a project first.' }
+    }
+    try {
+      return await work(root, folder)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'The host did not answer.'
+      return { ok: false, changed: [], error: `It is not known which files were changed: ${reason}` }
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.skillsAdd, (_event, root: unknown, folder: unknown, changes: unknown) =>
+    changeSkills(root, folder, (open, asked) =>
+      context.host.addSkills(open, asked, isSkillApprovals(changes) ? changes : [])
+    )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.skillsRemove, async (_event, root: unknown, folder: unknown, changes: unknown) => {
+    const result = await changeSkills(root, folder, (open, asked) =>
+      context.host.removeSkills(open, asked, isSkillApprovals(changes) ? changes : [])
+    )
+    // The host refuses any other folder than the open one, so this is the folder that the files were in.
+    if (typeof folder === 'string' && result.ok) {
+      // Removing the files says no to adding them. If a teammate adds them again, a later update is still offered.
+      try {
+        declineSkills(context.userDataDir, folder, 0)
+      } catch {
+        // The files are gone all the same. The next start then asks once more.
+      }
+    }
+    return result
+  })
+
+  ipcMain.handle(IPC_CHANNELS.skillsNotNow, async (_event, folder: unknown, version: unknown): Promise<void> => {
+    // Only a project that was open has a checked folder.
+    if (typeof folder === 'string' && checkedFolders.has(folder) && typeof version === 'number') {
+      declineSkills(context.userDataDir, folder, version)
     }
   })
 

@@ -1,6 +1,8 @@
 ---
 name: initialize
 description: Fill in Carbonide briefs, the one-line descriptions of files, functions, classes and methods in .carbon/briefs. Use when a project has no briefs yet, when briefs are missing, stale or needed for new source, including after a finished git pull, merge or similar update, and when someone asks to initialize or fill briefs.
+metadata:
+  version: "1"
 ---
 
 # Fill missing and stale briefs

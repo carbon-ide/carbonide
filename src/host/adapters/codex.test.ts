@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -10,6 +11,22 @@ import {
 } from '../../shared/adapters'
 import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
+
+/** The system refuses to start this command. With a real one, that depends on the user who runs the test. */
+const BLOCKED = 'carbonide-blocked-codex'
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<{ spawn: (...args: unknown[]) => unknown }>()
+  const spawn = (...args: unknown[]): unknown => {
+    if (args[0] !== BLOCKED) {
+      return actual.spawn(...args)
+    }
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })))
+    return child
+  }
+  return { ...actual, spawn }
+})
 
 const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
 /** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
@@ -467,6 +484,14 @@ describe('createCodexAdapter capabilities', () => {
       login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
+  })
+
+  it('names both causes when the system refuses to start Codex', async () => {
+    const codex = setup({}, { command: BLOCKED })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
   })
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
