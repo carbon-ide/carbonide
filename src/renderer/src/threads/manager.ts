@@ -1869,12 +1869,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       const wasOpen = state.openId === id
       const used = !isUnused(state.threads, thread)
-      const sides = state.threads.filter((entry) => entry.parentId === id).map((entry) => entry.id)
+      const ownSides = state.threads.filter((entry) => entry.parentId === id)
+      const sides = ownSides.filter((entry) => !isEmptyDraft(entry)).map((entry) => entry.id)
+      // An unused side chat goes away too, because it would pass as a fork without its parent.
+      const gone = [thread, ...ownSides.filter(isEmptyDraft)].map((entry) => entry.id)
       const moveSides = (parentId: string | null): Thread[] =>
         state.threads.map((entry) => (sides.includes(entry.id) ? { ...entry, parentId } : entry))
       set({
         // The side chats have work of their own, so they stay as threads.
-        threads: moveSides(null).filter((entry) => entry.id !== id),
+        threads: moveSides(null).filter((entry) => !gone.includes(entry.id)),
         ...(state.sideId === id ? { sideId: null } : {})
       })
       if (wasOpen) {

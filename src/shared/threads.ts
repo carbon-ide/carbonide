@@ -228,10 +228,12 @@ export function isDraft(thread: Thread): boolean {
   return thread.items.every((item) => item.kind === 'note')
 }
 
+/** Nobody used the thread yet. A main thread with a context is a fork, which has the conversation that it goes on from. */
 export function isEmptyDraft(thread: Thread): boolean {
   const { text, quote, files, threads, chips = [], citations = [] } = thread.draft
   const attached = files.length + threads.length + chips.length + citations.length
-  return isDraft(thread) && !text.trim() && quote === null && attached === 0
+  const isFork = thread.parentId === null && thread.context.length > 0
+  return isDraft(thread) && !isFork && !text.trim() && quote === null && attached === 0
 }
 
 const TEXT_KINDS: readonly unknown[] = [

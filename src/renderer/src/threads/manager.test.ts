@@ -811,24 +811,48 @@ describe('side chats and forks', () => {
     expect(section(draft)).toBe('Active')
   })
 
-  it('sends no history with the first message of a new thread that was an unused side chat', async () => {
-    const before = await setup()
-    const parent = await before.talk('Build it', 'Built.')
-    before.manager.setDraft(parent, { text: '/side' })
-    before.manager.send(parent)
-    const side = before.manager.getState().sideId ?? ''
-    expect(before.get(side).context).toHaveLength(2)
-    before.manager.flush()
+  it('keeps a fork without text when the user leaves it, opens a new thread, discards it or restarts', async () => {
+    const { manager, get, section, store, talk, openId } = await setup()
+    const from = await talk('Build it', 'Built.')
+    manager.clear(from, { text: '', files: [], chips: [] }, true)
+    const fork = openId()
+    const { context, items } = get(fork)
+    expect(context).toHaveLength(2)
 
-    // The parent is gone, and the side chat was loaded as a thread of its own.
-    const saved = before.store.saved['/project']!
-    const threads = saved.threads.filter(({ id }) => id === side).map((thread) => ({ ...thread, parentId: null }))
-    const after = await setup({ store: memoryStore({ '/project': { ...saved, threads } }) })
-    expect(after.openId()).toBe(side)
-    after.manager.setDraft(side, { text: 'Something new' })
-    after.manager.send(side)
-    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: side, prompt: 'Something new' })
-    expect(after.api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
+    manager.open(from)
+    expect(section(fork)).toBe('Active')
+    manager.newThread()
+    expect(openId()).not.toBe(fork)
+    expect(get(fork)).toMatchObject({ context, items })
+
+    manager.discardDraft(fork)
+    expect(manager.find(fork)).toBeUndefined()
+    manager.undo()
+    expect(openId()).toBe(fork)
+    expect(get(fork)).toMatchObject({ context, items })
+
+    manager.flush()
+    const after = await setup({ store: memoryStore(store.saved) })
+    expect(after.openId()).toBe(fork)
+    after.manager.setDraft(fork, { text: 'Go on' })
+    after.manager.send(fork)
+    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: fork, prompt: 'Go on', history: context })
+  })
+
+  it('drops an unused side chat with its discarded parent, so no thread starts with its conversation', async () => {
+    const { manager, api, talk, openId } = await setup()
+    const from = await talk('Build it', 'Built.')
+    manager.clear(from, { text: '', files: [], chips: [] }, true)
+    const fork = openId()
+    manager.startSide(fork, {})
+    const side = manager.getState().sideId ?? ''
+    manager.open(from)
+    manager.discardDraft(fork)
+    expect(manager.find(side)).toBeUndefined()
+    manager.newThread()
+    manager.setDraft(openId(), { text: 'Something new' })
+    manager.send(openId())
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
   })
 
   it('is named after the question, not after the passage', async () => {
