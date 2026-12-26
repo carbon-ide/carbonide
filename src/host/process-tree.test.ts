@@ -70,6 +70,28 @@ describe('selectProcesses', () => {
     ]
     expect(select(entries, [{ ...root, held }])).toEqual(selected)
   })
+
+  it.each([
+    ['whose end nobody reported', {}, undefined],
+    ['that has ended', { ended: true, held: true }, undefined],
+    ['whose start an earlier list showed', {}, new Map([[10, 'start-of-root']])]
+  ])('still takes what a root started before a later program got its number, for a root %s', (_name, fields, known) => {
+    const windows = (pid: number, parent: number, startedAt: number): ProcessEntry =>
+      entry(pid, parent, { group: null, startedAt })
+    const entries = [
+      windows(10, 1, 15_001),
+      windows(11, 10, 6000),
+      windows(12, 11, 20_000),
+      // Older than the root.
+      windows(13, 10, 3999),
+      windows(14, 10, 14_000),
+      // Too close to the start of the later program.
+      windows(15, 10, 14_001),
+      windows(16, 10, 16_001),
+      windows(17, 16, 17_000)
+    ]
+    expect(select(entries, [{ ...root, ...fields }], known)).toEqual([11, 12, 14])
+  })
 })
 
 describe('reading the process list', () => {

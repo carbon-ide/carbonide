@@ -255,6 +255,16 @@ describe('ending processes where the list is made by a program', () => {
     expect(process.kill).not.toHaveBeenCalled()
   })
 
+  it('does not say that all are gone while a child of a root runs, whose number a later program has', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 60000', '502 501 2000', '503 501 61000'].join('\n')
+    listTimes = [1000]
+    const target = { roots: [{ pid: 501, startedAt: 1000 }], tags: [] }
+    await expect(result(endProcesses(target, 5000))).resolves.toBe('running')
+    expect(taskkills).toEqual([])
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
+  })
+
   it('ends a root that this process does not hold from the list that shows its start', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')

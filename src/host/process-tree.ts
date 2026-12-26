@@ -199,8 +199,8 @@ export function selectProcesses(
   self = process.pid
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
-  // Once another process has the number of one that ended, that number says nothing about the target any more. A start
-  // that differs from the known one shows the same, also when nobody has reported the end of the root. So does a start
+  // Once another process has the number of one that ended, that process is not part of the target any more. A start that
+  // differs from the known one shows the same, also when nobody has reported the end of the root. So does a start
   // on Windows that is clearly later than the root's, unless the root is held and so still has its number.
   function isReused(root: ProcessRoot): boolean {
     const entry = byPid.get(root.pid)
@@ -212,6 +212,7 @@ export function selectProcesses(
     return root.ended || later || (known.get(root.pid) ?? started) !== started
   }
   const usable = new Map(roots.flatMap((root) => (isReused(root) ? [] : [[root.pid, root] as const])))
+  const reused = roots.filter(isReused)
   const earlier = new Set(
     [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
   )
@@ -220,6 +221,18 @@ export function selectProcesses(
   /** Only the leader of a group has its number, so a group that merely contains a process is never taken. */
   function inGroup({ group }: ProcessEntry): boolean {
     return group !== null && (usable.has(group) || earlier.has(group) || selected.has(group))
+  }
+
+  /**
+   * A root started it before a later program got the number of that root. Too close to the start of that program it can
+   * belong to either, and is left out. Without the start times nothing tells the two apart.
+   */
+  function isBelowReused({ parent, startedAt }: ProcessEntry): boolean {
+    const laterStart = byPid.get(parent)?.startedAt
+    if (startedAt === null || laterStart == null || startedAt >= laterStart - CLOCK_SLACK_MS) {
+      return false
+    }
+    return reused.some((root) => root.pid === parent && startedAt >= root.startedAt - CLOCK_SLACK_MS)
   }
 
   function isBelow({ parent, startedAt }: ProcessEntry): boolean {
@@ -239,7 +252,7 @@ export function selectProcesses(
       if (pid === self || selected.has(pid)) {
         continue
       }
-      if (tagged || usable.has(pid) || earlier.has(pid) || inGroup(entry) || isBelow(entry)) {
+      if (tagged || usable.has(pid) || earlier.has(pid) || inGroup(entry) || isBelow(entry) || isBelowReused(entry)) {
         selected.add(pid)
       }
     }
