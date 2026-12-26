@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import {
+  END_SENT,
   LINKED_SPEAKERS,
   START_SENT,
   linkedThreadIntro,
@@ -948,32 +949,40 @@ describe('sending', () => {
     })
 
     const wrote = (text: string) => LINKED_SPEAKERS.user + text
-    it.each<[string, string[], string[], boolean]>([
+    const bothParts = `Part one. Part two.${END_SENT}`
+    it.each<[string, string[], string[], boolean, 'side chat'?]>([
       ['has it and a newer message', [wrote('One')], [wrote('One'), wrote('Two')], true],
       ['has more of the same message', [wrote(`${START_SENT}the end`)], [wrote('All to the end'), wrote('Two')], true],
+      ['has the same message, which grew', [wrote(`${START_SENT}the end`)], [wrote(`${START_SENT}the end, and more`)], true],
       ['has less of the same message', [wrote('All to the end')], [wrote(`${START_SENT}the end`), wrote('Two')], false],
-      ['lacks one of its messages', [wrote('One'), wrote('Two')], [wrote('Two'), wrote('Three')], false]
-    ])('goes with a dismissed piece of its thread only when that shows all of it: %s', async (_name, kept, shown, gone) => {
+      ['lacks one of its messages', [wrote('One'), wrote('Two')], [wrote('Two'), wrote('Three')], false],
+      ['has less of a side chat result', [bothParts], [`Part one.${END_SENT}`], false, 'side chat'],
+      ['has the same part of a side chat result', [bothParts], [bothParts], true, 'side chat']
+    ])('goes with a dismissed piece of its source only when that shows all of it: %s', async (_name, kept, shown, gone, side) => {
       const rail = await setup()
       const other = await rail.talk('Pick a color', 'Blue.')
-      const pieceOf = (thread: string, lines: string[]): LeftOutContext => ({
-        id: other,
-        thread,
-        whole: false,
-        messages: [linkedThreadIntro(thread, 'rest'), ...lines].map((text) => ({
-          from: 'context',
-          text,
-          linked: true,
-          rest: true
-        }))
-      })
+      const pieceOf = (thread: string, lines: string[]): LeftOutContext =>
+        side
+          ? { ...result, whole: false, messages: lines.map((text) => ({ from: 'context', text, rest: true })) }
+          : {
+              id: other,
+              thread,
+              whole: false,
+              messages: [linkedThreadIntro(thread, 'rest'), ...lines].map((text) => ({
+                from: 'context',
+                text,
+                linked: true,
+                rest: true
+              }))
+            }
       const part = pieceOf('Pick a color', kept)
       // The thread can get another title in the meantime.
       const later = pieceOf('Colors', shown)
       rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
       const id = await rail.talk('Use it')
-      rail.manager.setSendLeftOut(id, other, true)
-      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      rail.manager.setSendLeftOut(id, part.id, true)
+      // A side chat result that is selected goes along by itself.
+      rail.manager.setDraft(id, { threads: side ? [] : [{ id: other, title: 'Pick a color' }] })
       rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [later] })
       await sendText(rail, id, 'Look again')
       expect(rail.get(id).leftOut).toEqual(pieces(false, later))
