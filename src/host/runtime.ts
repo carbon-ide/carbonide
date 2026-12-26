@@ -12,6 +12,7 @@ import {
   type HostResponse
 } from '../shared/ipc'
 import {
+  SKILLS_CHECK_FAILED,
   isSkillsHostRequest,
   type SkillsHostRequest,
   type SkillsRefusal,
@@ -912,12 +913,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publishRuns()
   }
 
+  /** Always answers, because the window waits without a time limit. */
+  async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+    try {
+      return await answerSkills(id, request)
+    } catch {
+      // The project can become unreadable at any time. Failed writes have their own answer, so nothing was changed here.
+      return request.type === 'skills.check'
+        ? { id, type: 'skills.state', state: { error: SKILLS_CHECK_FAILED } }
+        : { id, type: 'skills.done', result: { ok: false, changed: [], error: `${SKILLS_CHECK_FAILED} Nothing was changed.` } }
+    }
+  }
+
   /**
    * The window can show another project by now, and only the open one may be read or changed. Git can take long, so it
    * runs outside the project queue, where it would hold up Stop, Close and Open. The queue is entered for the rest, and
    * each time the project is checked again. So this must not be called from the queue itself.
    */
-  async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+  async function answerSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
     const { root } = request
     // An open that was asked for before this request has to finish first.
     const folder = await inProjectQueue(() => (root === currentRoot ? canonicalCurrentRoot : null))

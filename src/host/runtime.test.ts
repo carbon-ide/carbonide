@@ -25,16 +25,17 @@ import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
-import { addIgnoredNotice, agentsLinkForCheck } from './skills'
+import { addIgnoredNotice, agentsLinkForCheck, agentsLinkInGit } from './skills'
 import { watchProject } from './watch'
 
-// They work as always. The mocks only count how many checks have come to each lookup.
+// They work as always. The mocks count how many checks have come to each lookup, and let a test act when git answers.
 vi.mock('./skills', async (importActual) => {
   const actual = await importActual<typeof import('./skills')>()
   return {
     ...actual,
     addIgnoredNotice: vi.fn(actual.addIgnoredNotice),
-    agentsLinkForCheck: vi.fn(actual.agentsLinkForCheck)
+    agentsLinkForCheck: vi.fn(actual.agentsLinkForCheck),
+    agentsLinkInGit: vi.fn(actual.agentsLinkInGit)
   }
 })
 
@@ -491,6 +492,44 @@ exec '${real}' "$@"
     expect(await ask({ id: 'later', type: 'skills.check', root: other })).toMatchObject({ state: { offer: 'add' } })
     expect(git.hanging()).toBe(2)
   })
+
+  // Root may read every folder.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'get an answer when the project cannot be read any more after git answered',
+    async () => {
+      const root = writeNextApp('one')
+      const folder = realpathSync(root)
+      const { ask } = startHost()
+      await ask({ id: 'open', type: 'project.open', path: root })
+      const changes = await seen(ask, root, 'changes')
+      const lock = async (): Promise<null> => {
+        chmodSync(root, 0o000)
+        return null
+      }
+      const askLocked = async (request: HostRequest): Promise<HostResponse | undefined> => {
+        try {
+          return await ask(request)
+        } finally {
+          chmodSync(root, 0o755)
+        }
+      }
+
+      vi.mocked(agentsLinkForCheck).mockImplementationOnce(lock)
+      expect(await askLocked({ id: 'check', type: 'skills.check', root })).toEqual({
+        id: 'check',
+        type: 'skills.state',
+        state: { error: 'The brief skills could not be checked.' }
+      })
+      const result = { ok: false, changed: [], error: 'The brief skills could not be checked. Nothing was changed.' }
+      for (const type of ['skills.add', 'skills.remove'] as const) {
+        vi.mocked(agentsLinkInGit).mockImplementationOnce(lock)
+        expect(await askLocked({ id: type, type, root, folder, changes })).toEqual({ id: type, type: 'skills.done', result })
+      }
+
+      // The host works on, and the same request succeeds once the project can be read again.
+      expect(await ask({ id: 'again', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true } })
+    }
+  )
 
   it.skipIf(process.platform === 'win32')('are not added to a project that was closed, or that moved, while git hangs', async () => {
     const [first, second] = [writeNextApp('one'), writeNextApp('two')]
