@@ -388,6 +388,12 @@ describe('Edit from here', () => {
     expect(screen.getByLabelText('Message')).toHaveValue('')
   })
 
+  it('says that ignored files change too when the run works in a plain copy', async () => {
+    const rail = await setup(['Rename it'], [{ ...RUN, isolation: 'copy' }])
+    await editFrom(rail, 0)
+    expect(screen.getByText(/ignored files such as \.env\.local are put back too/)).toBeInTheDocument()
+  })
+
   it('cannot put files back once the run was accepted', async () => {
     const rail = await setup(['Rename it'], [{ ...RUN, settled: 'accepted' }])
     await editFrom(rail, 0)

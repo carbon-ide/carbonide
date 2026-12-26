@@ -190,10 +190,13 @@ function Chip({ children, title, onRemove }: { children: string; title?: string;
 /** Asks before the thread goes back, because the later messages are gone then. */
 function RewindDialog({
   canRevert,
+  plainCopy,
   onRewind,
   onClose
 }: {
   canRevert: boolean
+  /** The run works in a copied folder, where no file counts as ignored. */
+  plainCopy: boolean
   onRewind: (revertFiles: boolean) => void
   onClose: () => void
 }): ReactElement {
@@ -217,7 +220,11 @@ function RewindDialog({
       </Checkbox>
       <p className="chat-rail__weak">
         {canRevert
-          ? 'This also undoes your own edits since then. Newer files are deleted, even if a rule added to .gitignore since then ignores them. Only the isolated copy changes, not the open project.'
+          ? `This also undoes your own edits since then. Newer files are deleted, even if ${
+              plainCopy
+                ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
+                : 'a rule added to .gitignore since then ignores them.'
+            } Only the isolated copy changes, not the open project.`
           : 'The files from before this message are not available, so the files stay as they are.'}
       </p>
     </Dialog>
@@ -247,10 +254,11 @@ function ChatTranscript({
   const [rewindIndex, setRewindIndex] = useState<number | null>(null)
   const rewindItem = rewindIndex === null ? undefined : items[rewindIndex]
   /** The run still has the files from before the message, and nobody accepted or discarded it. */
-  const hasCheckpoint = (item: ChatItem): boolean =>
-    isPrompt(item) &&
-    item.checkpoint !== undefined &&
-    runs.some((run) => run.id === item.checkpoint?.runId && !run.settled)
+  const checkpointRun = (item: ChatItem): AgentRunSnapshot | undefined =>
+    isPrompt(item) && item.checkpoint !== undefined
+      ? runs.find((run) => run.id === item.checkpoint?.runId && !run.settled)
+      : undefined
+  const hasCheckpoint = (item: ChatItem): boolean => checkpointRun(item) !== undefined
   const [query, setQuery] = useState('')
   const [position, setPosition] = useState(0)
   /** The index of the call whose diff is open. */
@@ -451,6 +459,7 @@ function ChatTranscript({
       {rewindItem && rewindIndex !== null && status === 'idle' ? (
         <RewindDialog
           canRevert={hasCheckpoint(rewindItem)}
+          plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
           onRewind={(revertFiles) => withThread((to, id) => void to.rewind(id, rewindIndex, revertFiles))}
           onClose={() => setRewindIndex(null)}
         />

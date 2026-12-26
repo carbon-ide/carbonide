@@ -3,15 +3,17 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { git,initGitProject } from './agent-runs.fixtures'
+import { git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { ignoresFolderPermissions, openCheckpoints } from './checkpoints.fixtures'
 
 const PAGE = 'app/page.tsx'
@@ -157,5 +159,20 @@ describe('a restore', () => {
     rmSync(join(cwd, 'config/deep'), { recursive: true })
     expect(restore('before')).toEqual({ ok: true })
     expect(read('config')).toBe('one\n')
+  })
+
+  it('also puts back and deletes ignored files when the run works in a plain copy', () => {
+    const project = mkdtempSync(join(tmpdir(), 'carbonide-no-git-'))
+    writeNextFiles(project, 'one')
+    writeFileSync(join(project, '.gitignore'), '.env.local\n*.log\n')
+    writeFileSync(join(project, '.env.local'), 'KEY=1\n')
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(workspace().isolation).toBe('copy')
+    expect(checkpoints.save(workspace(), 'before')).toEqual({ ok: true })
+    writeFileSync(join(cwd, '.env.local'), 'KEY=2\n')
+    writeFileSync(join(cwd, 'new.log'), 'x\n')
+    expect(checkpoints.restore(workspace(), 'before')).toEqual({ ok: true })
+    expect(readFileSync(join(cwd, '.env.local'), 'utf8')).toBe('KEY=1\n')
+    expect(existsSync(join(cwd, 'new.log'))).toBe(false)
   })
 })

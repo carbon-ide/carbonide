@@ -46,7 +46,8 @@ export type Checkpoints = {
   has: (run: RunWorkspace, id: string) => boolean
   /**
    * Puts the files of the run back as they were. Tool folders and the files that the rules of the checkpoint ignore stay
-   * as they are. Newer files that only a newer rule ignores are deleted.
+   * as they are. Newer files that only a newer rule ignores are deleted. A run in a plain copy has no ignore rules,
+   * so there the files that .gitignore lists are put back or deleted like all others.
    */
   restore: (run: RunWorkspace, id: string) => CheckpointResult
   /** The commit of a checkpoint, or null when it is gone. */
