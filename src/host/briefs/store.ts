@@ -222,8 +222,12 @@ function readDoc(root: string, path: string, target: BriefTarget): ReadResult {
 /**
  * Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
  * refused, so the read cannot block the host or fill its memory. The text is null without a file.
+ * `latin1` keeps every byte as one character.
  */
-export function readSmallFile(full: string): { ok: true; text: string | null } | { ok: false; error: string } {
+export function readSmallFile(
+  full: string,
+  encoding: 'utf8' | 'latin1' = 'utf8'
+): { ok: true; text: string | null } | { ok: false; error: string } {
   let fd: number | undefined
   try {
     if (lstatSync(full).isSymbolicLink()) {
@@ -233,7 +237,7 @@ export function readSmallFile(full: string): { ok: true; text: string | null } |
     if (!fstatSync(fd).isFile()) {
       return { ok: false, error: 'is not a file' }
     }
-    const text = readBounded(fd)
+    const text = readBounded(fd)?.toString(encoding) ?? null
     return text === null ? { ok: false, error: 'is too large' } : { ok: true, text }
   } catch (error) {
     return isMissing(error) ? { ok: true, text: null } : { ok: false, error: 'could not be read' }
@@ -245,14 +249,14 @@ export function readSmallFile(full: string): { ok: true; text: string | null } |
 }
 
 /** Null when there is more than the limit. The reported size is not used, as files in `/proc` can report 0. */
-function readBounded(fd: number): string | null {
+function readBounded(fd: number): Buffer | null {
   const chunks: Buffer[] = []
   let total = 0
   while (total <= MAX_FILE_BYTES) {
     const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, MAX_FILE_BYTES + 1 - total))
     const bytes = readSync(fd, chunk, 0, chunk.length, null)
     if (bytes === 0) {
-      return Buffer.concat(chunks).toString('utf8')
+      return Buffer.concat(chunks)
     }
     chunks.push(chunk.subarray(0, bytes))
     total += bytes

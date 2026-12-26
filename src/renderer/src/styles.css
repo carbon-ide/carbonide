@@ -1138,6 +1138,53 @@ body,
   justify-content: flex-end;
 }
 
+.skills-dialog {
+  width: min(680px, 100%);
+  max-height: 100%;
+}
+
+.skills-dialog .ui-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.skills-dialog__file,
+.skills-dialog__note,
+.skills-dialog__notes {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.skills-dialog__notes {
+  padding-left: 18px;
+}
+
+.skills-dialog__file summary {
+  cursor: pointer;
+}
+
+.skills-dialog__file summary span {
+  color: var(--color-text-weak);
+}
+
+.skills-dialog__file pre {
+  max-height: 220px;
+  margin: 6px 0 0;
+  padding: 10px;
+  overflow: auto;
+  border: 1px solid var(--color-stroke);
+  border-radius: var(--radius-control);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .ui-command-palette {
   box-sizing: border-box;
   display: flex;

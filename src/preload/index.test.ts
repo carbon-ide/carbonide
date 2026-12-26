@@ -62,6 +62,22 @@ describe('exposeCarbonideApi', () => {
     )
   })
 
+  it('passes the project root and the folder of the question on skills changes', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const api = createCarbonideApi()
+
+    const asked = ['/tmp/link', '/tmp/mini-next', [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1' }]] as const
+    await api.skills.add(asked[0], asked[1], [...asked[2]])
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsAdd, ...asked)
+
+    await api.skills.remove(asked[0], asked[1], [...asked[2]])
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsRemove, ...asked)
+
+    await api.skills.notNow('/tmp/mini-next', 2)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.skillsNotNow, '/tmp/mini-next', 2)
+  })
+
   it('passes on that the question about a kept copy was shown', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

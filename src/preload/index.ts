@@ -13,6 +13,7 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import type { SkillApproval } from '../shared/skills'
 import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
@@ -49,6 +50,14 @@ export function createCarbonideApi(): CarbonideApi {
     briefs: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.briefsGet),
       onUpdated: (listener) => subscribe<BriefSnapshot>(IPC_CHANNELS.briefsUpdated, listener)
+    },
+    skills: {
+      check: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsCheck, root),
+      add: (root: string, folder: string, changes: SkillApproval[]) =>
+        ipcRenderer.invoke(IPC_CHANNELS.skillsAdd, root, folder, changes),
+      remove: (root: string, folder: string, changes: SkillApproval[]) =>
+        ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root, folder, changes),
+      notNow: (folder: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, folder, version)
     },
     layout: {
       get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),
