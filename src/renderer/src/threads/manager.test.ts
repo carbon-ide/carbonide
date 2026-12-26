@@ -1111,6 +1111,47 @@ describe('child threads', () => {
     expect(api.stop).toHaveBeenCalledTimes(3)
   })
 
+  it('stops the children too when Send now has to stop the parent', async () => {
+    const { manager, api, publish, emit, get, delegate, talk } = await setup({ onLimit: 'resume' })
+    const parent = await talk('Build it', null)
+    const { provider, label } = CLAUDE
+    // This agent takes no message while it works.
+    publish({ chatId: parent, event: { type: 'chat.agent', provider, label, capabilities: EMPTY_CAPABILITIES } })
+    const limited = delegate(parent, { chatId: 'limited' })
+    const resetsAt = Date.now() / 1000 + 3600
+    emit(limited, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    const child = delegate(parent)
+    manager.setDraft(parent, { text: 'Do this first' })
+    manager.send(parent)
+    const [queued] = manager.getState().live[parent]?.queue ?? []
+    manager.sendNow(parent, queued?.id ?? '')
+    // The host ends the child work with the turn, so nothing of it may go on by itself.
+    expect(api.stop.mock.calls.flat()).toEqual([child, parent])
+    expect(get(limited).limit?.resume).toBe(false)
+
+    emit(child, { type: 'session.ended', reason: 'cancelled' })
+    emit(parent, { type: 'session.ended', reason: 'cancelled' })
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: parent, prompt: 'Do this first', delegates: true })
+  })
+
+  it('gives a message to the turn of a child that still works', async () => {
+    const { manager, api, publish, get, delegate, talk } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    const capabilities = { ...EMPTY_CAPABILITIES, steer: true }
+    publish({ chatId: child, event: { type: 'chat.agent', provider: 'codex', label: 'Codex', capabilities } })
+    publish({ chatId: child, event: { type: 'chat.turn', turnId: 'turn-1' } })
+    manager.setDraft(child, { text: 'Also the docs' })
+    manager.submit(child, { followUp: 'steer' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.steer).toHaveBeenCalledWith(
+      expect.objectContaining({ chatId: child, turnId: 'turn-1', prompt: 'Also the docs' })
+    )
+    expect(texts(get(child).items)).toEqual(['Write the tests', 'Also the docs'])
+    expect(api.stop).not.toHaveBeenCalled()
+  })
+
   it('does not let a stopped parent leave a child that resumes at its reset', async () => {
     const { manager, emit, get, delegate, talk } = await setup({ onLimit: 'resume' })
     const parent = await talk('Build it', null)

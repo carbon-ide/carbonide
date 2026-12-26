@@ -2223,6 +2223,34 @@ describe('a delegated child thread', () => {
     expect(claude.turns).toEqual([])
   })
 
+  it('starts although the agent goes on to another turn by itself in the meantime', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = vendor('claude', 'ready')
+    const { login } = claude
+    claude.login = async () => {
+      await new Promise<void>((resolve) => {
+        answerLogin = resolve
+      })
+      return login()
+    }
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: 'full-access' })
+    await until(() => answerLogin)
+    const context = rig.agent.turns[0]?.context
+    for (const turnId of ['vendor-1', 'vendor-2']) {
+      context?.emit({ type: 'turn.started', sessionId: context.sessionId, turnId })
+    }
+    // A steered message has to name the new turn.
+    const turnIds = rig.chatEvents.flatMap(({ event }) => (event.type === 'chat.turn' ? [event.turnId] : []))
+    expect(new Set(turnIds).size).toBe(2)
+    // The child asks for the login once more when it starts.
+    claude.login = login
+    answerLogin?.()
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(false)
+    expect(claude.turns.map((turn) => turn.context.prompt)).toEqual(['Child task'])
+  })
+
   it('goes to the model that the user named, and the parent keeps its own', async () => {
     const claude = vendor('claude', 'ready')
     const rig = await delegating({ others: [claude] })
