@@ -883,10 +883,10 @@ export function createClaudeAdapter(
     async function consume(): Promise<void> {
       try {
         for await (const message of query) {
-          if (ended) {
-            break
+          // The SDK ends Claude's input as soon as this loop stops, so it goes on until `finish` closes the query.
+          if (!ended) {
+            onMessage(message)
           }
-          onMessage(message)
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {

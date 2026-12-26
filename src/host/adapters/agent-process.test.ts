@@ -3,9 +3,10 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { FAKE_CAPABILITIES } from '../../shared/adapters'
+import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
 import { isRunning } from '../stubborn.fixtures'
 import { createChildAdapter, HARNESS_CHILD_MESSAGE } from './child'
+import { createClaudeAdapter } from './claude'
 import { claudeProcess } from './claude-process'
 import { connectCodex } from './codex-connection'
 import { createSessionHost } from './session'
@@ -144,5 +145,49 @@ describe.skipIf(platform === 'win32').each([
     await vi.waitFor(() => expect(server.pid()).toBeGreaterThan(0), { timeout: WAIT_MS })
     await claude.closeAndWait(() => child?.stdin.end())
     expect(isRunning(server.pid())).toBe(false)
+  })
+
+  it('is found without its tag when Claude still sends messages after the cancel', async () => {
+    const server = serverStart({ tagged: false })
+    // The real SDK runs this program, because the SDK ends its input as soon as nobody reads the messages any more.
+    const path = join(mkdtempSync(join(tmpdir(), 'carbonide-claude-')), 'claude')
+    const program = `#!${process.execPath}
+      const send = (message) => console.log(JSON.stringify({ session_id: 'claude-session', ...message }))
+      process.stdin.once('data', () => {
+        ${server.code}
+        send({ type: 'system', subtype: 'init', permissionMode: 'default' })
+        const event = { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Working' } }
+        setInterval(() => send({ type: 'stream_event', parent_tool_use_id: null, event }), 10)
+      })
+      process.stdin.once('end', () => process.exit())`
+    writeFileSync(path, program, { mode: 0o755 })
+    const adapter = createClaudeAdapter({
+      env: { PATH: process.env.PATH, ANTHROPIC_API_KEY: 'unused' },
+      resolveBinary: () => ({ path, source: 'path' }),
+      cancelGraceMs: 20
+    })
+    const events: AdapterEvent[] = []
+    let runningAtEnd: boolean | undefined
+    const session = await adapter.start({
+      sessionId: 'session',
+      cwd: mkdtempSync(join(tmpdir(), 'carbonide-left-run-')),
+      prompt: 'Work',
+      permissionMode: 'supervised',
+      model: null,
+      instructions: [],
+      emit: (event) => {
+        events.push(event)
+        if (event.type === 'session.ended') {
+          runningAtEnd = isRunning(server.pid())
+        }
+      }
+    })
+    await vi.waitFor(() => expect(events.some(({ type }) => type === 'text')).toBe(true), { timeout: WAIT_MS })
+    expect(isRunning(server.pid())).toBe(true)
+    session.cancel()
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' }), {
+      timeout: WAIT_MS
+    })
+    expect(runningAtEnd).toBe(false)
   })
 })
