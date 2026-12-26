@@ -107,6 +107,7 @@ import {
   choiceOf,
   compareThreads,
   draftPrompt,
+  goesOnFrom,
   hasWork,
   historyOf,
   isPrompt,
@@ -710,7 +711,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const { undelivered } = thread
-    const linked = (draft.threads ?? []).flatMap((link) => find(link.id) ?? []).flatMap(linkedThread)
+    const linked = (draft.threads ?? [])
+      .flatMap((link) => find(link.id) ?? [])
+      .flatMap((other) => linkedThread(other, goesOnFrom(other, id, find)))
     // What is sent as new must not be in the history as well.
     const earlier = historyOf(
       again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
@@ -1292,6 +1295,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       newThread({
         now: now(),
         parentId: from.parentId ?? from.id,
+        // A side chat of a side chat belongs to the main thread, so its parent is not where it goes on from.
+        ...(from.parentId === null ? {} : { forkOf: { id: from.id, copied: 0 } }),
         context: historyOf(from),
         mode: from.mode,
         draft: asks ? EMPTY_DRAFT : draft
@@ -1623,6 +1628,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const next = state.openId ?? ''
       update(next, (thread) => ({
         ...(fork ? { ...withChoice(thread, choiceOf(from)), context } : thread),
+        ...(context.length > 0 ? { forkOf: { id, copied: 0 } } : {}),
         draft: { ...thread.draft, quote, citations }
       }))
       if (context.length > 0) {
@@ -1869,15 +1875,29 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       const wasOpen = state.openId === id
       const used = !isUnused(state.threads, thread)
-      const ownSides = state.threads.filter((entry) => entry.parentId === id)
-      const sides = ownSides.filter((entry) => !isEmptyDraft(entry)).map((entry) => entry.id)
-      // An unused side chat goes away too, because it would pass as a fork without its parent.
-      const gone = [thread, ...ownSides.filter(isEmptyDraft)].map((entry) => entry.id)
-      const moveSides = (parentId: string | null): Thread[] =>
-        state.threads.map((entry) => (sides.includes(entry.id) ? { ...entry, parentId } : entry))
+      /** The links of the side chats and forks as they were, for an undo. */
+      const links = new Map<string, Pick<Thread, 'parentId' | 'forkOf'>>()
+      const threads = state.threads.flatMap((entry): Thread[] => {
+        const { parentId, forkOf } = entry
+        // An unused side chat goes away too, because it would pass as a fork without its parent.
+        if (entry === thread || (parentId === id && isEmptyDraft(entry))) {
+          return []
+        }
+        if (parentId !== id && forkOf?.id !== id) {
+          return [entry]
+        }
+        links.set(entry.id, { parentId, forkOf })
+        // The side chats have work of their own, so they stay as threads. They go on from where this draft did.
+        return [
+          {
+            ...entry,
+            parentId: parentId === id ? null : parentId,
+            forkOf: forkOf && forkOf.id !== id ? forkOf : thread.forkOf
+          }
+        ]
+      })
       set({
-        // The side chats have work of their own, so they stay as threads.
-        threads: moveSides(null).filter((entry) => !gone.includes(entry.id)),
+        threads,
         ...(state.sideId === id ? { sideId: null } : {})
       })
       if (wasOpen) {
@@ -1885,7 +1905,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       if (used) {
         undoable('Draft discarded', () => {
-          set({ threads: [thread, ...moveSides(id)] })
+          const restored = state.threads.map((entry) => {
+            const before = links.get(entry.id)
+            return before ? { ...entry, ...before } : entry
+          })
+          set({ threads: [thread, ...restored] })
           open(id)
         })
       }
@@ -1939,7 +1963,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
           context: thread.context,
           mode: thread.mode,
           // A call of the turn that still runs has no result in the fork.
-          items: stopCalls(thread.items.slice(0, itemIndex + 1))
+          items: stopCalls(thread.items.slice(0, itemIndex + 1)),
+          forkOf: { id, copied: itemIndex + 1 }
         }),
         choiceOf(thread)
       )

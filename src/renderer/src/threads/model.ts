@@ -86,7 +86,7 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
  * a side chat does not keep the conversation of its parent, and the notes of commands go away too.
  */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined, context: [], items: [] }
+  return { ...withChoice(thread, null), mode: undefined, context: [], items: [], forkOf: undefined }
 }
 
 /** A message that started a turn. */
@@ -298,15 +298,34 @@ export function sideResult(text: string): ChatMessage {
   return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
 }
 
+/** The thread is a side chat or a fork of the one with this id, or of a thread that goes on from that one. */
+export function goesOnFrom(
+  { parentId, forkOf }: Thread,
+  id: string,
+  find: (id: string) => Thread | undefined,
+  seen: string[] = []
+): boolean {
+  // The links come from saved files, so they could form a circle.
+  return [parentId, forkOf?.id].some((from) => {
+    if (!from || seen.includes(from)) {
+      return false
+    }
+    const source = find(from)
+    return from === id || (source !== undefined && goesOnFrom(source, id, find, [...seen, from]))
+  })
+}
+
 /**
  * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
- * message of this conversation. The conversation that it goes on from comes along, but not the threads that it refers to.
+ * message of this conversation. The conversation that it goes on from comes along, unless `ownOnly` says that the reader
+ * has it. The threads that it refers to do not.
  */
-export function linkedThread(thread: Thread): ChatMessage[] {
+export function linkedThread(thread: Thread, ownOnly = false): ChatMessage[] {
   const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  const said = ownOnly ? { ...thread, context: [], items: thread.items.slice(thread.forkOf?.copied ?? 0) } : thread
   return [
     { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
-    ...historyOf(thread)
+    ...historyOf(said)
       .filter(({ linked }) => !linked)
       .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]

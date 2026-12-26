@@ -141,6 +141,11 @@ export type Thread = {
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
   /** Set on a side chat. */
   parentId: string | null
+  /**
+   * The thread whose conversation this one goes on from, when `parentId` does not name it. `copied` is how many of the
+   * first items came from there.
+   */
+  forkOf?: { id: string; copied: number }
 }
 
 export type ThreadStore = {
@@ -395,7 +400,9 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.snoozedUntil) &&
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
-    isTextOrNull(value.parentId)
+    isTextOrNull(value.parentId) &&
+    (value.forkOf === undefined ||
+      (isRecord(value.forkOf) && isChatId(value.forkOf.id) && isTime(value.forkOf.copied)))
   )
 }
 

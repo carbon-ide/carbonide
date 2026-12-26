@@ -923,6 +923,58 @@ describe('side chats and forks', () => {
     )
   })
 
+  it('sends only the own messages of a thread that goes on from the one that refers to it', async () => {
+    const { manager, api, emit, store, talk, openId } = await setup()
+    const ask = async (id: string, text: string): Promise<void> => {
+      manager.setDraft(id, { text })
+      manager.send(id)
+      await vi.advanceTimersByTimeAsync(0)
+      emit(id, { type: 'text', text: `${text} answered` })
+      emit(id, { type: 'session.ended', reason: 'completed' })
+    }
+    const sideOf = (id: string): string => {
+      manager.startSide(id, {})
+      return manager.getState().sideId ?? ''
+    }
+    const forkOf = (id: string): string => {
+      manager.clear(id, { text: '', files: [], chips: [] }, true)
+      return openId()
+    }
+    const main = await talk('Main', 'Main answered')
+    const side = sideOf(main)
+    await ask(side, 'Side')
+    const sideOfSide = sideOf(side)
+    await ask(sideOfSide, 'Deeper')
+    const fork = forkOf(side)
+    await ask(fork, 'Fork')
+    manager.fork(main, 1)
+    const copy = openId()
+    await ask(copy, 'Copy')
+    // The draft between this side chat and the main thread is discarded.
+    const unsent = forkOf(main)
+    const orphan = sideOf(unsent)
+    await ask(orphan, 'Orphan')
+    manager.discardDraft(unsent)
+    const other = await talk('Other', 'Other answered')
+
+    manager.flush()
+    const after = await setup({ store: memoryStore(store.saved) })
+    const referTo = (id: string, from: string): string[] => {
+      after.manager.setDraft(from, { text: 'Use it', threads: [{ id, title: '' }] })
+      after.manager.send(from)
+      const { added = [] } = after.api.send.mock.lastCall?.[0] ?? {}
+      after.emit(from, { type: 'session.ended', reason: 'completed' })
+      return added.slice(1).map(({ text }) => text.split('\n').at(-1) ?? '')
+    }
+    expect(referTo(side, main)).toEqual(['Side', 'Side answered'])
+    expect(referTo(sideOfSide, side)).toEqual(['Deeper', 'Deeper answered'])
+    expect(referTo(fork, main)).toEqual(['Fork', 'Fork answered'])
+    expect(referTo(copy, main)).toEqual(['Copy', 'Copy answered'])
+    expect(referTo(orphan, main)).toEqual(['Orphan', 'Orphan answered'])
+    expect(referTo(copy, other)).toEqual(['Main', 'Main answered', 'Copy', 'Copy answered'])
+    expect(referTo(fork, other)).toEqual(['Main', 'Main answered', 'Side', 'Side answered', 'Fork', 'Fork answered'])
+  })
+
   it.each([
     ['/clear', false],
     ['/fork', true]
