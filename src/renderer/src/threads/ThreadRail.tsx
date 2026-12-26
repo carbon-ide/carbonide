@@ -9,7 +9,7 @@ import { ModelPicker } from '../ModelPicker'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { besideOf, canStop, chatState } from './manager'
+import { chatState, statusOf, visiblePanes } from './manager'
 import { choiceOf } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
@@ -100,11 +100,13 @@ export function ThreadRail({
   const state = open?.state ?? null
   const manager = open?.manager ?? null
   const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
-  const side = state?.threads.find((entry) => entry.id === state.sideId) ?? null
-  const beside = state && besideOf(state)
-  const wide = beside !== null && state?.wide === true
+  const panes = state && visiblePanes(state)
+  const wide = panes?.wide === true
+  const subagent = panes?.subagent ?? null
   /** The side chat or child thread on screen. An open subagent takes its place. */
-  const besideThread = beside && !beside.subagent ? beside.thread : null
+  const besideThread = panes?.side ?? null
+  /** The status of the subagent's thread while that thread, with its requests, is not on screen. */
+  const hiddenStatus = state && subagent && panes?.main !== subagent.thread ? statusOf(state, subagent.thread) : null
 
   const threadId = thread?.id ?? null
   const choose = useCallback<Chat['choose']>(
@@ -116,8 +118,8 @@ export function ThreadRail({
     [manager, threadId]
   )
   const follow = useCallback<Chat['follow']>((target) => manager?.follow(target), [manager])
-  // Escape stops one turn at a time. The side chat was opened last, so it goes first.
-  const running = [side, thread].find((entry) => entry && state && canStop(state, entry))
+  // Escape stops one turn at a time, and only one on screen. The side chat was opened last, so it goes first.
+  const running = [panes?.side, panes?.main].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
   useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
   const chat: Chat = {
     activeId: threadId,
@@ -220,11 +222,12 @@ export function ThreadRail({
           {hiddenMessages}
         </ThreadPane>
       )}
-      {beside?.subagent ? (
+      {subagent ? (
         <SubagentPane
-          key={`${beside.thread.id} ${beside.subagent.id}`}
-          subagent={beside.subagent}
-          thread={beside.thread}
+          key={`${subagent.thread.id} ${subagent.item.id}`}
+          subagent={subagent.item}
+          thread={subagent.thread}
+          waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
           manager={manager}
           wide={wide}
           lead={wide ? listToggle : null}

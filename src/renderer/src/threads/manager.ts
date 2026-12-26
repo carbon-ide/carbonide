@@ -154,23 +154,34 @@ const EMPTY_STATE: ThreadsState = {
   target: NO_TARGET
 }
 
-/** What is open next to the thread, if anything. */
-export function besideOf(state: ThreadsState): { thread: Thread; subagent: ChatSubagent | null } | null {
-  const { subagent: open, sideId } = state
-  const item = open
-    ? state.threads
-        .find(({ id }) => id === open.threadId)
-        ?.items.findLast((entry) => entry.kind === 'subagent' && entry.id === open.id)
-    : undefined
-  const thread = state.threads.find(({ id }) => id === (item ? open?.threadId : sideId))
-  return thread ? { thread, subagent: item?.kind === 'subagent' ? item : null } : null
+/** What the rail shows. A thread that is not in `main` or `side` is hidden, also when its id is `openId` or `sideId`. */
+export type VisiblePanes = {
+  /** The open thread. Null while something else takes its place. */
+  main: Thread | null
+  /** The side chat or child thread. Null while a subagent is in front of it. */
+  side: Thread | null
+  /** The open subagent, with the thread that it belongs to. That thread can be hidden. */
+  subagent: { thread: Thread; item: ChatSubagent } | null
+  /** The side chat or the subagent is in the place of the open thread. */
+  wide: boolean
+}
+
+/** The only place that decides what is on screen. */
+export function visiblePanes(state: ThreadsState): VisiblePanes {
+  const byId = (id: string | null): Thread | null => state.threads.find((thread) => thread.id === id) ?? null
+  const { subagent: open } = state
+  const owner = open && byId(open.threadId)
+  const item = owner?.items.findLast((entry) => entry.kind === 'subagent' && entry.id === open?.id)
+  const subagent = owner && item?.kind === 'subagent' ? { thread: owner, item } : null
+  const side = subagent ? null : byId(state.sideId)
+  const wide = state.wide && (subagent ?? side) !== null
+  return { main: wide ? null : byId(state.openId), side, subagent, wide }
 }
 
 /** The threads whose conversation is on screen. */
 function seenThreads(state: ThreadsState): string[] {
-  const beside = besideOf(state)
-  const side = beside && !beside.subagent ? [beside.thread.id] : []
-  return state.openId === null || (state.wide && beside) ? side : [state.openId, ...side]
+  const { main, side } = visiblePanes(state)
+  return [main, side].flatMap((thread) => (thread ? [thread.id] : []))
 }
 
 export function chatState(state: ThreadsState, thread: Thread): ChatState {

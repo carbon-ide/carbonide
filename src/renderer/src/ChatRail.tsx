@@ -17,7 +17,7 @@ import {
 } from './chatState'
 import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
 import type { ModelChoices } from './modelChoice'
-import { canStop, chatState, statusOf, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
+import { canStop, chatState, statusOf, visiblePanes, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
   canResumeAtReset,
@@ -396,6 +396,7 @@ function PlaceButton({ wide, manager }: { wide: boolean; manager: ThreadManager 
 export function SubagentPane({
   subagent,
   thread,
+  waitsFor,
   manager,
   wide,
   lead,
@@ -403,6 +404,8 @@ export function SubagentPane({
 }: {
   subagent: ChatSubagent
   thread: Thread
+  /** What the thread needs from the user. Null when it needs nothing, or when its requests are on screen. */
+  waitsFor: 'approval' | 'input' | null
   manager: ThreadManager | null
   wide: boolean
   lead?: ReactNode
@@ -427,6 +430,16 @@ export function SubagentPane({
         <SubagentTimeline subagent={subagent} onOpenDiff={setDiffCall} />
         {children}
       </div>
+      {waitsFor && manager ? (
+        <div className="chat-rail__actions chat-pane__extra">
+          <span className="chat-rail__item">
+            {waitsFor === 'approval' ? 'The thread waits for your approval.' : 'The thread waits for your answer.'}
+          </span>
+          <Button size="small" onClick={() => manager.open(thread.id)}>
+            Go to thread
+          </Button>
+        </div>
+      ) : null}
       <p className="chat-rail__weak chat-pane__note">
         {`${callStatus(subagent)}. A subagent takes no messages. Write to "${threadTitle(thread)}" instead.`}
       </p>
@@ -803,14 +816,15 @@ export function ChatAnnouncer({
     if (!state) {
       return
     }
+    const { main, side } = visiblePanes(state)
     const said = state.threads.flatMap((thread) => {
       const known = before?.threads.find(({ id }) => id === thread.id)
       if (known ? known === thread && before?.live[thread.id] === state.live[thread.id] : !thread.running) {
         // Nothing happened in it, or it was only loaded.
         return []
       }
-      const isOpen = thread.id === state.openId
-      const isSide = thread.id === state.sideId
+      const isOpen = thread === main
+      const isSide = thread === side
       // A thread that is not on screen can still need the user, but its messages would mix with the ones on screen.
       const wanted = isOpen || isSide ? { announceMessages, announceSteps } : { announceMessages: false, announceSteps: false }
       const texts = announcements(before && known ? chatState(before, known) : EMPTY_CHAT, chatState(state, thread), wanted)

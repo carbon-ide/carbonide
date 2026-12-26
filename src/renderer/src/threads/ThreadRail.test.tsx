@@ -457,6 +457,131 @@ describe('the open thread', () => {
     expect(screen.getByLabelText('Message')).toBeInTheDocument()
   })
 
+  /** Starts a turn whose subagent wrote something, and opens that subagent next to the thread. */
+  async function withSubagent(rail: Rail, id: string): Promise<void> {
+    rail.emit(id, { type: 'subagent', subagentId: 's', status: 'running', description: 'Find callers' })
+    rail.emit(id, { type: 'text', text: 'Reading b.ts.', subagentId: 's' })
+    await rail.user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))
+    await rail.user.click(screen.getByRole('button', { name: 'Open subagent' }))
+  }
+
+  /** Sends with Enter, because a running thread has no Send button and a side chat has one of its own. */
+  async function enter(rail: Rail, text: string): Promise<string> {
+    await rail.user.type(screen.getByLabelText('Message'), `${text}{Enter}`)
+    return rail.api.send.mock.lastCall?.[0].chatId ?? ''
+  }
+
+  const wide = (rail: Rail) => rail.user.click(screen.getByRole('button', { name: 'Open in main view' }))
+
+  async function escape(rail: Rail): Promise<void> {
+    await rail.user.click(document.body)
+    await rail.user.keyboard('{Escape}')
+  }
+
+  it.each(['side chat', 'subagent'])('comes back with Retry when the project is lost behind a wide %s', async (kind) => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    if (kind === 'subagent') {
+      await withSubagent(rail, id)
+    } else {
+      await enter(rail, '/side Why?')
+    }
+    await wide(rail)
+    expect(screen.queryByRole('log', { name: 'Conversation' })).not.toBeInTheDocument()
+    await rail.open(null)
+    expect(lines()[0]).toBe('Work')
+    expect(screen.getByRole('alert')).toHaveTextContent('The project of this chat is no longer open.')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument()
+  })
+
+  it('stops with Escape the side chat first, and then the thread next to it', async () => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    const side = await enter(rail, '/side Why?')
+    await escape(rail)
+    expect(rail.api.stop.mock.calls).toEqual([[side]])
+    await escape(rail)
+    expect(rail.api.stop.mock.calls).toEqual([[side], [id]])
+  })
+
+  it('does not stop with Escape a side chat behind a subagent, or a thread behind the main view', async () => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    const side = await enter(rail, '/side Why?')
+    await withSubagent(rail, id)
+    await escape(rail)
+    expect(rail.api.stop.mock.calls).toEqual([[id]])
+    rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+    await escape(rail)
+    expect(rail.api.stop.mock.calls).toEqual([[id]])
+
+    await rail.user.click(screen.getByRole('button', { name: 'Close subagent' }))
+    rail.emit(side, { type: 'session.ended', reason: 'completed' })
+    await enter(rail, 'More')
+    await wide(rail)
+    await escape(rail)
+    expect(rail.api.stop.mock.calls).toEqual([[id]])
+  })
+
+  it('does not stop with Escape the hidden thread of a subagent in the main view', async () => {
+    const rail = await setupRail()
+    await withSubagent(rail, await rail.send('Work'))
+    await wide(rail)
+    await escape(rail)
+    expect(rail.api.stop).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ type: 'permission', requestId: 'r', tool: 'Bash', detail: 'npm test' }, 'approval', 'Permission request'],
+    [{ type: 'question', requestId: 'r', prompt: 'Which file?' }, 'answer', 'Question from the agent']
+  ] as const)('says in a wide subagent that its thread waits (%o)', async (request, wanted, card) => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    await withSubagent(rail, id)
+    const waits = `The thread waits for your ${wanted}.`
+    rail.emit(id, request)
+    // The request itself is on screen next to the subagent.
+    expect(screen.queryByText(waits)).not.toBeInTheDocument()
+    await wide(rail)
+    expect(screen.getByText(waits)).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: card })).not.toBeInTheDocument()
+
+    await rail.user.click(screen.getByRole('button', { name: 'Go to thread' }))
+    expect(screen.getByRole('region', { name: card })).toBeInTheDocument()
+    expect(screen.queryByText(waits)).not.toBeInTheDocument()
+    await wide(rail)
+    rail.emit(id, { type: 'request.resolved', requestId: 'r' })
+    expect(screen.queryByText(waits)).not.toBeInTheDocument()
+  })
+
+  it('reads no messages of a hidden thread to a screen reader', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { view: { announceMessages: true } })
+    const status = () => screen.getByRole('status', { name: 'Chat status' })
+    const id = await rail.send('Work')
+    const side = await enter(rail, '/side Why?')
+    const say = (chatId: string, text: string): void => {
+      rail.emit(chatId, { type: 'text', text })
+      rail.emit(chatId, { type: 'tool', name: 'Read', target: 'a.ts' })
+    }
+    say(id, 'Beside.')
+    expect(status()).toHaveTextContent('Beside.')
+    await wide(rail)
+    say(id, 'Hidden parent.')
+    say(side, 'Visible side.')
+    expect(status()).toHaveTextContent('Side chat: Visible side.')
+    expect(status()).not.toHaveTextContent('Hidden parent.')
+    // A request of the hidden thread is still read, with the name of that thread.
+    rail.emit(id, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
+    expect(status()).toHaveTextContent('Work: Approval needed.')
+
+    await rail.user.click(screen.getByRole('button', { name: 'Open beside' }))
+    await withSubagent(rail, id)
+    say(side, 'Hidden side.')
+    say(id, 'Visible parent.')
+    expect(status()).toHaveTextContent('Visible parent.')
+    expect(status()).not.toHaveTextContent('Hidden side.')
+  })
+
   it('offers to go on after a usage limit', async () => {
     const rail = await setupRail()
     const id = await rail.send('Work')

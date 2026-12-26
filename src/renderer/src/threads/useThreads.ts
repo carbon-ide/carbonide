@@ -92,7 +92,8 @@ export function useThreads(
       window.removeEventListener('pagehide', next.flush)
       next.dispose()
       const state = next.getState()
-      last.current = state.ready ? { root, state } : null
+      // Only the pane of the open thread offers Retry, so nothing may take its place any more.
+      last.current = state.ready ? { root, state: { ...state, wide: false } } : null
       setManager(null)
     }
   }, [api, root, released, replaced])
