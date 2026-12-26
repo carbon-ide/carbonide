@@ -145,6 +145,20 @@ describe('createBriefMarks', () => {
     expect(marked([place('a.ts', 'stale')], { ...GIT, settled: false })).toEqual(['a.ts'])
   })
 
+  it('drops a mark whose code changed during a git update, also when the next look comes late', () => {
+    const places = [place('a.ts', 'stale')]
+    const busy = { ...GIT, settled: false }
+    marked(places)
+    wait(QUIET)
+    expect(marked(places)).toEqual(['a.ts'])
+    marks.filesChanged(['a.ts'])
+    wait(QUIET * 2)
+    expect(marks.update(places, busy)).toEqual({ marked: new Set(), wait: QUIET })
+    expect(marked(places)).toEqual([])
+    wait(QUIET)
+    expect(marked(places)).toEqual(['a.ts'])
+  })
+
   it('does not take a short index lock for a finished update', () => {
     marked([place('a.ts', 'missing')])
     marked([place('a.ts', 'missing')], { ...GIT, settled: false })

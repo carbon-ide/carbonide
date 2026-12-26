@@ -29,7 +29,11 @@ export type BriefMarks = {
   update: (places: readonly MarkPlace[], git: GitState) => { marked: ReadonlySet<string>; wait: number | null }
 }
 
-type Seen = Pick<MarkPlace, 'status' | 'version'> & { changedAt: number | null; marked: boolean }
+type Seen = Pick<MarkPlace, 'status' | 'version'> & {
+  changedAt: number | null
+  /** When the place was last found worth a mark. Null when it has none. */
+  markedAt: number | null
+}
 
 /**
  * Decides when a stale or missing brief is worth a mark: once its code was left alone for `quietMs`,
@@ -85,9 +89,9 @@ export function createBriefMarks(quietMs: number): BriefMarks {
       for (const { key, status, path, version } of places) {
         const before = seen?.get(key)
         if (status === 'unknown' || status === 'unreadable') {
-          next.set(key, before ?? { status: 'unknown', version, changedAt: seen === null ? null : now, marked: false })
+          next.set(key, before ?? { status: 'unknown', version, changedAt: seen === null ? null : now, markedAt: null })
           if (status === 'unreadable') {
-            if (before?.marked && before.status === 'stale') {
+            if (before && before.markedAt !== null && before.status === 'stale') {
               marked.add(key)
             }
             wait = Math.min(wait ?? Infinity, quietMs)
@@ -101,7 +105,9 @@ export function createBriefMarks(quietMs: number): BriefMarks {
         const lastChange = newest(changedAt, path === null ? null : (fileChanges.get(path) ?? null))
         let mark = false
         if (status !== 'current') {
-          const keeps = before?.marked === true && (lastChange === null || now - lastChange >= quietMs)
+          // An update can come long after a change, so a quiet time alone does not mean that the mark saw it.
+          const markedAt = before?.markedAt ?? null
+          const keeps = markedAt !== null && (lastChange === null || lastChange < markedAt)
           const cause = newest(lastChange, gitFinishedAt) ?? (status === 'stale' ? openedAt : null)
           const left = cause === null ? null : Math.max(cause, busyAt ?? cause) + quietMs - now
           mark = keeps || (left !== null && left <= 0)
@@ -112,7 +118,7 @@ export function createBriefMarks(quietMs: number): BriefMarks {
         if (mark) {
           marked.add(key)
         }
-        next.set(key, { status, version, changedAt, marked: mark })
+        next.set(key, { status, version, changedAt, markedAt: mark ? now : null })
       }
       seen = next
       return { marked, wait }
