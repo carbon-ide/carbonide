@@ -1543,6 +1543,30 @@ describe('pickers', () => {
     ])
   })
 
+  it.each([
+    ['in the order they were typed, without waiting for the answer', false],
+    ['not at all when the user left the project', true]
+  ])('gives steered messages to the host %s', async (_name, leaves) => {
+    const { api, begin, openProject } = await setup({ settings: { followUp: 'steer' } })
+    await begin()
+    let answer: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    api.steer.mockReturnValue(new Promise(() => undefined))
+    for (const value of ['Check $HOME too', 'No, skip it', 'And go on']) {
+      fireEvent.change(message(), { target: { value } })
+      fireEvent.keyDown(message(), { key: 'Enter' })
+    }
+    await act(async () => undefined)
+    expect(api.steer).not.toHaveBeenCalled()
+    if (leaves) {
+      await openProject('/tmp/two')
+    }
+    await act(async () => answer({ files: [], skills: [] }))
+    expect(api.steer.mock.calls.map(([{ prompt }]) => prompt)).toEqual(
+      leaves ? [] : ['Check $HOME too', 'No, skip it', 'And go on']
+    )
+  })
+
   it('names the turn that a steered message was written for, also when another one runs by then', async () => {
     const { api, user, begin, end, nameTurn } = await setup({ settings: { followUp: 'steer' } })
     api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent went on to another turn.' })

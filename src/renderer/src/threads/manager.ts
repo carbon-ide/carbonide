@@ -138,6 +138,7 @@ const LIMIT_GIVE_UP_MS = 30 * 60_000
 const MAX_SAVED_DETAIL = 10_000
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
+const CHAT_CLOSED = 'The chat was closed.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
 const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
 
@@ -330,6 +331,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * it cannot stop it.
    */
   const unsent = new Map<string, ChatItem>()
+  /** Settles when the host was given the last steered message of a thread. */
+  const steers = new Map<string, Promise<void>>()
   /** The model picker puts its rules here, because queued messages are sent without it. */
   const pick: { current: PickChoice } = { current: (thread, wanted) => wanted ?? thread.choice }
   /** What the user sent from the composer, oldest first. */
@@ -624,10 +627,42 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const found = await chat.catalog(root).catch(() => known)
     if (disposed) {
       // Nobody could stop a turn that starts now.
-      return { ok: false, error: 'The chat was closed.' }
+      return { ok: false, error: CHAT_CLOSED }
     }
     options.onLeftOut?.(root, found.leftOut ?? [])
     return sendWith(found)
+  }
+
+  /** Like `deliver`, for a steered message. It waits for the ones before it, which can still wait for the skills. */
+  async function deliverInOrder(...[id, draft, item, send]: Parameters<typeof deliver>): Promise<ChatResult> {
+    const before = steers.get(id)
+    let settle: () => void = () => undefined
+    const handed = new Promise<void>((resolve) => {
+      settle = resolve
+    })
+    steers.set(id, handed)
+    const done = (): void => {
+      settle()
+      if (steers.get(id) === handed) {
+        steers.delete(id)
+      }
+    }
+    try {
+      return await deliver(id, draft, item, async (message) => {
+        if (before) {
+          await before
+          if (disposed) {
+            return { ok: false, error: CHAT_CLOSED }
+          }
+        }
+        const result = send(message)
+        // The next one does not wait for the answer.
+        done()
+        return result
+      })
+    } finally {
+      done()
+    }
   }
 
   /** Starts a turn with a message. Without a choice, it goes to the model that the thread has. */
@@ -808,7 +843,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     request(
       id,
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
-      deliver(id, draft, item, (message) => chat.steer({ chatId: id, turnId, messageId, ...message })),
+      deliverInOrder(id, draft, item, (message) => chat.steer({ chatId: id, turnId, messageId, ...message })),
       (error, unknown) =>
         reshapeChat(id, (latest) => {
           if (unknown) {
