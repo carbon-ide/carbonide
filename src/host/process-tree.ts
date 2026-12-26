@@ -264,6 +264,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   const asked = new Set<string>()
   /** When SIGKILL replaces SIGTERM. Set once, so a later round does not start with SIGTERM again. */
   let killFrom: number | null = null
+  /**
+   * What the last complete list of `end` found, until it got SIGKILL. Kept for a later round whose list is late. Each
+   * is killed from here only once, because another process can have its number after that.
+   */
+  let last: ProcessEntry[] = []
   /** The last complete list still had a process of the target. */
   let leftover = false
 
@@ -302,24 +307,28 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       // The list takes about a second there, and this needs none.
       liveRoots().forEach((pid) => taskkill(pid))
     }
-    let last: ProcessEntry[] = []
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const found = await find(deadline - Date.now())
       if (!found || found === 'late') {
         const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
-        // When no other list follows, what the last one found is killed too.
-        const rest = callsAgain && result === 'running' ? [] : last.map(({ pid }) => pid)
+        // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
+        const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
+        const rest = waits ? [] : last.map(({ pid }) => pid)
         new Set([...liveRoots(), ...rest]).forEach((pid) => signal(pid, 'SIGKILL'))
+        if (!waits) {
+          last = []
+        }
         return result
       }
       if (found.length === 0) {
+        last = []
         return 'gone'
       }
-      last = found
       // In the only call, half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
       killFrom ??= Date.now() + (callsAgain ? TERM_GRACE_MS : Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2))
       const untilKill = killFrom - Date.now()
       found.forEach((entry) => stop(entry, untilKill <= 0))
+      last = untilKill <= 0 ? [] : found
       const left = deadline - Date.now()
       if (left <= 0) {
         return 'running'

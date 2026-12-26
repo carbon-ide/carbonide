@@ -120,6 +120,27 @@ describe('ending processes where the list is made by a program', () => {
     expect(process.kill).toHaveBeenCalledWith(502, 'SIGKILL')
   })
 
+  it.each([
+    ['at the end of the round when the wait is over by then', [3000], 5000],
+    ['in a later round when the lists of all later rounds are late', [4500, Infinity], 15_000]
+  ])('kills a leftover without another list %s', async (_name, times, killedAt) => {
+    listed = [OTHER, LEFTOVER].join('\n')
+    listTimes = [...times]
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)
+    child.emit('exit', 0)
+    await vi.advanceTimersByTimeAsync(killedAt - 1)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM']])
+    await vi.advanceTimersByTimeAsync(1)
+    const signals = [[502, 'SIGTERM'], [502, 'SIGKILL']]
+    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+    if (times.includes(Infinity)) {
+      // Another process can have the number by the time the next round ends.
+      await vi.advanceTimersByTimeAsync(LONGEST_LIST_MS)
+      expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+    }
+  })
+
   it('waits for the list before it stops a harness, but not long', async () => {
     listed = [OTHER, SERVER].join('\n')
     for (const [time, stoppedAfter] of [[300, 300], [4000, 1000]] as const) {
