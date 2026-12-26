@@ -16,7 +16,6 @@ import type {
   AdapterEvent,
   AdapterProvider,
   AdapterResumeRequest,
-  AdapterRewindResult,
   AdapterStartRequest,
   AdapterUsageWindow,
   PermissionDecision,
@@ -377,7 +376,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
   | { id: string; type: 'adapter.controlled' }
-  | ({ id: string; type: 'adapter.rewound' } & AdapterRewindResult)
+  | { id: string; type: 'adapter.rewound' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }

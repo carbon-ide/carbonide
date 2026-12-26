@@ -6,7 +6,6 @@ import type {
   AdapterLoginStatus,
   AdapterMcpServers,
   AdapterProvider,
-  AdapterRewindResult,
   AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
@@ -53,12 +52,6 @@ export type AdapterSessionHandle = {
   cancel: () => void
 }
 
-export type AdapterRewindRequest = {
-  sessionId: string
-  cwd: string
-  checkpointId: string
-}
-
 export type AdapterProbe = {
   available: boolean
   capabilities: AdapterCapabilities
@@ -87,8 +80,8 @@ export type AgentAdapter = {
   resume: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   /** Compacts with a turn of its own, which ends with `session.ended`. */
   compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
-  /** Restores the files of a checkpoint and drops the turns after it. */
-  rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
+  /** Drops the turns from a checkpoint on. It must not change files. */
+  rewind?: (sessionId: string, checkpointId: string) => void
   /** Asks for the account's limits that apply to a model, without a turn. Empty when none apply. */
   usageLimits?: (model: string | null) => Promise<AdapterUsageWindow[]>
   /** The context window of a model that has not run yet, when the adapter can tell. */

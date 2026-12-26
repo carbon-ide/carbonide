@@ -201,50 +201,6 @@ describe('createSessionHost', () => {
     await host.close()
   })
 
-  it('waits for a running rewind before it closes', async () => {
-    let finishRewind: () => void = () => undefined
-    const host = createSessionHost({
-      adapters: [
-        {
-          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
-          rewind: () =>
-            new Promise((resolve) => {
-              finishRewind = () => resolve({ changed: ['app/page.tsx'], skipped: 0 })
-            })
-        }
-      ]
-    })
-    const events = collect(host)
-    const cwd = worktree()
-    const started = await host.start({
-      provider: 'fake',
-      cwd,
-      prompt: 'Edit',
-      permissionMode: 'supervised'
-    })
-    if (!started.ok) {
-      throw new Error(started.error)
-    }
-    host.cancel(started.sessionId)
-    await waitFor(events, (event) => event.type === 'session.ended')
-
-    const beforeRewind = host.nextRunId()
-    const rewound = host.rewind(started.sessionId, 'checkpoint')
-    // A rewind writes files too, so a folder is not free until it is done.
-    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
-    await expect(host.stopSessionsIn([worktree()], { timeoutMs: 20 })).resolves.toBe(true)
-    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20, startedBefore: beforeRewind })).resolves.toBe(true)
-    let closed = false
-    const closing = host.close().then(() => {
-      closed = true
-    })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    expect(closed).toBe(false)
-    finishRewind()
-    await closing
-    await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
-  })
-
   it('closes after five seconds when a session never ends', async () => {
     const cancel = vi.fn()
     const host = createSessionHost({
@@ -647,10 +603,7 @@ describe('createSessionHost', () => {
           resume: turn,
           compact: turn,
           control: async () => work(),
-          rewind: async () => {
-            work()
-            return { changed: [], skipped: 0 }
-          }
+          rewind: () => work()
         }
       ],
       blocked: () => blocked
@@ -667,7 +620,7 @@ describe('createSessionHost', () => {
       () => host.compact(sessionId),
       () => host.control(sessionId, { type: 'compact' }),
       () => host.control(sessionId, { type: 'goal', objective: 'Finish' }),
-      () => host.rewind(sessionId, 'checkpoint')
+      async () => host.rewind(sessionId, 'checkpoint')
     ]
     work.mockClear()
     blocked = 'Finish the Accept first.'
@@ -844,7 +797,11 @@ describe('createSessionHost', () => {
     const host = createSessionHost({ adapters: [slow] })
     const cwd = worktree()
     const start = () => host.start({ provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
+    const beforeStart = host.nextRunId()
     await start()
+    await expect(host.stopSessionsIn([worktree()], { timeoutMs: 20 })).resolves.toBe(true)
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20, startedBefore: beforeStart })).resolves.toBe(true)
+    expect(ends).toHaveLength(0)
     await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
 
     let ended: boolean | null = null
@@ -967,18 +924,13 @@ describe('handleAdapterRequest', () => {
     expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
   })
 
-  it('forwards a rewind request and returns what it restored', async () => {
+  it('forwards a rewind request', async () => {
     const host = createSessionHost({ adapters: [] })
-    const rewind = vi.spyOn(host, 'rewind').mockResolvedValueOnce({ ok: true, changed: ['a.ts'], skipped: 2 })
+    const rewind = vi.spyOn(host, 'rewind').mockReturnValueOnce({ ok: true })
     const request = { id: '1', type: 'adapter.rewind', sessionId: 's', checkpointId: 'c' } as const
-    expect(await handleAdapterRequest(host, request)).toEqual({
-      id: '1',
-      type: 'adapter.rewound',
-      changed: ['a.ts'],
-      skipped: 2
-    })
+    expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rewound' })
     expect(rewind).toHaveBeenCalledWith('s', 'c')
-    rewind.mockResolvedValueOnce({ ok: false, error: 'No.' })
+    rewind.mockReturnValueOnce({ ok: false, error: 'No.' })
     expect(await handleAdapterRequest(host, request)).toEqual({ id: '1', type: 'adapter.rejected', error: 'No.' })
   })
 

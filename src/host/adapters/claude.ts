@@ -29,7 +29,6 @@ import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor } from './login'
 import type {
-  AdapterRewindRequest,
   AdapterSessionContext,
   AdapterSessionHandle,
   AgentAdapter,
@@ -399,7 +398,7 @@ export function createClaudeAdapter(
       effort: models.some((model) => model.efforts),
       steer: streams,
       attachments: streams,
-      rewind: typeof query.rewindFiles === 'function',
+      rewind: true,
       questions: sdk.BUILTIN_TOOL_NAMES.includes('AskUserQuestion'),
       resume: true,
       compact: declared.commands.some((command) => command.name === 'compact'),
@@ -625,7 +624,6 @@ export function createClaudeAdapter(
         canUseTool,
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
-        enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
@@ -939,65 +937,19 @@ export function createClaudeAdapter(
     return conversation
   }
 
-  /** Restores files with the vendor's checkpoints, then drops the same turns from the conversation. */
-  async function rewind({
-    sessionId,
-    cwd,
-    checkpointId
-  }: AdapterRewindRequest): ReturnType<NonNullable<AgentAdapter['rewind']>> {
+  /** Drops the turns from a checkpoint on. The files stay as they are, because Carbonide has its own checkpoints. */
+  function rewind(sessionId: string, checkpointId: string): void {
     const conversation = savedConversation(sessionId)
     const index = conversation.checkpoints.findIndex((entry) => entry.id === checkpointId)
     const checkpoint = conversation.checkpoints[index]
     if (!checkpoint || !conversation.claudeSessionId) {
       throw new Error('That checkpoint is no longer available.')
     }
-    const sdk = await loadSdk()
-    const input = createPromptInput()
-    const claude = claudeProcess(options.killAfterMs)
-    const query = sdk.query({
-      prompt: input,
-      options: {
-        ...processOptions(),
-        ...QUIET_OPTIONS,
-        ...claude.options,
-        cwd,
-        permissionMode: 'default',
-        enableFileCheckpointing: true,
-        resume: conversation.claudeSessionId,
-        canUseTool: async () => ({ behavior: 'deny', message: 'This session only restores files.' })
-      }
-    })
-    try {
-      const explain = (error: unknown): never => {
-        throw new Error(withErrorOutput(error, claude))
-      }
-      const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
-        if (!result.canRewind) {
-          throw new Error(result.error ?? 'Claude could not restore the files.')
-        }
-        return {
-          changed: result.filesChanged ?? preview.filesChanged ?? [],
-          skipped: result.skippedLinks ?? 0
-        }
-      }
-      const restored = await withTimeout(
-        restore(),
-        PROBE_TIMEOUT_MS,
-        'Claude did not restore the files in time.'
-      )
-      conversation.checkpoints.splice(index)
-      conversation.resumeAt = checkpoint.keep
-      conversation.lastEntry = checkpoint.keep
-      if (checkpoint.keep === null) {
-        conversation.claudeSessionId = null
-      }
-      return restored
-    } finally {
-      input.end()
-      query.close()
-      await claude.waitForExit()
+    conversation.checkpoints.splice(index)
+    conversation.resumeAt = checkpoint.keep
+    conversation.lastEntry = checkpoint.keep
+    if (checkpoint.keep === null) {
+      conversation.claudeSessionId = null
     }
   }
 

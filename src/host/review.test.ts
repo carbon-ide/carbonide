@@ -12,11 +12,13 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { Options, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES } from '../shared/adapters'
 import type { ChatMessage, ChatRewindRequest, ChatStartedEvent } from '../shared/chat'
 import { parsePatch } from '../shared/diff'
 import type { DiffScope, WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
+import { createClaudeAdapter, type ClaudeSdk } from './adapters/claude'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { canCreateSymlink, commitAll, folderBytes, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { CHAT, PAGE, forever, openChat, say, scripted } from './chat.fixtures'
@@ -354,73 +356,92 @@ describe('a rewind of the conversation', () => {
     })
   })
 
-  it('uses the own checkpoint of the vendor only together with the files', async () => {
-    const restore = vi.fn(async () => ({ changed: [], skipped: 0 }))
-    let turns = 0
-    const agent = {
-      ...scripted((context) => {
-        turns += 1
-        context.emit({ type: 'checkpoint', sessionId: context.sessionId, checkpointId: `vendor-${turns}` })
-        say(context, 'Done')
-      }),
-      capabilities: () => ({ ...FAKE_CAPABILITIES, rewind: true }),
-      rewind: restore
-    }
-    const { turn, rewind } = await openReview(agent)
-    await turn('First')
-    await turn('Second')
-    const third = await turn('Third')
-    await rewind({ runId: third.runId, checkpointId: third.checkpointId, history: kept })
-    expect(restore).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ checkpointId: 'vendor-3' }))
-    const again = await turn('Third again', { runId: third.runId, history: kept })
-    expect(agent.turns.at(-1)?.kind).toBe('resume')
-    // Without the files, the vendor would still restore its own, so a new session takes over.
-    await rewind({ runId: again.runId, checkpointId: again.checkpointId, history: kept, revertFiles: false })
-    expect(restore).toHaveBeenCalledTimes(1)
-    await turn('Once more', { runId: again.runId, history: kept })
-    expect(agent.turns.at(-1)?.kind).toBe('start')
-  })
-
-  it('keeps what the vendor restored in a tool folder, and leaves the other files there alone', async () => {
-    const patched = 'node_modules/some-lib/index.js'
-    const created = 'node_modules/some-lib/new.js'
-    const installed = 'node_modules/some-lib/other.js'
-    const restore = vi.fn(async ({ cwd }: { cwd: string }) => {
-      writeFileSync(join(cwd, patched), 'old\n')
-      rmSync(join(cwd, created))
-      return { changed: [patched, created], skipped: 0 }
-    })
-    let turns = 0
-    const agent = {
-      ...scripted((context) => {
-        turns += 1
-        const write = (path: string, text: string): void => writeFileSync(join(context.cwd, path), text)
-        context.emit({ type: 'checkpoint', sessionId: context.sessionId, checkpointId: `vendor-${turns}` })
-        say(context, 'Done')
-        if (turns === 1) {
-          mkdirSync(join(context.cwd, 'node_modules/some-lib'), { recursive: true })
-          write(patched, 'old\n')
-          return
+  /** The real Claude adapter with a stand-in for the SDK. `work` gets the number of the turn and can return a message. */
+  function claude(work: (cwd: string, turn: number) => object | void) {
+    const calls: Options[] = []
+    const prompts: unknown[] = []
+    const query = ({ prompt, options }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
+      calls.push(options)
+      async function* messages() {
+        for await (const message of prompt) {
+          const turn = prompts.push(message.message.content)
+          const main = { session_id: 'claude-session', parent_tool_use_id: null }
+          yield { ...main, type: 'system', subtype: 'init', permissionMode: options.permissionMode }
+          yield { ...main, ...message }
+          const extra = work(options.cwd ?? '', turn)
+          if (extra) {
+            yield { ...main, ...extra }
+          }
+          const content = [{ type: 'text', text: `Turn ${turn}` }]
+          yield { ...main, type: 'assistant', uuid: `reply-${turn}`, message: { content } }
+          yield { ...main, type: 'result', subtype: 'success', is_error: false, result: '' }
         }
-        write(patched, 'patched\n')
-        write(created, 'new\n')
-        // A shell command wrote this one, so the vendor does not know it.
-        write(installed, 'installed\n')
-        write(PAGE, page('two'))
-      }),
-      capabilities: () => ({ ...FAKE_CAPABILITIES, rewind: true }),
-      rewind: restore
+      }
+      return Object.assign(messages(), {
+        initializationResult: async () => ({ models: [], commands: [], agents: [] }),
+        setPermissionMode: async (mode: string) => ({ mode }),
+        close: () => undefined
+      })
     }
-    const { turn, rewind, cwd } = await openReview(agent)
-    await turn('Install')
-    const { runId, checkpointId } = await turn('Patch the package')
-    expect(await rewind({ runId, checkpointId, history: kept })).toEqual({ ok: true, note: null })
-    expect(restore).toHaveBeenCalledTimes(1)
-    const copy = await cwd()
-    expect(readFileSync(join(copy, patched), 'utf8')).toBe('old\n')
-    expect(existsSync(join(copy, created))).toBe(false)
-    expect(readFileSync(join(copy, installed), 'utf8')).toBe('installed\n')
-    expect(readFileSync(join(copy, PAGE), 'utf8')).toBe(page('one'))
+    const adapter = createClaudeAdapter({
+      env: {},
+      run: async () => ({ code: 0, stdout: '{"loggedIn":true}', stderr: '', timedOut: false, missing: false }),
+      loadSdk: async () => ({ query, BUILTIN_TOOL_NAMES: [] }) as unknown as ClaudeSdk,
+      resolveBinary: () => ({ path: '/sdk/claude', source: 'sdk' })
+    })
+    return { adapter, calls, prompts }
+  }
+
+  it.each([true, false])(
+    'goes back in the session of Claude and changes no file outside the checkpoint (files put back: %s)',
+    async (revertFiles) => {
+      const root = initGitProject('one')
+      writeFileSync(join(root, '.gitignore'), '.env\n')
+      commitAll(root)
+      const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'notes.md')
+      const others = (copy: string): string[] => [outside, join(copy, 'node_modules/lib/index.js'), join(copy, '.env')]
+      const { adapter, calls, prompts } = claude((copy, turn) => {
+        mkdirSync(join(copy, 'node_modules/lib'), { recursive: true })
+        for (const path of [...others(copy), join(copy, PAGE)]) {
+          writeFileSync(path, `Claude ${turn}\n`)
+        }
+      })
+      const { turn, rewind, cwd } = await openReview(adapter, root)
+      await turn('First', { provider: 'claude' })
+      const { runId, checkpointId } = await turn('Second, wrong', { provider: 'claude' })
+      const copy = await cwd()
+      writeFileSync(outside, 'by hand\n')
+      const before = others(copy).map((path) => readFileSync(path, 'utf8'))
+      const started = calls.length
+
+      expect(await rewind({ runId, checkpointId, history: kept, revertFiles })).toEqual({ ok: true, note: null })
+      expect(calls).toHaveLength(started)
+      expect(others(copy).map((path) => readFileSync(path, 'utf8'))).toEqual(before)
+      expect(readFileSync(join(copy, PAGE), 'utf8')).toBe(revertFiles ? 'Claude 1\n' : 'Claude 2\n')
+
+      await turn('Second, right', { provider: 'claude', runId, history: kept })
+      expect(calls.at(-1)).toMatchObject({ resume: 'claude-session', resumeSessionAt: 'reply-1' })
+      expect(prompts.at(-1)).toBe('Second, right')
+    }
+  )
+
+  it('starts a new session with the kept messages when Claude compacted the conversation since', async () => {
+    const { adapter, calls, prompts } = claude((_cwd, turn) =>
+      turn === 2
+        ? { type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto' } }
+        : undefined
+    )
+    const { turn, rewind } = await openReview(adapter)
+    await turn('First', { provider: 'claude' })
+    const { runId, checkpointId } = await turn('Second, wrong', { provider: 'claude' })
+    expect(await rewind({ runId, checkpointId, history: kept })).toEqual({
+      ok: true,
+      note: expect.stringContaining('starts a new session')
+    })
+    await turn('Second, right', { provider: 'claude', runId, history: kept })
+    expect(calls.at(-1)).not.toHaveProperty('resume')
+    expect(prompts.at(-1)).toContain('Turn 1')
+    expect(prompts.at(-1)).not.toContain('Second, wrong')
   })
 
   it('goes back without the files when the user keeps them', async () => {

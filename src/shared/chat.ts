@@ -104,7 +104,7 @@ export type ChatRewindRequest = {
   runId?: string
   /** The messages that stay. */
   history: ChatMessage[]
-  /** Puts the files of the run back to the checkpoint too. Claude can then also restore its own edits elsewhere. */
+  /** Puts the files of the run back to the checkpoint too. */
   revertFiles: boolean
 }
 

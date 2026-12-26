@@ -128,16 +128,9 @@ export type AdapterResumeRequest = AdapterTurnOptions & {
   replaceModel?: true
 }
 
-/** What going back to a checkpoint did to the files. */
-export type AdapterRewindResult = {
-  changed: string[]
-  /** Files the vendor could not safely restore. */
-  skipped: number
-}
-
 /**
  * Rewind drops turns from the conversation. It does not change files. An adapter that sends
- * `checkpoint` events goes back to one of those instead, which also restores files.
+ * `checkpoint` events goes back to one of those instead.
  */
 export type AdapterControl =
   | { type: 'compact' }

@@ -583,7 +583,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Drops the turns in the vendor's own conversation. False when it cannot, so a new session has to take over. */
-  async function rewindSession(chat: Chat, index: number, filesReverted: boolean): Promise<boolean> {
+  async function rewindSession(chat: Chat, index: number): Promise<boolean> {
     const dropped = chat.turns.slice(index)
     const session = chat.session
     // The first turn of a session can hold the messages before it as text, so the session goes with it.
@@ -593,8 +593,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const checkpoint = dropped[0]?.vendorCheckpoint
     if (checkpoint) {
-      // This also restores files, which the user did not always ask for.
-      return filesReverted && (await sessions.rewind(session.id, checkpoint)).ok
+      return sessions.rewind(session.id, checkpoint).ok
     }
     return (await sessions.control(session.id, { type: 'rewind', turns: dropped.length })).ok
   }
@@ -624,11 +623,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const index = request.checkpointId
         ? chat.turns.findIndex(({ checkpointId }) => checkpointId === request.checkpointId)
         : -1
-      const sessionKept = await rewindSession(chat, index, request.revertFiles)
-      if (sessionKept && request.revertFiles && chat.turns[index]?.vendorCheckpoint) {
-        // The vendor restored its own copies, and only the checkpoint has every file.
-        await inProjectQueue(() => revertFiles(request))
-      }
+      const sessionKept = await rewindSession(chat, index)
       const hadSession = chat.session !== null
       chat.session = sessionKept && chat.session ? { ...chat.session, usedTokens: null } : null
       chat.history = toHistory(request.history)
