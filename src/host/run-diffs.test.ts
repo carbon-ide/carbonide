@@ -57,11 +57,11 @@ describe('the changes since a commit', () => {
     })
   })
 
-  it('do not have git-lfs files that were only downloaded', () => {
+  it('have a downloaded git-lfs file only when its content or its permissions changed', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
     writeFileSync(join(project, '.gitattributes'), '*.png filter=lfs diff=lfs merge=lfs -text\n')
-    const images = { 'same ü.png': 'real image\n', 'edited.png': 'another image\n' }
+    const images = { 'same ü.png': 'real image\n', 'edited.png': 'another image\n', 'tool.png': 'a tool\n' }
     for (const [name, content] of Object.entries(images)) {
       const hash = createHash('sha256').update(content).digest('hex')
       const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
@@ -80,9 +80,16 @@ describe('the changes since a commit', () => {
     expect(readFileSync(join(cwd, 'same ü.png'), 'utf8')).toBe('real image\n')
     writeFileSync(join(cwd, 'edited.png'), 'a new image\n')
     writeFileSync(join(cwd, 'app/page.tsx'), 'export default 1\n')
+    chmodSync(join(cwd, 'tool.png'), 0o755)
+    // Windows does not keep whether a file can be run.
+    const tool = process.platform === 'win32' ? [] : [['tool.png', 'Only the permissions changed.']]
     for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
       const changed = readDiff(workspace(), checkpoints, scope)
-      expect(changed.ok && changed.files.map(({ path }) => path)).toEqual(['app/page.tsx', 'edited.png'])
+      expect(changed.ok && changed.files.map(({ path, note }) => [path, note])).toEqual([
+        ['app/page.tsx', null],
+        ['edited.png', null],
+        ...tool
+      ])
     }
   })
 })

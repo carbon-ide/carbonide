@@ -20,6 +20,9 @@ type RawChange = {
   status: DiffFile['status']
   /** The object of the file before the change. */
   oid: string
+  modeChanged: boolean
+  /** Set for a downloaded git-lfs file, because its patch would compare the pointer with the real file. */
+  sameContent?: boolean
 }
 
 function read(run: RunWorkspace, args: string[], fallback: string): string {
@@ -48,7 +51,12 @@ function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
     if (before === ':160000' || after === '160000') {
       submodules.push(path)
     } else if (!path.split('/').some((part) => RUN_SKIP_DIRS.has(part))) {
-      changes.push({ path, oid, status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited' })
+      changes.push({
+        path,
+        oid,
+        status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited',
+        modeChanged: before !== `:${after}`
+      })
     }
   }
   return changes.filter(({ path }) => !submodules.some((submodule) => path.startsWith(`${submodule}/`)))
@@ -67,7 +75,7 @@ function lfsPointerId(file: string, algorithm: 'sha1' | 'sha256'): string | null
 
 /**
  * Leaves out the git-lfs files that were only downloaded. The commit has a pointer for them and the isolated copy has the
- * real file, because the filter that turns one into the other is off.
+ * real file, because the filter that turns one into the other is off. A file with other permissions stays in the list.
  */
 function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] {
   const edited = changes.filter(({ status }) => status === 'edited')
@@ -86,7 +94,13 @@ function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] 
     status === 'edited' &&
     tracked.has(path) &&
     lfsPointerId(join(run.folder, path), oid.length === 64 ? 'sha256' : 'sha1') === oid
-  return changes.filter((change) => !isDownload(change))
+  return changes.flatMap((change) => {
+    if (!isDownload(change)) {
+      return [change]
+    }
+    // Windows does not keep whether a file can be run, so there it differs from every commit that has it.
+    return change.modeChanged && process.platform !== 'win32' ? [{ ...change, sameContent: true }] : []
+  })
 }
 
 /** The part of the patch that belongs to each file, by the header that git prints for it. */
@@ -134,6 +148,9 @@ function describeFile(
   hideWhitespace: boolean
 ): DiffFile | null {
   const file: DiffFile = { path: shown, status: change.status, added: 0, removed: 0, patch: null, note: null }
+  if (change.sameContent) {
+    return { ...file, note: 'Only the permissions changed.' }
+  }
   const start = section?.search(/^@@ /m) ?? -1
   if (section !== undefined && start >= 0) {
     const patch = section.slice(start).replace(/\n$/, '')
