@@ -5,8 +5,9 @@ export type TextPart = string | ({ label: string } & FilePlace)
 const CODE_FILE =
   /\.(?:[cm]?[jt]sx?|json|mdx?|markdown|s?css|less|html?|ya?ml|toml|csv|txt|py|rb|go|rs|java|kt|swift|sql|prisma|graphql|sh|svg|png|pdf|zip|lock)$/i
 
-/** A block of code, also one that is still being written. Group 1 is its fence. */
-const CODE_BLOCK = /^[ \t>]*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n[\s\S]*?(?:^[ \t>]*\1[`~]*[ \t]*$|(?![\s\S]))|(?![\s\S]))/
+/** A block of code, also one that is still being written or that starts right after a list marker. Group 1 is its fence. */
+const CODE_BLOCK =
+  /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t][ \t>]*)*(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n[\s\S]*?(?:^[ \t>]*\1[`~]*[ \t]*$|(?![\s\S]))|(?![\s\S]))/
 
 /** Code in a line. Group 3 is the code. */
 const INLINE_CODE = /(?<!`)(`+)(?!`)([^\n]*?[^`\n])\2(?!`)/

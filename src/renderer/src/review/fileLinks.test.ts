@@ -21,7 +21,14 @@ describe('fileLinks', () => {
     [
       '```ts\na[b](c/d.ts)\n```\nSee [a](src/a.ts)',
       ['```ts\na[b](c/d.ts)\n```\nSee ', { label: 'a', path: 'src/a.ts', line: null }]
-    ]
+    ],
+    ...['1.', '2)', '-', '*', '+', '> -', '- 1.'].map((marker): [string, unknown[]] => [
+      `${marker} \`\`\`sh\n   a[b](c/d.ts)\n   \`\`\`\n${marker} Open \`src/a.ts\``,
+      [
+        `${marker} \`\`\`sh\n   a[b](c/d.ts)\n   \`\`\`\n${marker} Open `,
+        { label: 'src/a.ts', path: 'src/a.ts', line: null }
+      ]
+    ])
   ])('finds the file in %s', (text, parts) => {
     expect(fileLinks(text)).toEqual(parts)
   })
