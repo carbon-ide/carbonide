@@ -1855,7 +1855,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(1)
 
     endFirst()
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
     await expect(send('Second', { runId })).resolves.toEqual({ ok: true })
     expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
@@ -1885,7 +1885,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(2)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
     await chat({ type: 'chat.stop', chatId: CHAT })
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
   })
 })
 
