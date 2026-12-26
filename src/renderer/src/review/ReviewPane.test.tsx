@@ -371,6 +371,26 @@ describe('a file that the user and the agent both changed', () => {
     expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
   })
 
+  it('never shows the old editor next to a new text that can only be read', async () => {
+    const { workspace, id, emit, send } = await setupEditor()
+    await send('Go on')
+    const file = textFile('a\r\nb\n', 'h2', { editable: false, note: 'Mixed line ends.' })
+    workspace.read.mockResolvedValue({ ok: true, file })
+    const editors: boolean[] = []
+    const observer = new MutationObserver(() => {
+      if (screen.queryByText('Mixed line ends.')) {
+        editors.push(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' }) !== null)
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await screen.findByText('Mixed line ends.')
+    await act(async () => undefined)
+    observer.disconnect()
+    expect(editors).not.toHaveLength(0)
+    expect(editors).not.toContain(true)
+  })
+
   it('asks about a saved text that the agent wrote over', async () => {
     const { workspace, user, click } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }

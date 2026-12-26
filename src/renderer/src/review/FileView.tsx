@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { ReviewComment } from '../../../shared/threads'
 import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
 import { Button } from '../ui'
@@ -144,7 +144,8 @@ export function FileView({
   const isStale = draft !== null && file !== null && current !== null && file.hash !== draft.base
   /** Nothing of the user would be lost, so the new text can take the place of the old one. */
   const canFollow = isStale && (!isChanged || current === draft.text)
-  useEffect(() => {
+  // Before the browser paints, so the old editor is never on screen together with the new file.
+  useLayoutEffect(() => {
     if (canFollow && file?.text !== undefined && current !== null) {
       // The new text can be one that is only to be read, for example with mixed line ends.
       changeDraft(
