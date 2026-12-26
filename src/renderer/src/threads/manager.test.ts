@@ -6,12 +6,14 @@ import {
   START_SENT,
   linkedThreadIntro,
   type ChatAgent,
+  type ChatDelegatedEvent,
   type ChatResult,
   type ChatSendResult,
   type LeftOutContext
 } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
+import type { DelegateModel } from '../chat'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
 import { fakeChat, memoryStore } from './rail.fixture'
 
@@ -40,10 +42,16 @@ async function setup({
 } = {}) {
   const chat = fakeChat(undefined, agent)
   const notice = vi.fn()
+  /** What the settings remember for the delegate tool. */
+  const delegates = { allowed: false }
   const manager = createThreadManager({
     root: '/project',
     folder: () => folder,
     defaultMode: () => 'supervised',
+    delegatesAllowed: () => delegates.allowed,
+    allowDelegates: () => {
+      delegates.allowed = true
+    },
     chat: chat.api,
     store,
     onLimit: () => onLimit,
@@ -64,8 +72,21 @@ async function setup({
     ...chat,
     store,
     notice,
+    delegates,
     manager,
     get,
+    /** The host reports a child thread that the agent of `parentId` started. */
+    delegate: (parentId: string, child: Partial<ChatDelegatedEvent['child']> = {}): string => {
+      const chatId = child.chatId ?? 'child'
+      chat.publish({
+        chatId: parentId,
+        event: {
+          type: 'chat.delegated',
+          child: { title: null, prompt: 'Write the tests', permissionMode: 'supervised', provider: 'codex', ...child, chatId }
+        }
+      })
+      return chatId
+    },
     openId: () => manager.getState().openId ?? '',
     section: (id: string) =>
       threadSections(manager.getState()).find(({ threads }) => threads.some((thread) => thread.id === id))?.section,
@@ -238,7 +259,8 @@ describe('a restart', () => {
       permissionMode: 'supervised',
       provider: 'codex',
       runId: 'run-1',
-      history: [{ from: 'user', text: 'Open one' }]
+      history: [{ from: 'user', text: 'Open one' }],
+      delegates: true
     })
   })
 
@@ -1304,6 +1326,328 @@ describe('side chats and forks', () => {
         { from: 'agent', text: 'First reply' }
       ]
     })
+  })
+})
+
+describe('child threads', () => {
+  const ask = { type: 'permission', tool: 'Delegate', detail: 'Codex', delegate: true } as const
+
+  it('keeps the parent in Working and out of the archive until the child is done', async () => {
+    const { manager, emit, get, delegate, notice, openId, section, talk } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    expect(get(child)).toMatchObject({
+      title: 'Write the tests',
+      parentId: parent,
+      delegated: true,
+      provider: 'codex',
+      running: true
+    })
+    expect(texts(get(child).items)).toEqual(['Write the tests'])
+    expect(get(parent).items.at(-1)).toMatchObject({ kind: 'note', threads: [{ id: child }] })
+    // The user stays where they are.
+    expect([openId(), manager.getState().sideId, section(child)]).toEqual([parent, null, undefined])
+
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    expect(section(parent)).toBe('Working')
+    // A child that waits for an approval is not done either.
+    emit(child, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
+    expect(section(parent)).toBe('Working')
+    manager.archive(parent)
+    expect(get(parent).archivedAt).toBeNull()
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('can be archived when'))
+
+    emit(child, { type: 'session.ended', reason: 'completed' })
+    expect(section(parent)).toBe('Active')
+    manager.archive(parent)
+    expect(section(parent)).toBe('Archived')
+  })
+
+  it('stops the child with the parent, also when the turn of the parent is over', async () => {
+    const { manager, api, emit, get, delegate, talk } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    manager.startSide(parent, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    manager.stop(parent)
+    expect(api.stop.mock.calls.flat()).toEqual([child, parent])
+    expect(manager.getState().live[child]?.stopping).toBe(true)
+    expect(get(side).running).toBe(true)
+
+    emit(child, { type: 'session.ended', reason: 'cancelled' })
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    const second = delegate(parent, { chatId: 'second' })
+    manager.stop(parent)
+    expect(api.stop).toHaveBeenLastCalledWith(second)
+    expect(api.stop).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not let a stopped parent leave a child that resumes at its reset', async () => {
+    const { manager, emit, get, delegate, talk } = await setup({ onLimit: 'resume' })
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    const resetsAt = Date.now() / 1000 + 3600
+    emit(child, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    expect(get(child).limit?.resume).toBe(true)
+    manager.stop(parent)
+    expect(get(child).limit?.resume).toBe(false)
+  })
+
+  it('never gives the child a wider mode than the parent has', async () => {
+    const { manager, api, emit, delegate, talk } = await setup()
+    const parent = await talk('Build it')
+    const child = delegate(parent, { provider: 'claude' })
+    emit(child, { type: 'session.ended', reason: 'completed' })
+    manager.open(child)
+    await vi.advanceTimersByTimeAsync(0)
+    const say = async (): Promise<unknown> => {
+      manager.setDraft(child, { text: 'Go on' })
+      manager.send(child)
+      await vi.advanceTimersByTimeAsync(0)
+      emit(child, { type: 'session.ended', reason: 'completed' })
+      return api.send.mock.lastCall?.[0]
+    }
+    manager.setMode(child, 'full-access')
+    expect([manager.modeLimit(child), manager.modeOf(child)]).toEqual(['supervised', 'supervised'])
+    expect(await say()).toMatchObject({ permissionMode: 'supervised', maxMode: 'supervised' })
+    // A child cannot start children of its own.
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegates')
+
+    manager.setMode(parent, 'full-access')
+    manager.setMode(child, 'full-access')
+    expect(await say()).toMatchObject({ permissionMode: 'full-access', maxMode: 'full-access' })
+    manager.setMode(parent, 'supervised')
+    expect(await say()).toMatchObject({ permissionMode: 'supervised', maxMode: 'supervised' })
+    expect(manager.modeLimit(parent)).toBeUndefined()
+  })
+
+  it.each([
+    { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' },
+    { type: 'question', requestId: 'q', prompt: 'Which?' }
+  ] as const)('brings a snoozed parent back when the child sends a $type', async (event) => {
+    const { manager, emit, get, delegate, section, talk } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    manager.snooze(parent, Date.now() + 24 * HOUR)
+    emit(child, { type: 'text', text: 'Working.' })
+    expect(section(parent)).toBe('Snoozed')
+    emit(child, event)
+    expect(get(parent).snoozedUntil).toBeNull()
+    expect(section(parent)).toBe('Working')
+  })
+
+  it('gives a side chat and a fork of the child no wider mode than the child shows', async () => {
+    const { manager, api, emit, get, delegate, talk, openId } = await setup()
+    const parent = await talk('Build it')
+    manager.setMode(parent, 'full-access')
+    const child = delegate(parent, { provider: 'claude', permissionMode: 'full-access' })
+    emit(child, { type: 'text', text: 'Done.' })
+    emit(child, { type: 'session.ended', reason: 'completed' })
+    manager.setMode(parent, 'supervised')
+    expect(manager.modeOf(child)).toBe('supervised')
+
+    manager.setDraft(child, { text: '/side Why?' })
+    manager.send(child)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Why?', permissionMode: 'supervised' })
+    manager.fork(child, 1)
+    expect(get(openId()).title).toContain('(fork)')
+    expect(manager.modeOf(openId())).toBe('supervised')
+  })
+
+  it('is still a child after a restart, and its result can go to the parent', async () => {
+    const before = await setup()
+    const parent = await before.talk('Build it')
+    const child = before.delegate(parent, { title: 'Tests' })
+    before.emit(child, { type: 'text', text: 'All pass.' })
+    before.manager.flush()
+
+    const { manager, get, section } = await setup({ store: memoryStore(before.store.saved) })
+    expect(get(child)).toMatchObject({ title: 'Tests', delegated: true, running: false, parentId: parent })
+    expect(section(parent)).toBe('Active')
+    manager.addSideResult(child)
+    expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'All pass.', delegated: true })
+    expect(get(parent).undelivered[0]?.text).toContain('result of a child thread')
+  })
+
+  it('names the model to delegate to without changing the model of the parent', async () => {
+    const { manager, api, get, openId } = await setup()
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [
+        { provider: 'codex', model: 'gpt-5', label: 'GPT-5' },
+        { provider: 'codex', model: 'gpt-5.1', label: 'GPT-5.1' },
+        { provider: 'cursor', model: 'sdk', label: 'SDK' }
+      ]
+    })
+    const id = openId()
+    manager.choose(id, { provider: 'claude', model: 'opus' })
+    manager.setDraft(id, { text: 'Let @codex/gpt-5.1 test this. See @cursor/sdk/README.md' })
+    manager.send(id)
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        provider: 'claude',
+        model: 'opus',
+        delegates: true,
+        delegateTo: [{ provider: 'codex', model: 'gpt-5.1' }]
+      })
+    )
+    expect(get(id)).toMatchObject({ provider: 'claude', model: 'opus' })
+  })
+
+  it.each([
+    ['No, let @codex/gpt-5 do this', ['gpt-5', 'opus']],
+    ['No, let @claude/opus do this', ['opus']],
+    ['Leave the API alone', ['opus']]
+  ])('names the models of a reply that is sent again before those of the request (%s)', async (reply, models) => {
+    const { manager, api, emit, talk } = await setup()
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [
+        { provider: 'claude', model: 'opus', label: 'Opus' },
+        { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+      ]
+    })
+    const id = await talk('Let @claude/opus test this', null)
+    emit(id, { type: 'warning', message: 'Not taken.', unsent: reply })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    manager.resume(id)
+    const sentModels = () => api.send.mock.lastCall?.[0].delegateTo?.map(({ model }) => model)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: reply, original: 'Let @claude/opus test this' })
+    expect(sentModels()).toEqual(models)
+
+    // A Retry of that turn keeps the order, although the request comes first in the text that it goes on with.
+    await vi.advanceTimersByTimeAsync(0)
+    emit(id, { type: 'text', text: 'On it.' })
+    emit(id, { type: 'session.ended', reason: 'error', error: 'Failed.' })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Continue where you stopped.',
+      original: `Let @claude/opus test this\n\n${reply}`
+    })
+    expect(sentModels()).toEqual(models)
+
+    // So does a second reply that names no model.
+    await vi.advanceTimersByTimeAsync(0)
+    emit(id, { type: 'warning', message: 'Not taken.', unsent: 'Use npm' })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Use npm' })
+    expect(sentModels()).toEqual(models)
+  })
+
+  it('names only the models that are there at the Retry', async () => {
+    const { manager, api, emit, talk } = await setup()
+    const custom: DelegateModel = { provider: 'claude', model: 'my-model', label: 'Mine' }
+    const gpt: DelegateModel = { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+    const follow = (models: DelegateModel[]): void => manager.follow({ provider: 'claude', agents: [CLAUDE], models })
+    const failAndRetry = (id: string, models: DelegateModel[]): void => {
+      emit(id, { type: 'text', text: 'Half' })
+      emit(id, { type: 'session.ended', reason: 'error', error: 'Failed.' })
+      follow(models)
+      manager.resume(id)
+    }
+
+    // The models load only after the first send.
+    const early = await talk('Let @codex/gpt-5 test this', null)
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
+    failAndRetry(early, [gpt, custom])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: early,
+      delegateTo: [{ provider: 'codex', model: 'gpt-5' }]
+    })
+
+    // The user removes a custom model before the Retry.
+    const removed = await talk('Let @claude/my-model test this', null)
+    expect(api.send.mock.lastCall?.[0].delegateTo).toEqual([{ provider: 'claude', model: 'my-model' }])
+    failAndRetry(removed, [gpt])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: removed, original: 'Let @claude/my-model test this' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
+  })
+
+  it.each([
+    ['before', false],
+    ['after', true]
+  ])('names the same models after a restart, when a limit came %s the agent did something', async (_when, works) => {
+    const request = 'Let @claude/opus test this'
+    const reply = 'No, let @codex/gpt-5 do this'
+    const before = await setup()
+    const plain = await before.talk('Let @codex/gpt-5 test this', null)
+    const replied = await before.talk(request, null)
+    before.emit(replied, { type: 'warning', message: 'Not taken.', unsent: reply })
+    before.emit(replied, { type: 'session.ended', reason: 'completed' })
+    before.manager.resume(replied)
+    for (const id of [plain, replied]) {
+      if (works) {
+        before.emit(id, { type: 'text', text: 'Half' })
+      }
+      before.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    }
+    before.manager.flush()
+
+    const { manager, api } = await setup({ store: memoryStore(before.store.saved) })
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [
+        { provider: 'claude', model: 'opus', label: 'Opus' },
+        { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+      ]
+    })
+    manager.resume(plain)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: plain,
+      delegateTo: [{ provider: 'codex', model: 'gpt-5' }]
+    })
+    manager.resume(replied)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: replied,
+      prompt: works ? 'Continue where you stopped.' : reply,
+      original: works ? `${request}\n\n${reply}` : request,
+      delegateTo: [
+        { provider: 'codex', model: 'gpt-5' },
+        { provider: 'claude', model: 'opus' }
+      ]
+    })
+  })
+
+  it('remembers Always allow for the next thread, until the user takes it back', async () => {
+    const { manager, api, delegates, emit, status, talk } = await setup()
+    const first = await talk('First', null)
+    emit(first, { ...ask, requestId: 'a' })
+    emit(first, { ...ask, requestId: 'b' })
+    expect([api.answer.mock.calls.length, status(first)]).toEqual([0, 'approval'])
+    // Both waiting requests are answered.
+    manager.allowDelegates()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.answer.mock.calls.map(([{ requestId }]) => requestId)).toEqual(['a', 'b'])
+    expect(status(first)).toBe('working')
+
+    const next = await talk('Next', null)
+    emit(next, { ...ask, requestId: 'c' })
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId: next, requestId: 'c', decision: 'allow' })
+    expect(status(next)).toBe('working')
+    // It covers only the delegate tool.
+    emit(next, { type: 'permission', requestId: 'd', tool: 'Bash', detail: 'ls' })
+    expect(api.answer).toHaveBeenCalledTimes(3)
+    emit(next, { type: 'request.resolved', requestId: 'd' })
+
+    delegates.allowed = false
+    emit(next, { ...ask, requestId: 'e' })
+    expect(status(next)).toBe('approval')
+    expect(api.answer).toHaveBeenCalledTimes(3)
+  })
+
+  it('asks the user when the remembered answer does not arrive', async () => {
+    const { api, delegates, emit, status, talk } = await setup()
+    delegates.allowed = true
+    api.answer.mockResolvedValueOnce({ ok: false, error: 'Not now.' })
+    const id = await talk('Work', null)
+    emit(id, { ...ask, requestId: 'a' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(status(id)).toBe('approval')
   })
 })
 

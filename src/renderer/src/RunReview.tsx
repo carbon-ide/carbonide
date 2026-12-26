@@ -2,17 +2,45 @@ import type { ReactElement } from 'react'
 import type { AgentRunSnapshot } from '../../shared/ipc'
 import { Button } from './ui'
 
+export type RunAction = 'stop' | 'accept' | 'discard'
+
+/** What the host answered to an action on a run. The run is kept to name it while its review is not on screen. */
+export type RunMessage = { run: AgentRunSnapshot; text: string }
+
+export function RunErrorText({ text, onHide }: { text: string; onHide: () => void }): ReactElement {
+  return (
+    <>
+      <p className="product-shell__error">{text}</p>
+      <div className="product-shell__run-actions">
+        {/* Dismiss is the action that removes an accepted run, so this button must not read the same. */}
+        <Button kind="secondary" size="small" onClick={onHide}>
+          Hide error
+        </Button>
+      </div>
+    </>
+  )
+}
+
 /** The isolated edits of one agent run, with the choice to accept or discard them. */
 export function RunReview({
   run,
   busy,
+  error,
+  question,
+  onHideError,
   onAction
 }: {
   run: AgentRunSnapshot
   busy: boolean
-  onAction: (action: 'stop' | 'accept' | 'discard') => void
+  /** Why the last action on the run failed. */
+  error: string | undefined
+  /** What Remove copy asked before it deletes edits that were not accepted. */
+  question: string | undefined
+  onHideError: () => void
+  onAction: (action: RunAction, copyQuestionShown?: boolean) => void
 }): ReactElement {
-  const keptForBackups = run.settled === 'accepted' && run.backups.length > 0
+  const copyQuestion = run.copyKept ? question : undefined
+  const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
   return (
     <section className="product-shell__run" aria-label="Agent run review">
       {run.warning ? (
@@ -28,7 +56,9 @@ export function RunReview({
             ? 'This run is finished. Dismissing this message removes the isolated copy and keeps the backups.'
             : 'This run is finished. Dismissing this message keeps the backups.'
           : run.settled
-            ? 'This run is finished. Remove the isolated copy.'
+            ? run.copyKept
+              ? `This run is finished. Its isolated copy stays until you remove it.${run.backups.length > 0 ? ' Removing it keeps the backups.' : ''}`
+              : 'This run is finished. Remove the isolated copy.'
             : run.status === 'running'
               ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
               : run.acceptUnreadable
@@ -44,6 +74,12 @@ export function RunReview({
           ))}
         </ul>
       ) : null}
+      {error ? <RunErrorText text={error} onHide={onHideError} /> : null}
+      {copyQuestion ? (
+        <p className="product-shell__error" role="alert">
+          {copyQuestion}
+        </p>
+      ) : null}
       <div className="product-shell__run-actions">
         {run.settled ? null : run.status === 'running' ? (
           <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
@@ -58,7 +94,7 @@ export function RunReview({
           kind={keptForBackups ? 'secondary' : 'danger'}
           size="small"
           disabled={busy}
-          onClick={() => onAction('discard')}
+          onClick={() => onAction('discard', copyQuestion !== undefined)}
         >
           {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
         </Button>

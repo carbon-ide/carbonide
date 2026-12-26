@@ -100,8 +100,10 @@ export function createCodexPrompts(options: {
   tell: (threadId: string, turnId: string, text: string) => void
   /** The name of the subagent that owns the thread, or null for the main thread. */
   subagentName: (threadId: string) => string | null
+  /** The MCP servers that ask the user themselves. */
+  trusted?: string[]
 }): CodexPrompts {
-  const { sessionId, emit, respond, refuse, tell, subagentName } = options
+  const { sessionId, emit, respond, refuse, tell, subagentName, trusted = [] } = options
   const waiting = new Map<string, Waiting>()
   const items = new Map<string, CodexItem>()
 
@@ -181,6 +183,10 @@ export function createCodexPrompts(options: {
       return
     }
     const fields = Object.entries(params.requestedSchema?.properties ?? {})
+    if (fields.length === 0 && trusted.includes(tool)) {
+      reply('accept', {})
+      return
+    }
     if (fields.length === 0) {
       askPermission(rpcId, params, tool, message, (decision) =>
         decision === 'allow' ? reply('accept', {}) : reply('decline')

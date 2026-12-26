@@ -103,6 +103,8 @@ export type CommandResult = {
   stderr: string
   timedOut: boolean
   missing: boolean
+  /** The system refused to start the command, so it is not installed or not allowed to run. `missing` is true as well. */
+  blocked?: boolean
 }
 
 export type CommandRunner = (

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -11,6 +12,22 @@ import {
 import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
 
+/** The system refuses to start this command. With a real one, that depends on the user who runs the test. */
+const BLOCKED = 'carbonide-blocked-codex'
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<{ spawn: (...args: unknown[]) => unknown }>()
+  const spawn = (...args: unknown[]): unknown => {
+    if (args[0] !== BLOCKED) {
+      return actual.spawn(...args)
+    }
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })))
+    return child
+  }
+  return { ...actual, spawn }
+})
+
 const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
 /** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
 const WAIT_MS = 15_000
@@ -21,9 +38,10 @@ type Sent = {
   params?: Record<string, unknown>
   result?: Record<string, unknown>
   cwd?: string
+  pid?: number
 }
 
-function setup(env: Record<string, string> = {}, launch: { command?: string } = {}) {
+function setup(env: Record<string, string> = {}, launch: { command?: string; interruptGraceMs?: number } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-codex-')))
   const home = mkdtempSync(join(tmpdir(), 'carbonide-codex-home-'))
   const log = join(home, 'messages.jsonl')
@@ -33,6 +51,7 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
       createCodexAdapter({
         command: launch.command ?? process.execPath,
         args: [SERVER],
+        interruptGraceMs: launch.interruptGraceMs,
         env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: log, ...env }
       })
     ],
@@ -71,7 +90,9 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
           .map((line) => JSON.parse(line) as Sent)
       : []
   const params = (method: string, nth = 0) => sent().filter((message) => message.method === method)[nth]?.params
-  const text = (): string => events.map((event) => (event.type === 'text' ? event.text : '')).join('')
+  /** What the main agent wrote. */
+  const text = (): string =>
+    events.map((event) => (event.type === 'text' && !event.subagentId ? event.text : '')).join('')
 
   async function start(prompt: string, options: Partial<AdapterStartRequest> = {}): Promise<string> {
     const started = await host.start({
@@ -306,6 +327,90 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  /** Whether each Codex process that was started so far still runs, in the order of their starts. */
+  function runningNow(codex: ReturnType<typeof setup>): boolean[] {
+    return codex.sent().flatMap(({ pid }) => {
+      if (pid === undefined) {
+        return []
+      }
+      try {
+        process.kill(pid, 0)
+        return [true]
+      } catch {
+        return [false]
+      }
+    })
+  }
+
+  /** Whether each Codex process still ran at the moment its session was reported as ended. */
+  function runningAtEnd(codex: ReturnType<typeof setup>): boolean[] {
+    const running: boolean[] = []
+    codex.host.onEvent((event) => {
+      if (event.type !== 'session.ended') {
+        return
+      }
+      const last = runningNow(codex).at(-1)
+      expect(last).toBeDefined()
+      running.push(last === true)
+    })
+    return running
+  }
+
+  it('ends a finished, a failed, and a refused session only after the process has exited', async () => {
+    const finished = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const failed = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const refused = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_ACCOUNT: 'none' })
+    const running = [finished, failed, refused].map(runningAtEnd)
+    await Promise.all([
+      finished.start('Say hello'),
+      failed.start('fail'),
+      expect(refused.start('Go')).rejects.toThrow('codex login')
+    ])
+    await Promise.all([finished, failed, refused].map((codex) => codex.waitFor('session.ended')))
+    expect(running).toEqual([[false], [false], [false]])
+  })
+
+  it('answers a compact, a rewind, and a cleared goal only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    const running = [false]
+    for (const action of [
+      { type: 'compact' },
+      { type: 'rewind', turns: 1 },
+      { type: 'goal', objective: null }
+    ] as const) {
+      await expect(codex.host.control(sessionId, action)).resolves.toEqual({ ok: true })
+      running.push(false)
+      expect(runningNow(codex)).toEqual(running)
+    }
+  })
+
+  it('ends a session with a failed handshake only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_REJECT: 'initialize' })
+    const running = runningAtEnd(codex)
+    await expect(codex.start('Go')).rejects.toThrow('Rejected')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'error' })
+    expect(running).toEqual([false])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills a Codex that ignores the interrupt, and only then ends the session',
+    async () => {
+      const codex = setup({ FAKE_CODEX_EXIT: 'never', FAKE_CODEX_HANG: 'turn/interrupt' }, { interruptGraceMs: 50 })
+      const running = runningAtEnd(codex)
+      const sessionId = await codex.start('hold')
+      const stopping = codex.host.stopSessionsIn([codex.cwd], { timeoutMs: 10_000 })
+      await codex.until(() => codex.params('turn/interrupt'))
+      expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+      await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: false })
+      await expect(stopping).resolves.toBe(true)
+      expect(codex.events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+      expect(running).toEqual([false])
+    },
+    15_000
+  )
+
   it.each([
     ['says when the used up limit resets', 'limit', 1700000500],
     ['gives no reset time when one of the used up limits has none', 'limit unknown reset', null]
@@ -381,6 +486,14 @@ describe('createCodexAdapter capabilities', () => {
       login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
+  })
+
+  it('names both causes when the system refuses to start Codex', async () => {
+    const codex = setup({}, { command: BLOCKED })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
   })
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
@@ -749,6 +862,50 @@ describe('createCodexAdapter capabilities', () => {
       { subagentId: 'thread-child', status: 'completed', description: 'Found it' }
     ])
     expect(codex.text()).toBe('Hello café after subagent')
+    const done = codex.events.filter((event) => 'subagentId' in event && event.type !== 'subagent')
+    expect(done).toMatchObject([
+      { type: 'text', subagentId: 'thread-child', text: 'child text' },
+      { type: 'tool', subagentId: 'thread-child', callId: 'child-cmd', target: 'ls' }
+    ])
+    expect(codex.events).toContainEqual(
+      expect.objectContaining({ type: 'tool.ended', callId: 'child-cmd', status: 'completed', output: 'a.ts' })
+    )
+  })
+
+  it('puts a blank line between two messages of the same thread', async () => {
+    const codex = setup()
+    await codex.start('subagent wait')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toBe('Hello café after subagent\n\n## Result\n\nBye')
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toMatchObject([
+      { text: 'child text' },
+      { text: '\n\nmore child text' }
+    ])
+  })
+
+  it('puts a blank line before a whole message of a subagent that goes on in a later turn', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('subagent')
+    await codex.waitFor('session.ended')
+    await codex.host.resume({ sessionId, prompt: 'child goes on' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toEqual([
+      { type: 'text', sessionId, subagentId: 'thread-child', text: 'child text' },
+      { type: 'text', sessionId, subagentId: 'thread-child', text: '\n\nTwo are tests.' }
+    ])
+    expect(codex.text()).not.toContain('Two are tests.')
+  })
+
+  it('puts a blank line between two reasoning items of the same agent', async () => {
+    const codex = setup()
+    await codex.start('think twice')
+    await codex.waitFor('session.ended')
+    const reasoning = (subagentId?: string): string[] =>
+      codex.events.flatMap((event) =>
+        event.type === 'reasoning' && event.subagentId === subagentId ? [event.text] : []
+      )
+    expect(reasoning()).toEqual(['Wait for ', 'the agent.', '\n\nCheck the result.'])
+    expect(reasoning('thread-child')).toEqual(['Read a.ts.', '\n\nCheck the result.'])
   })
 
   it('reports usage limits', async () => {

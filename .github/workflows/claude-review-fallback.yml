@@ -82,7 +82,7 @@ jobs:
         github.event.sender.login == 'coderabbitai[bot]' ||
         github.event.sender.login == 'coderabbitai'
       )
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       pull-requests: read
@@ -104,7 +104,7 @@ jobs:
       github.event.check_run.name == 'CodeRabbit' &&
       github.event.check_run.app.slug == 'coderabbitai' &&
       github.event.check_run.output.title == 'Review rate limited'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     permissions:
       actions: write
       contents: read
@@ -130,7 +130,7 @@ jobs:
   review:
     needs: decide
     if: needs.decide.outputs.should_run == 'true'
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     concurrency:
       group: claude-review-fallback-${{ needs.decide.outputs.pr_number }}

@@ -20,6 +20,7 @@ import {
   type ThreadsChange
 } from '../../../shared/threads'
 import { EffortKeyFields } from '../ModelPicker'
+import type { RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
 import { useThreads, type ThreadsOptions } from './useThreads'
 
@@ -100,6 +101,8 @@ function Rail({
   initialView,
   options,
   runs,
+  runErrors,
+  copyQuestions,
   onSave
 }: {
   api: RailApi
@@ -109,6 +112,8 @@ function Rail({
   initialView: ChatViewPreferences
   options: ThreadsOptions
   runs: AgentRunSnapshot[]
+  runErrors: Record<string, RunMessage>
+  copyQuestions: Record<string, RunMessage>
   onSave: (preferences: ChatPreferences) => void
 }) {
   const [preferences, setPreferences] = useState(initial)
@@ -127,7 +132,10 @@ function Rail({
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
         runs={runs}
         busyRunIds={[]}
-        runError={null}
+        runErrors={runErrors}
+        copyQuestions={copyQuestions}
+        onHideRunError={() => undefined}
+        onHideCopyQuestion={() => undefined}
         onRunAction={() => undefined}
         notice={notice}
       />
@@ -145,12 +153,23 @@ export type RailOptions = ThreadsOptions & {
   agent?: ChatAgent
   view?: Partial<ChatViewPreferences>
   runs?: AgentRunSnapshot[]
+  runErrors?: Record<string, RunMessage>
+  copyQuestions?: Record<string, RunMessage>
 }
 
 export async function setupRail(
   root: string | null = '/tmp/one',
   store = memoryStore(),
-  { options, preferences, agent, view: viewPreferences, runs = [], ...threadsOptions }: RailOptions = {}
+  {
+    options,
+    preferences,
+    agent,
+    view: viewPreferences,
+    runs = [],
+    runErrors = {},
+    copyQuestions = {},
+    ...threadsOptions
+  }: RailOptions = {}
 ) {
   const user = userEvent.setup()
   const chat = fakeChat(options, agent)
@@ -171,6 +190,8 @@ export async function setupRail(
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
       options={threadsOptions}
       runs={runs}
+      runErrors={runErrors}
+      copyQuestions={copyQuestions}
       onSave={(next) => {
         saved = next
       }}

@@ -7,13 +7,16 @@
 //   'late': keeps running, and applies the rollback shortly after its input closes.
 //   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
 //   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+// FAKE_CODEX_EXIT decides what happens once the input closes. The process
+//   'slow': exits a moment later.
+//   'never': keeps running, and ignores SIGTERM too.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
-const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREADS = `${FAKE_CODEX_LOG}.threads`
@@ -35,8 +38,8 @@ const send = (message) => {
   else process.stdout.write(line)
 }
 const notify = (method, params) => send({ method, params })
-const say = (delta, threadId = thread) =>
-  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
+const say = (delta, threadId = thread, itemId = `m-${threadId}`) =>
+  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId, delta })
 
 function ask(method, params) {
   const id = nextServerId++
@@ -54,6 +57,11 @@ const saveThread = (saved) =>
   FAKE_CODEX_LOG && writeFileSync(THREADS, JSON.stringify({ ...threads(), [thread]: saved }))
 
 let onInputEnd = () => process.exit(0)
+if (FAKE_CODEX_EXIT === 'slow') onInputEnd = () => setTimeout(() => process.exit(0), 300)
+if (FAKE_CODEX_EXIT === 'never') {
+  process.on('SIGTERM', () => {})
+  onInputEnd = () => setTimeout(() => process.exit(0), 30_000)
+}
 
 // Gives up after 30 seconds, so a failed test leaves no process behind.
 const HOLD_OUTPUT = `
@@ -175,12 +183,45 @@ async function runTurn(text) {
     const item = { type: 'collabAgentToolCall', id: 'c-1', prompt: 'Look', receiverThreadIds: [CHILD] }
     notify('item/started', { threadId: thread, item: { ...item, agentsStates: {} } })
     say('child text', CHILD)
+    const command = { type: 'commandExecution', id: 'child-cmd', command: 'ls' }
+    notify('item/started', { threadId: CHILD, item: command })
+    notify('item/completed', {
+      threadId: CHILD,
+      item: { ...command, status: 'completed', aggregatedOutput: 'a.ts', exitCode: 0 }
+    })
     notify('turn/completed', { threadId: CHILD, turn: { id: 'child-turn', status: 'completed', error: null } })
     notify('item/completed', {
       threadId: thread,
       item: { ...item, agentsStates: { [CHILD]: { status: 'completed', message: 'Found it' } } }
     })
     say(' after subagent')
+    if (text.includes('wait')) {
+      const wait = { type: 'collabAgentToolCall', id: 'c-2', receiverThreadIds: [CHILD], agentsStates: {} }
+      notify('item/completed', { threadId: thread, item: wait })
+      say('## Res', thread, 'm-2')
+      say('more child text', CHILD, 'm-child-2')
+      say('ult', thread, 'm-2')
+      // Not streamed.
+      notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm-3', text: 'Bye' } })
+    }
+  }
+  if (text.includes('think twice')) {
+    const think = (threadId, itemId, delta) =>
+      notify('item/reasoning/summaryTextDelta', { threadId, turnId: activeTurn, itemId, delta })
+    const wait = { type: 'collabAgentToolCall', id: 'c-3', receiverThreadIds: [CHILD], agentsStates: {} }
+    notify('item/completed', { threadId: thread, item: wait })
+    think(thread, 'r-2', 'Wait for ')
+    think(CHILD, 'r-child-1', 'Read a.ts.')
+    think(thread, 'r-2', 'the agent.')
+    notify('item/completed', { threadId: thread, item: { ...wait, id: 'c-4' } })
+    // Not streamed.
+    for (const [threadId, id] of [[thread, 'r-3'], [CHILD, 'r-child-2']]) {
+      notify('item/completed', { threadId, item: { type: 'reasoning', id, summary: ['Check the result.'] } })
+    }
+  }
+  if (text.includes('child goes on')) {
+    // Not streamed.
+    notify('item/completed', { threadId: CHILD, item: { type: 'agentMessage', id: 'm-child-3', text: 'Two are tests.' } })
   }
   if (text.includes('plan')) {
     notify('turn/plan/updated', {
@@ -312,6 +353,10 @@ function receive(message) {
     waiting.delete(message.id)
     return
   }
+  if (message.method === FAKE_CODEX_REJECT) {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
   if (message.method === 'initialize') {
     handshake = 'initialize'
     send({ id: message.id, result: { userAgent: 'fake' } })
@@ -326,10 +371,6 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
-  if (message.method === FAKE_CODEX_REJECT) {
-    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
-    return
-  }
   if (message.method === 'thread/resume') {
     const { threadId } = message.params
     if (!threads()[threadId]) {
@@ -383,7 +424,7 @@ function receive(message) {
   if (result !== NO_REPLY) send({ id: message.id, result })
 }
 
-log({ cwd: process.cwd() })
+log({ cwd: process.cwd(), pid: process.pid })
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {

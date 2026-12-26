@@ -11,7 +11,8 @@ function setup() {
     respond: (_id, result) => responses.push(result),
     refuse: () => undefined,
     tell: (threadId, turnId, text) => responses.push({ threadId, turnId, text }),
-    subagentName: (threadId) => (threadId === 'child' ? 'Scout' : null)
+    subagentName: (threadId) => (threadId === 'child' ? 'Scout' : null),
+    trusted: ['carbonide']
   })
   const answer = (value: string): void => {
     const event = events.at(-1)
@@ -139,6 +140,16 @@ describe('createCodexPrompts', () => {
     })
     answer('kept')
     expect(JSON.stringify(responses[0])).toBe('{"action":"accept","content":{"__proto__":"kept"},"_meta":null}')
+  })
+
+  it('does not ask before a tool of Carbonide itself, but asks for every other MCP server', () => {
+    const { events, responses, prompts } = setup()
+    const approval = { mode: 'form', message: 'Run the tool?', requestedSchema: { properties: {} } }
+    prompts.receive(1, 'mcpServer/elicitation/request', { ...approval, serverName: 'carbonide' })
+    expect(responses).toEqual([{ action: 'accept', content: {}, _meta: null }])
+    expect(events).toEqual([])
+    prompts.receive(2, 'mcpServer/elicitation/request', { ...approval, serverName: 'docs' })
+    expect(events).toMatchObject([{ type: 'permission', tool: 'docs' }])
   })
 
   it('grants extra permissions only when allowed, and only for the turn', () => {

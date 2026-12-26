@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import {
   FAKE_CAPABILITIES,
+  PERMISSION_MODES,
   capabilityAllows,
   isAdapterCapabilities,
   isAdapterDescriptor,
   isAdapterEvent,
   isAdapterProvider,
-  isPermissionMode
+  isPermissionMode,
+  widestMode
 } from './adapters'
 import { isAdapterHostRequest } from './ipc'
 
@@ -95,6 +97,15 @@ describe('adapter shared types', () => {
     expect(isAdapterHostRequest({ ...start, attachments: [{ name: 'a.png' }] })).toBe(false)
     expect(isAdapterHostRequest({ ...start, mcpServers: { local: { type: 'stdio' } } })).toBe(false)
     expect(isAdapterHostRequest({ ...start, mcpServers: { local: { type: 'sdk', url: 'x' } } })).toBe(false)
+    // Only the host may let the tools of a server run without a question.
+    const remote = { type: 'http', url: 'https://example.com/mcp' }
+    expect(isAdapterHostRequest({ ...start, mcpServers: { remote: { ...remote, trusted: true } } })).toBe(false)
+  })
+
+  it('finds the most open mode that is not wider than a limit', () => {
+    expect(widestMode([...PERMISSION_MODES], 'accept-edits')).toBe('accept-edits')
+    expect(widestMode(['full-access', 'supervised'], 'auto')).toBe('supervised')
+    expect(widestMode(['auto', 'full-access'], 'accept-edits')).toBeUndefined()
   })
 
   it('accepts steer, compact, and rewind requests only with their targets', () => {

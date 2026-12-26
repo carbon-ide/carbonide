@@ -35,6 +35,7 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
   ChatAnswerRequest,
@@ -104,6 +105,10 @@ export const IPC_CHANNELS = {
   agentRunAccept: 'carbonide:agent-run:accept',
   agentRunDiscard: 'carbonide:agent-run:discard',
   agentRunUpdated: 'carbonide:agent-run:updated',
+  skillsCheck: 'carbonide:skills:check',
+  skillsAdd: 'carbonide:skills:add',
+  skillsRemove: 'carbonide:skills:remove',
+  skillsNotNow: 'carbonide:skills:not-now',
   chatOptions: 'carbonide:chat:options',
   chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
@@ -188,6 +193,8 @@ export type CarbonideSettings = {
    * repository cannot give an agent more access.
    */
   permissionModes: Record<string, SavedPermissionMode>
+  /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
+  delegateApprovals: Record<string, FolderIdentity>
 }
 
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
@@ -203,6 +210,8 @@ export type SettingsPatch = {
   /** Changes only the fields it has. */
   chatView?: Partial<ChatViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
+  /** Null takes the approval of the project back. */
+  delegateApproval?: { root: string; folder: FolderIdentity | null }
 }
 
 export type CarbonideApi = {
@@ -227,6 +236,7 @@ export type CarbonideApi = {
     get: () => Promise<BriefSnapshot | null>
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
+  skills: SkillsApi
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -240,7 +250,15 @@ export type CarbonideApi = {
     stop: (runId: string) => Promise<AgentRunActionResult>
     list: () => Promise<AgentRunList>
     accept: (runId: string) => Promise<AgentRunActionResult>
-    discard: (runId: string) => Promise<AgentRunActionResult>
+    /**
+     * `copyQuestionShown` says that the window shows the question about the kept copy. Without it, the host asks.
+     * `discardToken` came with the warning in the window. The host warns again when it is not the current one.
+     */
+    discard: (
+      runId: string,
+      copyQuestionShown?: boolean,
+      discardToken?: string
+    ) => Promise<AgentRunActionResult>
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
@@ -269,11 +287,18 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'briefs.get' }
+  | ({ id: string } & SkillsHostRequest)
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
   | { id: string; type: 'agent-run.accept'; runId: string }
-  | { id: string; type: 'agent-run.discard'; runId: string }
+  | {
+      id: string
+      type: 'agent-run.discard'
+      runId: string
+      copyQuestionShown?: boolean
+      discardToken?: string
+    }
   | { id: string; type: 'chat.options' }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
@@ -318,8 +343,16 @@ export type HostResponse =
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
+  | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
+  | { id: string; type: 'skills.done'; result: SkillsResult }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
-  | { id: string; type: 'agent-run.rejected'; error: string }
+  | {
+      id: string
+      type: 'agent-run.rejected'
+      error: string
+      asksAboutCopy?: boolean
+      discardToken?: string
+    }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
@@ -362,7 +395,8 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
-  permissionModes: {}
+  permissionModes: {},
+  delegateApprovals: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -392,6 +426,11 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
   return Object.fromEntries(
     entries.filter((entry): entry is [string, SavedPermissionMode] => isSavedPermissionMode(entry[1]))
   )
+}
+
+function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
 }
 
 export function isThemeName(value: unknown): value is ThemeName {
@@ -574,6 +613,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
-    permissionModes: readPermissionModes(raw.permissionModes)
+    permissionModes: readPermissionModes(raw.permissionModes),
+    delegateApprovals: readDelegateApprovals(raw.delegateApprovals)
   }
 }

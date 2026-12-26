@@ -46,14 +46,19 @@ export type SessionHost = {
   usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
   /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
   contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
+  /** Whether the sessions of an adapter take MCP servers. */
+  takesMcpServers: (provider: AdapterProvider) => boolean
   /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
   start: (
     request: AdapterStartRequest,
     sessionId?: string
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  /** Without a `model` the session keeps the one it has. Null goes back to the vendor's default. */
+  /**
+   * Without a `model` the session keeps the one it has. Null goes back to the vendor's default. Without `mcpServers` it
+   * keeps its servers.
+   */
   resume: (
-    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null }
+    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null; mcpServers?: AdapterMcpServers }
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
@@ -273,6 +278,8 @@ export function createSessionHost(
     adapters?: AgentAdapter[]
     env?: NodeJS.ProcessEnv
     run?: CommandRunner
+    /** Why no agent can work in a folder right now, or null when one can. */
+    blocked?: (cwd: string) => string | null
   } = {}
 ): SessionHost {
   const adapters = new Map<AdapterProvider, AgentAdapter>()
@@ -388,6 +395,10 @@ export function createSessionHost(
     const canonicalCwd = canonicalDirectory(record.cwd)
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
+    }
+    const blocked = options.blocked?.(canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
     }
     const resuming = resumeSessionId !== undefined
     if (!adapter.prepare) {
@@ -551,6 +562,10 @@ export function createSessionHost(
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(record.canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
 
     // Registering the work blocks a second turn, and lets a project close stop it.
     const live = liveSession(record, nextRunId)
@@ -585,6 +600,7 @@ export function createSessionHost(
       }
     },
     contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
+    takesMcpServers: (provider) => adapters.get(provider)?.capabilities().mcpServers === true,
     start: (request, sessionId) =>
       begin(
         {
@@ -610,7 +626,7 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const { model: requested, ...turn } = request
+      const { model: requested, mcpServers = record.mcpServers, ...turn } = request
       const { replaceModel } = request
       const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
       // A new model may not take the effort and tier that were chosen for the earlier one.
@@ -618,7 +634,7 @@ export function createSessionHost(
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
       const permissionMode = request.permissionMode ?? record.permissionMode
-      return begin({ ...record, model, effort, serviceTier, permissionMode }, turn, request.sessionId)
+      return begin({ ...record, model, effort, serviceTier, permissionMode, mcpServers }, turn, request.sessionId)
     },
     control: runControl,
     compact,
@@ -633,6 +649,10 @@ export function createSessionHost(
       }
       if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
         return { ok: false, error: 'That session worktree changed.' }
+      }
+      const blocked = options.blocked?.(record.canonicalCwd)
+      if (blocked) {
+        return { ok: false, error: blocked }
       }
       rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
       nextRunId += 1

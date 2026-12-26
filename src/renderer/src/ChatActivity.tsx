@@ -1,6 +1,6 @@
 import { useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import type { ChatSubagent, ChatTool } from './chatState'
-import { callStatus, groupSummary, matches, type ChatEntry } from './chatView'
+import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
 import { Button, Dialog } from './ui'
 import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
@@ -79,26 +79,47 @@ function CallTitle({ call, subagent }: { call: ChatTool | ChatSubagent; subagent
   )
 }
 
+type CallActions = {
+  onOpenDiff: (tool: ChatTool) => void
+  /** Shows a subagent in a pane of its own. Absent when the thread can only be read. */
+  onOpenSubagent?: (id: string) => void
+}
+
 function Call({
   call,
   subagent,
-  found,
-  onOpenDiff
-}: {
+  query,
+  onOpenDiff,
+  onOpenSubagent
+}: CallActions & {
   call: ChatTool | ChatSubagent
   subagent: string | null
-  found: boolean
-  onOpenDiff: () => void
+  query: string
 }): ReactElement {
   const title = <CallTitle call={call} subagent={subagent} />
-  if (call.kind === 'subagent' || !(call.output || call.diff)) {
+  const found = matches(call, query)
+  if (call.kind === 'subagent') {
+    return call.items?.length ? (
+      <Disclosure title={title} active={found} className="chat-rail__call">
+        <SubagentTimeline subagent={call} query={query} onOpenDiff={onOpenDiff} />
+        {onOpenSubagent ? (
+          <Button size="small" kind="secondary" onClick={() => onOpenSubagent(call.id)}>
+            Open subagent
+          </Button>
+        ) : null}
+      </Disclosure>
+    ) : (
+      <div className="chat-rail__call">{title}</div>
+    )
+  }
+  if (!(call.output || call.diff)) {
     return <div className="chat-rail__call">{title}</div>
   }
   return (
     <Disclosure title={title} active={call.status === 'running' || found} className="chat-rail__call">
       {call.output ? <pre className="chat-rail__detail">{call.output}</pre> : null}
       {call.diff ? (
-        <Button size="small" kind="secondary" onClick={onOpenDiff}>
+        <Button size="small" kind="secondary" onClick={() => onOpenDiff(call)}>
           Open diff
         </Button>
       ) : null}
@@ -110,39 +131,30 @@ export function ChatToolGroup({
   group,
   subagentName,
   query,
-  onOpenDiff
-}: {
+  ...actions
+}: CallActions & {
   group: Group
-  subagentName: (id: string) => string
+  /** Null inside the timeline of a subagent, where every call is its own. */
+  subagentName: ((id: string) => string) | null
   query: string
-  /** Gets the index of the call in the transcript. */
-  onOpenDiff: (index: number) => void
 }): ReactElement {
   const calls = group.calls.map(({ index, item }) => ({
     index,
     item,
-    found: matches(item, query),
-    subagent: item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
+    subagent: subagentName && item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
   }))
   const [only] = calls
   if (only && calls.length === 1) {
-    return (
-      <Call
-        call={only.item}
-        subagent={only.subagent}
-        found={only.found}
-        onOpenDiff={() => onOpenDiff(only.index)}
-      />
-    )
+    return <Call call={only.item} subagent={only.subagent} query={query} {...actions} />
   }
   const items = calls.map(({ item }) => item)
-  const active = calls.some(({ item, found }) => found || item.status === 'running')
+  const active = items.some((item) => matches(item, query) || item.status === 'running')
   return (
     <Disclosure title={groupSummary(items)} active={active} className="chat-rail__group">
       <ul className="chat-rail__calls" aria-label="Tool calls">
-        {calls.map(({ index, item, subagent, found }) => (
+        {calls.map(({ index, item, subagent }) => (
           <li key={index}>
-            <Call call={item} subagent={subagent} found={found} onOpenDiff={() => onOpenDiff(index)} />
+            <Call call={item} subagent={subagent} query={query} {...actions} />
           </li>
         ))}
       </ul>
@@ -155,6 +167,39 @@ export function ChatReasoning({ text, active }: { text: string; active: boolean 
     <Disclosure title="Reasoning" active={active}>
       <div className="chat-rail__reasoning">{text}</div>
     </Disclosure>
+  )
+}
+
+/** What a subagent did. It is for reading only, because the user talks to the agent that started it. */
+export function SubagentTimeline({
+  subagent,
+  query = '',
+  onOpenDiff
+}: {
+  subagent: ChatSubagent
+  query?: string
+  onOpenDiff: (tool: ChatTool) => void
+}): ReactElement {
+  const items = subagent.items ?? []
+  return (
+    <div className="chat-rail__timeline" role="group" aria-label={`Timeline of ${subagent.text}`}>
+      {chatEntries(items, 'all').map((entry) => {
+        if (entry.kind === 'group') {
+          return (
+            <ChatToolGroup key={entry.index} group={entry} subagentName={null} query={query} onOpenDiff={onOpenDiff} />
+          )
+        }
+        const { kind, text } = entry.item
+        const streams = subagent.status === 'running' && entry.index === items.length - 1
+        return kind === 'reasoning' ? (
+          <ChatReasoning key={entry.index} text={text} active={streams || matches(entry.item, query)} />
+        ) : (
+          <p key={entry.index} className="chat-rail__item">
+            {text}
+          </p>
+        )
+      })}
+    </div>
   )
 }
 

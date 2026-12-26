@@ -1,6 +1,8 @@
 ---
 name: update
 description: Update Carbonide briefs, the one-line descriptions of files, functions, classes and methods in .carbon/briefs. Use once after editing code, MDX files or stylesheets, right before the final reply, and when someone asks for briefs for code you just changed. Skip it when no such file changed.
+metadata:
+  version: "1"
 ---
 
 # Update briefs after an edit

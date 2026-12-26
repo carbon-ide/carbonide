@@ -34,6 +34,8 @@ export default defineConfig({
         test: {
           name: 'renderer',
           environment: 'jsdom',
+          // Rendering a whole view can take many seconds on a busy computer.
+          testTimeout: 20_000,
           setupFiles: ['./vitest.setup.ts', './vitest.dom-setup.ts'],
           include: ['src/renderer/**/*.test.{ts,tsx}']
         }

@@ -10,7 +10,10 @@ permissions:
 
 jobs:
   ci:
-    runs-on: ubuntu-26.04
+    # The repository variable CI_RUNNER=exebox moves this job to our own machines. Without it, GitHub runs the job.
+    # Code from forks always stays on GitHub.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.CI_RUNNER || 'ubuntu-26.04' }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -18,6 +21,7 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm test
+      # Vitest keeps one CPU free, which would leave only one worker on our 2-CPU machines.
+      - run: npm test ${{ runner.environment == 'self-hosted' && '-- --maxWorkers=2' || '' }}
       - run: npm run typecheck
       - run: npm run build

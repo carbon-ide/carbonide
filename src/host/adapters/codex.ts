@@ -2,6 +2,7 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isInlineAttachment,
+  trustedServers,
   type AdapterAttachment,
   type AdapterCapabilities,
   type AdapterControl,
@@ -31,6 +32,7 @@ import {
   type CodexRateLimits
 } from './codex-events'
 import { isSkillPointer } from './instructions'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -281,7 +283,10 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
   }
 }
 
-export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAdapter {
+export function createCodexAdapter(
+  options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
+): AgentAdapter {
+  const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
@@ -290,6 +295,11 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
   const threads = new Map<string, StoredThread>()
   /** The service tier of each session's last turn. Codex keeps it for a thread until a turn changes it. */
   const tiers = new Map<string, string>()
+  /**
+   * The last message and the last reasoning item of each agent, by session. A subagent can go on in a later turn, where
+   * the chat adds to the same entry.
+   */
+  const lastItems = new Map<string, LastWritten>()
 
   async function usageLimits(): Promise<AdapterUsageWindow[]> {
     const connection = await connectCodex(launch, SILENT_HANDLERS)
@@ -343,6 +353,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const streamed = new Set<string>()
     /** Which text of a reasoning item is shown. Codex can stream a summary and the raw text of the same one. */
     const reasoning = new Map<string, string>()
+    const lastWritten: LastWritten = lastItems.get(sessionId) ?? new Map()
+    lastItems.set(sessionId, lastWritten)
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
     /** Replies to an approval that Codex has not accepted yet. */
@@ -376,23 +388,28 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function finish(reason: 'completed' | 'cancelled' | 'error', error?: string, pause?: AdapterUsagePause): void {
+    async function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      pause?: AdapterUsagePause
+    ): Promise<void> {
       if (ended) {
         return
       }
       // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
       replies.forEach(reportUnsent)
-      emit({
+      prompts.clear()
+      ended = true
+      clearTimeout(waitTimer)
+      // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
+      await connection?.closeAndWait()
+      context.emit({
         type: 'session.ended',
         sessionId,
         reason,
         ...(error ? { error } : {}),
         ...(pause ? { usagePause: pause } : {})
       })
-      ended = true
-      clearTimeout(waitTimer)
-      prompts.clear()
-      connection?.close()
     }
 
     const prompts = createCodexPrompts({
@@ -410,7 +427,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           .catch(() => reportUnsent(reply))
       },
       subagentName: (askingThread) =>
-        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null
+        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null,
+      trusted: trustedServers(context.mcpServers)
     })
 
     function finishWhenIdle(): void {
@@ -458,18 +476,55 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       finishWhenIdle()
     }
 
-    function onReasoning(method: string, { itemId = '', delta }: NotificationParams): void {
+    function onReasoning(
+      method: string,
+      { itemId = '', delta }: NotificationParams,
+      subagent: { subagentId?: string } = {}
+    ): void {
       const kind = method === 'item/reasoning/textDelta' ? 'raw' : 'summary'
       if (method === 'item/reasoning/summaryPartAdded') {
         if (reasoning.get(itemId) === kind) {
-          emit({ type: 'reasoning', sessionId, text: '\n\n' })
+          emit({ type: 'reasoning', sessionId, text: '\n\n', ...subagent })
         }
         return
       }
       if (delta && (reasoning.get(itemId) ?? kind) === kind) {
         reasoning.set(itemId, kind)
         streamed.add(itemId)
-        emit({ type: 'reasoning', sessionId, text: delta })
+        onWritten('reasoning', itemId, delta, subagent)
+      }
+    }
+
+    function onWritten(
+      type: 'text' | 'reasoning',
+      itemId: string,
+      text: string,
+      subagent: { subagentId?: string } = {}
+    ): void {
+      const gap = gapBefore(lastWritten, type, itemId, subagent.subagentId)
+      emit({ type, sessionId, text: gap + text, ...subagent })
+    }
+
+    /** Subagents run in threads of their own. Their turns must not end this session or mix into its text. */
+    function onSubagentNotification(subagentId: string, method: string, params: NotificationParams): void {
+      const { item, itemId, delta } = params
+      if (method === 'item/agentMessage/delta' && delta) {
+        streamed.add(itemId ?? '')
+        onWritten('text', itemId ?? '', delta, { subagentId })
+      } else if (method.startsWith('item/reasoning/')) {
+        onReasoning(method, params, { subagentId })
+      } else if (method === 'item/commandExecution/outputDelta' && itemId && delta) {
+        emit({ type: 'tool.output', sessionId, callId: itemId, text: delta })
+      } else if ((method === 'item/started' || method === 'item/completed') && item && !streamed.has(item.id)) {
+        for (const event of itemEvents(sessionId, item, method === 'item/started' ? 'started' : 'completed')) {
+          if (event.type === 'text' || event.type === 'reasoning') {
+            onWritten(event.type, item.id, event.text, { subagentId })
+          } else if (event.type === 'tool') {
+            emit({ ...event, subagentId })
+          } else if (event.type === 'tool.ended' || event.type === 'subagent') {
+            emit(event)
+          }
+        }
       }
     }
 
@@ -495,19 +550,25 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         }
         return
       }
-      // Subagents run in threads of their own. Their turns must not end this session or mix into its text.
-      if (!threadId || params.threadId !== threadId) {
+      if (!threadId || !params.threadId) {
+        return
+      }
+      if (params.threadId !== threadId) {
+        onSubagentNotification(params.threadId, method, params)
         return
       }
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
         turnStarted = true
-        clearTimeout(waitTimer)
+        // This can arrive right after a cancel, whose timer must still stop a Codex that ignores the interrupt.
+        if (!cancelling) {
+          clearTimeout(waitTimer)
+        }
       } else if (method === 'turn/completed' && params.turn) {
         turnCompleted(params.turn)
       } else if (method === 'item/agentMessage/delta' && params.delta) {
         streamed.add(params.itemId ?? '')
-        emit({ type: 'text', sessionId, text: params.delta })
+        onWritten('text', params.itemId ?? '', params.delta)
       } else if (method.startsWith('item/reasoning/')) {
         onReasoning(method, params)
       } else if (method === 'item/commandExecution/outputDelta' && params.itemId && params.delta) {
@@ -515,8 +576,15 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       } else if (method === 'item/started' && params.item) {
         itemEvents(sessionId, params.item, 'started').forEach(emit)
       } else if (method === 'item/completed' && params.item) {
-        if (!streamed.has(params.item.id)) {
-          itemEvents(sessionId, params.item, 'completed').forEach(emit)
+        const { item } = params
+        if (!streamed.has(item.id)) {
+          for (const event of itemEvents(sessionId, item, 'completed')) {
+            if (event.type === 'text' || event.type === 'reasoning') {
+              onWritten(event.type, item.id, event.text)
+            } else {
+              emit(event)
+            }
+          }
         }
       } else if (method === 'turn/plan/updated') {
         emit({
@@ -616,7 +684,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           return
         }
         clearTimeout(waitTimer)
-        waitTimer = setTimeout(() => finish('cancelled'), INTERRUPT_GRACE_MS)
+        waitTimer = setTimeout(() => finish('cancelled'), interruptGraceMs)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
         connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(() => finish('cancelled'))
       }
@@ -770,7 +838,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       return handle
     } catch (error) {
       if (context.signal?.aborted) {
-        finish('cancelled')
+        await finish('cancelled')
         return handle
       }
       if (turnStarted) {
@@ -779,7 +847,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         return handle
       }
       ended = true
-      connection?.close()
+      await connection?.closeAndWait()
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -900,7 +968,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      connection.close()
+      // The session counts as busy until this returns.
+      await connection.closeAndWait()
     }
   }
 

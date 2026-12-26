@@ -15,6 +15,7 @@ import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
@@ -59,6 +60,9 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
       onBriefsUpdated: () => undefined,
+      checkSkills: async () => null,
+      addSkills: async () => ({ ok: true, changed: [] }),
+      removeSkills: async () => ({ ok: true, changed: [] }),
       startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
       stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       listAgentRuns: async () => ({ runs: [] }),
@@ -307,14 +311,25 @@ describe('agent run IPC', () => {
 
     await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, '')).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     await expect(handlers.get(IPC_CHANNELS.agentRunAccept)?.({}, 12)).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     expect(stopAgentRun).not.toHaveBeenCalled()
     expect(acceptAgentRun).not.toHaveBeenCalled()
+
+    // Only a real true says that the window showed the question about a kept copy.
+    for (const [shown, passed] of [[true, true], [undefined, false], ['yes', false]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed, undefined)
+    }
+    // Only a string can be the token of a warning.
+    for (const [shown, passed] of [['token', 'token'], [true, undefined], [null, undefined]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', false, shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', false, passed)
+    }
 
     context.host.stopAgentRun = async () => {
       throw new Error('The host exited')
@@ -421,6 +436,14 @@ describe('settings IPC', () => {
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
     expect(handlers.get(IPC_CHANNELS.settingsGet)?.({})).toMatchObject({ permissionModes })
+
+    set({ delegateApproval: { root: '/tmp/one', folder } })
+    set({ delegateApproval: { root: '/tmp/two', folder } })
+    set({ delegateApproval: { root: '/tmp/three' } })
+    set({ delegateApproval: { root: 'relative', folder } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/one': folder, '/tmp/two': folder })
+    set({ delegateApproval: { root: '/tmp/one', folder: null } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/two': folder })
   })
 })
 
