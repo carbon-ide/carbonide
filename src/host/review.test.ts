@@ -356,8 +356,12 @@ describe('a rewind of the conversation', () => {
     })
   })
 
-  /** The real Claude adapter with a stand-in for the SDK. `work` gets the number of the turn and can return a message. */
-  function claude(work: (cwd: string, turn: number) => object | void) {
+  /**
+   * The real Claude adapter with a stand-in for the SDK. `work` gets the number of the turn and can return a message.
+   * The result of the turn `clearedIn` carries another session id, as after `/clear`.
+   */
+  function claude(work: (cwd: string, turn: number) => object | void, clearedIn?: number) {
+    let session = 'claude-session'
     const calls: Options[] = []
     const prompts: unknown[] = []
     const query = ({ prompt, options }: { prompt: AsyncIterable<SDKUserMessage>; options: Options }) => {
@@ -365,7 +369,7 @@ describe('a rewind of the conversation', () => {
       async function* messages() {
         for await (const message of prompt) {
           const turn = prompts.push(message.message.content)
-          const main = { session_id: 'claude-session', parent_tool_use_id: null }
+          const main = { session_id: session, parent_tool_use_id: null }
           yield { ...main, type: 'system', subtype: 'init', permissionMode: options.permissionMode }
           yield { ...main, ...message }
           const extra = work(options.cwd ?? '', turn)
@@ -374,7 +378,10 @@ describe('a rewind of the conversation', () => {
           }
           const content = [{ type: 'text', text: `Turn ${turn}` }]
           yield { ...main, type: 'assistant', uuid: `reply-${turn}`, message: { content } }
-          yield { ...main, type: 'result', subtype: 'success', is_error: false, result: '' }
+          if (turn === clearedIn) {
+            session = 'cleared-session'
+          }
+          yield { ...main, session_id: session, type: 'result', subtype: 'success', is_error: false, result: '' }
         }
       }
       return Object.assign(messages(), {
@@ -442,6 +449,40 @@ describe('a rewind of the conversation', () => {
     expect(calls.at(-1)).not.toHaveProperty('resume')
     expect(prompts.at(-1)).toContain('Turn 1')
     expect(prompts.at(-1)).not.toContain('Second, wrong')
+  })
+
+  it.each([
+    ['a message before it', 1],
+    ['the message itself', 2]
+  ])('starts a new session after Claude changed its session, from %s', async (_name, index) => {
+    const { adapter, calls, prompts } = claude(() => undefined, 3)
+    const { turn, rewind } = await openReview(adapter)
+    const sent = [await turn('First', { provider: 'claude' })]
+    sent.push(await turn('Second', { provider: 'claude' }))
+    sent.push(await turn('/clear', { provider: 'claude' }))
+    const { runId, checkpointId } = sent[index]!
+    expect(await rewind({ runId, checkpointId, history: kept })).toEqual({
+      ok: true,
+      note: expect.stringContaining('starts a new session')
+    })
+    await turn('Go on', { provider: 'claude', runId, history: kept })
+    expect(calls.at(-1)).not.toHaveProperty('resume')
+    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
+    expect(prompts.at(-1)).toContain('Turn 1')
+    expect(prompts.at(-1)).toContain('Go on')
+  })
+
+  it('goes back in the new session of Claude to a message after the change', async () => {
+    const { adapter, calls, prompts } = claude(() => undefined, 2)
+    const { turn, rewind } = await openReview(adapter)
+    await turn('First', { provider: 'claude' })
+    await turn('/clear', { provider: 'claude' })
+    await turn('Third', { provider: 'claude' })
+    const { runId, checkpointId } = await turn('Fourth, wrong', { provider: 'claude' })
+    expect(await rewind({ runId, checkpointId, history: kept })).toEqual({ ok: true, note: null })
+    await turn('Fourth, right', { provider: 'claude', runId, history: kept })
+    expect(calls.at(-1)).toMatchObject({ resume: 'cleared-session', resumeSessionAt: 'reply-3' })
+    expect(prompts.at(-1)).toBe('Fourth, right')
   })
 
   it('goes back without the files when the user keeps them', async () => {

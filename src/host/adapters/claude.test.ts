@@ -1240,6 +1240,29 @@ describe('createClaudeAdapter', () => {
     expect(calls.at(-1)).not.toHaveProperty('resume')
   })
 
+  it('drops the checkpoints when Claude resets the conversation', async () => {
+    const { host, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        if (index === 1) {
+          turn.send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: '/clear' })
+    await waitFor('session.ended', 2)
+    for (const nth of [1, 2]) {
+      const { checkpointId } = await waitFor('checkpoint', nth)
+      expect(host.rewind(sessionId, checkpointId)).toEqual({
+        ok: false,
+        error: 'That checkpoint is no longer available.'
+      })
+    }
+  })
+
   it('refuses to rewind a session while its turn runs', async () => {
     const { host, waitFor, start } = setup({
       script: async (turn) => {

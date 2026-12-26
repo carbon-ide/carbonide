@@ -492,7 +492,7 @@ export function createClaudeAdapter(
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
     const opensConversation = conversation.claudeSessionId === null
-    const keep = conversation.resumeAt ?? conversation.lastEntry
+    let keep = conversation.resumeAt ?? conversation.lastEntry
     let pending: Ask | null = null
     let asking: Promise<unknown> = Promise.resolve()
     let cancelled = false
@@ -683,6 +683,14 @@ export function createClaudeAdapter(
       }
     }
 
+    /** Drops every entry seen so far, because Claude can no longer return to any of them. */
+    function forgetEntries(): void {
+      conversation.checkpoints = []
+      conversation.lastEntry = null
+      conversation.resumeAt = null
+      keep = null
+    }
+
     function onSystemMessage(message: Extract<SDKMessage, { type: 'system' }>): void {
       if (message.subtype === 'init') {
         // Claude can fall back to another mode, for example when a policy or the model rules this one out.
@@ -692,8 +700,7 @@ export function createClaudeAdapter(
         modeChecked = true
       } else if (message.subtype === 'compact_boundary') {
         // Claude cannot return to a point before the summary.
-        conversation.checkpoints = []
-        conversation.lastEntry = null
+        forgetEntries()
         answered = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
@@ -826,7 +833,14 @@ export function createClaudeAdapter(
       }
       // A Claude that fails to start still reports an id, but it saves no conversation under it.
       if (initialized && typeof message.session_id === 'string' && message.session_id) {
+        if (conversation.claudeSessionId !== message.session_id) {
+          // Entries belong to the session that made them. `/clear`, for example, starts another one.
+          forgetEntries()
+        }
         conversation.claudeSessionId = message.session_id
+      }
+      if (message.type === 'conversation_reset') {
+        forgetEntries()
       }
       if (
         (message.type === 'assistant' || message.type === 'user') &&
