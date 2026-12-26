@@ -324,7 +324,14 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
     if (process.platform === 'win32') {
       // The list takes about a second there, and this needs none.
-      liveRoots().forEach((pid) => taskkill(pid))
+      liveRoots().forEach((pid) =>
+        taskkill(pid, () => {
+          // The failure is reported a moment later. If the root ended by then, another process can have its number.
+          if (liveRoots().includes(pid)) {
+            kill(pid)
+          }
+        })
+      )
     }
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const listing = find(deadline - Date.now())
@@ -340,7 +347,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         if (!waits) {
           killLast()
         }
-        // On Windows only a list that was just made tells whose number it is. The roots were left to taskkill above.
+        // On Windows only a list that was just made tells whose number it is. The roots were ended above.
         if (process.platform !== 'win32') {
           liveRoots().forEach(kill)
         }

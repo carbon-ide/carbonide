@@ -10,6 +10,10 @@ type Listed = (error: Error | null, stdout: string) => void
 /** How long each list takes, in order. The last one counts for all later lists. */
 let listTimes: number[] = []
 let listed = ''
+/** The arguments of each taskkill. */
+let taskkills: string[][] = []
+/** How long it takes until taskkill turns out to be blocked, or null when it can run. */
+let taskkillFailsAfter: number | null = null
 
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
@@ -25,8 +29,15 @@ vi.mock('node:child_process', async (original) => ({
     )
     return { pid: 999_999 }
   }) as unknown as typeof execFile,
-  // Stands in for taskkill, which does nothing here.
-  spawn: () => new EventEmitter()
+  // Stands in for taskkill, which ends nothing here.
+  spawn: (_command: string, args: string[]) => {
+    const child = new EventEmitter()
+    taskkills.push(args)
+    if (taskkillFailsAfter !== null) {
+      setTimeout(() => child.emit('error', new Error('blocked')), taskkillFailsAfter)
+    }
+    return child
+  }
 }))
 
 const platform = process.platform
@@ -41,6 +52,8 @@ const TARGET ={ roots: [{ pid: 501, startedAt: 0 }], tags: [] }
 describe('ending processes where the list is made by a program', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    taskkills = []
+    taskkillFailsAfter = null
     Object.defineProperty(process, 'platform', { value: 'darwin' })
     // Nothing ends the server, as when it was started with sudo.
     vi.spyOn(process, 'kill').mockReturnValue(true)
@@ -165,6 +178,32 @@ describe('ending processes where the list is made by a program', () => {
       await expect(result(tree.end(5000, { callsAgain }))).resolves.toBe('running')
       expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
     }
+  })
+
+  it.each([
+    ['leaves a live agent to taskkill', null, false, []],
+    ['kills a live agent itself when taskkill cannot run', 10, false, [[501, 'SIGKILL']]],
+    ['sends nothing to an agent that ended before taskkill turned out to be blocked', 10, true, []]
+  ])('%s on Windows, also when the list is late', async (_name, failsAfter, exits, signals) => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listTimes = [Infinity]
+    taskkillFailsAfter = failsAfter
+    const root = { pid: 501, startedAt: 1000, ended: false }
+    const ending = processTree(() => ({ roots: [root], tags: [] })).end(1500)
+    root.ended = exits
+    await expect(result(ending)).resolves.toBe('running')
+    expect(taskkills).toEqual([['/pid', '501', '/T', '/F']])
+    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+  })
+
+  it('does not use taskkill for an agent that has already ended', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listTimes = [Infinity]
+    taskkillFailsAfter = 10
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, ended: true }], tags: [] }))
+    await expect(result(tree.end(1500))).resolves.toBe('running')
+    expect(taskkills).toEqual([])
+    expect(process.kill).not.toHaveBeenCalled()
   })
 
   it('waits for the list before it stops a harness, but not long', async () => {
