@@ -28,6 +28,12 @@ function stubApi(): void {
       get: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
+    skills: {
+      check: vi.fn().mockResolvedValue(null),
+      add: vi.fn(),
+      remove: vi.fn(),
+      notNow: vi.fn()
+    },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })

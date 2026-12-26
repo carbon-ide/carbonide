@@ -12,7 +12,7 @@ function firstText(fields: Fields, keys: string[]): string {
 }
 
 /** The SDK does not type what a tool returns, so anything it does not name is left out. */
-export function cursorToolResult(message: SDKToolUseMessage): {
+export function cursorToolResult(message: Pick<SDKToolUseMessage, 'status' | 'result'>): {
   status: ToolResult
   output?: string
   exitCode?: number

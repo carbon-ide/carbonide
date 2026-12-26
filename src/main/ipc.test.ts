@@ -48,6 +48,9 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
       onBriefsUpdated: () => undefined,
+      checkSkills: async () => null,
+      addSkills: async () => ({ ok: true, changed: [] }),
+      removeSkills: async () => ({ ok: true, changed: [] }),
       startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
       stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       listAgentRuns: async () => ({ runs: [] }),
@@ -426,6 +429,14 @@ describe('settings IPC', () => {
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
     expect(handlers.get(IPC_CHANNELS.settingsGet)?.({})).toMatchObject({ permissionModes })
+
+    set({ delegateApproval: { root: '/tmp/one', folder } })
+    set({ delegateApproval: { root: '/tmp/two', folder } })
+    set({ delegateApproval: { root: '/tmp/three' } })
+    set({ delegateApproval: { root: 'relative', folder } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/one': folder, '/tmp/two': folder })
+    set({ delegateApproval: { root: '/tmp/one', folder: null } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/two': folder })
   })
 })
 

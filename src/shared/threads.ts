@@ -38,7 +38,7 @@ export type ReviewComment = {
 }
 
 export type ThreadText = {
-  /** `side` is a result that the user added from a side chat. */
+  /** `side` is a result that the user added from a side chat or a child thread. */
   kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
   /** Absolute paths of the files sent with a user message. */
@@ -52,6 +52,10 @@ export type ThreadText = {
   checkpoint?: ThreadCheckpoint
   /** The parts of the message, when it was more than the text that the user typed. */
   draft?: ThreadDraft
+  /** Set on a reply that was sent again. What it goes on with, oldest first: the request, then each such reply. */
+  earlier?: string[]
+  /** The result comes from a child thread and not from a side chat. */
+  delegated?: true
 }
 
 export type ThreadTool = {
@@ -68,7 +72,14 @@ export type ThreadTool = {
   diff: string | null
 }
 
-export type ThreadSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+export type ThreadSubagent = {
+  kind: 'subagent'
+  id: string
+  status: SubagentStatus
+  text: string
+  /** What the subagent did, as far as the vendor reports it. */
+  items?: Array<ThreadText | ThreadTool>
+}
 
 export type ThreadItem = ThreadText | ThreadTool | ThreadSubagent
 
@@ -130,8 +141,10 @@ export type Thread = {
    * resets, but only with that provider.
    */
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
-  /** Set on a side chat. */
+  /** Set on a side chat and on a child thread. */
   parentId: string | null
+  /** The agent of the parent started this child thread. Its permission mode is never wider than that of the parent. */
+  delegated?: true
 }
 
 export type ThreadStore = {
@@ -296,7 +309,14 @@ function isThreadItem(value: unknown): value is ThreadItem {
     )
   }
   if (value.kind === 'subagent') {
-    return typeof value.id === 'string' && CALL_STATUSES.includes(value.status) && typeof value.text === 'string'
+    return (
+      typeof value.id === 'string' &&
+      CALL_STATUSES.includes(value.status) &&
+      typeof value.text === 'string' &&
+      (value.items === undefined ||
+        (Array.isArray(value.items) &&
+          value.items.every((item) => isThreadItem(item) && item.kind !== 'subagent')))
+    )
   }
   return (
     TEXT_KINDS.includes(value.kind) &&
@@ -306,7 +326,9 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.linked === undefined || isChatMessages(value.linked)) &&
     (value.asked === undefined || value.asked === true) &&
     (value.checkpoint === undefined || isThreadCheckpoint(value.checkpoint)) &&
-    (value.draft === undefined || isThreadDraft(value.draft))
+    (value.draft === undefined || isThreadDraft(value.draft)) &&
+    (value.earlier === undefined || isStrings(value.earlier)) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 
@@ -365,7 +387,8 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.snoozedUntil) &&
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
-    isTextOrNull(value.parentId)
+    isTextOrNull(value.parentId) &&
+    (value.delegated === undefined || value.delegated === true)
   )
 }
 

@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, findGitDir, gitHeadStamp, resolveGit } from './git'
+import { createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -37,6 +37,111 @@ describe('finding the git directory', () => {
     symlinkSync(join(root, 'link/target'), join(root, '.git'))
     // Git refuses this folder too, so the link is followed here.
     expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+  })
+})
+
+describe('a link in git without links on disk', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  /**
+   * Puts a git first in PATH that notes the arguments of each command, and fails the ones with `failing` in them. The
+   * arguments are matched with a space after them, so `--batch ` does not match `--batch-check`.
+   */
+  function noteCommands(failing = 'nothing'): () => string[] {
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+    const log = join(tools, 'commands')
+    put(tools, 'commands', '')
+    put(
+      tools,
+      'git',
+      `#!/bin/sh
+case "$* " in *'${failing}'*) echo "$* (failed)" >> '${log}'; exit 128;; esac
+echo "$*" >> '${log}'
+exec '${real}' "$@"
+`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+    return () => readFileSync(log, 'utf8').split('\n').filter(Boolean)
+  }
+
+  it('has no target when its text is longer than a path can be', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    const record = (text: string): void => {
+      put(root, 'AGENTS.md', text)
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+    }
+    record('a'.repeat(4096))
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'a'.repeat(4096) })
+    record('a'.repeat(4097))
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: null })
+  })
+
+  it.skipIf(process.platform === 'win32')('is not loaded when its text is longer than a path can be', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    const reads: number[] = []
+    for (const length of [4096, 4097]) {
+      put(root, 'AGENTS.md', 'a'.repeat(length))
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+      const commands = noteCommands()
+      await gitLinkAsFile(root, 'AGENTS.md')
+      reads.push(commands().filter((command) => command.endsWith('cat-file --batch')).length)
+      vi.unstubAllEnvs()
+    }
+    expect(reads).toEqual([1, 0])
+  })
+
+  it('gets an answer when the command line is too long to start git', async () => {
+    const root = makeProject()
+    expect(await gitLinkAsFile(root, 'a'.repeat(4 * 1024 * 1024))).toBeNull()
+    git(root, 'init', '-q')
+    expect(await gitLinkAsFile(root, 'a'.repeat(4 * 1024 * 1024))).toBe('unknown')
+  })
+
+  it.skipIf(process.platform === 'win32').each(['ls-files', 'config --type', 'cat-file --batch-check', 'cat-file --batch '])(
+    'is unknown when git %s fails in a repository, and only there',
+    async (failing) => {
+      const root = makeProject({ 'AGENTS.md': 'CLAUDE.md' })
+      git(root, 'init', '-q')
+      git(root, 'config', 'core.symlinks', 'false')
+      const id = git(root, 'hash-object', '-w', 'AGENTS.md').trim()
+      git(root, 'update-index', '--add', '--cacheinfo', `120000,${id},AGENTS.md`)
+      expect(await gitLinkAsFile(root, 'AGENTS.md')).toEqual({ target: 'CLAUDE.md' })
+      const commands = noteCommands(failing)
+      expect(await gitLinkAsFile(root, 'AGENTS.md')).toBe('unknown')
+      const noted = commands()
+      expect(noted[0]).toContain('ls-files')
+      expect(noted.filter((command) => command.endsWith('(failed)'))).toEqual([expect.stringContaining(failing)])
+      // Nothing runs after the failure, so it is what made the answer unknown.
+      expect(noted.at(-1)).toContain(failing)
+      expect(await gitLinkAsFile(makeProject(), 'AGENTS.md')).toBeNull()
+    }
+  )
+
+  it('is unknown when git cannot find the blob of the link', async () => {
+    const root = makeProject()
+    git(root, 'init', '-q')
+    git(root, 'config', 'core.symlinks', 'false')
+    git(root, 'update-index', '--add', '--cacheinfo', `120000,${'a'.repeat(40)},AGENTS.md`)
+    expect(await gitLinkAsFile(root, 'AGENTS.md')).toBe('unknown')
+  })
+
+  it('is unknown in a repository, and only there, when git is not installed', async () => {
+    const [plain, repository] = [makeProject(), makeProject()]
+    git(repository, 'init', '-q')
+    vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'carbonide-empty-')))
+    expect(await gitLinkAsFile(plain, 'AGENTS.md')).toBeNull()
+    expect(await gitLinkAsFile(join(repository, 'lib'), 'AGENTS.md')).toBe('unknown')
   })
 })
 

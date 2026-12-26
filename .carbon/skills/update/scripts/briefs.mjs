@@ -363,8 +363,9 @@ function readDoc(root, path, target) {
 /**
 * Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
 * refused, so the read cannot block the host or fill its memory. The text is null without a file.
+* `latin1` keeps every byte as one character.
 */
-function readSmallFile(full) {
+function readSmallFile(full, encoding = "utf8") {
 	let fd;
 	try {
 		if (lstatSync(full).isSymbolicLink()) return {
@@ -376,7 +377,7 @@ function readSmallFile(full) {
 			ok: false,
 			error: "is not a file"
 		};
-		const text = readBounded(fd);
+		const text = readBounded(fd)?.toString(encoding) ?? null;
 		return text === null ? {
 			ok: false,
 			error: "is too large"
@@ -403,7 +404,7 @@ function readBounded(fd) {
 	while (total <= MAX_FILE_BYTES) {
 		const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, 1048577 - total));
 		const bytes = readSync(fd, chunk, 0, chunk.length, null);
-		if (bytes === 0) return Buffer.concat(chunks).toString("utf8");
+		if (bytes === 0) return Buffer.concat(chunks);
 		chunks.push(chunk.subarray(0, bytes));
 		total += bytes;
 	}
@@ -545,7 +546,10 @@ function runGit(root, args, input = "", timeoutMs = GIT_TIMEOUT_MS) {
 			output: Buffer.alloc(0),
 			noRepository: false
 		};
-		const child = startGit(root, args, timeoutMs, "pipe");
+		let child = null;
+		try {
+			child = startGit(root, args, timeoutMs, "pipe");
+		} catch {}
 		if (!child) {
 			resolve(failed);
 			return;

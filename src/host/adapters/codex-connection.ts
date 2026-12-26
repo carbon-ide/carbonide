@@ -1,6 +1,13 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { join } from 'node:path'
-import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
+import {
+  envForVendor,
+  isBlockedCommand,
+  isMissingCommand,
+  missingHint,
+  resolveVendorCommand,
+  windowsShimCommand
+} from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
 const EXIT_GRACE_MS = 2000
@@ -252,8 +259,8 @@ export async function connectCodex(
   })
   child.on('error', (error: NodeJS.ErrnoException) => {
     exited(
-      error.code === 'ENOENT'
-        ? new CodexMissingError('Install Codex and run `codex login`, then try again.')
+      isMissingCommand(error)
+        ? new CodexMissingError(missingHint('codex', isBlockedCommand(error)))
         : new Error('Codex could not be started.')
     )
   })

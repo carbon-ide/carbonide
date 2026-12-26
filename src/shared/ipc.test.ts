@@ -200,7 +200,8 @@ describe('theme and settings', () => {
         '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
         '/tmp/no-folder': { mode: 'full-access' }
-      }
+      },
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null }, '/tmp/no-folder': true }
     })
 
     expect(parsed).toEqual({
@@ -211,7 +212,8 @@ describe('theme and settings', () => {
       chat: { ...DEFAULT_SETTINGS.chat, lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       diffView: { layout: 'unified', hideWhitespace: false, colorblind: true, collapsed: false },
-      permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } }
+      permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
     })
   })
 })

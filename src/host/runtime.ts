@@ -11,6 +11,14 @@ import {
   type HostRequest,
   type HostResponse
 } from '../shared/ipc'
+import {
+  SKILLS_CHECK_FAILED,
+  isSkillsHostRequest,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import { isWorkspaceCall } from '../shared/workspace'
 import { createChildAdapter } from './adapters/child'
@@ -40,6 +48,14 @@ import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
+import {
+  addIgnoredNotice,
+  addSkills,
+  agentsLinkForCheck,
+  agentsLinkInGit,
+  checkSkills,
+  removeSkills
+} from './skills'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 import { createWorkspaceHost } from './workspace'
 
@@ -68,6 +84,7 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  delegateWaitMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
 }
@@ -80,6 +97,7 @@ const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 /** Longer than an agent that ignores the interrupt, its closed input and SIGTERM can take: up to 10 seconds. */
 const SESSION_END_TIMEOUT_MS = 15000
+const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 
@@ -172,20 +190,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             canonicalRoot: canonicalCurrentRoot ?? canonicalRoot(currentRoot)
           }
         : null,
-    inProjectQueue: (work) =>
-      new Promise((resolve, reject) => {
-        enqueueProjectWork(async () => {
-          try {
-            resolve(work())
-          } catch (error) {
-            reject(error)
-          }
-        })
-      }),
+    inProjectQueue,
     publish: (payload) => {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
-    publishRuns
+    publishRuns,
+    delegateWaitMs: options.delegateWaitMs
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -608,6 +618,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (isSkillsHostRequest(request)) {
+      send(await handleSkills(request.id, request))
+      return
+    }
+
     if (request.type === 'project.close') {
       chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
@@ -930,6 +945,74 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publishRuns()
   }
 
+  /** Always answers, because the window waits without a time limit. */
+  async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+    try {
+      return await answerSkills(id, request)
+    } catch {
+      // The project can become unreadable at any time. Failed writes have their own answer, so nothing was changed here.
+      return request.type === 'skills.check'
+        ? { id, type: 'skills.state', state: { error: SKILLS_CHECK_FAILED } }
+        : { id, type: 'skills.done', result: { ok: false, changed: [], error: `${SKILLS_CHECK_FAILED} Nothing was changed.` } }
+    }
+  }
+
+  /**
+   * The window can show another project by now, and only the open one may be read or changed. Git can take long, so it
+   * runs outside the project queue, where it would hold up Stop, Close and Open. The queue is entered for the rest, and
+   * each time the project is checked again. So this must not be called from the queue itself.
+   */
+  async function answerSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
+    const { root } = request
+    // An open that was asked for before this request has to finish first.
+    const folder = await inProjectQueue(() => (root === currentRoot ? canonicalCurrentRoot : null))
+    if (request.type === 'skills.check') {
+      return { id, type: 'skills.state', state: folder === null ? null : await checkOpenSkills(root, folder) }
+    }
+    const linkInGit = folder === null ? null : await agentsLinkInGit(folder)
+    const result = await inProjectQueue((): SkillsResult => {
+      const refuse = (error: string): SkillsResult => ({ ok: false, changed: [], error })
+      const place = folder === null ? 'closed' : skillsPlace(root, folder)
+      if (place !== 'open') {
+        return refuse(place === 'moved' ? SKILLS_MOVED : 'That project is no longer open.')
+      }
+      if (request.folder !== folder) {
+        // The link was changed and the project was opened again while the question was on screen.
+        return refuse('The question was about another folder, so nothing was changed. Choose the command again.')
+      }
+      return request.type === 'skills.add'
+        ? addSkills(root, request.changes, linkInGit)
+        : removeSkills(root, request.changes, linkInGit)
+    })
+    return { id, type: 'skills.done', result }
+  }
+
+  async function checkOpenSkills(root: string, folder: string): Promise<SkillsState | SkillsRefusal | null> {
+    const whileOpen = <T>(work: () => T): Promise<T | SkillsRefusal | null> =>
+      inProjectQueue(() => {
+        const place = skillsPlace(root, folder)
+        return place === 'open' ? work() : place === 'moved' ? { error: SKILLS_MOVED } : null
+      })
+    const linkInGit = await agentsLinkForCheck(folder)
+    const seen = await whileOpen(() => checkSkills(root, linkInGit))
+    if (!seen || 'error' in seen) {
+      return seen
+    }
+    const state = await addIgnoredNotice(seen)
+    return whileOpen(() => state)
+  }
+
+  /**
+   * Whether `root` is still open and leads to the `folder` that git was asked about. It can be a link that leads to
+   * another folder by now, and the user can also have opened it again since then.
+   */
+  function skillsPlace(root: string, folder: string): 'open' | 'moved' | 'closed' {
+    if (root !== currentRoot) {
+      return 'closed'
+    }
+    return canonicalCurrentRoot === folder && canonicalRoot(root) === folder ? 'open' : 'moved'
+  }
+
   async function startWatch(path: string): Promise<ProjectWatcher> {
     const nextWatcher = watch(
       path,
@@ -1051,6 +1134,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     projectQueue = projectQueue.then(work, work)
   }
 
+  /** Runs `work` when the project work that came before it is done, and passes on what it returns or throws. */
+  function inProjectQueue<T>(work: () => T): Promise<T> {
+    return new Promise((resolve, reject) => {
+      enqueueProjectWork(async () => {
+        try {
+          resolve(work())
+        } catch (error) {
+          reject(error)
+        }
+      })
+    })
+  }
+
   function isHostRequest(value: unknown): value is HostRequest {
     if (!value || typeof value !== 'object') {
       return false
@@ -1077,7 +1173,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ) {
       return isAgentRunId(request.runId)
     }
-    if (isChatHostRequest(request) || isAdapterHostRequest(request)) {
+    if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true
     }
     if (request.type === 'workspace') {

@@ -17,7 +17,8 @@ describe('persist', () => {
       chat: DEFAULT_CHAT_PREFERENCES,
       chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
       diffView: { layout: 'unified', hideWhitespace: false, colorblind: false, collapsed: false },
-      permissionModes: {}
+      permissionModes: {},
+      delegateApprovals: {}
     })
   })
 
@@ -31,7 +32,8 @@ describe('persist', () => {
       chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
       chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
       diffView: { layout: 'split', hideWhitespace: true, colorblind: true, collapsed: true },
-      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
+      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } },
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
     }
     writeSettings(dir, settings)
 
