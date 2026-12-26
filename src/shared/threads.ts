@@ -8,9 +8,11 @@ import {
 import {
   isChatId,
   isChatMessages,
+  isLeftOutContext,
   isModelChoice,
   parseModelPreferences,
   type ChatMessage,
+  type LeftOutContext,
   type ModelChoice,
   type ModelPreferences
 } from './chat'
@@ -74,6 +76,9 @@ export type ThreadDraft = {
   citations?: string[]
 }
 
+/** With `send`, it goes with the next message. */
+export type ThreadLeftOut = LeftOutContext & { send: boolean }
+
 /** All times are Unix milliseconds. */
 export type Thread = {
   /** Also the id of its chat in the host. */
@@ -102,6 +107,13 @@ export type Thread = {
   context: ChatMessage[]
   /** Text added since the last message that the agent has not received. */
   undelivered: ChatMessage[]
+  /** Added context that did not fit in the messages so far. There is one entry for each id. */
+  leftOut?: ThreadLeftOut[]
+  /**
+   * The part of `leftOut` that went with the last message, by itself or in the whole of its thread. It goes back there
+   * when the agent does nothing with it.
+   */
+  sentRest?: ThreadLeftOut[]
   draft: ThreadDraft
   createdAt: number
   activeAt: number
@@ -318,6 +330,13 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
+function isLeftOut(value: unknown): value is ThreadLeftOut[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.send === 'boolean' && isLeftOutContext(entry))
+  )
+}
+
 export function isThread(value: unknown): value is Thread {
   return (
     isRecord(value) &&
@@ -336,6 +355,8 @@ export function isThread(value: unknown): value is Thread {
     value.items.every(isThreadItem) &&
     isChatMessages(value.context) &&
     isChatMessages(value.undelivered) &&
+    (value.leftOut === undefined || isLeftOut(value.leftOut)) &&
+    (value.sentRest === undefined || isLeftOut(value.sentRest)) &&
     isThreadDraft(value.draft) &&
     isTime(value.createdAt) &&
     isTime(value.activeAt) &&

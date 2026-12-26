@@ -14,6 +14,7 @@ import {
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatResult,
+  type ChatSendResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
@@ -332,7 +333,7 @@ export function registerIpc(context: IpcContext): void {
     }
   )
 
-  const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
+  const chatRequest = async (work: () => Promise<ChatSendResult>): Promise<ChatSendResult> => {
     try {
       return await work()
     } catch (error) {
@@ -369,10 +370,14 @@ export function registerIpc(context: IpcContext): void {
   const threadKeys = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
-    if (typeof root !== 'string' || root.length === 0 || !(await layoutRootAllowed(context, root))) {
+    const allowed = typeof root === 'string' && (await layoutRootAllowed(context, root))
+    // This only says where the threads are saved. A link can lead to another project by now, so the path is not resolved
+    // again.
+    const folder = allowed ? context.host.openedFolder(root) : null
+    if (folder === null) {
       throw new Error('Thread reads must name an opened project.')
     }
-    const loaded = readProjectThreads(context.userDataDir, root)
+    const loaded = readProjectThreads(context.userDataDir, folder)
     if (loaded.writable) {
       threadKeys.add(loaded.key)
     } else {

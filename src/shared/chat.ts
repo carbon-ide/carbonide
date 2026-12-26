@@ -22,12 +22,69 @@ export type ChatAttachment = { kind: 'image' | 'file'; path: string }
 
 /**
  * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
- * marks a message of another thread that the user referred to. Those threads share a part of the room.
+ * marks a message of another thread that the user referred to. Those threads share a part of the room. `rest` marks what
+ * did not fit in an earlier prompt. The history has the whole of it already. `sourceId` names what added context comes
+ * from: a side chat result has its own, and the first message of a referred thread has the id of that thread.
  */
-export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true }
+export type ChatMessage = {
+  from: 'user' | 'agent' | 'context'
+  text: string
+  linked?: true
+  rest?: true
+  sourceId?: string
+}
 
 /** How the first message of a referred thread starts. The host tells the threads apart by it. */
 export const LINKED_THREAD_INTRO = 'The user refers to the thread "'
+const LINKED_THREAD_ENDS = {
+  whole: '". Its messages follow.',
+  rest: '". The messages of it that were left out before follow.'
+}
+
+/** The first message of a referred thread. With `rest`, only what was left out before comes after it. */
+export function linkedThreadIntro(title: string, part: 'whole' | 'rest' = 'whole'): string {
+  return LINKED_THREAD_INTRO + title + LINKED_THREAD_ENDS[part]
+}
+
+/** The title in the first message of a referred thread. */
+export function linkedThreadTitle(intro: string): string {
+  const end = Object.values(LINKED_THREAD_ENDS).find((entry) => intro.endsWith(entry)) ?? ''
+  return intro.slice(LINKED_THREAD_INTRO.length, intro.length - end.length)
+}
+
+/** Says who wrote a message of a referred thread. */
+export const LINKED_SPEAKERS = {
+  user: 'The user wrote in that thread:\n',
+  agent: 'The agent wrote in that thread:\n'
+}
+
+/** These stand in the part of a message that is sent later than the other part. */
+export const END_SENT = '\n(The end of this message was sent before.)'
+export const START_SENT = '(The start of this message was sent before.)\n'
+
+/** Added context that did not fit in the prompt, or only in part. */
+export type LeftOutContext = {
+  /** The `sourceId` of the thread or the side chat result. It stays the same when this is sent and shortened again. */
+  id: string
+  /** The title of the referred thread. Null for a side chat result. */
+  thread: string | null
+  /** The agent got nothing of it. */
+  whole: boolean
+  /** What the agent did not get, ready to be sent with another message. */
+  messages: ChatMessage[]
+}
+
+export function leftOutName({ thread }: LeftOutContext): string {
+  return thread === null ? 'a side chat result' : `the thread "${thread}"`
+}
+
+export function describeLeftOut(leftOut: LeftOutContext[]): string {
+  const list = (label: string, whole: boolean): string => {
+    const names = leftOut.filter((entry) => entry.whole === whole).map(leftOutName)
+    return names.length > 0 ? ` ${label}: ${names.join(', ')}.` : ''
+  }
+  return `Not all of the added context fit in the message to the agent.${list('Shortened', false)}${list('Left out', true)}`
+}
 
 /**
  * In these modes the user still approves what goes beyond an edit in the run worktree. Auto lets the vendor approve
@@ -117,6 +174,9 @@ export function answerText({ secret }: { secret?: boolean }, answer: string): st
 
 export type ChatResult = { ok: true } | { ok: false; error: string }
 
+/** `leftOut` is there only when some of the added context did not fit. */
+export type ChatSendResult = { ok: true; leftOut?: LeftOutContext[] } | { ok: false; error: string }
+
 /** The agent of a chat, or the one its first turn would use. */
 export type ChatAgent = {
   provider: AdapterProvider
@@ -166,7 +226,7 @@ export type ChatApi = {
    * Resolves when the turn has started. Its output and its end arrive as events. When it is refused, the agent did not
    * get the message, and `session.ended` may already have said why.
    */
-  send: (request: ChatSendRequest) => Promise<ChatResult>
+  send: (request: ChatSendRequest) => Promise<ChatSendResult>
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
@@ -204,8 +264,21 @@ export function isChatMessages(value: unknown): value is ChatMessage[] {
         !!message &&
         (message.from === 'user' || message.from === 'agent' || message.from === 'context') &&
         typeof message.text === 'string' &&
-        (message.linked === undefined || message.linked === true)
+        (message.linked === undefined || message.linked === true) &&
+        (message.rest === undefined || message.rest === true) &&
+        (message.sourceId === undefined || isChatId(message.sourceId))
     )
+  )
+}
+
+export function isLeftOutContext(value: unknown): value is LeftOutContext {
+  const entry = value as LeftOutContext | null | undefined
+  return (
+    !!entry &&
+    isChatId(entry.id) &&
+    (entry.thread === null || typeof entry.thread === 'string') &&
+    typeof entry.whole === 'boolean' &&
+    isChatMessages(entry.messages)
   )
 }
 

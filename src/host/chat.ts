@@ -17,6 +17,7 @@ import {
   TOO_MANY_FILES,
   allowsChat,
   answerText,
+  describeLeftOut,
   type ChatAgent,
   type ChatAgentResult,
   type ChatAnswerRequest,
@@ -24,6 +25,8 @@ import {
   type ChatMessage,
   type ChatResult,
   type ChatSendRequest,
+  type ChatSendResult,
+  type LeftOutContext,
   type ModelChoice
 } from '../shared/chat'
 import type { SessionHost } from './adapters/session'
@@ -46,7 +49,7 @@ import { isSameFolder, type FolderIdentity } from './run-files'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
-  send: (request: ChatSendRequest) => Promise<ChatResult>
+  send: (request: ChatSendRequest) => Promise<ChatSendResult>
   stop: (chatId: string) => ChatResult
   answer: (request: ChatAnswerRequest) => ChatResult
   /** The agent of the chat, or the one its first turn would use. */
@@ -136,6 +139,8 @@ type Started = {
   resuming: boolean
   /** What this turn added to the history of the chat. */
   request: HistoryMessage[]
+  /** The added context that did not fit. */
+  leftOut: LeftOutContext[]
   /** What the chat goes back to when the session does not start. */
   previous: Pick<Chat, 'agent' | 'session'>
   starting: ReturnType<SessionHost['start']>
@@ -177,44 +182,64 @@ function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
 }
 
+type Transcripts = { earlier: string; extra: string; /** What `extra` lacks. */ leftOut: LeftOutContext[] }
+
 /** The earlier and the added messages as text. Each stays under the character limit, and both together in `room` tokens. */
-function transcripts(history: HistoryMessage[], added: HistoryMessage[], room: number): [string, string] {
+function transcripts(history: HistoryMessage[], added: HistoryMessage[], room: number): Transcripts {
   const select = (
     earlier: HistoryMessage[],
     extra: HistoryMessage[],
     limit: number,
     unit: 'characters' | 'tokens'
-  ): [string, string] => {
-    const leftOut = (): string => '(Earlier messages were left out.)'
-    const { lines, addedLines } = selectMessages(earlier, { limit, unit, added: extra, leftOut })
-    return [lines.join('\n\n'), addedLines.join('\n\n')]
+  ): Transcripts => {
+    const { lines, addedLines, leftOut } = selectMessages(earlier, {
+      limit,
+      unit,
+      added: extra,
+      leftOut: () => '(Earlier messages were left out.)'
+    })
+    return { earlier: lines.join('\n\n'), extra: addedLines.join('\n\n'), leftOut }
   }
-  const [earlier] = select(history, [], MAX_HISTORY_LENGTH, 'characters')
-  const [, extra] = select([], added, MAX_HISTORY_LENGTH, 'characters')
+  const { earlier } = select(history, [], MAX_HISTORY_LENGTH, 'characters')
+  const { extra, leftOut } = select([], added, MAX_HISTORY_LENGTH, 'characters')
   if (estimateTokens(earlier + extra) <= room) {
-    return [earlier, extra]
+    return { earlier, extra, leftOut }
   }
   const fitting = select(history, added, room, 'tokens')
   // Tokens hold more characters of some scripts than of others, so another choice of messages can be longer.
-  return fitting.every((text) => text.length <= MAX_HISTORY_LENGTH)
+  return Math.max(fitting.earlier.length, fitting.extra.length) <= MAX_HISTORY_LENGTH
     ? fitting
     : select(history, added, Math.min(room, tokensWithin(MAX_HISTORY_LENGTH)), 'tokens')
 }
 
-/** The prompt with what its agent has not seen. `room` is how many tokens that may take. */
-function fullPrompt({ prompt, added = [] }: ChatSendRequest, history: ChatMessage[] = [], room = Infinity): string {
-  const [earlier, extra] = transcripts(toHistory(history), toHistory(added), room)
-  return [
+/**
+ * The prompt with what its agent has not seen. `room` is how many tokens that may take. `leftOut` is what did not fit of
+ * the added context.
+ */
+function fullPrompt(
+  { prompt, added = [] }: ChatSendRequest,
+  history: ChatMessage[] = [],
+  room = Infinity
+): { text: string; leftOut: LeftOutContext[] } {
+  const { earlier, extra, leftOut } = transcripts(toHistory(history), toHistory(added), room)
+  const text = [
     ...(history.length === 0
       ? []
       : [`<earlier_messages>\n${HISTORY_NOTE}\n\n${earlier}\n</earlier_messages>`]),
     ...(added.length > 0 ? [`<added_context>\n${extra}\n</added_context>`] : []),
     prompt
   ].join('\n\n')
+  return { text, leftOut }
 }
 
 function toHistory(messages: ChatMessage[]): HistoryMessage[] {
-  return messages.map(({ from, text, linked }) => ({ role: from, text, ...(linked ? { linked } : {}) }))
+  return messages.map(({ from, text, linked, rest, sourceId }) => ({
+    role: from,
+    text,
+    ...(linked ? { linked } : {}),
+    ...(rest ? { rest } : {}),
+    ...(sourceId ? { sourceId } : {})
+  }))
 }
 
 /** Null for a detached HEAD, and without git. */
@@ -469,7 +494,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       modelKey(before) !== modelKey(agent) &&
       !fitsWindow(
         previous.usedTokens ?? estimateTokens(renderHistory(chat.history)),
-        fullPrompt(request),
+        fullPrompt(request).text,
         windowOf(agent)
       )
     // A resumed session can keep the model it was saved with when none is sent. Cursor gets one with every turn. Null
@@ -493,11 +518,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const asked = original && !resuming ? `${original}\n\n${request.prompt}` : request.prompt
     // A new session has the whole window for it. A handoff adds its history after this, so it keeps a quarter.
     const room = Math.floor(windowRoom(asked, windowOf(agent)) * (handingOff ? 1 - HANDOFF_SHARE : 1))
-    let text = fullPrompt(
+    const full = fullPrompt(
       { ...request, prompt: asked },
       passesHistory ? earlier : [],
       resuming ? undefined : room
     )
+    const { leftOut } = full
+    let { text } = full
     if (handingOff) {
       try {
         text = withHistory(chat, text, agent)
@@ -510,7 +537,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const recorded = chat.history.some(({ role, text }) => role === 'user' && text === original)
     const messages: HistoryMessage[] = [
       { role: 'user', text: recorded ? request.prompt : asked, ...(attachments ? { attachments } : {}) },
-      ...toHistory(request.added ?? [])
+      // The history got the whole of a message when its first part was sent.
+      ...toHistory((request.added ?? []).filter(({ rest }) => !rest))
     ]
     turn.sessionId = sessionId
     turn.runId = run.id
@@ -541,6 +569,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     } else if (previous?.answered && !run.reused) {
       note(passesHistory ? NEW_SESSION_WITH_HISTORY : NEW_SESSION)
     }
+    if (leftOut.length > 0) {
+      note(describeLeftOut(leftOut))
+    }
     if (turn.delegateTo.length > 0 && !mcpServers) {
       note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
     }
@@ -554,6 +585,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       runId: run.id,
       resuming,
       request: messages,
+      leftOut,
       previous: { agent: before, session: previous },
       starting
     }
@@ -576,7 +608,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     })
   }
 
-  async function runTurn(request: ChatSendRequest, turn: Turn): Promise<ChatResult> {
+  async function runTurn(request: ChatSendRequest, turn: Turn): Promise<ChatSendResult> {
     const { chat } = turn
     const { provider, effort, serviceTier } = request
     const model = request.model ?? undefined
@@ -617,6 +649,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const forgetRequest = (): void => {
       chat.history = chat.history.filter((message) => !started.request.includes(message))
     }
+    const received: ChatSendResult = { ok: true, ...(started.leftOut.length > 0 ? { leftOut: started.leftOut } : {}) }
     const result = await started.starting
     if (result.ok) {
       // A session that was cancelled while it started may have nothing to resume. The vendor may also confirm a start
@@ -631,7 +664,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         forgetRequest()
         return failed(STOPPED)
       }
-      return { ok: true }
+      return received
     }
     const began = started.resuming || turn.answered
     const { previous } = started
@@ -647,7 +680,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     // An empty run goes away, unless the chat still goes on in it.
     void reviewRun(started.runId, turn, !began && chat.session?.runId !== started.runId)
     // An agent that did something has the prompt. Otherwise the sender must know that nothing was received.
-    return turn.answered ? { ok: true } : failed(turn.cancelled ? STOPPED : result.error)
+    return turn.answered ? received : failed(turn.cancelled ? STOPPED : result.error)
   }
 
   /** Puts the files in the text, because no vendor takes attachments in the answer to a question. */
@@ -678,7 +711,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
-  async function send(request: ChatSendRequest): Promise<ChatResult> {
+  async function send(request: ChatSendRequest): Promise<ChatSendResult> {
     const chat = chatFor(request)
     if (!chat) {
       return failed(OTHER_PROJECT)
@@ -701,7 +734,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       delegateTo: request.delegateTo ?? []
     }
     chat.turn = turn
-    let result: ChatResult
+    let result: ChatSendResult
     try {
       result = await runTurn(request, turn)
     } catch (error) {

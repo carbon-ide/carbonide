@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createEvent, fireEvent, screen, within } from '@testing-library/react'
+import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
@@ -207,12 +207,16 @@ describe('the runs to review', () => {
     expect(screen.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
 
     // The host has not accepted this message yet.
-    rail.api.send.mockImplementationOnce(() => new Promise(() => undefined))
+    let refuse: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(
+      new Promise((resolve) => (refuse = () => resolve({ ok: false, error: 'The turn was stopped.' })))
+    )
     await rail.send('A mistake')
     const review = within(screen.getByRole('region', { name: 'Agent run review' }))
     await rail.user.click(review.getByRole('button', { name: action }))
     rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
-    expect(screen.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    refuse()
+    expect(await screen.findByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
   })
 })
 
@@ -269,6 +273,55 @@ describe('the open thread', () => {
     expect(lines('Side conversation')).toContain('It is faster.')
     await user.click(side.getByRole('button', { name: 'Add result to thread' }))
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
+  })
+
+  it('says what the agent did not get, and sends it with the next message on request', async () => {
+    const rail = await setupRail()
+    const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
+    const color = ['The user refers to a thread.', 'Blue <message>', 'Red'].map((text) => ({
+      from: 'context' as const,
+      text,
+      rest: true as const,
+      linked: true as const
+    }))
+    rail.api.send.mockResolvedValueOnce({
+      ok: true,
+      leftOut: [
+        { id: 'result', thread: null, whole: true, messages },
+        { id: 'color', thread: 'Pick a color', whole: false, messages: color }
+      ]
+    })
+    const id = await rail.send('Work')
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
+    expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    for (const summary of notice.getAllByText('Show the missing text')) {
+      await rail.user.click(summary)
+    }
+    expect(notice.getByText('A side result')).toBeVisible()
+    expect(notice.getByText(/^Blue/).textContent).toBe('Blue <message>\n\nRed')
+    const result = 'Send the missing part of a side chat result with the next message'
+    const thread = 'Send the missing part of the thread "Pick a color" with the next message'
+    await rail.user.click(notice.getByRole('checkbox', { name: result }))
+    expect(notice.getByRole('checkbox', { name: result })).toBeChecked()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    let accept: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve({ ok: true }))))
+    await rail.send('Go on')
+    expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    // The answer can change what is left out, so until then the text can only be read.
+    const controls = [notice.getByRole('button', { name: 'Dismiss' }), ...notice.getAllByRole('checkbox')]
+    controls.forEach((control) => expect(control).toBeDisabled())
+    await rail.user.click(notice.getAllByText('Show the missing text')[0]!)
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    accept()
+    await waitFor(() => expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled())
+    expect(notice.getByRole('checkbox', { name: thread })).toBeEnabled()
+    expect(notice.queryByRole('checkbox', { name: result })).not.toBeInTheDocument()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    await rail.user.click(notice.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('region', { name: 'Context that did not fit' })).not.toBeInTheDocument()
   })
 
   it('forgets a selected passage when another thread opens', async () => {
@@ -595,6 +648,24 @@ describe('the open thread', () => {
     await rail.user.click(limit.getByRole('button', { name: 'Resume' }))
     expect(rail.api.send).toHaveBeenCalledTimes(2)
     expect(section('Working').getByText('Work')).toBeInTheDocument()
+  })
+
+  it('says in the snooze menu that the thread still resumes at the reset, and turns that off there', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { preferences: { onLimit: 'resume' } })
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    await act(rail, 'Work', 'Snooze…')
+    const menu = within(list().getByRole('group', { name: 'Snooze' }))
+    expect(menu.getByText(/still resumes when its usage limit resets/)).toBeInTheDocument()
+
+    await rail.user.click(menu.getByRole('button', { name: 'Do not resume at reset' }))
+    expect(menu.queryByText(/still resumes/)).not.toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    // The menu stays open, so the thread can be snoozed next.
+    await rail.user.click(menu.getByRole('button', { name: 'Until tomorrow' }))
+    expect(section('Snoozed').getByText('Work')).toBeInTheDocument()
   })
 
   it('offers to resume at the reset only while the provider that hit the limit is chosen', async () => {

@@ -272,16 +272,19 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
-    const reply = (type: 'project.opened' | 'project.state'): void => {
+    const reply = (type: 'project.opened' | 'project.state', canonicalRoot: string): void => {
       const { request } = port2.sent.at(-1) as { request: { id: string } }
-      port2.emit('message', { data: { id: request.id, type, ...project } })
+      port2.emit('message', { data: { id: request.id, type, canonicalRoot, ...project } })
     }
+    expect(runtime.openedFolder(project.root)).toBeNull()
     const opened = runtime.openProject(project.root)
-    reply('project.opened')
+    reply('project.opened', '/tmp/one')
     await expect(opened).resolves.toEqual({ ok: true, ...project })
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/one')
     const current = runtime.getProject()
-    reply('project.state')
+    reply('project.state', '/tmp/two')
     await expect(current).resolves.toEqual(project)
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
   })
 
   it('reopens the active project after the host restarts', async () => {

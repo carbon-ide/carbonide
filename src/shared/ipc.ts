@@ -43,7 +43,8 @@ import type {
   ChatEvent,
   ChatLimitsRequest,
   ChatResult,
-  ChatSendRequest
+  ChatSendRequest,
+  ChatSendResult
 } from './chat'
 import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice } from './chat'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
@@ -57,7 +58,8 @@ export type {
   ChatLimitsRequest,
   ChatPreferences,
   ChatResult,
-  ChatSendRequest
+  ChatSendRequest,
+  ChatSendResult
 }
 export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
@@ -328,9 +330,16 @@ export type HostRequest =
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
-  | { id: string; type: 'project.opened'; root: string; folder: FolderIdentity | null }
+  /** `canonicalRoot` is where `root` led when the project was opened. A link can lead elsewhere since then. */
+  | { id: string; type: 'project.opened'; root: string; canonicalRoot: string; folder: FolderIdentity | null }
   | { id: string; type: 'project.rejected'; error: string; code?: string }
-  | { id: string; type: 'project.state'; root: string | null; folder: FolderIdentity | null }
+  | {
+      id: string
+      type: 'project.state'
+      root: string | null
+      canonicalRoot: string | null
+      folder: FolderIdentity | null
+    }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
@@ -348,7 +357,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
-  | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.done'; result: ChatSendResult }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
