@@ -86,34 +86,27 @@ describe.skipIf(platform === 'win32')('endProcess', () => {
     expect(kill).toHaveBeenCalledWith('SIGKILL')
   })
 
-  it('ends the whole process tree on Windows', async () => {
+  it('ends the whole process tree on Windows, and skips a process that already exited', async () => {
     const root = pretendWindows()
     const log = join(root, 'args')
     mkdirSync(join(root, 'System32'))
-    writeFileSync(join(root, 'System32', 'taskkill.exe'), `#!/bin/sh\necho "$@" > '${log}'\n`, { mode: 0o755 })
+    writeFileSync(join(root, 'System32', 'taskkill.exe'), `#!/bin/sh\necho "$@" >> '${log}'\n`, { mode: 0o755 })
     const { child, kill } = fakeChild()
+    const exited = fakeChild(0)
+    endProcess(exited.child, 'SIGTERM')
     endProcess(child, 'SIGTERM')
     await vi.waitFor(() => expect(existsSync(log) && readFileSync(log, 'utf8')).toBe('/pid 4321 /T /F\n'))
     expect(kill).not.toHaveBeenCalled()
-  })
-
-  it('falls back to the signal when taskkill cannot run, and skips a process that already exited', async () => {
-    pretendWindows()
-    const running = fakeChild()
-    const exited = fakeChild(0)
-    endProcess(exited.child, 'SIGTERM')
-    endProcess(running.child, 'SIGTERM')
-    await vi.waitFor(() => expect(running.kill).toHaveBeenCalledWith('SIGTERM'))
     expect(exited.kill).not.toHaveBeenCalled()
   })
 
-  it('falls back to the signal when starting taskkill throws', () => {
+  it('leaves the process alone when starting taskkill throws, so its tree can still be found', () => {
     const file = join(pretendWindows(), 'file')
     writeFileSync(file, '')
     // A path below a regular file makes spawn throw ENOTDIR instead of emitting an error.
     vi.stubEnv('SystemRoot', file)
     const { child, kill } = fakeChild()
     expect(() => endProcess(child, 'SIGTERM')).not.toThrow()
-    expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+    expect(kill).not.toHaveBeenCalled()
   })
 })

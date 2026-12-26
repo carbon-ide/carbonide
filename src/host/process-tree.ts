@@ -14,6 +14,11 @@ export type ProcessRoot = {
   startedAt: number
   /** It is known to be gone, so another process can have its number by now. */
   ended?: boolean
+  /**
+   * This process started it and still has its open child handle. On Windows that keeps the number from being used again
+   * until the exit is reported. Never sent to another process, which has no such handle.
+   */
+  held?: boolean
 }
 
 export type ProcessTarget = {
@@ -241,16 +246,18 @@ function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
   }
 }
 
-/** Ends a process on Windows with everything below it. This works only while the process itself still runs. */
-export function taskkill(pid: number, onFailure: () => void = () => undefined): void {
+/**
+ * Ends a process on Windows with everything below it. This works only while the process itself still runs. Nothing
+ * tells the caller when it fails.
+ */
+export function taskkill(pid: number): void {
   try {
     spawn(systemProgram('taskkill.exe'), ['/pid', String(pid), '/T', '/F'], {
       stdio: 'ignore',
       windowsHide: true
-    }).on('error', onFailure)
+    }).on('error', () => undefined)
   } catch {
     // Node reports only some launch failures through the event. A blocked taskkill makes spawn itself throw.
-    onFailure()
   }
 }
 
@@ -286,8 +293,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   /** The last complete list still had a process of the target. */
   let leftover = false
 
-  function liveRoots(): number[] {
-    return target().roots.flatMap(({ pid, ended }) => (ended || pid === process.pid ? [] : [pid]))
+  function liveRoots(): ProcessRoot[] {
+    return target().roots.filter(({ pid, ended }) => !ended && pid !== process.pid)
   }
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
@@ -312,10 +319,6 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  function killRoot(pid: number): void {
-    kill(pid, known.get(pid))
-  }
-
   function killLast(): void {
     const due = last
     last = []
@@ -338,15 +341,9 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       killFrom = 0
     }
     if (process.platform === 'win32') {
-      // The list takes about a second there, and this needs none.
-      liveRoots().forEach((pid) =>
-        taskkill(pid, () => {
-          // The failure is reported a moment later. If the root ended by then, another process can have its number.
-          if (liveRoots().includes(pid)) {
-            killRoot(pid)
-          }
-        })
-      )
+      // The list takes about a second there, and this needs none. If it fails, the list below still finds the whole
+      // tree, so no root is killed on its own before that.
+      liveRoots().forEach(({ pid }) => taskkill(pid))
     }
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const listing = find(deadline - Date.now())
@@ -362,10 +359,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         if (!waits) {
           killLast()
         }
-        // On Windows only a list that was just made tells whose number it is. The roots were ended above.
-        if (process.platform !== 'win32') {
-          liveRoots().forEach(killRoot)
-        }
+        // Without a list, only a held root is sure to still have its number on Windows. The others get nothing, so
+        // after a host crash an agent can go on when taskkill is blocked and there is no list either.
+        liveRoots()
+          .filter(({ held }) => held || process.platform !== 'win32')
+          .forEach(({ pid }) => kill(pid, known.get(pid)))
         return result
       }
       if (found.length === 0) {

@@ -77,7 +77,8 @@ function spawnCodex(launch: CodexLaunch, cwd: string | undefined): AgentProcess 
 
 /**
  * On Windows a signal ends only the npm shim and leaves the Codex process below it running.
- * taskkill ends the whole tree, but only while the shim is still there to find it by.
+ * taskkill ends the whole tree, but only while the shim is still there to find it by. So the shim gets no signal when
+ * taskkill fails, and `end` of the agent process, which follows, can still find the tree.
  */
 export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
   if (process.platform !== 'win32' || child.pid === undefined) {
@@ -87,7 +88,7 @@ export function endProcess(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.exitCode !== null || child.signalCode !== null) {
     return
   }
-  taskkill(child.pid, () => child.kill(signal))
+  taskkill(child.pid)
 }
 
 /**

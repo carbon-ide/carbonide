@@ -60,7 +60,8 @@ export function startAgentProcess(
   }
 
   const root: ProcessRoot = { pid: child.pid, startedAt }
-  const tree = processTree(() => ({ roots: [root], tags: [`${AGENT_TAG}=${tag}`] }))
+  // Only this process holds the child, so the root that is reported to the main process does not say so.
+  const tree = processTree(() => ({ roots: [{ ...root, held: true }], tags: [`${AGENT_TAG}=${tag}`] }))
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => {
       root.ended = true

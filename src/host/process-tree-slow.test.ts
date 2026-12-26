@@ -1,7 +1,7 @@
 import type { ChildProcess, execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { startAgentProcess } from './adapters/agent-process'
+import { onAgentProcesses, startAgentProcess } from './adapters/agent-process'
 import { attachHarnessChild } from './adapters/child'
 import { endProcesses, LONGEST_LIST_MS, processTree } from './process-tree'
 
@@ -180,27 +180,68 @@ describe('ending processes where the list is made by a program', () => {
     }
   })
 
-  it.each([
-    ['leaves a live agent to taskkill', null, false, []],
-    ['kills a live agent itself when taskkill cannot run', 10, false, [[501, 'SIGKILL']]],
-    ['sends nothing to an agent that ended before taskkill turned out to be blocked', 10, true, []]
-  ])('%s on Windows, also when the list is late', async (_name, failsAfter, exits, signals) => {
+  it('ends the whole tree on Windows from a list that is on time, although taskkill is blocked', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 1000', '502 501 2000', '503 502 3000'].join('\n')
+    listTimes = [1000]
+    taskkillFailsAfter = 10
+    vi.mocked(process.kill).mockImplementation((pid) => {
+      // The process between the agent and the server exits by itself once the agent is gone.
+      const gone = pid === 501 ? ['501', '502'] : [String(pid)]
+      listed = listed
+        .split('\n')
+        .filter((line) => !gone.includes(line.split(' ')[0] ?? ''))
+        .join('\n')
+      return true
+    })
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, held: true }], tags: [] }))
+    await expect(result(tree.end(5000, { force: true }))).resolves.toBe('gone')
+    expect(vi.mocked(process.kill).mock.calls).toContainEqual([503, 'SIGKILL'])
+    expect(listed).toBe('4 0 500')
+  })
+
+  describe.each([
+    ['the list is late', Infinity, 'running'],
+    ['there is no list', 50, 'unknown']
+  ])('on Windows when taskkill is blocked and %s', (_name, time, answer) => {
+    it.each([
+      ['kills a live agent that this process holds', true, false, [[501, 'SIGKILL']]],
+      ['sends nothing to an agent that this process does not hold', undefined, false, []],
+      ['sends nothing to an agent that has ended in the meantime', true, true, []]
+    ])('%s', async (_case, held, exits, signals) => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      listed = ''
+      listTimes = [time]
+      taskkillFailsAfter = 10
+      const root = { pid: 501, startedAt: 1000, ended: false, held }
+      const ending = processTree(() => ({ roots: [root], tags: [] })).end(1500)
+      await vi.advanceTimersByTimeAsync(20)
+      expect(process.kill).not.toHaveBeenCalled()
+      root.ended = exits
+      await expect(result(ending)).resolves.toBe(answer)
+      expect(taskkills).toEqual([['/pid', '501', '/T', '/F']])
+      expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+    })
+  })
+
+  it('holds the agents it starts, but does not say so to the main process', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     listTimes = [Infinity]
-    taskkillFailsAfter = failsAfter
-    const root = { pid: 501, startedAt: 1000, ended: false }
-    const ending = processTree(() => ({ roots: [root], tags: [] })).end(1500)
-    root.ended = exits
-    await expect(result(ending)).resolves.toBe('running')
-    expect(taskkills).toEqual([['/pid', '501', '/T', '/F']])
-    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+    const reported = vi.fn()
+    onAgentProcesses(reported)
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess).end()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGKILL']])
+    expect(reported).toHaveBeenCalled()
+    expect(JSON.stringify(reported.mock.calls)).not.toContain('held')
   })
 
   it('does not use taskkill for an agent that has already ended', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     listTimes = [Infinity]
     taskkillFailsAfter = 10
-    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, ended: true }], tags: [] }))
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, ended: true, held: true }], tags: [] }))
     await expect(result(tree.end(1500))).resolves.toBe('running')
     expect(taskkills).toEqual([])
     expect(process.kill).not.toHaveBeenCalled()
