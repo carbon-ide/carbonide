@@ -11,7 +11,7 @@ import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../Cha
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import type { FileDraft } from '../review/FileView'
+import { unsavedFiles, type FileDraft } from '../review/FileView'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
@@ -150,6 +150,8 @@ export function ThreadRail({
   const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
   /** The texts that the user did not save yet, by run and file. */
   const drafts = useRef(new Map<string, FileDraft>())
+  /** Why the last Accept was not sent to the host. */
+  const [refused, setRefused] = useState<{ runId: string; text: string } | null>(null)
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -181,10 +183,21 @@ export function ThreadRail({
       key={run.id}
       run={run}
       busy={busyRunIds.includes(run.id)}
-      error={runErrors[run.id]?.text}
+      error={refused?.runId === run.id ? refused.text : runErrors[run.id]?.text}
       question={copyQuestions[run.id]?.text}
-      onHideError={() => onHideRunError(run.id)}
+      onHideError={() => {
+        setRefused(null)
+        onHideRunError(run.id)
+      }}
       onAction={(action, copyQuestionShown) => {
+        // Accept ends the run, and with it the only place where this text could be saved.
+        const unsaved = action === 'accept' ? unsavedFiles(drafts.current, run.id) : []
+        if (unsaved.length > 0) {
+          const text = `The editor has text that is not saved in ${unsaved.join(', ')}. Open Changes, then save it or discard your edits there, and accept again.`
+          setRefused({ runId: run.id, text })
+          return
+        }
+        setRefused(null)
         // Stop and Discard both end the turn of a run that is still at work.
         if (run.status === 'running') {
           manager?.markRunStopped(run.id)

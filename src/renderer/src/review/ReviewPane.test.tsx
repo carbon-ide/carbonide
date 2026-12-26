@@ -284,6 +284,31 @@ describe('the files of a run', () => {
     await click(/^Rename it/)
     expect(editor()).toHaveValue('one\nmine')
   })
+
+  it.each(['Save', 'Discard my edits'])('refuses Accept while a text is not saved, until the user chooses %s', async (choice) => {
+    const { user, click, editor, runAction, workspace } = await setupEditor()
+    const refusal = () => screen.queryByText(/not saved in app\/page\.tsx/)
+    await user.type(editor(), 'mine')
+    // The text also counts while its pane is closed.
+    await click('Close changes and files')
+    await click('Accept')
+    expect(refusal()).toBeInTheDocument()
+    expect(runAction).not.toHaveBeenCalled()
+
+    await click('app/page.tsx:2')
+    expect(editor()).toHaveValue('one\nmine')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine', 'h2') })
+    await click(choice)
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(RUN, 'accept', undefined)
+    expect(refusal()).not.toBeInTheDocument()
+  })
+
+  it('accepts while the editor is open without a change', async () => {
+    const { click, runAction } = await setupEditor()
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledOnce()
+  })
 })
 
 describe('a file that the user and the agent both changed', () => {

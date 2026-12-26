@@ -22,7 +22,7 @@ import {
 } from '../../../shared/threads'
 import type { WorkspaceApi } from '../../../shared/workspace'
 import { EffortKeyFields } from '../ModelPicker'
-import type { RunMessage } from '../RunReview'
+import type { RunAction, RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
 import { useThreads, type ThreadsOptions } from './useThreads'
 
@@ -119,6 +119,7 @@ function Rail({
   runs,
   runErrors,
   copyQuestions,
+  onRunAction,
   onSave
 }: {
   api: RailApi
@@ -130,6 +131,7 @@ function Rail({
   runs: AgentRunSnapshot[]
   runErrors: Record<string, RunMessage>
   copyQuestions: Record<string, RunMessage>
+  onRunAction: (run: AgentRunSnapshot, action: RunAction) => void
   onSave: (preferences: ChatPreferences) => void
 }) {
   const [preferences, setPreferences] = useState(initial)
@@ -155,7 +157,7 @@ function Rail({
         copyQuestions={copyQuestions}
         onHideRunError={() => undefined}
         onHideCopyQuestion={() => undefined}
-        onRunAction={() => undefined}
+        onRunAction={onRunAction}
         notice={notice}
       />
       {/* These are in the settings of the app. */}
@@ -194,6 +196,7 @@ export async function setupRail(
   const chat = fakeChat(options, agent)
   const workspace = fakeWorkspace()
   const notice = vi.fn()
+  const runAction = vi.fn<(run: AgentRunSnapshot, action: RunAction) => void>()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
   const api: RailApi = {
@@ -213,6 +216,7 @@ export async function setupRail(
       runs={runs}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
+      onRunAction={runAction}
       onSave={(next) => {
         saved = next
       }}
@@ -227,6 +231,7 @@ export async function setupRail(
     store,
     user,
     notice,
+    runAction,
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
     preferences: () => saved,

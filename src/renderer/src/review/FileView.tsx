@@ -20,6 +20,18 @@ export type FileDraft = {
   crlf: boolean
 }
 
+function draftKey(runId: string | null, path: string): string {
+  return JSON.stringify([runId, path])
+}
+
+/** The files of a run whose text in the editor is not saved yet. */
+export function unsavedFiles(drafts: Map<string, FileDraft>, runId: string): string[] {
+  return [...drafts].flatMap(([key, { text, before }]) => {
+    const [draftRun, path] = JSON.parse(key) as [string | null, string]
+    return draftRun === runId && text !== before ? [path] : []
+  })
+}
+
 function Source({
   path,
   text,
@@ -102,7 +114,7 @@ export function FileView({
   onSaved: () => void
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
-  const key = JSON.stringify([runId, path])
+  const key = draftKey(runId, path)
   const [draft, setDraft] = useState(() => drafts.get(key) ?? null)
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
