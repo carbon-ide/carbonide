@@ -728,6 +728,28 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toBeUndefined()
     })
 
+    it('does not go along unasked when the whole of its thread now lacks other text', async () => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const part = { ...lost, id: other }
+      const changed: LeftOutContext = {
+        ...part,
+        messages: [{ from: 'context', text: 'The user wrote in that thread:\nNew', linked: true, rest: true }]
+      }
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, other, true)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [changed] })
+      await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut).toEqual(pieces(false, changed))
+      rail.emit(id, { type: 'text', text: 'Looking.' })
+      rail.emit(id, { type: 'session.ended', reason: 'completed' })
+
+      await sendText(rail, id, 'And now')
+      expect(rail.api.send.mock.lastCall?.[0].added).toBeUndefined()
+    })
+
     it.each([true, false])('does not go along unasked when it is of a new thread, next to a known one: %s', async (both) => {
       const rail = await setup()
       const known = await rail.talk('Pick a color', 'Blue.')

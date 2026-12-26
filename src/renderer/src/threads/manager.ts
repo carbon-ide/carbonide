@@ -196,6 +196,15 @@ function savedItem(item: ThreadItem): ThreadItem {
   }
 }
 
+/** Exactly the same text of the same source is missing. */
+function isSamePiece(a: LeftOutContext, b: LeftOutContext): boolean {
+  return (
+    a.id === b.id &&
+    a.messages.length === b.messages.length &&
+    a.messages.every(({ text }, index) => text === b.messages[index]?.text)
+  )
+}
+
 export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
   return threadStatus(thread, state.live[thread.id]?.asks[0]?.type)
 }
@@ -605,10 +614,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
           const items = [
             ...kept,
             // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with
-            // the next message that does not refer to the thread. The user did not choose that for anything new.
+            // the next message that does not refer to the thread. The user did not choose that for other text.
             ...fresh.map((entry) => ({
               ...entry,
-              send: isCovered(entry.id) && known.some((before) => before.id === entry.id && before.send)
+              send: isCovered(entry.id) && known.some((before) => before.send && isSamePiece(before, entry))
             }))
           ]
           const sentItems = known.filter((entry) => sent.includes(entry.id))
