@@ -1,7 +1,8 @@
+import type { execFile } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES } from '../../shared/adapters'
 import { isRunning } from '../stubborn.fixtures'
 import { createChildAdapter, HARNESS_CHILD_MESSAGE } from './child'
@@ -10,6 +11,23 @@ import { connectCodex } from './codex-connection'
 import { createSessionHost } from './session'
 
 const WAIT_MS = 15_000
+/** Longer than an agent takes to exit, so a list that was not waited for comes too late. */
+const PS_DELAY_MS = 300
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<typeof import('node:child_process')>()
+  // Read before a test changes the platform.
+  const onLinux = process.platform === 'linux'
+  return {
+    ...actual,
+    // Makes the ps of macOS slow. The one of Linux has another meaning for -E, so there the list has no tags.
+    execFile: ((command: string, args: string[], options: object, done: () => void) => {
+      const known = onLinux ? args.filter((arg) => arg !== '-E') : args
+      setTimeout(() => actual.execFile(command, known, options, done), PS_DELAY_MS)
+      return { pid: undefined }
+    }) as unknown as typeof execFile
+  }
+})
 
 const cleanUp: Array<() => void> = []
 
@@ -72,10 +90,25 @@ async function serverAtSessionEnd(options: { tagged: boolean; exits: boolean }):
   return running
 }
 
-// Windows does not find a process whose parent is gone.
-describe.skipIf(process.platform === 'win32')('a process that an agent leaves behind', () => {
-  it('is gone when the session of an agent that ended by itself is reported as ended', async () => {
+const platform = process.platform
+
+it.skipIf(platform === 'win32')(
+  'ends what an agent that ended by itself left behind before its session is reported as ended',
+  async () => {
     await expect(serverAtSessionEnd({ tagged: true, exits: true })).resolves.toBe(false)
+  }
+)
+
+// Windows does not find a process whose parent is gone. Linux also runs these with the list of macOS.
+describe.skipIf(platform === 'win32').each([
+  ...new Set([platform, 'darwin'])
+])('a process that an agent leaves behind on %s', (listedAs) => {
+  beforeEach(() => {
+    Object.defineProperty(process, 'platform', { value: listedAs })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: platform })
   })
 
   it('is found without its tag when a harness is ended', async () => {
@@ -109,9 +142,7 @@ describe.skipIf(process.platform === 'win32')('a process that an agent leaves be
       signal: new AbortController().signal
     })
     await vi.waitFor(() => expect(server.pid()).toBeGreaterThan(0), { timeout: WAIT_MS })
-    const exited = claude.waitForExit()
-    child?.stdin.end()
-    await exited
+    await claude.closeAndWait(() => child?.stdin.end())
     expect(isRunning(server.pid())).toBe(false)
   })
 })

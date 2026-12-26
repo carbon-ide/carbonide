@@ -2,6 +2,7 @@ import type { ChildProcess, execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { startAgentProcess } from './adapters/agent-process'
+import { attachHarnessChild } from './adapters/child'
 import { endProcesses, LONGEST_LIST_MS, processTree } from './process-tree'
 
 type Listed = (error: Error | null, stdout: string) => void
@@ -100,6 +101,20 @@ describe('ending processes where the list is made by a program', () => {
     expect(gone).toBe(false)
     await vi.advanceTimersByTimeAsync(10_000)
     expect(gone).toBe(true)
+  })
+
+  it('waits for the list before it stops a harness, but not long', async () => {
+    listed = [OTHER, SERVER].join('\n')
+    for (const [time, stoppedAfter] of [[300, 300], [4000, 1000]] as const) {
+      listTimes = [time]
+      const kill = vi.fn()
+      const child = Object.assign(new EventEmitter(), { pid: 501, kill })
+      attachHarnessChild(startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)).kill()
+      await vi.advanceTimersByTimeAsync(stoppedAfter - 1)
+      expect(kill).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
+    }
   })
 
   it('gives up on a list that never comes', async () => {

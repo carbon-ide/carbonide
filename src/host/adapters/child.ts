@@ -93,8 +93,7 @@ export function attachHarnessChild(agent: AgentProcess): HarnessChildHandle {
       child.stdin?.write(`${JSON.stringify(message)}\n`)
     },
     kill: () => {
-      agent.remember()
-      child.kill('SIGTERM')
+      void agent.remember().then(() => child.kill('SIGTERM'))
       setTimeout(() => {
         if (!finished) {
           agent.end()

@@ -9,10 +9,11 @@ export type ClaudeProcess = {
   /** Makes the SDK start Claude through this object, because the SDK does not report when the process is gone. */
   options: Pick<Options, 'spawnClaudeCodeProcess' | 'settingsDelivery'>
   /**
-   * Waits after the query was closed until Claude and everything it started are gone, and kills them if they do not
-   * end in time. It never gives up, because the session would then count as ended while Claude can still write.
+   * Calls `close`, which must close the query, once it is known what Claude has started. Then waits until all of that
+   * and Claude are gone, and kills them if they do not end in time. It never gives up, because the session would then
+   * count as ended while Claude can still write.
    */
-  waitForExit: () => Promise<void>
+  closeAndWait: (close: () => void) => Promise<void>
   /** The end of what Claude wrote to its error output. */
   errorOutput: () => string
 }
@@ -41,12 +42,14 @@ export function claudeProcess(killAfterMs = CLAUDE_KILL_AFTER_MS): ClaudeProcess
   return {
     // The SDK warns when a custom start comes without a chosen delivery. This is its default.
     options: { spawnClaudeCodeProcess: start, settingsDelivery: 'argv' },
-    waitForExit: async () => {
+    closeAndWait: async (close) => {
       if (!agent) {
+        close()
         return
       }
-      agent.remember()
       const timer = setTimeout(agent.end, killAfterMs)
+      await agent.remember()
+      close()
       await agent.gone
       clearTimeout(timer)
     },

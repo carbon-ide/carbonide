@@ -141,8 +141,7 @@ export async function connectCodex(
     options.signal?.removeEventListener('abort', close)
     rejectPending(new Error('Codex was stopped.'))
     // The app-server exits when its input ends. The signals are for one that does not.
-    agent.remember()
-    child.stdin?.end()
+    void agent.remember().then(() => child.stdin?.end())
     const timers = [
       setTimeout(() => endProcess(child, 'SIGTERM'), CODEX_EXIT_GRACE_MS),
       setTimeout(() => {

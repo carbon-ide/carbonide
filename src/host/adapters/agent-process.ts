@@ -4,13 +4,18 @@ import { AGENT_TAG, LONGEST_LIST_MS, processTree, type ProcessRoot } from '../pr
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
+/** Shorter than the wait for SIGKILL of every agent, so SIGTERM still comes first. */
+const REMEMBER_WAIT_MS = 1000
 
 export type AgentProcess = {
   child: ChildProcess
   /** Resolves once the process and everything it started are gone. It stays open for as long as one still runs. */
   gone: Promise<void>
-  /** Remembers what the process has started so far. Call it before the process can end. */
-  remember: () => void
+  /**
+   * Remembers what the process has started so far. Tell the process to stop only once this resolves, because what it
+   * started can no longer be connected to it afterwards. A slow list holds this up for a moment at most.
+   */
+  remember: () => Promise<void>
   /** Kills the process and everything it started, without SIGTERM first. Goes on until they are gone. */
   end: () => void
 }
@@ -51,7 +56,7 @@ export function startAgentProcess(
   // The caller reports a failed start. An error after the start says nothing about the end of the process.
   child.on('error', () => undefined)
   if (child.pid === undefined) {
-    return { child, gone: Promise.resolve(), remember: () => undefined, end: () => undefined }
+    return { child, gone: Promise.resolve(), remember: () => Promise.resolve(), end: () => undefined }
   }
 
   const root: ProcessRoot = { pid: child.pid, startedAt }
@@ -88,12 +93,18 @@ export function startAgentProcess(
   const agent: AgentProcess = {
     child,
     gone: untilGone(),
-    remember: () => {
+    remember: async () => {
       // On Windows the list takes about a second. A process there keeps the number of its parent, which finds it only
       // while every process between it and the agent still runs. One that lost such a parent is not found.
-      if (process.platform !== 'win32') {
-        void tree.remember()
+      if (process.platform === 'win32') {
+        return
       }
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const waited = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, REMEMBER_WAIT_MS)
+      })
+      await Promise.race([tree.remember(), waited])
+      clearTimeout(timer)
     },
     end: () => {
       if (!ending) {

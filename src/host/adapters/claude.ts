@@ -651,13 +651,15 @@ export function createClaudeAdapter(
       ended = true
       clearTimeout(cancelTimer)
       dropPending()
-      input.end()
-      query.close()
+      const close = (): void => {
+        input.end()
+        query.close()
+      }
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
       // Claude can still write files until its process is gone.
-      void claude.waitForExit().then(() => {
+      void claude.closeAndWait(close).then(() => {
         if (cancelled) {
           emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
         } else if (error !== null) {
@@ -995,9 +997,10 @@ export function createClaudeAdapter(
       }
       return restored
     } finally {
-      input.end()
-      query.close()
-      await claude.waitForExit()
+      await claude.closeAndWait(() => {
+        input.end()
+        query.close()
+      })
     }
   }
 
