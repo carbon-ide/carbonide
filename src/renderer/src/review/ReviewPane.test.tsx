@@ -381,6 +381,7 @@ describe('Edit from here', () => {
         { from: 'user', text: 'Rename it' },
         { from: 'agent', text: 'Did 1, see `app/page.tsx:2`.' }
       ],
+      keptCheckpoints: [FIRST],
       revertFiles: true
     })
     expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The next message starts a new session.'])

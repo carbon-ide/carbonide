@@ -110,6 +110,8 @@ export type ChatRewindRequest = {
   runId?: string
   /** The messages that stay. */
   history: ChatMessage[]
+  /** The checkpoints of the messages that stay. They tell the host whether a turn has to be dropped at all. */
+  keptCheckpoints?: string[]
   /** Puts the files of the run back to the checkpoint too. */
   revertFiles: boolean
 }
@@ -290,6 +292,8 @@ export function isChatRewindRequest(value: unknown): value is ChatRewindRequest 
     (request.checkpointId === undefined || isCheckpointId(request.checkpointId)) &&
     (request.runId === undefined || isNonEmptyString(request.runId)) &&
     isChatMessages(request.history) &&
+    (request.keptCheckpoints === undefined ||
+      (Array.isArray(request.keptCheckpoints) && request.keptCheckpoints.every(isCheckpointId))) &&
     typeof request.revertFiles === 'boolean'
   )
 }

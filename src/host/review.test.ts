@@ -493,6 +493,63 @@ describe('a rewind of the conversation', () => {
     expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('two'))
   })
 
+  describe('to a message that the agent never got', () => {
+    /** Two finished turns with a refused message between them or after them. This agent cannot drop turns. */
+    async function openRefused(later: boolean) {
+      const agent = steps()
+      agent.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes: ['supervised'] })
+      const opened = await openReview(agent)
+      const sent = [await opened.turn('First')]
+      const refuse = async () =>
+        expect(await opened.send('Refused', { permissionMode: 'full-access' })).toMatchObject({ ok: false })
+      if (later) {
+        await refuse()
+        sent.push(await opened.turn('Second'))
+      } else {
+        sent.push(await opened.turn('Second'))
+        await refuse()
+      }
+      return { ...opened, agent, runId: sent[0]!.runId, checkpoints: sent.map(({ checkpointId }) => checkpointId!) }
+    }
+
+    it('keeps the session when no turn came after it', async () => {
+      const { agent, turn, rewind, runId, checkpoints } = await openRefused(false)
+      const request = { history: kept, keptCheckpoints: checkpoints, revertFiles: false }
+      expect(await rewind(request)).toEqual({ ok: true, note: null })
+      await turn('Allowed', { runId, history: kept })
+      expect(agent.turns.at(-1)).toMatchObject({
+        kind: 'resume',
+        context: { sessionId: agent.turns[0]?.context.sessionId, prompt: 'Allowed' }
+      })
+    })
+
+    it('starts a new session when a later turn has to go', async () => {
+      const { agent, turn, rewind, runId, checkpoints } = await openRefused(true)
+      const request = { history: kept, keptCheckpoints: checkpoints.slice(0, 1), revertFiles: false }
+      expect(await rewind(request)).toEqual({ ok: true, note: expect.stringContaining('starts a new session') })
+      await turn('Allowed', { runId, history: kept })
+      expect(agent.turns.at(-1)?.kind).toBe('start')
+      expect(agent.turns.at(-1)?.context.prompt).not.toContain('Second')
+    })
+
+    it('keeps the session also when the message got a checkpoint before it was refused', async () => {
+      const agent = steps()
+      const { send, started, turn, rewind } = await openReview(agent)
+      const first = await turn('First')
+      const { resume } = agent
+      agent.resume = async () => {
+        throw new Error('The login expired.')
+      }
+      expect(await send('Refused')).toMatchObject({ ok: false })
+      agent.resume = resume
+      const { runId, checkpointId } = started(1)
+      const request = { runId, checkpointId, history: kept, keptCheckpoints: [first.checkpointId!] }
+      expect(await rewind({ ...request, revertFiles: false })).toEqual({ ok: true, note: null })
+      expect(await send('Again', { runId, history: kept })).toEqual({ ok: true })
+      expect(agent.turns.at(-1)).toMatchObject({ kind: 'resume', context: { prompt: 'Again' } })
+    })
+  })
+
   it('is refused while a turn runs, and when the checkpoint is gone', async () => {
     const agent = scripted((context) => {
       say(context, 'Working')

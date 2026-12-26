@@ -1275,6 +1275,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           root,
           ...(checkpoint ? { checkpointId: checkpoint.id, runId: checkpoint.runId } : {}),
           history: historyOf({ ...thread, items: kept }),
+          keptCheckpoints: kept.flatMap((item) => (isPrompt(item) && item.checkpoint ? [item.checkpoint.id] : [])),
           revertFiles
         })
         .catch(() => ({ ok: false as const, error: 'The host did not answer.' }))

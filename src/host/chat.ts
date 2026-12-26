@@ -693,6 +693,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const index = request.checkpointId
         ? chat.turns.findIndex(({ checkpointId }) => checkpointId === request.checkpointId)
         : -1
+      const lastCheckpoint = chat.turns.at(-1)?.checkpointId
+      if (index < 0 && chat.session && lastCheckpoint && request.keptCheckpoints?.includes(lastCheckpoint)) {
+        // The agent never got the message or anything after it, so its conversation already ends before it.
+        return { ok: true, note: null }
+      }
       const sessionKept = await rewindSession(chat, index)
       const hadSession = chat.session !== null
       chat.session = sessionKept && chat.session ? { ...chat.session, usedTokens: null } : null

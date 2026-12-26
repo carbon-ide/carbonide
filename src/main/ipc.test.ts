@@ -466,6 +466,7 @@ describe('workspace IPC', () => {
     const request = { chatId: 'chat', root: '/tmp/one', history: [], revertFiles: false }
     await expect(rewind(request)).resolves.toEqual({ ok: true, note: null })
     await expect(rewind({ ...request, checkpointId: 'HEAD' })).resolves.toMatchObject({ ok: false })
+    await expect(rewind({ ...request, keptCheckpoints: ['HEAD'] })).resolves.toMatchObject({ ok: false })
     expect(rewindChat).toHaveBeenCalledTimes(1)
   })
 })
