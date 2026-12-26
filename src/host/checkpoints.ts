@@ -434,8 +434,11 @@ export function createCheckpoints(): Checkpoints {
         const reason = `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}`
         const lost = changes.undo()
         if (lost.length > 0) {
-          const names = lost.join(', ')
-          return { ok: false, error: `${reason} These files could not be put back either: ${names}. They are in ${changes.folder}.` }
+          const places = lost.map(({ path, kept }) => `${path} is now ${kept}`).join(', ')
+          return {
+            ok: false,
+            error: `${reason} These files could not be put back either: ${places}. Copy them before you discard the run.`
+          }
         }
         changes.forget()
         return { ok: false, error: reason }
@@ -454,8 +457,8 @@ type FileChanges = {
   /** Takes away a link or a known file that is in the place of a parent folder. */
   clearWay: (path: string, known: Set<string>) => void
   write: (path: string, work: (absolute: string) => void) => void
-  /** Puts everything back as it was. Returns the paths where that failed. */
-  undo: () => string[]
+  /** Puts everything back as it was. Returns the files where that failed, with the place where each one is kept. */
+  undo: () => Array<{ path: string; kept: string }>
   /** Deletes what was taken. */
   forget: () => void
 }
@@ -497,7 +500,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
       work(join(run.folder, path))
     },
     undo: () => {
-      const lost: string[] = []
+      const lost: Array<{ path: string; kept: string }> = []
       for (const { path, kept } of steps.reverse()) {
         const absolute = join(run.folder, path)
         try {
@@ -510,7 +513,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
           }
         } catch {
           if (kept !== null) {
-            lost.push(path)
+            lost.push({ path, kept })
           }
         }
       }
