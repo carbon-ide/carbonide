@@ -443,10 +443,12 @@ function ChatRecovery({
 function LeftOutNotice({
   id,
   leftOut,
+  waiting,
   manager
 }: {
   id: string
   leftOut: ThreadLeftOut[]
+  waiting: boolean
   manager: ThreadManager
 }): ReactElement {
   return (
@@ -456,6 +458,7 @@ function LeftOutNotice({
         <div key={entry.id}>
           <Checkbox
             checked={entry.send}
+            disabled={waiting}
             onChange={(event) => manager.setSendLeftOut(id, entry.id, event.target.checked)}
           >
             {`Send the missing part of ${leftOutName(entry)} with the next message`}
@@ -473,7 +476,7 @@ function LeftOutNotice({
         </div>
       ))}
       <div className="chat-rail__actions">
-        <Button size="small" kind="ghost" onClick={() => manager.dismissLeftOut(id)}>
+        <Button size="small" kind="ghost" disabled={waiting} onClick={() => manager.dismissLeftOut(id)}>
           Dismiss
         </Button>
       </div>
@@ -891,8 +894,13 @@ export function ThreadPane({
           onDisplayChange={onDisplayChange}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
-        {thread?.leftOut && manager ? (
-          <LeftOutNotice id={thread.id} leftOut={thread.leftOut} manager={manager} />
+        {thread?.leftOut && state && manager ? (
+          <LeftOutNotice
+            id={thread.id}
+            leftOut={thread.leftOut}
+            waiting={state.waiting.includes(thread.id)}
+            manager={manager}
+          />
         ) : null}
         {lost ? <LostNotice lost={lost} /> : null}
         {children}

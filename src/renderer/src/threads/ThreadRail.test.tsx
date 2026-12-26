@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createEvent, fireEvent, screen, within } from '@testing-library/react'
+import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
@@ -253,8 +253,18 @@ describe('the open thread', () => {
     await rail.user.click(notice.getByRole('checkbox', { name: result }))
     expect(notice.getByRole('checkbox', { name: result })).toBeChecked()
     expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    let accept: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve({ ok: true }))))
     await rail.send('Go on')
     expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    // The answer can change what is left out, so until then the text can only be read.
+    const controls = [notice.getByRole('button', { name: 'Dismiss' }), ...notice.getAllByRole('checkbox')]
+    controls.forEach((control) => expect(control).toBeDisabled())
+    await rail.user.click(notice.getAllByText('Show the missing text')[0]!)
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    accept()
+    await waitFor(() => expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled())
+    expect(notice.getByRole('checkbox', { name: thread })).toBeEnabled()
     expect(notice.queryByRole('checkbox', { name: result })).not.toBeInTheDocument()
     expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
     await rail.user.click(notice.getByRole('button', { name: 'Dismiss' }))

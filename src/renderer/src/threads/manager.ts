@@ -105,6 +105,8 @@ export type ThreadsState = {
   ready: boolean
   threads: Thread[]
   live: Record<string, Live>
+  /** The thread of each message that the host has neither accepted nor refused yet. */
+  waiting: string[]
   openId: string | null
   /** The side chat that is open next to its parent. */
   sideId: string | null
@@ -139,6 +141,7 @@ const EMPTY_STATE: ThreadsState = {
   ready: false,
   threads: [],
   live: {},
+  waiting: [],
   openId: null,
   sideId: null,
   undo: null,
@@ -151,7 +154,7 @@ export function chatState(state: ThreadsState, thread: Thread): ChatState {
 }
 
 type Turn = {
-  /** Its place among all turns and dismissals. */
+  /** Its place among all turns. */
   step: number
   /** The provider that runs it. */
   provider: AdapterProvider | null
@@ -240,15 +243,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * change it.
    */
   const turns = new Map<string, Turn>()
-  /** Counts the turns and the dismissals. */
+  /** Counts the turns. */
   let steps = 0
   /**
    * The last accepted turn that took a piece of added context along, by the ids of the thread and the piece. The answer
    * to an earlier turn can come after it and must not change that piece.
    */
   const delivered = new Map<string, number>()
-  /** The last dismissal of each piece, by the same ids. It covers only what the notice showed at that moment. */
-  const dismissals = new Map<string, number>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -554,6 +555,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(choice ? { sent: { ...thread.sent, [choice.provider]: choice } } : {})
       }
     )
+    set({ waiting: [...state.waiting, id] })
     request(
       chat.send({
         chatId: id,
@@ -569,7 +571,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
         ...(history.length > 0 ? { history } : {}),
         ...(added.length > 0 ? { added } : {})
-      }),
+      }).finally(() => set({ waiting: state.waiting.toSpliced(state.waiting.indexOf(id), 1) })),
       (error) => {
         // The end of the turn can arrive as an event first. It already said why, and the user can have gone on since.
         if (find(id)?.running && turns.get(id) === turn) {
@@ -587,13 +589,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       },
       (leftOut) => {
         changeLimit(() => null)
-        // A later message took the same context along, or the user dismissed it, before this answer came. What is left
-        // out of a thread that went as a whole was not in the notice yet, so a dismissal does not cover it.
-        const isOver = (sourceId: string): boolean => {
-          const key = `${id} ${sourceId}`
-          const isDismissed = !isCovered(sourceId) && (dismissals.get(key) ?? 0) > turn.step
-          return isDismissed || (delivered.get(key) ?? 0) > turn.step
-        }
+        // A later message took the same context along before this answer came.
+        const isOver = (sourceId: string): boolean => (delivered.get(`${id} ${sourceId}`) ?? 0) > turn.step
         const sent = sentIds.filter((sourceId) => !isOver(sourceId))
         const returned = leftOut.filter((entry) => !isOver(entry.id))
         sent.forEach((sourceId) => delivered.set(`${id} ${sourceId}`, turn.step))
@@ -610,7 +607,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
               send: isCovered(entry.id) && known.some((before) => before.id === entry.id && before.send)
             }))
           ]
-          // The user can have dismissed it, or changed the choice, since the message was sent.
           const sentItems = known.filter((entry) => sent.includes(entry.id))
           // The turn can end before the agent does anything, also before this answer.
           const accepted = {
@@ -1300,8 +1296,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
       })
     },
 
-    /** Whether this piece of the added context that did not fit goes with the next message. */
-    setSendLeftOut: (id: string, sourceId: string, send: boolean) => {
+    /**
+     * Whether this piece of the added context that did not fit goes with the next message. Neither this nor a dismissal
+     * is possible while a message of the thread waits for its answer, because that can change the pieces.
+     */
+    setSendLeftOut: (id: string, sourceId: string, send: boolean): void => {
+      if (state.waiting.includes(id)) {
+        return
+      }
       const choose = (entries?: ThreadLeftOut[]): ThreadLeftOut[] | undefined =>
         entries?.map((entry) => (entry.id === sourceId ? { ...entry, send } : entry))
       // What went with the running turn can come back, and this is the user's latest choice about it.
@@ -1309,12 +1311,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     /** What the notice does not show can still come back when the running turn ends early. */
     dismissLeftOut: (id: string): void => {
-      const dismissed = (find(id)?.leftOut ?? []).map((entry) => entry.id)
-      steps += 1
-      dismissed.forEach((sourceId) => dismissals.set(`${id} ${sourceId}`, steps))
-      update(id, (thread) => {
-        const sentRest = thread.sentRest?.filter((entry) => !dismissed.includes(entry.id))
-        return { ...thread, leftOut: undefined, sentRest: sentRest?.length ? sentRest : undefined }
+      if (state.waiting.includes(id)) {
+        return
+      }
+      update(id, ({ leftOut = [], ...thread }) => {
+        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => dismissed.id === entry.id))
+        return { ...thread, sentRest: sentRest?.length ? sentRest : undefined }
       })
     },
 
