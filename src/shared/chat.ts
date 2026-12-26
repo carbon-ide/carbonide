@@ -58,6 +58,10 @@ export const LINKED_SPEAKERS = {
   agent: 'The agent wrote in that thread:\n'
 }
 
+/** These stand in the part of a message that is sent later than the other part. */
+export const END_SENT = '\n(The end of this message was sent before.)'
+export const START_SENT = '(The start of this message was sent before.)\n'
+
 /** Added context that did not fit in the prompt, or only in part. */
 export type LeftOutContext = {
   /** The `sourceId` of the thread or the side chat result. It stays the same when this is sent and shortened again. */

@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { AdapterAttachment } from '../shared/adapters'
 import {
+  END_SENT,
   LINKED_SPEAKERS,
   LINKED_THREAD_INTRO,
+  START_SENT,
   linkedThreadIntro,
   linkedThreadTitle,
   type ChatMessage,
@@ -42,9 +44,6 @@ const BYTES_PER_TOKEN = 3
 const MAX_MESSAGE_SHARE = 1 / 4
 const CUT = '\n[The rest of this message was left out.]'
 const START_CUT = '(The start of this message was left out.)\n'
-/** These stand in the part of a message that is sent later than the other part. */
-const END_SENT = '\n(The end of this message was sent before.)'
-const START_SENT = '(The start of this message was sent before.)\n'
 /** The part of the room that is reserved for referred threads. They get more only when it is left over. */
 const LINKED_SHARE = 1 / 4
 /** The part of the room that the history leaves to what did not fit in an earlier prompt. */

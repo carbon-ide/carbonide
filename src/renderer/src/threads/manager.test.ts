@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
-import type { ChatAgent, ChatResult, ChatSendResult, LeftOutContext } from '../../../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  START_SENT,
+  linkedThreadIntro,
+  type ChatAgent,
+  type ChatResult,
+  type ChatSendResult,
+  type LeftOutContext
+} from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
@@ -937,6 +945,41 @@ describe('sending', () => {
       expect(rail.get(id).leftOut).toBeUndefined()
       rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
       expect(rail.get(id).leftOut).toEqual(pieces(true, result))
+    })
+
+    const wrote = (text: string) => LINKED_SPEAKERS.user + text
+    it.each<[string, string[], string[], boolean]>([
+      ['has it and a newer message', [wrote('One')], [wrote('One'), wrote('Two')], true],
+      ['has more of the same message', [wrote(`${START_SENT}the end`)], [wrote('All to the end'), wrote('Two')], true],
+      ['has less of the same message', [wrote('All to the end')], [wrote(`${START_SENT}the end`), wrote('Two')], false],
+      ['lacks one of its messages', [wrote('One'), wrote('Two')], [wrote('Two'), wrote('Three')], false]
+    ])('goes with a dismissed piece of its thread only when that shows all of it: %s', async (_name, kept, shown, gone) => {
+      const rail = await setup()
+      const other = await rail.talk('Pick a color', 'Blue.')
+      const pieceOf = (thread: string, lines: string[]): LeftOutContext => ({
+        id: other,
+        thread,
+        whole: false,
+        messages: [linkedThreadIntro(thread, 'rest'), ...lines].map((text) => ({
+          from: 'context',
+          text,
+          linked: true,
+          rest: true
+        }))
+      })
+      const part = pieceOf('Pick a color', kept)
+      // The thread can get another title in the meantime.
+      const later = pieceOf('Colors', shown)
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [part] })
+      const id = await rail.talk('Use it')
+      rail.manager.setSendLeftOut(id, other, true)
+      rail.manager.setDraft(id, { threads: [{ id: other, title: 'Pick a color' }] })
+      rail.api.send.mockResolvedValueOnce({ ok: true, leftOut: [later] })
+      await sendText(rail, id, 'Look again')
+      expect(rail.get(id).leftOut).toEqual(pieces(false, later))
+      rail.manager.dismissLeftOut(id)
+      rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
+      expect(rail.get(id).leftOut).toEqual(gone ? undefined : pieces(true, part))
     })
 
     it('comes back when the user only dismissed another part', async () => {

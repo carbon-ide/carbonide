@@ -1,5 +1,9 @@
 import type { AdapterEvent, AdapterProvider, PermissionMode } from '../../../shared/adapters'
 import {
+  END_SENT,
+  LINKED_SPEAKERS,
+  LINKED_THREAD_INTRO,
+  START_SENT,
   answerText,
   type ChatAgent,
   type ChatApi,
@@ -199,6 +203,34 @@ function isSamePiece(a: LeftOutContext, b: LeftOutContext): boolean {
     a.messages.length === b.messages.length &&
     a.messages.every(({ text }, index) => text === b.messages[index]?.text)
   )
+}
+
+/** Whether `shown` has all of the text of `message`, which can be only the part that was not sent before. */
+function hasAllOf(shown: string, message: string): boolean {
+  const speaker = Object.values(LINKED_SPEAKERS).find((entry) => message.startsWith(entry)) ?? ''
+  if (message.startsWith(speaker + START_SENT)) {
+    const end = message.slice(speaker.length + START_SENT.length)
+    return shown.startsWith(speaker) && shown.slice(speaker.length).endsWith(end)
+  }
+  return message.endsWith(END_SENT) ? shown.startsWith(message.slice(0, -END_SENT.length)) : shown === message
+}
+
+/** Whether `shown` has all of the missing text of `piece`, in the same order. It can have more. */
+function containsPiece(shown: LeftOutContext, piece: LeftOutContext): boolean {
+  // The first message of a thread only names it. The title can change, and it is not missing text.
+  const textsOf = ({ thread, messages }: LeftOutContext): string[] =>
+    messages
+      .map(({ text }) => text)
+      .filter((text, index) => thread === null || index > 0 || !text.startsWith(LINKED_THREAD_INTRO))
+  const wanted = textsOf(piece)
+  let found = 0
+  for (const text of textsOf(shown)) {
+    const next = wanted[found]
+    if (next !== undefined && hasAllOf(text, next)) {
+      found += 1
+    }
+  }
+  return shown.id === piece.id && found === wanted.length
 }
 
 export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
@@ -1312,7 +1344,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       update(id, ({ leftOut = [], ...thread }) => {
-        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => isSamePiece(dismissed, entry)))
+        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => containsPiece(dismissed, entry)))
         return { ...thread, sentRest: sentRest?.length ? sentRest : undefined }
       })
     },
