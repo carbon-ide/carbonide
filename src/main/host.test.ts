@@ -306,7 +306,7 @@ describe('createHostRuntime', () => {
       const { runtime, children, ports, tags, endProcesses, finish } = setup()
       children[0]?.emit('exit', 1)
       expect(endProcesses).toHaveBeenCalledExactlyOnceWith(
-        { roots: [{ ...host, ended: true }, agent], tags: [`${HOST_TAG}=${tags[0]}`] },
+        { roots: [{ ...host, ended: true, held: false }, agent], tags: [`${HOST_TAG}=${tags[0]}`] },
         CRASH_END_MS
       )
       const heartbeat = runtime.heartbeat()
@@ -357,9 +357,13 @@ describe('createHostRuntime', () => {
         const stopping = runtime.stop()
         await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
         // The host is still there, so the agents are found below it.
-        expect(endProcesses.mock.calls[0]?.[0].roots).toEqual([{ ...host, ended: false }, agent])
+        const target = endProcesses.mock.calls[0]?.[0]
+        expect(target?.roots).toEqual([{ ...host, ended: false, held: true }, agent])
         expect(endProcesses.mock.calls[0]?.[1]).toBe(LEFTOVER_END_MS)
         expect(children[0]?.killed).toBe(false)
+        // Another program can get its number once its exit is reported, also while the agents are still being ended.
+        children[0]?.emit('exit', 1)
+        expect(target?.roots).toEqual([{ ...host, ended: true, held: false }, agent])
         finish('running')
         await stopping
         expect(children[0]?.killed).toBe(true)

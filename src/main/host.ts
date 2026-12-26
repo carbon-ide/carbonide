@@ -102,7 +102,13 @@ const CHAT_FORGOTTEN =
 const HOST_RESTART_TRIES = 3
 
 /** What a host started, as it last reported it. */
-type HostProcesses = { tag: string; host: ProcessRoot | null; agents: ProcessRoot[] }
+type HostProcesses = {
+  tag: string
+  host: ProcessRoot | null
+  agents: ProcessRoot[]
+  /** The exit of the host was reported. */
+  exited: boolean
+}
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
   const root = value as ProcessRoot | null | undefined
@@ -122,7 +128,7 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
-  let processes: HostProcesses = { tag: '', host: null, agents: [] }
+  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false }
   let openRoot: string | null = null
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
@@ -271,11 +277,24 @@ export function createHostRuntime(options: {
   }
 
   /** An agent runs on when its host is gone, so it is ended here. */
-  async function endLeftovers(left: HostProcesses, hostEnded: boolean, timeoutMs: number): Promise<void> {
+  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<void> {
     if (!options.endProcesses) {
       return
     }
-    const host = left.host ? [{ ...left.host, ended: hostEnded }] : []
+    // The host is a child of this process, which holds it until its exit is reported. That can happen during the call.
+    const host = left.host
+      ? [
+          {
+            ...left.host,
+            get ended() {
+              return left.exited
+            },
+            get held() {
+              return !left.exited
+            }
+          }
+        ]
+      : []
     const target = { roots: [...host, ...left.agents], tags: [`${HOST_TAG}=${left.tag}`] }
     const result = await options.endProcesses(target, timeoutMs).catch((): EndResult => 'unknown')
     if (result !== 'gone') {
@@ -299,7 +318,7 @@ export function createHostRuntime(options: {
   function spawn(): void {
     const tag = randomUUID()
     const nextChild = options.fork(tag)
-    const started: HostProcesses = { tag, host: null, agents: [] }
+    const started: HostProcesses = { tag, host: null, agents: [], exited: false }
     processes = started
     nextChild.on('message', (message) => {
       const report = message as { type?: unknown; host?: unknown; agents?: unknown } | null | undefined
@@ -317,6 +336,7 @@ export function createHostRuntime(options: {
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
     nextChild.on('exit', () => {
+      started.exited = true
       if (child !== nextChild) {
         return
       }
@@ -330,7 +350,7 @@ export function createHostRuntime(options: {
         return
       }
       // The next host lets the user accept and discard these runs, so no agent may still write in them.
-      restarting = endLeftovers(started, true, CRASH_END_MS).then(() => {
+      restarting = endLeftovers(started, CRASH_END_MS).then(() => {
         restarting = null
         restart()
       })
@@ -348,7 +368,7 @@ export function createHostRuntime(options: {
     })
     // A host exits with 0 only when it saw that all of its processes are gone.
     if (code !== 0) {
-      await endLeftovers(left, code !== null, LEFTOVER_END_MS)
+      await endLeftovers(left, LEFTOVER_END_MS)
     }
     if (code === null) {
       ending.kill()

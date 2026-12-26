@@ -219,7 +219,7 @@ describe('ending processes where the list is made by a program', () => {
       expect(process.kill).not.toHaveBeenCalled()
       root.ended = exits
       await expect(result(ending)).resolves.toBe(answer)
-      expect(taskkills).toEqual([['/pid', '501', '/T', '/F']])
+      expect(taskkills).toEqual(held ? [['/pid', '501', '/T', '/F']] : [])
       expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
     })
   })
@@ -235,6 +235,41 @@ describe('ending processes where the list is made by a program', () => {
     expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGKILL']])
     expect(reported).toHaveBeenCalled()
     expect(JSON.stringify(reported.mock.calls)).not.toContain('held')
+  })
+
+  it('uses taskkill at once for a root that this process holds', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listTimes = [Infinity]
+    const ending = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, held: true }], tags: [] })).end(1500)
+    expect(taskkills).toEqual([['/pid', '501', '/T', '/F']])
+    await result(ending)
+  })
+
+  it('leaves a later program alone that has the number of a root that this process does not hold', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 60000', '502 501 61000'].join('\n')
+    listTimes = [1000]
+    const target = { roots: [{ pid: 501, startedAt: 1000 }], tags: [] }
+    await expect(result(endProcesses(target, 5000))).resolves.toBe('gone')
+    expect(taskkills).toEqual([])
+    expect(process.kill).not.toHaveBeenCalled()
+  })
+
+  it('ends a root that this process does not hold from the list that shows its start', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')
+    listTimes = [1000]
+    vi.mocked(process.kill).mockImplementation((pid) => {
+      listed = listed
+        .split('\n')
+        .filter((line) => !line.startsWith(`${pid} `))
+        .join('\n')
+      return true
+    })
+    const target = { roots: [{ pid: 501, startedAt: 1000 }], tags: [] }
+    await expect(result(endProcesses(target, 5000))).resolves.toBe('gone')
+    expect(taskkills).toEqual([])
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGTERM'], [502, 'SIGTERM']])
   })
 
   it('does not use taskkill for an agent that has already ended', async () => {

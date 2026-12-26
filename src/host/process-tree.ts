@@ -351,8 +351,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
     if (process.platform === 'win32') {
       // The list takes about a second there, and this needs none. If it fails, the list below still finds the whole
-      // tree, so no root is killed on its own before that.
-      liveRoots().forEach(({ pid }) => taskkill(pid))
+      // tree, so no root is killed on its own before that. Another program can have the number of a root that is not
+      // held, so such a root is only ended once a list shows it with the expected start.
+      liveRoots()
+        .filter(({ held }) => held)
+        .forEach(({ pid }) => taskkill(pid))
     }
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const listing = find(deadline - Date.now())
@@ -368,8 +371,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         if (!waits) {
           killLast()
         }
-        // Without a list, only a held root is sure to still have its number on Windows. The others get nothing, so
-        // after a host crash an agent can go on when taskkill is blocked and there is no list either.
+        // Without a list, only a held root is sure to still have its number on Windows. The others get nothing, not
+        // even taskkill above, so after a host crash an agent can go on when there is no list.
         liveRoots()
           .filter(({ held }) => held || process.platform !== 'win32')
           .forEach(({ pid }) => kill(pid, known.get(pid)))
