@@ -498,6 +498,25 @@ describe('createCursorAdapter', () => {
     expect(await next('session.ended')).toMatchObject({ reason: 'error', error: 'Usage limit reached.' })
   })
 
+  it('says when a rate limit resets', async () => {
+    const refused = Object.assign(new Error('Too many requests'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_700_000_000 }
+    })
+    const fake = fakeSdk(async function* () {}, {}, {
+      wait: async () => {
+        throw refused
+      }
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Too many requests',
+      usagePause: { resetsAt: 1_700_000_000 }
+    })
+  })
+
   it('reports a missing login and starts nothing', async () => {
     const fake = fakeSdk(async function* () {}, { isLoggedIn: async () => false })
     const { host, start } = open(fake.sdk)

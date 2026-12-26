@@ -283,6 +283,7 @@ export type AdapterEvent =
       sessionId: string
       reason: 'completed' | 'cancelled' | 'error'
       error?: string
+      /** Set when the turn failed because the account reached its usage limit. */
       usagePause?: AdapterUsagePause
     }
 

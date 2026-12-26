@@ -19,27 +19,41 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
-import { useChat } from './chat'
+import { DEFAULT_CHAT_PREFERENCES, type ThreadsApi } from '../../shared/threads'
 import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ChatTranscript } from './ChatRail'
 import { Composer } from './Composer'
 import { FilePreviewDialog } from './FilePreview'
 import { Markdown } from './markdown'
+import { memoryStore } from './threads/rail.fixture'
+import { useThreadChat } from './threads/useThreadChat'
+import { useThreads } from './threads/useThreads'
 
 type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
 const ROOT = '/tmp/one'
 const BASES = [ROOT]
 
-type RailProps = { api: ChatApi; files: FilesApi; settings: ChatSettings; root?: string }
+type RailProps = {
+  api: { chat: ChatApi; threads: ThreadsApi }
+  files: FilesApi
+  settings: ChatSettings
+  root?: string
+}
 
+const ignore = (): void => undefined
+
+/** The open thread and its composer, without the pickers and the thread list around them. */
 function Rail({ api, files, settings, root = ROOT }: RailProps) {
-  const chat = useChat(api, root)
+  const open = useThreads(api, root, DEFAULT_CHAT_PREFERENCES, ignore)
+  const state = open?.state ?? null
+  const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
+  const chat = useThreadChat(open?.manager ?? null, state, thread)
   const [preview, setPreview] = useState<string | null>(null)
   return (
     <>
       <ChatTranscript chat={chat} files={files} bases={BASES} onPreview={setPreview} />
-      <Composer chat={chat} enabled files={files} settings={settings} onPreview={setPreview} />
+      <Composer key={chat.activeId} chat={chat} files={files} settings={settings} onPreview={setPreview} />
       <FilePreviewDialog files={files} path={preview} bases={BASES} onClose={() => setPreview(null)} />
     </>
   )
@@ -51,14 +65,19 @@ const lines = (): Array<string | null> => [...log().querySelectorAll('p')].map((
 const queue = (): HTMLElement => screen.getByRole('region', { name: 'Queued messages' })
 const button = (name: string): HTMLElement => screen.getByRole('button', { name })
 
-function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Partial<AdapterCapabilities> } = {}) {
+async function setup(
+  options: { settings?: Partial<ChatSettings>; capabilities?: Partial<AdapterCapabilities> } = {}
+) {
   const { api, listeners } = stubChatApi()
   const files = stubFilesApi()
   const user = userEvent.setup()
+  const both = { chat: api, threads: memoryStore() }
   const rail = (root?: string) => (
-    <Rail api={api} files={files} settings={{ ...DEFAULT_CHAT_SETTINGS, ...options.settings }} root={root} />
+    <Rail api={both} files={files} settings={{ ...DEFAULT_CHAT_SETTINGS, ...options.settings }} root={root} />
   )
   const { rerender } = render(rail())
+  // The saved threads are read first.
+  await act(async () => undefined)
   const chatId = (): string => api.send.mock.lastCall?.[0].chatId ?? ''
   const emit = (event: Unsent): void =>
     act(() => {
@@ -79,11 +98,11 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
     user,
     emit,
     nameTurn,
-    openProject: (root: string) => rerender(rail(root)),
+    openProject: (root: string) => act(async () => rerender(rail(root))),
     /** The host lets go of the chat, although the project stays open. */
     release: () =>
-      act(() => {
-        for (const listener of listeners) {
+      act(async () => {
+        for (const listener of [...listeners]) {
           listener({ chatId: chatId(), event: { type: 'chat.released' } })
         }
       }),
@@ -109,6 +128,8 @@ function setup(options: { settings?: Partial<ChatSettings>; capabilities?: Parti
   }
 }
 
+type Rig = Awaited<ReturnType<typeof setup>>
+
 function paste(data: { text?: string; files?: File[] }): void {
   fireEvent.paste(message(), { clipboardData: { getData: () => data.text ?? '', files: data.files ?? [] } })
 }
@@ -128,7 +149,7 @@ afterEach(() => {
 
 describe('attachments', () => {
   it('sends a prompt with an image and a file', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/shot.png'), fileOf('/tmp/notes.txt')], errors: [] })
     await user.click(button('Attach files'))
     await attached('shot.png')
@@ -147,7 +168,7 @@ describe('attachments', () => {
   })
 
   it('attaches a folder, removes an attachment, and sends attachments without text', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/designs/')], errors: [] })
     await user.click(button('Attach folder'))
     await attached('designs')
@@ -165,7 +186,7 @@ describe('attachments', () => {
   })
 
   it('attaches pasted and dropped files, by their path when they have one', async () => {
-    const { files } = setup()
+    const { files } = await setup()
     const image = new File([new Uint8Array([1, 2])], 'image.png', { type: 'image/png' })
     // jsdom has no `arrayBuffer` on a file.
     image.arrayBuffer = async () => new Uint8Array([1, 2]).buffer
@@ -183,8 +204,8 @@ describe('attachments', () => {
     expect(files.save).toHaveBeenCalledOnce()
   })
 
-  it('leaves a short paste to the text field', () => {
-    setup()
+  it('leaves a short paste to the text field', async () => {
+    await setup()
     const input = message()
     const event = createEvent.paste(input, { clipboardData: { getData: () => 'short text', files: [] } })
     fireEvent(input, event)
@@ -192,7 +213,7 @@ describe('attachments', () => {
   })
 
   it('turns a large paste into a text attachment, and a smaller one that would pass the message limit too', async () => {
-    const { files } = setup()
+    const { files } = await setup()
     paste({ text: 'é'.repeat(LARGE_PASTE_BYTES / 2) })
     await attached('pasted-text.txt')
     expect(files.save.mock.calls[0]?.[1].byteLength).toBe(LARGE_PASTE_BYTES)
@@ -205,7 +226,7 @@ describe('attachments', () => {
   })
 
   it('pastes inline with the shortcut, and refuses to send a message over the limit', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('x'.repeat(MESSAGE_LIMIT + 1))
     await user.click(message())
     fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
@@ -217,7 +238,7 @@ describe('attachments', () => {
   })
 
   it('waits for the clipboard before it sends, and drops its text when another project opens', async () => {
-    const { api, user, openProject } = setup()
+    const { api, user, openProject } = await setup()
     let answer: (text: string) => void = () => undefined
     const read = vi.spyOn(navigator.clipboard, 'readText')
     read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -232,8 +253,11 @@ describe('attachments', () => {
 
     read.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
-    openProject('/tmp/two')
+    await openProject('/tmp/two')
     await act(async () => answer(' secret'))
+    expect(message()).toHaveValue('')
+    // The message waits in its own project, without the text that came too late.
+    await openProject(ROOT)
     expect(message()).toHaveValue('Explain this')
 
     read.mockRejectedValueOnce(new Error('Not allowed'))
@@ -243,7 +267,7 @@ describe('attachments', () => {
   })
 
   it('attaches a pasted folder path, and pastes any other path as text', async () => {
-    const { files } = setup()
+    const { files } = await setup()
     paste({ text: '/tmp/designs' })
     await attached('designs')
     expect(message()).toHaveValue('')
@@ -262,7 +286,7 @@ describe('attachments', () => {
     ['text was added before it', 'xab', [1, 1], 'xa/tmp/a.txtb', 1],
     ['that place was edited', 'b', [0, 1], '/tmp/a.txtb', 10]
   ] as const)('puts a pasted path where it was pasted when %s', async (_name, value, [start, end], result, caret) => {
-    const { files } = setup()
+    const { files } = await setup()
     let answer: (result: FilesResult) => void = () => undefined
     files.describe.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.change(message(), { target: { value: 'ab' } })
@@ -275,8 +299,8 @@ describe('attachments', () => {
     expect(message().selectionStart).toBe(caret)
   })
 
-  it('keeps the text but no attachment when another project opens, also one that is still read', async () => {
-    const { api, files, user, openProject } = setup()
+  it('takes no attachment to another project that opens, also none that is still read', async () => {
+    const { api, files, user, openProject } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/one/secret.txt')], errors: [] })
     await user.click(button('Attach files'))
     await attached('secret.txt')
@@ -284,13 +308,20 @@ describe('attachments', () => {
     files.pick.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     await user.click(button('Attach files'))
     await user.type(message(), 'Explain')
-    openProject('/tmp/two')
+    await openProject('/tmp/two')
     await act(async () => answer({ files: [fileOf('/tmp/one/late.txt')], errors: [] }))
     expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
-    await user.type(message(), '{Enter}')
+    expect(message()).toHaveValue('')
+    await user.type(message(), 'Other{Enter}')
     expect(api.send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ root: '/tmp/two', prompt: 'Explain', attachments: undefined })
+      expect.objectContaining({ root: '/tmp/two', prompt: 'Other', attachments: undefined })
     )
+
+    // The text and its file are kept in the thread that they were written in.
+    await openProject(ROOT)
+    expect(message()).toHaveValue('Explain')
+    await attached('secret.txt')
+    expect(screen.queryByText('late.txt')).not.toBeInTheDocument()
   })
 
   it('refuses a file with a line break in its path, attached, mentioned, or from an old stash', async () => {
@@ -299,7 +330,7 @@ describe('attachments', () => {
     const chip = { id: `file:${path}`, kind: 'file', label: path, text: `Mentioned file: ${path}` }
     const draft = { text: 'Look', files: [], chips: [chip] }
     localStorage.setItem(`carbonide.chat.stash:${ROOT}`, JSON.stringify([{ id: 'old', draft }]))
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf(`/tmp/${path}`)], errors: [] })
     await user.click(button('Attach files'))
     expect(await screen.findByRole('alert')).toHaveTextContent(reason)
@@ -319,7 +350,7 @@ describe('attachments', () => {
   })
 
   it('refuses files that are too large or too many, and says why', async () => {
-    const { files, user } = setup()
+    const { files, user } = await setup()
     const many = Array.from({ length: MAX_ATTACHMENTS + 1 }, (_, index) => fileOf(`/tmp/${index}.txt`))
     files.pick.mockResolvedValueOnce({ files: many, errors: ['big.png is too large.'] })
     await user.click(button('Attach files'))
@@ -331,13 +362,13 @@ describe('attachments', () => {
 
 describe('sending and Markdown', () => {
   it('sends on Enter, adds a line on Shift+Enter, and keeps the typed Markdown', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     await user.type(message(), '# Plan{Shift>}{Enter}{/Shift}- **one**{Enter}')
     expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ prompt: '# Plan\n- **one**' }))
   })
 
   it('sends on mod+Enter when the setting says so', async () => {
-    const { api, user } = setup({ settings: { sendKey: 'mod-enter' } })
+    const { api, user } = await setup({ settings: { sendKey: 'mod-enter' } })
     await user.type(message(), 'One{Enter}Two')
     expect(api.send).not.toHaveBeenCalled()
     await user.type(message(), '{Control>}{Enter}{/Control}')
@@ -345,14 +376,14 @@ describe('sending and Markdown', () => {
   })
 
   it.each([true, false])('styles Markdown while typing only when it is on (%s)', async (liveMarkdown) => {
-    const { user } = setup({ settings: { liveMarkdown } })
+    const { user } = await setup({ settings: { liveMarkdown } })
     await user.type(message(), '# Title')
     expect(document.querySelectorAll('.chat-markdown--heading')).toHaveLength(liveMarkdown ? 1 : 0)
     expect(message()).toHaveValue('# Title')
   })
 
   it('shows no voice controls', async () => {
-    const { begin, emit } = setup()
+    const { begin, emit } = await setup()
     await begin()
     emit({ type: 'text', text: 'Done.' })
     const names = screen.getAllByRole('button').map((control) => control.getAttribute('aria-label') ?? control.textContent)
@@ -362,7 +393,7 @@ describe('sending and Markdown', () => {
 
 describe('follow-ups', () => {
   it('queues by default and sends when the turn ends', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Next{Enter}')
     await user.type(message(), 'Last{Enter}')
@@ -380,7 +411,7 @@ describe('follow-ups', () => {
   })
 
   it('steers with the opposite shortcut when queueing is the default', async () => {
-    const { api, user, begin } = setup()
+    const { api, user, begin } = await setup()
     await begin()
     await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
     expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Use tabs' }))
@@ -389,7 +420,7 @@ describe('follow-ups', () => {
   })
 
   it('steers by default when the setting says so, and the opposite shortcut queues', async () => {
-    const { api, user, begin } = setup({ settings: { followUp: 'steer' } })
+    const { api, user, begin } = await setup({ settings: { followUp: 'steer' } })
     await begin()
     await user.type(message(), 'Use tabs')
     await user.click(button('Steer'))
@@ -400,14 +431,14 @@ describe('follow-ups', () => {
   })
 
   it('has an opposite shortcut when mod+Enter sends', async () => {
-    const { api, user, begin } = setup()
+    const { api, user, begin } = await setup()
     await begin()
     await user.type(message(), 'Use tabs{Control>}{Shift>}{Enter}{/Shift}{/Control}')
     expect(api.steer).toHaveBeenCalledOnce()
   })
 
   it('queues when the agent cannot be steered, and keeps a message that it refused', async () => {
-    const { api, user, begin } = setup({ settings: { followUp: 'steer' }, capabilities: { steer: false } })
+    const { api, user, begin } = await setup({ settings: { followUp: 'steer' }, capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'Use tabs{Enter}')
     expect(api.steer).not.toHaveBeenCalled()
@@ -415,7 +446,7 @@ describe('follow-ups', () => {
   })
 
   it('puts a refused steer first in the queue', async () => {
-    const { api, user, begin } = setup()
+    const { api, user, begin } = await setup()
     api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
     await begin()
     await user.type(message(), 'Later{Enter}')
@@ -431,7 +462,7 @@ describe('follow-ups', () => {
     ['the host says so', async () => ({ ok: false as const, error: 'No answer.', unknown: true as const })],
     ['the host does not answer', () => Promise.reject(new Error('Gone.'))]
   ])('sends a steered message again only when the user asks, when %s', async (_case, answer) => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     api.steer.mockImplementationOnce(answer)
     await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
@@ -450,7 +481,7 @@ describe('follow-ups', () => {
   })
 
   it('takes a message that was sent now out of the queue when nothing is known about it', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Now{Enter}')
     api.steer.mockResolvedValueOnce({ ok: false, error: 'No answer.', unknown: true })
@@ -465,7 +496,7 @@ describe('follow-ups', () => {
   })
 
   it('marks a message that the agent never confirmed, also when it was taken at first', async () => {
-    const { api, user, begin, emit, end } = setup()
+    const { api, user, begin, emit, end } = await setup()
     await begin()
     await user.type(message(), 'Use tabs{Control>}{Enter}{/Control}')
     const messageId = api.steer.mock.lastCall?.[0].messageId
@@ -476,7 +507,7 @@ describe('follow-ups', () => {
   })
 
   it('queues messages in order while the agent compacts, also when follow-ups steer', async () => {
-    const { api, user, begin, end, nameTurn } = setup({
+    const { api, user, begin, end, nameTurn } = await setup({
       settings: { followUp: 'steer' },
       capabilities: { compact: true }
     })
@@ -497,7 +528,7 @@ describe('follow-ups', () => {
   })
 
   it('edits and removes queued messages, and does not send one that is being edited', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Frist{Enter}')
     await user.type(message(), 'Second{Enter}')
@@ -521,7 +552,7 @@ describe('follow-ups', () => {
     ['the edit of a queued message', 'Edit', 'Edit queued message'],
     ['a quote', 'Quote', 'Comment (optional)']
   ])('cancels %s with Escape without stopping the turn', async (_name, open, field) => {
-    const { api, user, begin, emit } = setup()
+    const { api, user, begin, emit } = await setup()
     await begin()
     emit({ type: 'text', text: 'Use a map here.' })
     await user.type(message(), 'Next{Enter}')
@@ -535,7 +566,7 @@ describe('follow-ups', () => {
   })
 
   it('pauses the queue after Stop until Resume', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Next{Enter}')
     await user.click(button('Stop turn'))
@@ -555,7 +586,7 @@ describe('follow-ups', () => {
     ['keeps an earlier pause', true],
     ['leaves the queue running', false]
   ])('%s when Stop is refused', async (_name, pausedBefore) => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Next{Enter}')
     if (pausedBefore) {
@@ -572,7 +603,7 @@ describe('follow-ups', () => {
   })
 
   it('pauses after a failed turn', async () => {
-    const { api, user, begin, emit } = setup()
+    const { api, user, begin, emit } = await setup()
     await begin()
     await user.type(message(), 'Next{Enter}')
     emit({ type: 'session.ended', reason: 'error', error: 'Overloaded' })
@@ -581,7 +612,7 @@ describe('follow-ups', () => {
   })
 
   it('sends a queued message now by steering, or by stopping the turn', async () => {
-    const steered = setup()
+    const steered = await setup()
     await steered.begin()
     await steered.user.type(message(), 'Now{Enter}')
     await steered.user.click(button('Send now'))
@@ -590,7 +621,7 @@ describe('follow-ups', () => {
   })
 
   it('stops the turn for a message that is sent now when the agent cannot be steered', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'Later{Enter}')
     await user.type(message(), 'Now{Enter}')
@@ -609,7 +640,7 @@ describe('follow-ups', () => {
     ['the host refused', false],
     ['was stopped before the agent answered', true]
   ])('keeps a queued message that %s in its place, with its edits', async (_name, stopped) => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     await user.type(message(), 'Frist{Enter}')
     await user.type(message(), 'Second{Enter}')
@@ -644,7 +675,7 @@ describe('follow-ups', () => {
   })
 
   /** Pauses the queue with these messages in it, and starts a turn that the host has not named yet. */
-  const startUnnamed = async ({ user, begin, end }: ReturnType<typeof setup>, ...queued: string[]) => {
+  const startUnnamed = async ({ user, begin, end }: Rig, ...queued: string[]) => {
     await begin()
     for (const text of queued) {
       await user.type(message(), `${text}{Enter}`)
@@ -653,11 +684,11 @@ describe('follow-ups', () => {
     end('cancelled')
     await user.type(message(), 'Direct{Enter}')
   }
-  const sendSecondNow = (user: ReturnType<typeof setup>['user']) =>
+  const sendSecondNow = (user: Rig['user']) =>
     user.click(within(queue()).getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
 
   it('steers with a message that is sent now as soon as the starting turn has a name', async () => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, nameTurn } = rail
     await startUnnamed(rail, 'Later', 'Now')
     api.stop.mockClear()
@@ -672,14 +703,14 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenCalledTimes(2)
   })
 
-  const sendNow = (user: ReturnType<typeof setup>['user'], text: string) =>
+  const sendNow = (user: Rig['user'], text: string) =>
     user.click(
       within(within(queue()).getByText(text).closest('li') as HTMLElement).getByRole('button', { name: 'Send now' })
     )
-  const steered = (api: ReturnType<typeof setup>['api']) => api.steer.mock.calls.map(([request]) => request.prompt)
-  const sent = (api: ReturnType<typeof setup>['api']) => api.send.mock.calls.map(([request]) => request.prompt)
+  const steered = (api: Rig['api']) => api.steer.mock.calls.map(([request]) => request.prompt)
+  const sent = (api: Rig['api']) => api.send.mock.calls.map(([request]) => request.prompt)
   /** Queues a message with an image. */
-  const queueImage = async ({ files, user }: ReturnType<typeof setup>, text: string) => {
+  const queueImage = async ({ files, user }: Rig, text: string) => {
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/shot.png')], errors: [] })
     await user.click(button('Attach files'))
     await attached('shot.png')
@@ -689,7 +720,7 @@ describe('follow-ups', () => {
   it.each(['/tmp/notes.txt', '/tmp/designs/', '/tmp/logo.svg'])(
     'steers with %s when a running turn takes no images, because the host sends it as text',
     async (path) => {
-      const { api, files, user, begin } = setup({ capabilities: { steerTextOnly: true, attachments: true } })
+      const { api, files, user, begin } = await setup({ capabilities: { steerTextOnly: true, attachments: true } })
       await begin()
       files.pick.mockResolvedValueOnce({ files: [fileOf(path)], errors: [] })
       await user.click(button('Attach files'))
@@ -702,7 +733,7 @@ describe('follow-ups', () => {
   )
 
   it('steers with all messages that were sent now before the turn had a name, in the order of the clicks', async () => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, nameTurn } = rail
     await startUnnamed(rail, 'A', 'B', 'C')
     api.stop.mockClear()
@@ -717,7 +748,7 @@ describe('follow-ups', () => {
   })
 
   it('waits with a message sent now that is open for editing, and the ones sent now after it join first', async () => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, nameTurn } = rail
     await startUnnamed(rail, 'A', 'B')
     await sendNow(user, 'A')
@@ -734,7 +765,7 @@ describe('follow-ups', () => {
   })
 
   it('stops an unnamed turn at once for a message with an attachment that the agent cannot take', async () => {
-    const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
+    const rail = await setup({ capabilities: { steerTextOnly: true, attachments: true } })
     const { api, user, begin, end, nameTurn } = rail
     await begin()
     await queueImage(rail, 'Look')
@@ -759,7 +790,7 @@ describe('follow-ups', () => {
   })
 
   it('gives each message that the agent cannot take a full turn, also one that is sent now during such a turn', async () => {
-    const { api, user, begin, end, nameTurn } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end, nameTurn } = await setup({ capabilities: { steer: false } })
     await begin()
     for (const text of ['A', 'B', 'C']) {
       await user.type(message(), `${text}{Enter}`)
@@ -787,7 +818,7 @@ describe('follow-ups', () => {
   })
 
   it('can stop the next turn of a goal after the turn that a message sent now started', async () => {
-    const { api, user, begin, end, nameTurn } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end, nameTurn } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'A{Enter}')
     await sendNow(user, 'A')
@@ -809,7 +840,7 @@ describe('follow-ups', () => {
   })
 
   it('gives two messages with images a full turn each when the running turn takes only text', async () => {
-    const rail = setup({ capabilities: { steerTextOnly: true, attachments: true } })
+    const rail = await setup({ capabilities: { steerTextOnly: true, attachments: true } })
     const { api, user, begin, end, nameTurn } = rail
     await begin()
     await queueImage(rail, 'Fix the header')
@@ -826,7 +857,7 @@ describe('follow-ups', () => {
   })
 
   it('does not steer a refused message again when it is sent now, and does not stop the turn for it', async () => {
-    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+    const { api, user, begin, end } = await setup({ settings: { followUp: 'steer' } })
     const gone = 'shot.png is no longer there.'
     api.steer.mockResolvedValueOnce({ ok: false, error: gone })
     await begin()
@@ -845,7 +876,7 @@ describe('follow-ups', () => {
     ['the first one first', [0, 1]],
     ['the last one first', [1, 0]]
   ])('queues refused steers in the order they were sent, after a message sent now, when the agent refuses %s', async (_name, order) => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     const refuse: Array<(result: ChatResult) => void> = []
     await begin()
     await user.type(message(), 'Later{Enter}')
@@ -866,7 +897,7 @@ describe('follow-ups', () => {
   })
 
   it('holds a refused steer back while one that was sent before it can still be refused', async () => {
-    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' } })
+    const { api, user, begin, end } = await setup({ settings: { followUp: 'steer' } })
     const refuse: Array<(result: ChatResult) => void> = []
     api.steer.mockImplementation(() => new Promise((resolve) => refuse.push(resolve)))
     await begin()
@@ -888,7 +919,7 @@ describe('follow-ups', () => {
   })
 
   it('lets a compaction finish that refuses a message sent now', async () => {
-    const { api, user, begin, end, nameTurn } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end, nameTurn } = await setup({ capabilities: { compact: true } })
     await begin()
     end()
     await user.type(message(), '/compact{Enter}')
@@ -906,7 +937,7 @@ describe('follow-ups', () => {
   })
 
   it('pauses the queue when a compaction is refused, but still sends what the user sends now', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { compact: true } })
     await begin()
     end()
     let refuse: (result: ChatResult) => void = () => undefined
@@ -928,7 +959,7 @@ describe('follow-ups', () => {
   })
 
   it('sends a message queued during a compaction by itself after an earlier one was refused', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { compact: true } })
     await begin()
     end()
     api.control.mockResolvedValueOnce({ ok: false, error: 'Nothing to compact.' })
@@ -944,7 +975,7 @@ describe('follow-ups', () => {
   })
 
   it('keeps a queued message paused after Stop when the agent compacts', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { compact: true } })
     await begin()
     await user.type(message(), 'Next{Enter}')
     await user.click(button('Stop turn'))
@@ -959,7 +990,7 @@ describe('follow-ups', () => {
   })
 
   it('lets a steered message wait for Resume when it is refused after Stop and a compaction', async () => {
-    const { api, user, begin, end } = setup({ settings: { followUp: 'steer' }, capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ settings: { followUp: 'steer' }, capabilities: { compact: true } })
     await begin()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -979,7 +1010,7 @@ describe('follow-ups', () => {
   })
 
   it('sends a message queued during a goal change by itself after a Stop with an empty queue', async () => {
-    const { api, user, begin, emit, end } = setup({ capabilities: { goals: true } })
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
     await begin()
     emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
     await user.click(button('Stop turn'))
@@ -995,7 +1026,7 @@ describe('follow-ups', () => {
   })
 
   /** Sends A now, and its start is refused. B still waits in the queue. */
-  const failStart = async ({ api, user, begin, end }: ReturnType<typeof setup>) => {
+  const failStart = async ({ api, user, begin, end }: Rig) => {
     await begin()
     await user.type(message(), 'A{Enter}')
     await user.type(message(), 'B{Enter}')
@@ -1013,7 +1044,7 @@ describe('follow-ups', () => {
     ['can be steered', true],
     ['cannot be steered', false]
   ])('leaves a new turn alone after a message sent now failed to start, when the agent %s', async (_name, steer) => {
-    const rail = setup({ capabilities: { steer } })
+    const rail = await setup({ capabilities: { steer } })
     // The turn takes nothing here, so A needs a turn of its own with either agent.
     rail.api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
     await failStart(rail)
@@ -1034,7 +1065,7 @@ describe('follow-ups', () => {
   })
 
   it('sends another message now at once after one failed to start', async () => {
-    const rail = setup({ capabilities: { steer: false } })
+    const rail = await setup({ capabilities: { steer: false } })
     await failStart(rail)
     await sendNow(rail.user, 'B')
     await waitFor(() => expect(waiting()).toEqual(['A']))
@@ -1042,7 +1073,7 @@ describe('follow-ups', () => {
   })
 
   it('goes on with the next message that was sent now when the one before fails to start', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'A{Enter}')
     await user.type(message(), 'B{Enter}')
@@ -1061,7 +1092,7 @@ describe('follow-ups', () => {
     ['waits for the end of the turn that still runs', false],
     ['starts at once when the turn has ended', true]
   ])('sends a message next that was refused as a steer, and %s, also when the queue is paused', async (_name, over) => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, end, nameTurn } = rail
     await startUnnamed(rail, 'A', 'B', 'C')
     api.stop.mockClear()
@@ -1091,7 +1122,7 @@ describe('follow-ups', () => {
   })
 
   it('lets messages that were sent now wait for Resume after a Stop, also one that comes back', async () => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, end, nameTurn } = rail
     await startUnnamed(rail, 'A', 'B')
     let refuse: (result: ChatResult) => void = () => undefined
@@ -1111,7 +1142,7 @@ describe('follow-ups', () => {
   })
 
   it('goes on with the others when a message that was sent now is removed', async () => {
-    const rail = setup()
+    const rail = await setup()
     const { api, user, nameTurn } = rail
     await startUnnamed(rail, 'A', 'B')
     await sendNow(user, 'A')
@@ -1122,7 +1153,7 @@ describe('follow-ups', () => {
   })
 
   it('keeps a message sent now when the turn cannot be stopped, and sends it when the turn ends', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'Later{Enter}')
     await user.type(message(), 'Now{Enter}')
@@ -1135,7 +1166,7 @@ describe('follow-ups', () => {
   })
 
   it('waits for Resume when the turn of a message that was sent now does not start', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'Now{Enter}')
     await sendNow(user, 'Now')
@@ -1150,7 +1181,7 @@ describe('follow-ups', () => {
   it.each(['completed', 'error'] as const)(
     'sends a message that was sent now next when the turn is %s before it has a name, and keeps the pause',
     async (how) => {
-      const rail = setup()
+      const rail = await setup()
       const { api, user, emit, end } = rail
       await startUnnamed(rail, 'Later', 'Now')
       await sendSecondNow(user)
@@ -1168,7 +1199,7 @@ describe('follow-ups', () => {
     ['steers', true],
     ['waits for the end of the turn', false]
   ])('%s once the first agent of a chat is known after the click', async (_name, canSteer) => {
-    const { api, user, emit, end, nameTurn } = setup()
+    const { api, user, emit, end, nameTurn } = await setup()
     await user.type(message(), 'Work{Enter}')
     await user.type(message(), 'Now{Enter}')
     await user.click(button('Send now'))
@@ -1191,7 +1222,7 @@ describe('follow-ups', () => {
   })
 
   it('lets the queue go on when the turn that Send now stopped is refused without an end event', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { steer: false } })
+    const { api, user, begin, end } = await setup({ capabilities: { steer: false } })
     await begin()
     await user.type(message(), 'First{Enter}')
     await user.type(message(), 'Second{Enter}')
@@ -1211,7 +1242,7 @@ describe('follow-ups', () => {
   })
 
   it('gives a queued message back at once when it is stopped while the skills are read', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
     fireEvent.keyDown(message(), { key: 'Enter' })
@@ -1231,7 +1262,7 @@ describe('follow-ups', () => {
   })
 
   it('steers a refused message again once the agent went on to another turn', async () => {
-    const { api, user, begin, nameTurn } = setup()
+    const { api, user, begin, nameTurn } = await setup()
     let refuse: (result: ChatResult) => void = () => undefined
     api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
     await begin()
@@ -1248,7 +1279,7 @@ describe('follow-ups', () => {
 
 describe('quotes, history, stash, and suggestions', () => {
   it('quotes a selected part of a reply and a whole plan', async () => {
-    const { api, user, begin, emit, end } = setup()
+    const { api, user, begin, emit, end } = await setup()
     await begin()
     emit({ type: 'text', text: 'Use a map here.' })
     emit({ type: 'plan', explanation: '1. Edit a.ts', steps: [] })
@@ -1274,7 +1305,7 @@ describe('quotes, history, stash, and suggestions', () => {
   })
 
   it('recalls earlier prompts and comes back to the draft', async () => {
-    const { user, begin, end } = setup()
+    const { user, begin, end } = await setup()
     await begin('First')
     end()
     await user.type(message(), 'Second{Enter}')
@@ -1290,7 +1321,7 @@ describe('quotes, history, stash, and suggestions', () => {
   })
 
   it('stashes a draft with its attachments and restores it', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
     await user.click(button('Attach files'))
     await attached('a.txt')
@@ -1312,7 +1343,7 @@ describe('quotes, history, stash, and suggestions', () => {
   })
 
   it.each(['{Tab}', '{ArrowRight}'])('accepts the suggested prompt with %s', async (key) => {
-    const { user, begin, emit, end } = setup()
+    const { user, begin, emit, end } = await setup()
     await begin()
     emit({ type: 'suggestion', text: 'Run the tests' })
     end()
@@ -1334,7 +1365,7 @@ describe('pickers', () => {
     ['$init', 'initialize'],
     [':up', 'update']
   ])('inserts a brief skill for %s', async (typed, name) => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
     await user.type(message(), typed)
     await user.click(await screen.findByRole('option', { name: new RegExp(name) }))
@@ -1349,7 +1380,7 @@ describe('pickers', () => {
   })
 
   it('keeps the newest catalog when an earlier read answers last', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.catalog.mockResolvedValueOnce({ files: ['new.ts'], skills: [] })
@@ -1363,12 +1394,14 @@ describe('pickers', () => {
   })
 
   it('offers the files of a project that opens while the picker is open, and none of the one before', async () => {
-    const { api, user, openProject } = setup()
+    const { api, user, openProject } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.catalog.mockResolvedValueOnce({ files: ['page-two.ts'], skills: [] })
     await user.type(message(), '@pa')
-    openProject('/tmp/two')
+    await openProject('/tmp/two')
+    // The composer of the other project is empty.
+    await user.type(message(), '@pa')
     expect(await screen.findByRole('option', { name: /page-two\.ts/ })).toBeInTheDocument()
     expect(api.catalog).toHaveBeenLastCalledWith('/tmp/two')
     await act(async () => answer({ files: ['page-one.ts'], skills: [] }))
@@ -1377,13 +1410,16 @@ describe('pickers', () => {
   })
 
   it('reads the files again when the host releases the chat while the picker is open', async () => {
-    const { api, user, begin, release } = setup()
+    const { api, user, begin, release } = await setup()
     await begin()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     api.catalog.mockResolvedValueOnce({ files: ['page-new.ts'], skills: [] })
     await user.type(message(), '@pa')
-    release()
+    await release()
+    // The message is still there, and the picker opens again when the user goes on with it.
+    expect(message()).toHaveValue('@pa')
+    await user.type(message(), 'g')
     expect(await screen.findByRole('option', { name: /page-new\.ts/ })).toBeInTheDocument()
     await act(async () => answer({ files: ['page-old.ts'], skills: [] }))
     expect(screen.getByRole('option', { name: /page-new\.ts/ })).toBeInTheDocument()
@@ -1395,7 +1431,7 @@ describe('pickers', () => {
     ['another project opened', '/tmp/two'],
     ['the host released the chat', null]
   ])('uses no skill of a read that answers after its trigger was removed and %s', async (_name, other) => {
-    const { api, user, begin, openProject, release } = setup()
+    const { api, user, begin, openProject, release } = await setup()
     await begin()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
@@ -1403,9 +1439,9 @@ describe('pickers', () => {
     await user.clear(message())
     expect(api.catalog).toHaveBeenCalledOnce()
     if (other) {
-      openProject(other)
+      await openProject(other)
     } else {
-      release()
+      await release()
     }
     await act(async () => answer({ files: [], skills: SKILLS }))
     fireEvent.change(message(), { target: { value: '$update the briefs' } })
@@ -1417,7 +1453,7 @@ describe('pickers', () => {
   })
 
   it('sends the name of a skill that is not listed as plain text, and Stop still reaches the host later', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { compact: true } })
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
     await begin()
     end()
@@ -1434,7 +1470,7 @@ describe('pickers', () => {
   })
 
   it('uses a skill that was named without the picker, in a message and in a steered one', async () => {
-    const { api, user, begin } = setup()
+    const { api, user, begin } = await setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
     const context = 'Use the skill "update". Read .carbon/skills/update/SKILL.md and follow it.'
     fireEvent.change(message(), { target: { value: '$update the briefs' } })
@@ -1447,7 +1483,7 @@ describe('pickers', () => {
   })
 
   it('does not send a message that was stopped while the skills were read', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
@@ -1466,7 +1502,7 @@ describe('pickers', () => {
   })
 
   it('does not stop a first message that waits for the skills for one that is sent now', async () => {
-    const { api, user, end } = setup()
+    const { api, user, end } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
@@ -1484,7 +1520,7 @@ describe('pickers', () => {
     ['message', false],
     ['steered message', true]
   ])('drops a %s when the user left the chat while the skills were read', async (_name, steered) => {
-    const { api, begin, openProject } = setup({ settings: { followUp: 'steer' } })
+    const { api, begin, openProject } = await setup({ settings: { followUp: 'steer' } })
     if (steered) {
       await begin()
       api.send.mockClear()
@@ -1494,16 +1530,21 @@ describe('pickers', () => {
     fireEvent.change(message(), { target: { value: '$update the briefs' } })
     fireEvent.keyDown(message(), { key: 'Enter' })
     expect(lines()).toContain('$update the briefs')
-    openProject('/tmp/two')
-    openProject(ROOT)
+    await openProject('/tmp/two')
+    await openProject(ROOT)
     await act(async () => answer({ files: [], skills: SKILLS }))
     expect(api.send).not.toHaveBeenCalled()
     expect(api.steer).not.toHaveBeenCalled()
-    expect(lines()).toEqual([])
+    // The saved thread still shows what was written, and that nothing came of it.
+    expect(lines()).toEqual([
+      ...(steered ? ['Work'] : []),
+      '$update the briefs',
+      'Stopped, because the project was closed.'
+    ])
   })
 
   it('names the turn that a steered message was written for, also when another one runs by then', async () => {
-    const { api, user, begin, end, nameTurn } = setup({ settings: { followUp: 'steer' } })
+    const { api, user, begin, end, nameTurn } = await setup({ settings: { followUp: 'steer' } })
     api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent went on to another turn.' })
     await begin()
     let answer: (catalog: ChatCatalog) => void = () => undefined
@@ -1533,7 +1574,7 @@ describe('pickers', () => {
       'Use the skill "update". Read .carbon/skills/update/SKILL.md and follow it.'
     ]
   ])('%s when a message makes it read them again', async (_name, read, context) => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     api.catalog.mockResolvedValueOnce({ files: [], skills: SKILLS })
     await user.type(message(), '$up')
     await screen.findByRole('option', { name: /update/ })
@@ -1555,7 +1596,7 @@ describe('pickers', () => {
       'Use the skill "review". Read /home/me/review/SKILL.md and follow it.'
     ]
   ])('sends a message that names a left-out skill and says why it was not used%s', async (_name, skills, context) => {
-    const { api, user, begin, end, emit } = setup({ settings: { followUp: 'steer' } })
+    const { api, user, begin, end, emit } = await setup({ settings: { followUp: 'steer' } })
     api.catalog.mockResolvedValue({ files: [], skills, leftOut: [LEFT_OUT] })
     await begin()
     fireEvent.change(message(), { target: { value: '$review this' } })
@@ -1583,7 +1624,7 @@ describe('pickers', () => {
   })
 
   it('says in a reply to an approval that a left-out skill was not used', async () => {
-    const { api, user, begin, emit } = setup()
+    const { api, user, begin, emit } = await setup()
     api.catalog.mockResolvedValue({ files: [], skills: [], leftOut: [LEFT_OUT] })
     await begin()
     emit({ type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
@@ -1596,7 +1637,7 @@ describe('pickers', () => {
   })
 
   it('still sends when the skills cannot be read', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     api.catalog.mockRejectedValue(new Error('The host exited'))
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
     await user.click(button('Send'))
@@ -1604,7 +1645,7 @@ describe('pickers', () => {
   })
 
   it('adds files, the project, and a model as chips', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     api.catalog.mockResolvedValue({ files: ['app/', 'app/page.tsx'], skills: [] })
     api.agents.mockResolvedValue([
       {
@@ -1634,7 +1675,7 @@ describe('pickers', () => {
   })
 
   it('asks for the agents again each time, and never offers the test agent', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     const agent = (provider: 'fake' | 'codex', label: string): AdapterDescriptor => ({
       provider,
       available: true,
@@ -1654,7 +1695,7 @@ describe('pickers', () => {
   })
 
   it('leaves out a recalled model of another vendor, and says so', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     api.agents.mockResolvedValue([
       {
         provider: 'codex',
@@ -1682,7 +1723,7 @@ describe('pickers', () => {
   })
 
   it('closes with Escape and then sends the text as it is', async () => {
-    const { api, user } = setup()
+    const { api, user } = await setup()
     api.catalog.mockResolvedValue({ files: [], skills: SKILLS })
     await user.type(message(), 'Cost $up')
     await screen.findByRole('option')
@@ -1695,7 +1736,7 @@ describe('pickers', () => {
 
 describe('commands', () => {
   it('compacts when the agent can, and says when it cannot', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { compact: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { compact: true } })
     await begin()
     end()
     await user.type(message(), '/comp{Enter}')
@@ -1707,7 +1748,7 @@ describe('commands', () => {
   })
 
   it('says that the agent cannot compact', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     end()
     await user.type(message(), '/compact{Enter}')
@@ -1716,7 +1757,7 @@ describe('commands', () => {
   })
 
   it('clears the chat and offers the old one as a thread', async () => {
-    const { api, user, begin, emit, end } = setup()
+    const { api, user, begin, emit, end } = await setup()
     await begin('Explain pages')
     emit({ type: 'text', text: 'They are routes.' })
     end()
@@ -1732,7 +1773,7 @@ describe('commands', () => {
   })
 
   it('forks the conversation into a new chat', async () => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin('Explain pages')
     end()
     await user.type(message(), '/fork{Enter}')
@@ -1746,7 +1787,7 @@ describe('commands', () => {
     ['picked with the caret inside the command', '/cl', 'ear Try the other approach'],
     ['typed in front of the text', '/clear Try the other approach', '']
   ])('keeps the message when a command is %s', async (_name, before, after) => {
-    const { api, user, begin, end } = setup()
+    const { api, user, begin, end } = await setup()
     await begin()
     end()
     const input = message()
@@ -1761,7 +1802,7 @@ describe('commands', () => {
   })
 
   it('opens a chat with a goal, with the model and the files from the composer', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     api.agents.mockResolvedValue([
       {
         provider: 'codex',
@@ -1789,7 +1830,7 @@ describe('commands', () => {
   })
 
   it('recalls a refused goal with its files, each time it is refused', async () => {
-    const { api, files, user } = setup()
+    const { api, files, user } = await setup()
     api.send.mockResolvedValue({ ok: false, error: 'This adapter cannot follow a goal.' })
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
     await user.click(button('Attach files'))
@@ -1810,7 +1851,7 @@ describe('commands', () => {
     ['the agent does not support goals', false],
     ['the running turn refuses it', true]
   ])('recalls a goal when %s', async (_name, goals) => {
-    const { api, user, begin } = setup({ capabilities: { goals } })
+    const { api, user, begin } = await setup({ capabilities: { goals } })
     api.control.mockResolvedValue({ ok: false, error: 'Codex did not answer.' })
     await begin()
     await user.type(message(), '/goal All tests pass{Enter}')
@@ -1821,7 +1862,7 @@ describe('commands', () => {
   })
 
   it('starts a turn for a new goal, and pauses only a goal that the agent confirmed', async () => {
-    const { api, user, begin, end } = setup({ capabilities: { goals: true } })
+    const { api, user, begin, end } = await setup({ capabilities: { goals: true } })
     await begin()
     end()
     await user.type(message(), '/goal All tests pass{Enter}')
@@ -1831,7 +1872,7 @@ describe('commands', () => {
   })
 
   it('keeps the confirmed goal when the agent refuses a new one', async () => {
-    const { api, user, begin, emit } = setup({ capabilities: { goals: true } })
+    const { api, user, begin, emit } = await setup({ capabilities: { goals: true } })
     await begin()
     emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
     emit({ type: 'goal', objective: 'Ship it', status: 'failed' })
@@ -1842,7 +1883,7 @@ describe('commands', () => {
   })
 
   it('keeps what the agent reported about the goal before it confirmed the request', async () => {
-    const { api, user, begin, emit } = setup({ capabilities: { goals: true } })
+    const { api, user, begin, emit } = await setup({ capabilities: { goals: true } })
     await begin()
     let settle: (result: ChatResult) => void = () => undefined
     api.control.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
@@ -1854,7 +1895,7 @@ describe('commands', () => {
   })
 
   it('follows the goal that the agent reports', async () => {
-    const { api, user, begin, emit, end } = setup({ capabilities: { goals: true } })
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
     await begin()
     emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
     await user.type(message(), '/goal pause{Enter}')
@@ -1876,7 +1917,7 @@ describe('commands', () => {
     ['is refused', true, { ok: false, error: 'Codex did not answer.' }, 'Codex did not answer.'],
     ['is accepted by an agent that cannot be steered', false, { ok: true }, 'The goal was cleared.']
   ] as const)('queues messages while a goal changes between turns, and sends them when it %s', async (_name, steer, result, said) => {
-    const { api, user, begin, emit, end, nameTurn } = setup({
+    const { api, user, begin, emit, end, nameTurn } = await setup({
       settings: { followUp: 'steer' },
       capabilities: { goals: true, steer }
     })
@@ -1906,7 +1947,7 @@ describe('commands', () => {
   })
 
   it('shows the context and the usage limits, and passes an unknown command to the agent', async () => {
-    const { api, user, begin, emit, end } = setup({ capabilities: { usageLimits: true } })
+    const { api, user, begin, emit, end } = await setup({ capabilities: { usageLimits: true } })
     await begin()
     emit({ type: 'session.started', provider: 'claude', cwd: '/runs/1' })
     emit({ type: 'usage-limits', windows: [{ label: '5 hours', usedPercent: 41.6, windowMinutes: 300, resetsAt: null }] })
@@ -1922,7 +1963,7 @@ describe('commands', () => {
 
 describe('the thread', () => {
   it('finds text in an earlier reply and in a plan, and steps through the matches', async () => {
-    const { user, begin, emit, end } = setup()
+    const { user, begin, emit, end } = await setup()
     const scrolled: Array<string | null> = []
     Element.prototype.scrollIntoView = function (this: Element) {
       scrolled.push(this.textContent)
@@ -1955,7 +1996,7 @@ describe('the thread', () => {
     const scroll = vi.fn()
     Element.prototype.scrollIntoView = scroll
     try {
-      const { user, begin, emit } = setup()
+      const { user, begin, emit } = await setup()
       await begin()
       emit({ type: 'text', text: 'See `router.ts' })
       await user.keyboard('{Control>}f{/Control}')
@@ -1974,7 +2015,7 @@ describe('the thread', () => {
   })
 
   it('goes back to the search field when the find shortcut is used again', async () => {
-    const { user } = setup()
+    const { user } = await setup()
     await user.keyboard('{Control>}f{/Control}')
     const search = screen.getByRole('searchbox', { name: 'Find in chat' })
     await user.keyboard('one')
@@ -1987,7 +2028,7 @@ describe('the thread', () => {
   })
 
   it('leaves the find shortcut alone while a dialog is open', async () => {
-    const { files, user } = setup()
+    const { files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
     await user.click(button('Attach files'))
     await user.click(await attached('a.txt'))
@@ -2000,7 +2041,7 @@ describe('the thread', () => {
   })
 
   it('shows images and videos from the agent, and opens a linked file read-only', async () => {
-    const { files, user, begin, emit } = setup()
+    const { files, user, begin, emit } = await setup()
     const data = new Uint8Array([1])
     files.preview.mockImplementation(async ({ path }) => ({
       ok: true,
@@ -2027,7 +2068,7 @@ describe('the thread', () => {
   })
 
   it('previews an HTML page in a sandbox that allows nothing', async () => {
-    const { files, user } = setup()
+    const { files, user } = await setup()
     const text = '<script>parent.carbonide</script>'
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/page.html')], errors: [] })
     files.preview.mockResolvedValueOnce({
@@ -2084,7 +2125,7 @@ describe('the thread', () => {
   })
 
   it('previews an attached file before it is sent', async () => {
-    const { files, user } = setup()
+    const { files, user } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/data.csv')], errors: [] })
     files.preview.mockResolvedValueOnce({
       ok: true,
@@ -2097,7 +2138,7 @@ describe('the thread', () => {
   })
 
   it('shows only the first columns and rows of a large CSV, and says so', async () => {
-    const { files, user } = setup()
+    const { files, user } = await setup()
     const text = `${','.repeat(20_000)}\n${'a,b\n'.repeat(600)}`
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/wide.csv')], errors: [] })
     files.preview.mockResolvedValueOnce({

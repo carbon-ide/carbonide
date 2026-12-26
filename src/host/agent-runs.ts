@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -20,6 +20,7 @@ import {
   IGNORED_FOLDER_WARNING,
   NO_COMMITS_WARNING,
   NON_GIT_WARNING,
+  RUN_NOT_AVAILABLE,
   ignoredFilesWarning,
   isAgentRunIsolation,
   isAgentRunStatus,
@@ -29,7 +30,9 @@ import {
   type AgentRunStatus
 } from '../shared/agent-runs'
 import {
+  ACCEPT_PROGRESS_NAME,
   ACCEPT_STATE_NAME,
+  changedInProject,
   findBackups,
   finishAccept,
   planAccept,
@@ -47,6 +50,7 @@ import {
   copyFile,
   ensureParent,
   exactEntry,
+  flushFolder,
   folderIdentity,
   hashFile,
   isFolderIdentity,
@@ -68,9 +72,12 @@ const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
 /** How a run belongs to an open folder. `moved` is the run's project at a new path, `missing` has no folder left. */
 export type AgentRunRelation = 'own' | 'moved' | 'missing' | 'other'
 
+/** `discardToken` is set when the error warns about what Discard does. */
+type AgentRunFailure = { ok: false; error: string; discardToken?: string }
+
 export type AgentRunAcceptResult =
   | { ok: true; run: AgentRunSnapshot | null; changed: string[] }
-  | { ok: false; error: string }
+  | AgentRunFailure
 
 export type AgentRunHost = {
   /** `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. */
@@ -92,9 +99,19 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
+  /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
+  blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
   accept: (runId: string, openRoot: string | null) => AgentRunAcceptResult
-  discard: (runId: string) => { ok: true; run: null } | { ok: false; error: string }
+  /**
+   * Deletes a kept copy with edits that were not accepted only when the user could see the question about it. Deletes
+   * originals and backups only when `discardToken`, from the warning that the user could see, is the current one.
+   */
+  discard: (
+    runId: string,
+    copyQuestionShown?: boolean,
+    discardToken?: string
+  ) => { ok: true; run: null } | (AgentRunFailure & { asksAboutCopy?: boolean })
 }
 
 type RunRecord = {
@@ -114,6 +131,7 @@ type RunRecord = {
   worktreeStartLinks: Record<string, string> | null
   reviewSnapshot: Record<string, string> | null
   outsideChanges: string[] | null
+  /** Folders end with a slash, except in a list that an older version saved. */
   ignoredFiles: string[] | null
   /** Files in tool folders, which are never reviewed or accepted: at the start, and the new ones at the review. */
   startSkippedFiles: string[]
@@ -122,6 +140,8 @@ type RunRecord = {
   startedAt: number | null
   starting: boolean
   settled: 'accepted' | 'discarded' | null
+  /** Why the isolated copy of an accepted run is kept. Only the user removes it then. */
+  keptCopy: keyof typeof KEPT_COPY | null
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
@@ -138,11 +158,16 @@ type TreeWalk = {
 
 const META_NAME = 'run.json'
 const BACKUPS_NAME = 'backups'
+const RUN_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 const ACCEPT_UNREADABLE = {
   damaged:
     'The saved state of the Accept for this run cannot be read, so the open project can have some of the edits already. Check the project, then discard the run.',
   unreadable:
     'The saved state of the Accept for this run cannot be read right now, so the open project can have some of the edits already. Restart Carbonide first to try again. If you still see this message, check the project, then discard the run.'
+}
+const KEPT_COPY = {
+  newer: 'The isolated copy holds newer edits that were not accepted.',
+  unchecked: 'The isolated copy could not be compared with the review, so it can hold newer edits that were not accepted.'
 }
 const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
@@ -193,11 +218,28 @@ function pathSkipped(relativePath: string): boolean {
   return relativePath.split('/').some((part) => shouldSkipRunEntry(part))
 }
 
+/**
+ * Throws when it is unknown if the entry exists. A wrong list of ignored files can hide edits, and the isolated copy would
+ * then be deleted with them.
+ */
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path)
+    return true
+  } catch (error) {
+    // ENOTDIR means that a file is where a parent folder would be.
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      return false
+    }
+    throw error
+  }
+}
+
 function insideNestedGit(repoRoot: string, relativePath: string): boolean {
   let current = dirname(join(repoRoot, relativePath))
   const root = resolve(repoRoot)
   while (resolve(current) !== root && resolve(current).startsWith(`${root}${sep}`)) {
-    if (existsSync(join(current, '.git'))) {
+    if (entryExists(join(current, '.git'))) {
       return true
     }
     current = dirname(current)
@@ -205,26 +247,34 @@ function insideNestedGit(repoRoot: string, relativePath: string): boolean {
   return false
 }
 
-function gitPathList(repoCwd: string, args: string[]): string[] {
+function withoutSlash(path: string): string {
+  return path.replace(/\/+$/, '')
+}
+
+/** The paths as git prints them, so a folder ends with a slash. */
+function gitEntryList(repoCwd: string, args: string[]): string[] {
   const listed = git(repoCwd, args, GIT_STATUS_TIMEOUT_MS)
   if (!listed.ok) {
     throw new Error(listed.stderr || 'Ignored files could not be listed.')
   }
-  return listed.stdout
-    .split('\0')
-    .filter(Boolean)
-    .map((path) => path.replace(/\/+$/, ''))
+  return listed.stdout.split('\0').filter(Boolean)
 }
 
+function gitPathList(repoCwd: string, args: string[]): string[] {
+  return gitEntryList(repoCwd, args).map(withoutSlash)
+}
+
+/** Folders keep their slash, so that the list saved at the review still tells what each entry was. */
 function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnoredAtStart: string[]): string[] {
   const kept = new Set(trackedIgnoredAtStart)
   const listed = [
-    ...gitPathList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
+    ...gitEntryList(worktreeRoot, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory']),
     ...gitPathList(worktreeRoot, ['ls-files', '-z', '-c', '-i', '--exclude-standard'])
   ]
   const expanded: string[] = []
-  for (const path of listed) {
-    const coversKept = [...kept].some((entry) => entry === path || entry.startsWith(`${path}/`))
+  for (const entry of listed) {
+    const path = withoutSlash(entry)
+    const coversKept = [...kept].some((keptPath) => keptPath === path || keptPath.startsWith(`${path}/`))
     // A staged file can sit inside an ignored folder. The folder name alone would hide that file.
     if (coversKept && !kept.has(path)) {
       expanded.push(
@@ -233,9 +283,11 @@ function ignoredRepoPaths(worktreeRoot: string, nestedRoot: string, trackedIgnor
       )
       continue
     }
-    expanded.push(path)
+    expanded.push(entry)
   }
-  return [...new Set(expanded.filter((path) => path && !kept.has(path) && !insideNestedGit(nestedRoot, path)))].sort()
+  return [
+    ...new Set(expanded.filter((path) => path && !kept.has(withoutSlash(path)) && !insideNestedGit(nestedRoot, path)))
+  ].sort()
 }
 
 function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = ''): string[] {
@@ -252,7 +304,7 @@ function submoduleIgnoredRepoPaths(gitRoot: string, treeRoot: string, prefix = '
     const copy = join(treeRoot, submodule)
     const repoPrefix = prefix ? `${prefix}/${submodule}` : submodule
     // An uninitialised submodule is an empty folder. Git then answers from the parent repo.
-    if (!existsSync(checkout) || !existsSync(copy) || !existsSync(join(checkout, '.git'))) {
+    if (!entryExists(checkout) || !entryExists(copy) || !entryExists(join(checkout, '.git'))) {
       continue
     }
     ignored.push(...submoduleIgnoredRepoPaths(checkout, copy, repoPrefix))
@@ -317,7 +369,10 @@ function trackedIgnoredPaths(gitRoot: string): string[] {
 }
 
 function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
-  return ignored.some((entry) => relativePath === entry || relativePath.startsWith(`${entry}/`))
+  return ignored.some((entry) => {
+    const path = withoutSlash(entry)
+    return relativePath === path || relativePath.startsWith(`${path}/`)
+  })
 }
 
 function localGitFilters(gitRoot: string): string[] {
@@ -1162,16 +1217,16 @@ function snapshotRecordTree(record: RunRecord, rootPath: string, root: 'cwd' | '
 
 function ignoredFilesInCopy(record: RunRecord): string[] {
   if (record.ignoredFiles) {
-    return record.ignoredFiles
+    return record.ignoredFiles.map(withoutSlash)
   }
   if (record.isolation !== 'worktree' || !existsSync(record.cwd)) {
     return []
   }
-  return ignoredEntriesFor(record, 'cwd')
+  return ignoredEntriesFor(record, 'cwd').map(withoutSlash)
 }
 
 function extraWorktreeChanges(record: RunRecord): string[] {
-  if (!record.worktreeRoot || !record.worktreeSnapshot || !existsSync(record.worktreeRoot)) {
+  if (!record.worktreeRoot || !record.worktreeSnapshot || lookUpCopy(record) === 'gone') {
     return []
   }
   const prefix = worktreePrefix(record)
@@ -1182,21 +1237,103 @@ function extraWorktreeChanges(record: RunRecord): string[] {
     return record.outsideChanges
   }
   const ignored = ignoredEntriesFor(record, 'worktree')
-  const skipIgnored = (path: string) => pathIsIgnored(path, ignored)
-  const outside = changedPaths(record.worktreeRoot, record.worktreeSnapshot, true, skipIgnored).filter(
-    (path) => !insideOpenedFolder(prefix, path)
+  return visibleChanges(record, changedOutside(record, (path) => pathIsIgnored(path, ignored)), 'worktree')
+}
+
+/** Everything outside the opened folder that differs from the start of the run. It does not need git. */
+function changedOutside(record: RunRecord, skip?: (relativePath: string) => boolean): string[] {
+  const prefix = worktreePrefix(record)
+  if (!record.worktreeRoot || !record.worktreeSnapshot || !prefix || prefix === '.') {
+    return []
+  }
+  const changed = [
+    ...changedPaths(record.worktreeRoot, record.worktreeSnapshot, true, skip),
+    ...(record.worktreeStartLinks ? linkChanges(record.worktreeRoot, record.worktreeStartLinks, skip) : [])
+  ]
+  return [...new Set(changed)].filter((path) => !insideOpenedFolder(prefix, path)).sort()
+}
+
+function isolatedLinkChanges(record: RunRecord): string[] {
+  if (record.isolation === 'worktree') {
+    record.ignoredFiles = ignoredEntriesFor(record, 'cwd')
+  }
+  const ignored = record.ignoredFiles ?? []
+  const changed = linkChanges(record.cwd, record.startLinks, (path) => pathIsIgnored(path, ignored))
+  return visibleChanges(record, changed, 'cwd')
+}
+
+function copyFolder(record: RunRecord): string {
+  return record.worktreeRoot ?? record.cwd
+}
+
+/** Only a missing entry shows that the copy is gone. After any other error it can still hold edits. */
+function lookUpCopy(record: RunRecord): 'present' | 'gone' | 'unknown' {
+  try {
+    lstatSync(copyFolder(record))
+    return 'present'
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'gone' : 'unknown'
+  }
+}
+
+/** True when git cannot read the copy any more, so only the lists from the review are left. */
+function isStaleCopy(record: RunRecord): boolean {
+  return record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+}
+
+/**
+ * Submodule ignore rules come from the project, so an Accept that changes them also changes what is ignored in the copy.
+ * Files that were reviewed still count then, and files that were ignored at the review still do not. The folders in the
+ * saved list are left out, because git also names a folder that only happened to hold ignored files. A file added there
+ * later can be a newer edit, and so can a file that replaced the folder.
+ */
+function skipUnreviewedIgnored(record: RunRecord, reviewed: Record<string, string>): (path: string) => boolean {
+  const listed = ignoredEntriesFor(record, 'cwd')
+  const savedFiles = (record.ignoredFiles ?? []).filter(
+    // What is a folder only now is left out too: an older version saved no slash, and a folder that replaced a file can
+    // hold newer edits.
+    (path) => !path.endsWith('/') && !lstatSync(join(record.cwd, path), { throwIfNoEntry: false })?.isDirectory()
   )
-  const linkOutside: string[] = []
-  if (record.worktreeStartLinks) {
-    const current = walkTree(record.worktreeRoot, record.worktreeRoot, { files: [], links: {} }, true, skipIgnored).links
-    const names = new Set([...Object.keys(record.worktreeStartLinks), ...Object.keys(current)])
-    for (const path of names) {
-      if (!insideOpenedFolder(prefix, path) && record.worktreeStartLinks[path] !== current[path]) {
-        linkOutside.push(path)
-      }
+  // Without its repository, the list above is the saved one too.
+  const ignored = isStaleCopy(record) ? savedFiles : [...listed, ...savedFiles]
+  const kept = new Set<string>()
+  for (const path of Object.keys(reviewed)) {
+    // The folders of a reviewed file must be read too.
+    for (let current = path; current !== '.' && !kept.has(current); current = dirname(current)) {
+      kept.add(current)
     }
   }
-  return visibleChanges(record, [...new Set([...outside, ...linkOutside])].sort(), 'worktree')
+  return (path) => !kept.has(path) && pathIsIgnored(path, ignored)
+}
+
+/** An unfinished Accept applies only what was reviewed. Edits made after that would be deleted with the copy. */
+function reasonToKeepCopy(record: RunRecord): RunRecord['keptCopy'] {
+  const found = lookUpCopy(record)
+  if (found !== 'present') {
+    return found === 'gone' ? null : 'unchecked'
+  }
+  try {
+    const reviewed = record.reviewSnapshot ?? {}
+    const skip = skipUnreviewedIgnored(record, reviewed)
+    const isReviewed =
+      linkChanges(record.cwd, record.startLinks, skip).every(skip) &&
+      sameSnapshot(snapshotTree(record.cwd, true, skip), reviewed) &&
+      extraWorktreeChanges(record).length === 0
+    // Without its repository, the ignored folders are not known, and the list of changes outside the opened folder is the
+    // one from the review. A file that differs now can be a newer edit or an ignored file.
+    if (isStaleCopy(record)) {
+      return isReviewed && changedOutside(record).length === 0 ? null : 'unchecked'
+    }
+    return isReviewed ? null : 'newer'
+  } catch {
+    return 'unchecked'
+  }
+}
+
+/** Says why the copy is kept and where it is, or returns null when it can be removed. */
+function keptCopyText(record: RunRecord): string | null {
+  const isKept = record.settled === 'accepted' && record.keptCopy && lookUpCopy(record) !== 'gone'
+  return isKept && record.keptCopy ? `${KEPT_COPY[record.keptCopy]} It is in ${copyFolder(record)}.` : null
 }
 
 function outsideWarning(paths: string[]): string | null {
@@ -1348,6 +1485,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       startedAt: typeof raw.startedAt === 'number' ? raw.startedAt : null,
       starting: raw.starting === true,
       settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
+      keptCopy: raw.keptCopy === 'newer' || raw.keptCopy === 'unchecked' ? raw.keptCopy : null,
       trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
         ? raw.trackedIgnoredAtStart
         : [],
@@ -1390,6 +1528,25 @@ function removeRegisteredWorktree(gitRoot: string, worktreeRoot: string): void {
   }
 }
 
+/** Removes the rest of a run whose record is already deleted. Only a folder with the name of a run can be one. */
+function removeLeftover(runsDir: string, name: string): void {
+  const runDir = join(runsDir, name)
+  try {
+    if (!RUN_ID.test(name) || !lstatSync(runDir).isDirectory()) {
+      return
+    }
+    const tree = join(runDir, 'tree')
+    const entry = worktreeEntry(tree)
+    if (entry !== null && entryBelongsTo(entry, tree)) {
+      // The entry is in the `worktrees` folder of the repository's own git folder.
+      removeRegisteredWorktree(dirname(dirname(entry)), tree)
+    }
+    rmSync(runDir, { recursive: true, force: true })
+  } catch {
+    // The next launch tries again.
+  }
+}
+
 /** Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. */
 function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false): void {
   const runDir = runDirFor(runsDir, record)
@@ -1403,7 +1560,7 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
     return
   }
   for (const name of readdirSync(runDir)) {
-    if (name === META_NAME || (keepRecord && name === ACCEPT_STATE_NAME)) {
+    if (name === META_NAME || (keepRecord && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name))) {
       continue
     }
     rmSync(join(runDir, name), { recursive: true, force: true })
@@ -1438,7 +1595,8 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     }
   }
   const backups = record.accept?.backups ?? []
-  const copyText = copyLeft ? ' The isolated copy still needs to be removed.' : ''
+  const keptCopy = keptCopyText(record)
+  const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
   if (record.settled === 'accepted') {
     warning = `The edits were applied.${copyText}`
   } else if (record.settled === 'discarded') {
@@ -1481,10 +1639,12 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     changed: changes.map((change) => change.path),
     changes,
     settled: record.settled,
-    copyLeft,
+    copyLeft: copyLeft || keptCopy !== null,
+    ...(keptCopy ? { copyKept: true } : {}),
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing,
-    ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {})
+    ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {}),
+    acceptStarted: record.accept !== null || record.acceptUnreadable !== null || record.settled === 'accepted'
   }
 }
 
@@ -1502,10 +1662,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
   runsDir = canonicalPath(runsDir)
   const runs = new Map<string, RunRecord>()
+  /** A host that starts can apply files again, so a warning from an earlier host does not count as shown. */
+  const hostId = randomUUID()
   /** The new project folder the user was last asked about, by run. */
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
-  /** The backups a message has named. It is not saved, because the host can exit before that message arrives. */
-  const toldBackups = new Set<string>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
 
@@ -1524,6 +1684,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         if (mayHaveRecord(join(runsDir, name))) {
           unreadable?.push(name)
+        } else {
+          removeLeftover(runsDir, name)
         }
         continue
       }
@@ -1549,7 +1711,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (typeof saved === 'string') {
         record.acceptUnreadable = saved
         try {
-          record.accept = { finished: false, files: [], backups: findBackups(backupRootFor(record)), left: [], problem: null }
+          record.accept = {
+            finished: false,
+            files: [],
+            backups: findBackups(backupRootFor(record)),
+            left: [],
+            problem: null,
+            progress: null
+          }
         } catch {
           // Discard could not name the backups before it deletes them, so the run is not offered.
           unreadable?.push(name)
@@ -1637,6 +1806,20 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     record.reviewSnapshot = reviewed
   }
 
+  /** Says why an action on a run that is not listed did nothing. */
+  function missingRunText(runId: string): string {
+    // The id comes from the window, so it is used in a path only when it has the format of a run id.
+    if (!RUN_ID.test(runId)) {
+      return RUN_NOT_AVAILABLE
+    }
+    const runDir = join(runsDir, runId)
+    // When the folder of all runs could not be read, no run was read. One with a record is still there.
+    const kept = unreadable === null ? mayHaveRecord(runDir) : unreadable.includes(runId)
+    return kept
+      ? `Carbonide could not read this agent run, so nothing was done. The run is kept in ${runDir}. Restart Carbonide to try again.`
+      : RUN_NOT_AVAILABLE
+  }
+
   function backupRootFor(record: RunRecord): string {
     return join(runsDir, BACKUPS_NAME, record.id)
   }
@@ -1675,6 +1858,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function markAccepted(record: RunRecord, state: AcceptState): string | null {
+    record.keptCopy = reasonToKeepCopy(record)
     const failed = markSettled(record, 'accepted')
     if (failed === null) {
       return null
@@ -1685,11 +1869,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return state.problem
   }
 
-  /** Removes the isolated copy. An accepted run with backups stays listed until the user dismisses it. */
+  /**
+   * Removes the isolated copy, unless it holds edits that were not accepted. An accepted run with such a copy, or with
+   * backups, stays listed until the user dismisses it.
+   */
   function removeSettled(record: RunRecord, dismissed = false): void {
+    if (!dismissed && keptCopyText(record) !== null) {
+      return
+    }
     // This stays set when anything below throws.
     copiesLeft.add(record.id)
     if (record.settled === 'discarded') {
+      // A power cut must not bring the earlier record back after the files it needs to recover are gone.
+      flushFolder(runDirFor(runsDir, record))
       if (record.accept) {
         // A leftover temporary file shows that its project file was not written, so it stays until the run is settled.
         removeTemps(acceptRun(record), record.accept)
@@ -1749,6 +1941,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       for (const file of record.accept.files) {
         file.applied = null
         file.writing = null
+        file.asked = null
       }
       saveAcceptState(runDirFor(runsDir, record), record.accept)
     }
@@ -1760,30 +1953,50 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return null
   }
 
-  /** Names the backups once, and says that Discard deletes them. Discard does that only after this message. */
-  function tellBackups(record: RunRecord): string {
-    const key = (backup: AcceptBackup): string => `${record.id}/${backup.file}`
-    const untold = record.accept?.backups.filter((backup) => !toldBackups.has(key(backup))) ?? []
-    if (untold.length === 0) {
-      return ''
+  /**
+   * What the user must know before Discard: the project files that keep the agent's edits while their originals are
+   * deleted, and the backups that are deleted. Null when there is nothing to warn about. The token changes with any of
+   * this, also when it is no longer known which files have the edits.
+   */
+  function discardWarning(record: RunRecord): { text: string; token: string } | null {
+    const changed = record.accept ? changedInProject(acceptRun(record), record.accept).sort() : []
+    const applied = record.acceptUnreadable ? null : changed
+    const backups = record.accept?.backups ?? []
+    const originals = startCopyRoot(runDirFor(runsDir, record))
+    let text = ''
+    if (applied === null) {
+      text += ` The saved state of the Accept cannot be read, so it is unknown which files in the open project already have the agent's edits. Discard does not undo them, and deletes the original files in ${originals}.`
+    } else if (applied.length > 0) {
+      text += ` The open project already has the agent's edits in ${applied.join(', ')}. Discard does not undo them, and deletes the original files in ${originals}.`
     }
-    for (const backup of untold) {
-      toldBackups.add(key(backup))
+    if (backups.length > 0) {
+      text += ` ${backupsText(backups, backupRootFor(record))} Discard deletes these backups too.`
     }
-    return ` ${backupsText(untold, backupRootFor(record))} Discard deletes these backups too.`
+    if (!text) {
+      return null
+    }
+    const effects = JSON.stringify([originals, applied, backups.map((backup) => backup.file)])
+    return { text, token: `${hostId}:${createHash('sha256').update(effects).digest('hex')}` }
+  }
+
+  function withDiscardWarning(record: RunRecord, error: string): AgentRunFailure {
+    const warning = discardWarning(record)
+    return warning
+      ? { ok: false, error: `${error}${warning.text}`, discardToken: warning.token }
+      : { ok: false, error }
   }
 
   function completeAccept(record: RunRecord, state: AcceptState): AgentRunAcceptResult {
     const finished = finishAccept(acceptRun(record), state, true)
     if (!finished.ok) {
-      return {
-        ok: false,
-        error: `The edits could not all be applied: ${finished.error} ${unfinishedText(state)}${tellBackups(record)}`
-      }
+      return withDiscardWarning(
+        record,
+        `The edits could not all be applied: ${finished.error} ${unfinishedText(state)}`
+      )
     }
     const failed = markAccepted(record, state)
     if (failed !== null) {
-      return { ok: false, error: `${failed} ${unfinishedText(state)}${tellBackups(record)}` }
+      return withDiscardWarning(record, `${failed} ${unfinishedText(state)}`)
     }
     try {
       removeSettled(record)
@@ -1834,6 +2047,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         startedAt: Date.now(),
         starting: true,
         settled: null,
+        keptCopy: null,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,
@@ -1923,7 +2137,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     stop: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: missingRunText(runId) }
       }
       const ownedByOtherLiveProcess = record.status === 'running' && ownerStillRunning(record)
       if (ownedByOtherLiveProcess) {
@@ -2009,10 +2223,26 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
+    blocksAgents: (folder) => {
+      const record = [...runs.values()].find((run) => isInside(runDirFor(runsDir, run), folder))
+      if (!record) {
+        return null
+      }
+      if (record.settled) {
+        // Its isolated copy can still be there, but edits in it could never be accepted.
+        return `This run was already ${record.settled}, so no agent can work in it. Start a new run instead.`
+      }
+      if (record.acceptUnreadable) {
+        return `No agent can work in this run. ${ACCEPT_UNREADABLE[record.acceptUnreadable]}`
+      }
+      return isAccepting(record)
+        ? 'The Accept of this run is not finished, so no agent can work in it. Finish the Accept or discard the run first.'
+        : null
+    },
     accept: (runId, openRoot) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: missingRunText(runId) }
       }
       if (record.settled === 'accepted') {
         try {
@@ -2039,6 +2269,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return { ok: false, error: blocked }
       }
       if (isAccepting(record)) {
+        // It has its own copies of the reviewed files, so later edits in the isolated copy do not change what is applied.
         return completeAccept(record, record.accept)
       }
       if (record.status !== 'review') {
@@ -2049,16 +2280,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       let changed: string[]
       try {
-        if (record.isolation === 'worktree') {
-          record.ignoredFiles = ignoredEntriesFor(record, 'cwd')
-        }
-        const isolatedLinks = visibleChanges(
-          record,
-          linkChanges(record.cwd, record.startLinks, (path) =>
-            pathIsIgnored(path, record.ignoredFiles ?? ignoredEntriesFor(record, 'cwd'))
-          ),
-          'cwd'
-        )
+        const isolatedLinks = isolatedLinkChanges(record)
         if (isolatedLinks.length > 0) {
           return {
             ok: false,
@@ -2098,34 +2320,53 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return completeAccept(record, record.accept)
     },
-    discard: (runId) => {
+    discard: (runId, copyQuestionShown = false, discardToken) => {
       const record = runs.get(runId)
       if (!record) {
-        return { ok: false, error: 'That agent run is not available.' }
+        return { ok: false, error: missingRunText(runId) }
       }
       if (!isInside(runDirFor(runsDir, record), record.cwd)) {
         return { ok: false, error: 'That agent run record is not valid.' }
       }
-      // A run that is already discarded has no backups left to ask about.
+      // A run that is already discarded has nothing left to ask about.
       if (record.settled === null) {
-        const untold = tellBackups(record)
-        if (untold) {
-          return { ok: false, error: `This run was not discarded yet.${untold} Discard again to delete them.` }
+        const warning = discardWarning(record)
+        if (warning && discardToken !== warning.token) {
+          return {
+            ok: false,
+            error: `This run was not discarded yet.${warning.text} Discard again to delete them.`,
+            discardToken: warning.token
+          }
         }
         const failed = markSettled(record, 'discarded')
         if (failed !== null) {
-          // Deleting needs no free space. The next launch ignores a run without run.json, so that one goes first.
+          // Deleting needs no free space. The next launch does not list a run without run.json, and removes the rest of it.
           try {
-            for (const name of [META_NAME, ACCEPT_STATE_NAME]) {
-              rmSync(join(runDirFor(runsDir, record), name), { force: true })
-            }
+            rmSync(join(runDirFor(runsDir, record), META_NAME), { force: true })
           } catch {
-            return {
-              ok: false,
-              error: `This run was not discarded, because that could not be saved: ${failed} Discard again to retry.`
-            }
+            // This message replaces the warning in the window, so it repeats it. The next Discard is then a retry.
+            return withDiscardWarning(
+              record,
+              `This run was not discarded, because that could not be saved: ${failed} Discard again to retry.`
+            )
           }
           record.settled = 'discarded'
+        }
+      }
+      const keptCopy = keptCopyText(record)
+      if (keptCopy !== null) {
+        if (!copyQuestionShown) {
+          return {
+            ok: false,
+            error: `${keptCopy} Choose Remove copy again to delete it with these edits.`,
+            asksAboutCopy: true
+          }
+        }
+        record.keptCopy = null
+        try {
+          persist(record)
+        } catch {
+          // When the copy cannot be removed now either, the next launch keeps it and asks again.
         }
       }
       try {

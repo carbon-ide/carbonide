@@ -1,11 +1,16 @@
 type Disk = {
   /** Runs before every change to the disk that goes through the mocked `node:fs`. It can edit files, or throw. */
-  before: ((path: string, operation: string) => void) | null
+  before: ((path: string, operation: string, args: unknown[]) => void) | null
   /** Turns a path into the one the disk finds for it, so a test can act out a disk that ignores case. */
   resolve: ((path: string) => string) | null
 }
 
 export const disk: Disk = { before: null, resolve: null }
+
+/** For `resolve`: `existsSync` answers false for this path, and other reads fail with another error than ENOENT. */
+export function unreadablePath(path: string): string {
+  return `${path}\0`
+}
 
 const CHANGES = [
   'chmodSync',
@@ -60,7 +65,7 @@ export function watchDisk(actual: object): object {
     watched[operation] = (...args: unknown[]): unknown => {
       const { before, resolve } = disk
       if (before && CHANGES.includes(operation)) {
-        withoutHooks(() => before(String(args[positions.at(-1) ?? 0]), operation))
+        withoutHooks(() => before(String(args[positions.at(-1) ?? 0]), operation, args))
       }
       if (resolve) {
         for (const position of positions) {

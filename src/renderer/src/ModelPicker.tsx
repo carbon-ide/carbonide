@@ -6,7 +6,8 @@ import {
   type AdapterProvider,
   type AdapterUsageWindow
 } from '../../shared/adapters'
-import type { ChatPreferences, ModelChoice } from '../../shared/chat'
+import type { ModelChoice } from '../../shared/chat'
+import type { ChatPreferences } from '../../shared/threads'
 import type { Chat } from './chat'
 import {
   fitChoice,
@@ -18,7 +19,7 @@ import {
   stepEffort,
   type ModelChoices
 } from './modelChoice'
-import { Button, Checkbox, Field, Select, Tabs } from './ui'
+import { Button, Checkbox, Field, Select } from './ui'
 
 /** The entry that leaves a setting to the vendor. */
 const VENDOR_DEFAULT = ''
@@ -54,25 +55,6 @@ function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string
       ? ''
       : `, resets ${new Date(resetsAt * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
   return `${label}: ${Math.round(usedPercent)}% used${resets}`
-}
-
-/** One tab for each thread. Hidden while there is only one. */
-export function ChatThreads({ chat, models }: { chat: Chat; models: ModelChoices }): ReactElement | null {
-  if (chat.threads.length < 2) {
-    return null
-  }
-  return (
-    <Tabs
-      className="chat-rail__threads"
-      label="Threads"
-      value={chat.activeId}
-      onValueChange={chat.select}
-      items={chat.threads.map(({ id, choice, state }, index) => {
-        const note = state.asks.length > 0 ? ' (needs an answer)' : state.status === 'idle' ? '' : ' (running)'
-        return { id, label: `${choice ? choiceLabel(choice, models) : `Thread ${index + 1}`}${note}` }
-      })}
-    />
-  )
 }
 
 function CustomModelForm({ models, choice }: { models: ModelChoices; choice: ModelChoice }): ReactElement {

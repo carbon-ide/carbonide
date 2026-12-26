@@ -9,13 +9,16 @@
 //   'late': keeps running, and applies the rollback shortly after its input closes.
 //   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
 //   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+// FAKE_CODEX_EXIT decides what happens once the input closes. The process
+//   'slow': exits a moment later.
+//   'never': keeps running, and ignores SIGTERM too.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
-const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREADS = `${FAKE_CODEX_LOG}.threads`
@@ -56,6 +59,11 @@ const saveThread = (saved) =>
   FAKE_CODEX_LOG && writeFileSync(THREADS, JSON.stringify({ ...threads(), [thread]: saved }))
 
 let onInputEnd = () => process.exit(0)
+if (FAKE_CODEX_EXIT === 'slow') onInputEnd = () => setTimeout(() => process.exit(0), 300)
+if (FAKE_CODEX_EXIT === 'never') {
+  process.on('SIGTERM', () => {})
+  onInputEnd = () => setTimeout(() => process.exit(0), 30_000)
+}
 
 // Gives up after 30 seconds, so a failed test leaves no process behind.
 const HOLD_OUTPUT = `
@@ -118,11 +126,15 @@ async function runTurn(text) {
   })
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
-  if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('limit')) {
-    notify('account/rateLimits/updated', { rateLimits: { primary: { usedPercent: 100, resetsAt: 1800000000 } } })
-    return endTurn('failed', { message: 'You hit your usage limit', codexErrorInfo: 'usageLimitExceeded' })
+    const primary = { usedPercent: 100, windowDurationMins: 300, resetsAt: 1700000500 }
+    const secondary = text.includes('unknown reset')
+      ? { usedPercent: 100, windowDurationMins: 10080, resetsAt: null }
+      : { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1700009000 }
+    notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary, secondary } })
+    return endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
   }
+  if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('activity')) {
     const reason = (kind, params) =>
       notify(`item/reasoning/${kind}`, { threadId: thread, turnId: activeTurn, itemId: 'r-1', ...params })
@@ -254,6 +266,7 @@ const methods = {
           ],
           nextCursor: 'next'
         },
+  'config/read': () => ({ config: { model: process.env.FAKE_CODEX_MODEL ?? null } }),
   'account/rateLimits/read': () => ({
     rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1700000000 } }
   }),
@@ -314,6 +327,10 @@ function receive(message) {
     waiting.delete(message.id)
     return
   }
+  if (message.method === FAKE_CODEX_REJECT) {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
   if (message.method === 'initialize') {
     handshake = 'initialize'
     send({ id: message.id, result: { userAgent: 'fake' } })
@@ -328,8 +345,7 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
-  const refused = message.method === 'turn/start' && message.params.input[0].text === 'refused'
-  if (refused || message.method === FAKE_CODEX_REJECT) {
+  if (message.method === 'turn/start' && message.params.input[0].text === 'refused') {
     send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
     return
   }
@@ -386,7 +402,7 @@ function receive(message) {
   if (result !== NO_REPLY) send({ id: message.id, result })
 }
 
-log({ cwd: process.cwd() })
+log({ cwd: process.cwd(), pid: process.pid })
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {

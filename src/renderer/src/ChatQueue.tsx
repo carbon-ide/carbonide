@@ -65,7 +65,12 @@ export function ChatQueue({ chat }: { chat: Chat }): ReactElement | null {
       ) : null}
       <ul className="chat-queue__list">
         {queue.map((entry) => {
-          const { files, chips } = entry.draft
+          const { files, chips, threads = [] } = entry.draft
+          const more = [
+            ...files.map((file) => file.name),
+            ...chips.map((chip) => chip.label),
+            ...threads.map((link) => `Thread: ${link.title}`)
+          ]
           return (
             <li key={entry.id} className="chat-queue__entry">
               {editing === entry.id ? (
@@ -73,9 +78,7 @@ export function ChatQueue({ chat }: { chat: Chat }): ReactElement | null {
               ) : (
                 <>
                   <span className="chat-queue__text">{toMessage(entry.draft).prompt}</span>
-                  {files.length + chips.length > 0 ? (
-                    <span className="chat-queue__more">{[...files.map((file) => file.name), ...chips.map((chip) => chip.label)].join(', ')}</span>
-                  ) : null}
+                  {more.length > 0 ? <span className="chat-queue__more">{more.join(', ')}</span> : null}
                   <div className="chat-rail__actions">
                     <Button size="small" kind="ghost" onClick={() => chat.editQueued(entry.id)}>
                       Edit

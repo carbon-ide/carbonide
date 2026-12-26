@@ -145,6 +145,8 @@ type StoredThread = {
   planned: boolean
   skills: string | null
   named: boolean
+  /** The last turn used a model that the user chose. Codex keeps it on resume unless another one is named. */
+  modelChosen: boolean
   unconfirmedRewind?: UnconfirmedRewind
 }
 
@@ -226,6 +228,27 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
     }))
 }
 
+/**
+ * The model a new thread in `cwd` would get: the one in the project's or the user's config, or Codex's own default.
+ * Reading writes nothing.
+ */
+async function defaultModel(connection: CodexConnection, cwd: string): Promise<string | null> {
+  try {
+    const { config } = await connection.request<{ config: { model?: string | null } }>('config/read', {
+      includeLayers: false,
+      cwd
+    })
+    if (config.model) {
+      return config.model
+    }
+  } catch (error) {
+    if (!(error instanceof CodexRpcError && error.unsupported)) {
+      throw error
+    }
+  }
+  return (await listModels(connection))[0]?.id ?? null
+}
+
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
   const lines = [prompt]
   const images: unknown[] = []
@@ -270,7 +293,10 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
   }
 }
 
-export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAdapter {
+export function createCodexAdapter(
+  options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
+): AgentAdapter {
+  const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
@@ -346,7 +372,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     let goalRequests = 0
     let cancelling = false
     /** Ends the session. Set while the end waits for the unanswered messages. */
-    let ending: (() => void) | null = null
+    let ending: (() => Promise<void>) | null = null
     let ended = false
     let turnStarted = false
     let limits: CodexRateLimits = {}
@@ -373,7 +399,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         if (unanswered.delete(settle)) {
           settled(result)
           if (unanswered.size === 0) {
-            ending?.()
+            void ending?.()
           }
         }
       }
@@ -390,33 +416,34 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     }
 
     /** With `wait`, the messages that Codex has not answered get a moment to be answered first. */
-    function finish(
+    async function finish(
       reason: 'completed' | 'cancelled' | 'error',
       error?: string,
       pause?: AdapterUsagePause,
       wait = true
-    ): void {
+    ): Promise<void> {
       if (ended || (ending && wait)) {
         return
       }
       const end =
         ending ??
-        ((): void => {
+        (async (): Promise<void> => {
           ending = null
           clearTimeout(waitTimer)
           for (const settle of [...unanswered]) {
             settle({ ok: false, error: 'Codex stopped before it answered.', unknown: true })
           }
-          emit({
+          prompts.clear()
+          ended = true
+          // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
+          await connection?.closeAndWait()
+          context.emit({
             type: 'session.ended',
             sessionId,
             reason,
             ...(error ? { error } : {}),
             ...(pause ? { usagePause: pause } : {})
           })
-          ended = true
-          prompts.clear()
-          connection?.close()
         })
       if (wait && unanswered.size > 0) {
         ending = end
@@ -424,7 +451,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         waitTimer = setTimeout(end, STEER_GRACE_MS)
         return
       }
-      end()
+      await end()
     }
 
     const prompts = createCodexPrompts({
@@ -553,7 +580,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         activeTurn = params.turn.id
         reportTurn(activeTurn)
         turnStarted = true
-        clearTimeout(waitTimer)
+        // This can arrive right after a cancel, whose timer must still stop a Codex that ignores the interrupt.
+        if (!cancelling) {
+          clearTimeout(waitTimer)
+        }
       } else if (method === 'turn/completed' && params.turn) {
         turnCompleted(params.turn)
       } else if (method === 'item/agentMessage/delta' && params.delta) {
@@ -670,8 +700,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           return
         }
         clearTimeout(waitTimer)
-        const stop = (): void => finish('cancelled', undefined, undefined, false)
-        waitTimer = setTimeout(stop, INTERRUPT_GRACE_MS)
+        const stop = (): Promise<void> => finish('cancelled', undefined, undefined, false)
+        waitTimer = setTimeout(stop, interruptGraceMs)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
         connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(stop)
       }
@@ -726,9 +756,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
       // Opening a thread with a writable sandbox makes Codex mark the project as trusted in the user's
       // config file. The thread opens read-only and the turn sets the sandbox, which writes nothing.
+      const model = context.model ?? (stored?.modelChosen ? await defaultModel(connection, cwd) : null)
       const overrides = {
         cwd,
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         approvalPolicy: settings.approvalPolicy,
         approvalsReviewer: settings.reviewer,
         sandbox: 'read-only',
@@ -764,7 +795,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         threadId,
         planned: planned || (earlier?.planned ?? false),
         skills: told,
-        named
+        named,
+        modelChosen: context.model !== null || (earlier?.modelChosen ?? false)
       })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
@@ -803,7 +835,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned, skills, named })
+      threads.set(sessionId, { threadId, planned, skills, named, modelChosen: context.model !== null })
       if (context.serviceTier) {
         tiers.set(sessionId, context.serviceTier)
       } else {
@@ -831,7 +863,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       return handle
     } catch (error) {
       if (context.signal?.aborted) {
-        finish('cancelled')
+        await finish('cancelled')
         return handle
       }
       if (turnStarted) {
@@ -840,7 +872,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         return handle
       }
       ended = true
-      connection?.close()
+      await connection?.closeAndWait()
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -967,7 +999,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      connection.close()
+      // The session counts as busy until this returns.
+      await connection.closeAndWait()
     }
   }
 

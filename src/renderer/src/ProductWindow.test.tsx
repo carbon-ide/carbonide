@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import {
   DEFAULT_SETTINGS,
   type BriefSnapshot,
@@ -10,9 +11,12 @@ import {
   type GraphSnapshot,
   type SettingsPatch
 } from '../../shared/ipc'
+import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
+import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
+import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -170,6 +174,12 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       get: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
+    skills: {
+      check: vi.fn().mockResolvedValue(null),
+      add: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
+      remove: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
+      notNow: vi.fn().mockResolvedValue(undefined)
+    },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
@@ -201,6 +211,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: stubChatApi().api,
+    threads: memoryStore(),
     files: stubFilesApi(),
     app: {
       about: vi.fn()
@@ -393,10 +404,33 @@ describe('ProductWindow', () => {
     expect(files.preview).toHaveBeenCalledOnce()
   })
 
+  it('finds a thread by its message text in the command palette, and saves the chat settings', async () => {
+    stubApi()
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('new thread{Enter}')
+    expect(lines()).toEqual([])
+    await user.keyboard('{Control>}k{/Control}')
+    await user.keyboard('pages node{Enter}')
+    expect(lines()).toEqual(['Explain the Pages node'])
+
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await user.type(screen.getByLabelText('Title model'), 'tiny')
+    await waitFor(() =>
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
+        chat: { ...DEFAULT_CHAT_PREFERENCES, titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'tiny' } }
+      })
+    )
+  })
+
   it('saves the chosen model with the other chat preferences', async () => {
     stubApi()
-    const effortKeys = { increase: 'Alt+E' }
-    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat: { effortKeys } })
+    const chat = { ...DEFAULT_CHAT_PREFERENCES, effortKeys: { increase: 'Alt+E' } }
+    window.carbonide.settings.get = vi.fn().mockResolvedValue({ ...DEFAULT_SETTINGS, chat })
     window.carbonide.chat.options = vi.fn().mockResolvedValue([
       {
         provider: 'claude',
@@ -419,7 +453,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('option', { name: 'Haiku' }))
     const lastChoice = { provider: 'claude', model: 'haiku' }
     await waitFor(() =>
-      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { effortKeys, lastChoice } })
+      expect(window.carbonide.settings.set).toHaveBeenCalledWith({ chat: { ...chat, lastChoice } })
     )
     // The agent does not offer Supervised, so the user has to choose a mode before the first message.
     await user.type(screen.getByLabelText('Message'), 'Hello')
@@ -451,7 +485,7 @@ describe('ProductWindow', () => {
     await act(async () => emitHeartbeat(3))
     expect(unanswered).toHaveBeenCalled()
     expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
-    expect(screen.getByText('Explain the Pages node')).toBeInTheDocument()
+    expect(lines()).toEqual(['Explain the Pages node'])
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
 
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
@@ -588,7 +622,8 @@ describe('ProductWindow', () => {
     await user.click(chat.getByRole('button', { name: 'Retry' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
     expect(openPath).toHaveBeenLastCalledWith('/tmp/mini-next')
-    expect(chat.getByText('Explain the Pages node')).toBeInTheDocument()
+    const conversation = within(chat.getByRole('log', { name: 'Conversation' }))
+    expect(conversation.getByText('Explain the Pages node')).toBeInTheDocument()
   })
 
   it('lists the recent projects while the host cannot say what is open', async () => {
@@ -688,6 +723,326 @@ describe('ProductWindow', () => {
     )
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('Every page'))
+  })
+
+  it('asks about the brief skills after the map shows, and has the same actions in the palette', async () => {
+    stubApi()
+    const state = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'add' as const,
+      ask: true,
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, hash: null, older: false, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete' as const, hash: 'a1', differs: false }],
+      notices: []
+    }
+    window.carbonide.skills.check = vi.fn().mockResolvedValue(state)
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(window.carbonide.skills.check).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await user.click(await screen.findByRole('button', { name: 'Not now' }))
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+
+    await user.keyboard('{Control>}k{/Control}')
+    await screen.findByText('Remove brief skills')
+    for (const title of ['Open project', 'Add brief skills', 'Remove brief skills', 'Settings', 'About Carbonide']) {
+      expect(screen.getByRole('option', { selected: true })).toHaveTextContent(title)
+      await user.keyboard('{ArrowDown}')
+    }
+    await user.click(screen.getByText('Remove brief skills'))
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }))
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText('Add brief skills'))
+    await user.click(await screen.findByRole('button', { name: 'Add files' }))
+    expect(window.carbonide.skills.add).toHaveBeenCalledWith('/tmp/mini-next', '/work/mini-next', [
+      { path: 'AGENTS.md', action: 'create', hash: null }
+    ])
+    expect(window.carbonide.skills.remove).not.toHaveBeenCalled()
+  })
+
+  it('looks at the brief skills again when the palette opens', async () => {
+    stubApi()
+    const without = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'add' as const,
+      ask: false,
+      changes: [{ path: 'AGENTS.md', action: 'create' as const, hash: null, older: false, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      removals: [],
+      notices: []
+    }
+    const check = vi.fn().mockResolvedValue(without)
+    window.carbonide.skills.check = check
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Add brief skills')).toBeInTheDocument()
+    expect(screen.queryByText('Remove brief skills')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // A git pull brings the files in.
+    const removals = [{ path: 'AGENTS.md', action: 'edit', hash: 'a1', differs: false }]
+    check.mockResolvedValue({ ...without, offer: 'none', changes: [], removals })
+    await user.keyboard('{Control>}k{/Control}')
+    expect(await screen.findByText('Remove brief skills')).toBeInTheDocument()
+    expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
+  })
+
+  it.each(['Add brief skills', 'Remove brief skills'])('says from %s that git could not be read', async (title) => {
+    stubApi()
+    const gitError = 'Carbonide could not read git.'
+    window.carbonide.skills.check = vi.fn().mockResolvedValue({
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'none',
+      ask: false,
+      changes: [],
+      paste: null,
+      agentsLocked: null,
+      removals: [],
+      // Left out here, so only the command can show the reason.
+      notices: [],
+      gitError
+    })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(window.carbonide.skills.check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText(title))
+    expect((await screen.findAllByText(gitError)).length).toBeGreaterThan(0)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['clears the git error', null],
+    ['keeps another error', 'That folder is not a Next.js app.']
+  ])('%s when the palette opens after git works again', async (_what, otherError) => {
+    stubApi()
+    // The project has the current skills, so without the git error there is nothing to add.
+    const current = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'none' as const,
+      ask: false,
+      changes: [],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1', differs: false }],
+      notices: []
+    }
+    const check = vi.fn().mockResolvedValue({ ...current, removals: [], gitError: GIT_UNREADABLE })
+    window.carbonide.skills.check = check
+    const shownError = (): string | null => document.querySelector('.product-shell__error')?.textContent ?? null
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText('Add brief skills'))
+    await waitFor(() => expect(shownError()).toBe(GIT_UNREADABLE))
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+    if (otherError) {
+      window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: false, error: otherError })
+      await user.click(screen.getByRole('button', { name: 'Open folder' }))
+      await waitFor(() => expect(shownError()).toBe(otherError))
+    }
+
+    // Git still fails, so the error stays.
+    const checks = check.mock.calls.length
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 1))
+    await act(async () => undefined)
+    expect(shownError()).toBe(otherError ?? GIT_UNREADABLE)
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    check.mockResolvedValue(current)
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument())
+    expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
+    expect(shownError()).toBe(otherError)
+    expect(screen.queryAllByText('Needs attention')).toHaveLength(otherError ? 1 : 0)
+  })
+
+  it.each([
+    ['add', 'Add brief skills', 'Add files'],
+    ['remove', 'Remove brief skills', 'Remove files']
+  ] as const)('keeps the git error of a refused %s until the next command', async (method, title, button) => {
+    stubApi()
+    const state = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'add',
+      ask: false,
+      changes: [{ path: 'AGENTS.md', action: 'create', hash: null, older: false, text: 'Text' }],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: false }],
+      notices: []
+    }
+    const check = vi.fn().mockResolvedValue(state)
+    window.carbonide.skills.check = check
+    // Git fails only for the command itself, and works for every check.
+    let refuse = (): void => undefined
+    window.carbonide.skills[method] = vi.fn().mockReturnValue(
+      new Promise((resolve) => {
+        refuse = () => resolve({ ok: false, changed: [], error: GIT_UNREADABLE })
+      })
+    )
+    const shownError = (): string | null => document.querySelector('.product-shell__error')?.textContent ?? null
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Open project' }))
+    await waitFor(() => expect(check).toHaveBeenCalled())
+    await user.keyboard('{Control>}k{/Control}')
+    await user.click(await screen.findByText(title))
+    const confirm = await screen.findByRole('button', { name: button })
+    await user.click(confirm)
+
+    // The palette opens while the command still runs, and the host answers its check after the command.
+    let answerCheck = (): void => undefined
+    check.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerCheck = () => resolve(state)
+      })
+    )
+    const checks = check.mock.calls.length
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 1))
+    expect(shownError()).toBeNull()
+    await act(async () => refuse())
+    // The refused command looks at the files again itself.
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 2))
+    expect(shownError()).toBe(GIT_UNREADABLE)
+    await act(async () => answerCheck())
+    expect(shownError()).toBe(GIT_UNREADABLE)
+
+    // A check that starts after the refusal leaves the error too.
+    await user.keyboard('{Escape}')
+    await user.keyboard('{Control>}k{/Control}')
+    await waitFor(() => expect(check).toHaveBeenCalledTimes(checks + 3))
+    await act(async () => undefined)
+    expect(shownError()).toBe(GIT_UNREADABLE)
+    expect(screen.getByText('Needs attention')).toBeInTheDocument()
+
+    await user.click(await screen.findByText(title))
+    await waitFor(() => expect(shownError()).toBeNull())
+    expect(screen.queryByText('Needs attention')).not.toBeInTheDocument()
+  })
+
+  describe.each([
+    ['add', 'Add brief skills', 'Add files', 'Adding brief skills'],
+    ['remove', 'Remove brief skills', 'Remove files', 'Removing brief skills']
+  ] as const)('while %s of the brief skills runs', (method, title, button, status) => {
+    it.each([
+      ['it succeeds', null],
+      ['it is refused', GIT_UNREADABLE],
+      ['the host exits', 'It is not known which files were changed: Host process exited'],
+      ['another project is opened', null],
+      ['another project is opened, with the old answer before its map', null],
+      ['another project is opened, with the old answer before it renders', null],
+      ['another project is opened from the palette, with the old answer before it renders', null]
+    ])('offers neither command until %s', async (end, error) => {
+      stubApi({ recents: vi.fn().mockResolvedValue(['/tmp/other']) })
+      const check = vi.fn().mockImplementation(async (root: string) => ({
+        root,
+        folder: root,
+        version: 1,
+        offer: 'add',
+        ask: false,
+        changes: [{ path: 'AGENTS.md', action: 'create', hash: null, older: false, text: 'Text' }],
+        paste: null,
+        agentsLocked: null,
+        removals: [{ path: '.carbon/skills/update/SKILL.md', action: 'delete', hash: 'a1', differs: false }],
+        notices: []
+      }))
+      window.carbonide.skills.check = check
+      let answer: (result: SkillsResult) => void = () => undefined
+      window.carbonide.skills[method] = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(screen.getByRole('button', { name: 'Open project' }))
+      await waitFor(() => expect(check).toHaveBeenCalled())
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByText(title))
+      await user.click(await screen.findByRole('button', { name: button }))
+
+      expect(screen.getByText(status)).toBeInTheDocument()
+      await user.keyboard('{Control>}k{/Control}')
+      await act(async () => undefined)
+      expect(screen.getByRole('option', { name: /Settings/ })).toBeInTheDocument()
+      expect(screen.queryByText('Add brief skills')).not.toBeInTheDocument()
+      expect(screen.queryByText('Remove brief skills')).not.toBeInTheDocument()
+
+      if (end.startsWith('another project is opened')) {
+        const late = 'That project is no longer open.'
+        const answerLate = async (answerFirst = (): void => undefined): Promise<void> => {
+          await act(async () => {
+            answerFirst()
+            answer({ ok: false, changed: [], error: late })
+          })
+          expect(screen.getByText(`/tmp/mini-next: ${late}`)).toBeInTheDocument()
+          expect(screen.queryByText(late)).not.toBeInTheDocument()
+          expect(screen.getByText('Ready')).toBeInTheDocument()
+        }
+        const other = { root: '/tmp/other' }
+        let answerOpen = (): void => undefined
+        const opened = new Promise((resolve) => (answerOpen = () => resolve({ ok: true, ...other })))
+        window.carbonide.project.open = vi.fn().mockReturnValue(opened)
+        window.carbonide.project.openPath = vi.fn().mockReturnValue(opened)
+        window.carbonide.project.get = vi.fn().mockResolvedValue(other)
+        let showMap = (): void => undefined
+        window.carbonide.graph.get = vi.fn().mockReturnValue(
+          new Promise((resolve) => (showMap = () => resolve({ ...SAMPLE_GRAPH, ...other })))
+        )
+        if (end.includes('from the palette')) {
+          await user.click(screen.getByText('/tmp/other'))
+          expect(window.carbonide.project.openPath).toHaveBeenCalledExactlyOnceWith('/tmp/other')
+        } else {
+          await user.keyboard('{Escape}')
+          await user.click(screen.getByRole('button', { name: 'Open folder' }))
+        }
+        if (end.endsWith('before it renders')) {
+          // The host sends both answers together, and React renders only after them.
+          await answerLate(() => answerOpen())
+        } else {
+          await act(async () => answerOpen())
+        }
+        await screen.findByText('/tmp/other')
+        if (end.endsWith('before its map')) {
+          await answerLate()
+        }
+        expect(check).not.toHaveBeenCalledWith('/tmp/other')
+        await act(async () => showMap())
+        await waitFor(() => expect(check).toHaveBeenCalledWith('/tmp/other'))
+        if (end === 'another project is opened') {
+          await answerLate()
+        }
+        await user.keyboard('{Control>}k{/Control}')
+      } else {
+        // When the host exits, the main process answers with an error.
+        await act(async () => answer(error ? { ok: false, changed: [], error } : { ok: true, changed: ['AGENTS.md'] }))
+      }
+
+      expect(await screen.findByText('Add brief skills')).toBeInTheDocument()
+      expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
+      expect(screen.queryByText(status)).not.toBeInTheDocument()
+      expect(screen.getByText(error ? 'Needs attention' : 'Ready')).toBeInTheDocument()
+      expect(document.querySelector('.product-shell__error')?.textContent ?? null).toBe(error)
+    })
   })
 
   it('closes the command palette after it was opened from Find a node', async () => {
@@ -1363,7 +1718,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     expect(window.carbonide.agentRun.accept).toHaveBeenCalledWith('run-1')
     await user.click(screen.getByRole('button', { name: 'Discard' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
   })
 
   it('hides Accept until a run is ready for review and filters other projects', async () => {
@@ -1682,7 +2037,7 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
-    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled')
+    expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false, undefined)
   })
 
   describe('after an accept', () => {
@@ -1697,7 +2052,7 @@ describe('ProductWindow', () => {
       cwd: '/tmp/carbonide-runs/run-1/tree',
       isolation: 'worktree' as const,
       warning: null as string | null,
-      status: 'review' as const,
+      status: 'review' as 'running' | 'review',
       changed: ['a.txt', 'b.txt', 'c.txt'],
       changes: [
         { path: 'a.txt', kind: 'added' as const },
@@ -1727,7 +2082,7 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent('keeps the backups')
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
       await userEvent.click(within(review).getByRole('button', { name: 'Dismiss' }))
-      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1')
+      expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
     })
 
     it('says that dismissing also removes an isolated copy that is still there', async () => {
@@ -1736,6 +2091,335 @@ describe('ProductWindow', () => {
       expect(review).toHaveTextContent(run.cwd)
       expect(review).toHaveTextContent('removes the isolated copy and keeps the backups')
       expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+    })
+
+    it.each([
+      { backups: [] as string[], keepsBackups: false },
+      { backups: ['a.txt'], keepsBackups: true }
+    ])('offers Remove copy when the copy holds newer edits, with backups $backups', async ({ backups, keepsBackups }) => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, backups, changed: [], changes: [] }
+      await showRuns([kept])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(run.cwd)
+      expect(review).toHaveTextContent('stays until you remove it')
+      expect(review.textContent?.includes('keeps the backups')).toBe(keepsBackups)
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Remove copy'])
+    })
+
+    it('keeps the question about a kept copy until the copy is gone, and says that it was shown', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', cwd: '/tmp/carbonide-runs/run-2/tree' }
+      const publish = await showRuns([kept, other])
+      const [review, otherReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const discard = vi.fn().mockResolvedValue({ ok: false, error: question, asksAboutCopy: true })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(review!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(review!).findByText(question)).toBeInTheDocument()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+
+      // Another run changes, and an action on it fails.
+      publish([kept, { ...other, changed: ['a.txt'] }])
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error: 'The disk is full.' })
+      await userEvent.click(within(otherReview!).getByRole('button', { name: 'Accept' }))
+      expect(await screen.findByText('The disk is full.')).toBeInTheDocument()
+      expect(within(review!).getByText(question)).toBeInTheDocument()
+
+      await userEvent.click(removeCopy)
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
+      const removed = { ...kept, copyKept: false }
+      publish([removed, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      // A copy that is kept again needs a new question.
+      publish([kept, other])
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+    })
+
+    it('keeps the error of a run until an action on that run starts', async () => {
+      const kept = { ...run, id: 'run-2', settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const publish = await showRuns([run, kept])
+      const [review, keptReview] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The edits could not all be applied. Discard deletes the original files and the backups.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(await within(review!).findByText(error)).toBeInTheDocument()
+
+      // The question about the copy of another run arrives.
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const failure = 'The isolated copy could not be removed.'
+      const discard = vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, error: question, asksAboutCopy: true })
+        .mockResolvedValueOnce({ ok: false, error: failure })
+        .mockResolvedValueOnce({ ok: true, run: null })
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = within(keptReview!).getByRole('button', { name: 'Remove copy' })
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(question)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // Later actions on that other run fail and succeed.
+      await userEvent.click(removeCopy)
+      expect(await within(keptReview!).findByText(failure)).toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run, kept])
+      expect(within(keptReview!).getByText(failure)).toBeInTheDocument()
+      await userEvent.click(removeCopy)
+      await waitFor(() => expect(removeCopy).not.toBeDisabled())
+      expect(discard).toHaveBeenCalledTimes(3)
+      expect(screen.queryByText(failure)).not.toBeInTheDocument()
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+      publish([run])
+      expect(within(review!).getByText(error)).toBeInTheDocument()
+
+      // An action on the run itself removes its error as soon as it starts.
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(new Promise(() => undefined))
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('sends with Discard the token of the warning on screen, and none once it was hidden or the window reloaded', async () => {
+      await showRuns([run])
+      const error = 'The open project already has the edits in a.txt. Discard deletes the original files.'
+      const discardToken = 'token'
+      const discard = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error, discardToken })
+      window.carbonide.agentRun.discard = discard
+      const click = async (name: string): Promise<void> => userEvent.click(await screen.findByRole('button', { name }))
+
+      await click('Accept')
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Hide error')
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      cleanup()
+      render(<ProductWindow />)
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+      expect(await screen.findByText(error)).toBeInTheDocument()
+      await click('Discard')
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, discardToken)
+    })
+
+    it('shows an error that arrives after its run left the list', async () => {
+      const other = { ...run, id: 'run-2' }
+      const publish = await showRuns([run, other])
+      const [review] = await screen.findAllByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review!).getByRole('button', { name: 'Accept' }))
+
+      // The restarted host publishes its list without the run before the Accept is answered.
+      publish([other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // Neither an update of the other run nor an action on it removes the message.
+      publish([other])
+      await userEvent.click(screen.getByRole('button', { name: 'Discard' }))
+      publish([])
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it.each([
+      { label: 'unsettled', settled: null },
+      { label: 'settled', settled: 'accepted' as const }
+    ])('drops the error of a run that left the list when the run comes back $label', async ({ settled }) => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The host restarted and could not read this run, so it is not known if the accept finished.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      publish([])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+
+      // The host can read the run again, so the review says what is true now.
+      publish([{ ...run, settled }])
+      expect(screen.getByRole('region', { name: 'Agent run review' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it.each([
+      {
+        label: 'Accept on a run that the host could not read',
+        action: 'accept' as const,
+        button: 'Accept',
+        error: 'Carbonide could not read this agent run, so nothing was done. The run is kept in /tmp/carbonide-runs/run-1.'
+      },
+      {
+        label: 'Discard on a run that the host accepted by itself after a restart',
+        action: 'discard' as const,
+        button: 'Discard',
+        error: RUN_NOT_AVAILABLE
+      }
+    ])('shows the answer to $label', async ({ action, button, error }) => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun[action] = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: button }))
+      // The restarted host publishes its list without the run first.
+      publish([])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(screen.getByText('Agent run run-1 in /tmp/mini-next')).toBeInTheDocument()
+    })
+
+    it('shows the refusal of an action after the project was switched, and names the run and its project', async () => {
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([run, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const error = 'Open the project that this run belongs to before accepting.'
+      const name = 'Agent run run-1 in /tmp/mini-next'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review()).getByRole('button', { name: 'Accept' }))
+      await open('/tmp/other-next')
+      publish([run, other])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(screen.getByText(error)).toBeInTheDocument()
+      expect(screen.getByText(name)).toBeInTheDocument()
+      expect(within(review()).queryByText(error)).not.toBeInTheDocument()
+
+      // In its own project the error moves into the review of the run.
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(error)).toBeInTheDocument()
+      expect(screen.getAllByText(error)).toHaveLength(1)
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+      await userEvent.click(within(review()).getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+      expect(review()).toBeInTheDocument()
+    })
+
+    it('shows the question about a kept copy after the project was switched, and names the run and its project', async () => {
+      const kept = { ...run, settled: 'accepted' as const, copyLeft: true, copyKept: true, changed: [], changes: [] }
+      const other = { ...run, id: 'run-2', projectRoot: '/tmp/other-next', canonicalRoot: '/tmp/other-next' }
+      const publish = await showRuns([kept, other])
+      const review = (): HTMLElement => screen.getByRole('region', { name: 'Agent run review' })
+      const open = async (root: string): Promise<void> => {
+        window.carbonide.project.get = vi.fn().mockResolvedValue({ root })
+        // Each heartbeat reads which project is open.
+        await act(async () =>
+          vi.mocked(window.carbonide.host.onHeartbeat).mock.calls.forEach(([listener]) => listener({ at: 11, count: 3 }))
+        )
+        await waitFor(() => expect(review()).toHaveTextContent(root))
+      }
+      await waitFor(() => expect(review()).toHaveTextContent(run.projectRoot))
+      const question = 'Choose Remove copy again to delete it with these edits.'
+      const name = 'Agent run run-1 in /tmp/mini-next'
+      let finish: ((result: { ok: false; error: string; asksAboutCopy: true }) => void) | undefined
+      const discard = vi.fn().mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          })
+      )
+      window.carbonide.agentRun.discard = discard
+      const removeCopy = (): Promise<void> => userEvent.click(within(review()).getByRole('button', { name: 'Remove copy' }))
+      const ask = (): Promise<void> => act(async () => finish?.({ ok: false, error: question, asksAboutCopy: true }))
+
+      await removeCopy()
+      await open('/tmp/other-next')
+      await ask()
+      publish([kept, other])
+      expect(screen.getByText(question)).toBeInTheDocument()
+      expect(screen.getByText(name)).toBeInTheDocument()
+      expect(within(review()).queryByText(question)).not.toBeInTheDocument()
+
+      // In its own project the question moves into the review of the run, and the next click answers it.
+      await open('/tmp/mini-next')
+      expect(within(review()).getByText(question)).toBeInTheDocument()
+      expect(screen.getAllByText(question)).toHaveLength(1)
+      expect(screen.queryByText(name)).not.toBeInTheDocument()
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', true, undefined)
+
+      // A question that the user hid is no longer shown, so the host must ask again.
+      await open('/tmp/other-next')
+      await ask()
+      await userEvent.click(screen.getByRole('button', { name: 'Hide error' }))
+      expect(screen.queryByText(question)).not.toBeInTheDocument()
+      await open('/tmp/mini-next')
+      await removeCopy()
+      expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
+    })
+
+    it('drops an error about Stop once the run stopped by itself', async () => {
+      const running = { ...run, status: 'running' as const, changed: [], changes: [] }
+      const publish = await showRuns([running])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+      window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({ ok: false, error })
+      await userEvent.click(within(review).getByRole('button', { name: 'Stop' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+      publish([running])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      publish([run])
+      expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('drops an error about a copy once the host removed that copy', async () => {
+      const left = { ...run, settled: 'accepted' as const, copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The edits were applied, but the isolated copy could not be removed: EBUSY'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      publish([left])
+      await act(async () => finish?.({ ok: false, error }))
+      publish([left])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      // Only the action on the run reads Dismiss.
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Hide error', 'Dismiss'])
+
+      // The host removes the copy when it starts again. The run stays listed for its backups.
+      publish([{ ...left, copyLeft: false }])
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
     it('offers only Discard when the saved state of an accept cannot be read', async () => {
@@ -1747,7 +2431,7 @@ describe('ProductWindow', () => {
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
     })
 
-    it('shows the kind of each change and drops an accept error once the run is finished', async () => {
+    it('shows the kind of each change and drops an accept error once the run is gone', async () => {
       const publish = await showRuns([run])
       const error = 'The edits could not all be applied: The disk is full.'
       window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
@@ -1762,6 +2446,43 @@ describe('ProductWindow', () => {
       publish([run])
       expect(screen.getByText(error)).toBeInTheDocument()
       publish([])
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('drops an accept error once the host finished the run after a restart', async () => {
+      const publish = await showRuns([run])
+      const error = 'The edits could not all be applied. Discard deletes these backups too.'
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error })
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      expect(await within(review).findByText(error)).toBeInTheDocument()
+
+      // The run stays listed because it has backups.
+      publish([{ ...run, settled: 'accepted', backups: ['a.txt'], changed: [], changes: [] }])
+      expect(within(review).getByRole('button', { name: 'Dismiss' })).toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('keeps an error that arrives after its run was settled', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The edits were applied, but the isolated copy could not be removed.'
+      let finish: ((result: { ok: false; error: string }) => void) | undefined
+      window.carbonide.agentRun.accept = vi.fn().mockReturnValue(
+        new Promise((resolve) => {
+          finish = resolve
+        })
+      )
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      const settled = { ...run, settled: 'accepted' as const, copyLeft: true, changed: [], changes: [] }
+      publish([settled])
+      await act(async () => finish?.({ ok: false, error }))
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      publish([settled])
+      expect(within(review).getByText(error)).toBeInTheDocument()
+
+      // The next action succeeds.
+      await userEvent.click(within(review).getByRole('button', { name: 'Remove copy' }))
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 

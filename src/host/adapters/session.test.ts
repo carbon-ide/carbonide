@@ -624,6 +624,64 @@ describe('createSessionHost', () => {
     expect(host.cancel(started.sessionId)).toEqual({ ok: true })
   })
 
+  it('refuses every way to work in a folder that is blocked, and allows it again later', async () => {
+    let blocked: string | null = null
+    const work = vi.fn()
+    const turn: AgentAdapter['start'] = async (context) => {
+      work()
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'completed' })
+      return {
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => undefined
+      }
+    }
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => ({ ...FAKE_CAPABILITIES, resume: true, compact: true, rewind: true, goals: true }),
+          start: turn,
+          resume: turn,
+          compact: turn,
+          control: async () => work(),
+          rewind: async () => {
+            work()
+            return { changed: [], skipped: 0 }
+          }
+        }
+      ],
+      blocked: () => blocked
+    })
+    const request = { provider: 'fake', cwd: worktree(), prompt: 'Work', permissionMode: 'auto' } as const
+    const started = await host.start(request)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { sessionId } = started
+    const ways: Array<() => Promise<{ ok: boolean }>> = [
+      () => host.start(request),
+      () => host.resume({ sessionId, prompt: 'Again' }),
+      () => host.compact(sessionId),
+      () => host.control(sessionId, { type: 'compact' }),
+      () => host.control(sessionId, { type: 'goal', objective: 'Finish' }),
+      () => host.rewind(sessionId, 'checkpoint')
+    ]
+    work.mockClear()
+    blocked = 'Finish the Accept first.'
+    for (const way of ways) {
+      await expect(way()).resolves.toEqual({ ok: false, error: blocked })
+    }
+    expect(work).not.toHaveBeenCalled()
+    blocked = null
+    for (const way of ways) {
+      await expect(way()).resolves.toMatchObject({ ok: true })
+    }
+    expect(work).toHaveBeenCalledTimes(ways.length)
+  })
+
   it('refuses to resume after the saved worktree path points somewhere else', async () => {
     const host = createSessionHost({ adapters: [createFakeAdapter()] })
     const events = collect(host)

@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -11,6 +12,22 @@ import {
 import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
 
+/** The system refuses to start this command. With a real one, that depends on the user who runs the test. */
+const BLOCKED = 'carbonide-blocked-codex'
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<{ spawn: (...args: unknown[]) => unknown }>()
+  const spawn = (...args: unknown[]): unknown => {
+    if (args[0] !== BLOCKED) {
+      return actual.spawn(...args)
+    }
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })))
+    return child
+  }
+  return { ...actual, spawn }
+})
+
 const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
 /** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
 const WAIT_MS = 15_000
@@ -21,9 +38,10 @@ type Sent = {
   params?: Record<string, unknown>
   result?: Record<string, unknown>
   cwd?: string
+  pid?: number
 }
 
-function setup(env: Record<string, string> = {}, launch: { command?: string } = {}) {
+function setup(env: Record<string, string> = {}, launch: { command?: string; interruptGraceMs?: number } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-codex-')))
   const home = mkdtempSync(join(tmpdir(), 'carbonide-codex-home-'))
   const log = join(home, 'messages.jsonl')
@@ -33,6 +51,7 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
       createCodexAdapter({
         command: launch.command ?? process.execPath,
         args: [SERVER],
+        interruptGraceMs: launch.interruptGraceMs,
         env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: log, ...env }
       })
     ],
@@ -274,7 +293,7 @@ describe('createCodexAdapter sessions', () => {
     await codex.start('limit')
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
       reason: 'error',
-      usagePause: { resetsAt: 1_800_000_000 }
+      usagePause: { resetsAt: 1_700_000_500 }
     })
   })
 
@@ -340,6 +359,103 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  /** Whether each Codex process that was started so far still runs, in the order of their starts. */
+  function runningNow(codex: ReturnType<typeof setup>): boolean[] {
+    return codex.sent().flatMap(({ pid }) => {
+      if (pid === undefined) {
+        return []
+      }
+      try {
+        process.kill(pid, 0)
+        return [true]
+      } catch {
+        return [false]
+      }
+    })
+  }
+
+  /** Whether each Codex process still ran at the moment its session was reported as ended. */
+  function runningAtEnd(codex: ReturnType<typeof setup>): boolean[] {
+    const running: boolean[] = []
+    codex.host.onEvent((event) => {
+      if (event.type !== 'session.ended') {
+        return
+      }
+      const last = runningNow(codex).at(-1)
+      expect(last).toBeDefined()
+      running.push(last === true)
+    })
+    return running
+  }
+
+  it('ends a finished, a failed, and a refused session only after the process has exited', async () => {
+    const finished = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const failed = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const refused = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_ACCOUNT: 'none' })
+    const running = [finished, failed, refused].map(runningAtEnd)
+    await Promise.all([
+      finished.start('Say hello'),
+      failed.start('fail'),
+      expect(refused.start('Go')).rejects.toThrow('codex login')
+    ])
+    await Promise.all([finished, failed, refused].map((codex) => codex.waitFor('session.ended')))
+    expect(running).toEqual([[false], [false], [false]])
+  })
+
+  it('answers a compact, a rewind, and a cleared goal only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    const running = [false]
+    for (const action of [
+      { type: 'compact' },
+      { type: 'rewind', turns: 1 },
+      { type: 'goal', objective: null }
+    ] as const) {
+      await expect(codex.host.control(sessionId, action)).resolves.toEqual({ ok: true })
+      running.push(false)
+      expect(runningNow(codex)).toEqual(running)
+    }
+  })
+
+  it('ends a session with a failed handshake only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_REJECT: 'initialize' })
+    const running = runningAtEnd(codex)
+    await expect(codex.start('Go')).rejects.toThrow('Rejected')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'error' })
+    expect(running).toEqual([false])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills a Codex that ignores the interrupt, and only then ends the session',
+    async () => {
+      const codex = setup({ FAKE_CODEX_EXIT: 'never', FAKE_CODEX_HANG: 'turn/interrupt' }, { interruptGraceMs: 50 })
+      const running = runningAtEnd(codex)
+      const sessionId = await codex.start('hold')
+      const stopping = codex.host.stopSessionsIn([codex.cwd], { timeoutMs: 10_000 })
+      await codex.until(() => codex.params('turn/interrupt'))
+      expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+      await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: false })
+      await expect(stopping).resolves.toBe(true)
+      expect(codex.events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+      expect(running).toEqual([false])
+    },
+    15_000
+  )
+
+  it.each([
+    ['says when the used up limit resets', 'limit', 1700000500],
+    ['gives no reset time when one of the used up limits has none', 'limit unknown reset', null]
+  ])('%s', async (_name, prompt, resetsAt) => {
+    const codex = setup()
+    await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Usage limit reached',
+      usagePause: { resetsAt }
+    })
+  })
+
   it('drops an approval Codex withdraws and refuses a request it does not know', async () => {
     const codex = setup()
     const sessionId = await codex.start('withdraw unknown')
@@ -402,6 +518,14 @@ describe('createCodexAdapter capabilities', () => {
       login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
+  })
+
+  it('names both causes when the system refuses to start Codex', async () => {
+    const codex = setup({}, { command: BLOCKED })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
   })
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
@@ -477,6 +601,27 @@ describe('createCodexAdapter capabilities', () => {
     await codex.waitFor('session.ended', 1)
     expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', cwd: codex.cwd })
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
+  })
+
+  it.each([
+    ['its own default', {}, 'gpt-default'],
+    ['the one in the config', { FAKE_CODEX_MODEL: 'gpt-mine' }, 'gpt-mine']
+  ])('goes back to the default model on request: %s', async (_name, env, expected) => {
+    const codex = setup(env)
+    const sessionId = await codex.start('Go', { model: 'gpt-other' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await codex.waitFor('session.ended', index)
+      await codex.host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await codex.waitFor('session.ended', 3)
+    // Without the folder, Codex leaves out the project's own config.
+    expect(codex.params('config/read')).toMatchObject({ cwd: codex.cwd })
+    // Codex keeps the model of the last turn, so it is named only when it changes.
+    expect([0, 1, 2].map((nth) => codex.params('thread/resume', nth)?.model)).toEqual([
+      'gpt-other',
+      expected,
+      undefined
+    ])
   })
 
   it('changes the model and tier of a thread, and clears the tier again', async () => {

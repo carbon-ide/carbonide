@@ -1,7 +1,7 @@
 import { statSync, type Stats } from 'node:fs'
 import { basename } from 'node:path'
 import type { AdapterAttachment } from '../shared/adapters'
-import { attachmentsProblem, isSentAsImage, pathProblem, type ChatFile, type ChatMessage } from '../shared/chat'
+import { attachmentsProblem, isSentAsImage, pathProblem, type ChatFile, type ChatPrompt } from '../shared/chat'
 
 export type PreparedMessage = { prompt: string; attachments: AdapterAttachment[] }
 
@@ -10,7 +10,7 @@ export type PreparedMessage = { prompt: string; attachments: AdapterAttachment[]
  * the user attached it.
  */
 export function prepareMessage(
-  message: ChatMessage,
+  message: ChatPrompt,
   takesImages: boolean
 ): ({ ok: true } & PreparedMessage) | { ok: false; error: string } {
   const files: ChatFile[] = []

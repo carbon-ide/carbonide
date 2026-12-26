@@ -267,8 +267,11 @@ export function flushFolder(path: string): void {
   }
 }
 
-/** Throws only when nothing was saved, so the earlier file is still there. */
-export function writeJson(path: string, value: unknown): void {
+/**
+ * Throws only when nothing was saved, so the earlier file is still there. The caller flushes the folder, because the disk
+ * can report a failed flush only once.
+ */
+export function replaceJson(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
@@ -278,6 +281,11 @@ export function writeJson(path: string, value: unknown): void {
     rmSync(temp, { force: true })
     throw error
   }
+}
+
+/** Throws only when nothing was saved, so the earlier file is still there. */
+export function writeJson(path: string, value: unknown): void {
+  replaceJson(path, value)
   try {
     flushFolder(dirname(path))
   } catch {

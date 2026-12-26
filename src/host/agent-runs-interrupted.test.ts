@@ -1,10 +1,13 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { readAcceptState } from './accept'
 import { backupsOf, newProject, readTree, startRun, stopRun, writeFiles, type StartedRun } from './accept.fixtures'
-import { createAgentRunHost, type AgentRunHost } from './agent-runs'
+import { createAgentRunHost, type AgentRunAcceptResult, type AgentRunHost } from './agent-runs'
 import { canCreateSymlink, git } from './agent-runs.fixtures'
-import { disk } from './disk.fixtures'
+import { disk, unreadablePath } from './disk.fixtures'
 
 vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
 
@@ -77,6 +80,17 @@ function crashAt(change: number, work: () => unknown): boolean {
   return crashed
 }
 
+/** What the window sends with Discard while it shows this answer. */
+function shownBy(answer: { ok: boolean; discardToken?: string }): string | undefined {
+  expect(answer).toMatchObject({ ok: false, discardToken: expect.any(String) })
+  return answer.discardToken
+}
+
+/** Clicks Discard twice, so that the second click answers the warning of the first. */
+function discardTwice(host: AgentRunHost, runId: string): ReturnType<AgentRunHost['discard']> {
+  return host.discard(runId, false, shownBy(host.discard(runId)))
+}
+
 /** The next launch finishes a recorded Accept. One without a record never changed the project, so Accept is clicked again. */
 function finish(run: StartedRun & { project: string }, unchanged: Record<string, string>): AgentRunHost {
   const host = createAgentRunHost({ runsDir: run.runsDir })
@@ -146,11 +160,10 @@ describe('an interrupted accept', () => {
         continue
       }
       edited += 1
-      const statePath = join(run.runsDir, run.id, 'accept.json')
-      const saved: {
-        finished: boolean
-        files: { path: string; temp: string; applied: object | null; writing: object | null }[]
-      } = existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : { finished: false, files: [] }
+      const saved = readAcceptState(join(run.runsDir, run.id)) ?? { finished: false, files: [] }
+      if (typeof saved === 'string') {
+        throw new Error(`The saved Accept is ${saved} at change ${change}.`)
+      }
       finished += saved.finished ? 1 : 0
       const planned = saved.files
       // Without its temporary file, a file that was about to be written can be finished, so it is not replaced again.
@@ -421,6 +434,299 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
   })
 
+  it('finishes without the isolated copy, because the plan has its own copies', () => {
+    const run = prepareHalfApplied()
+    rmSync(run.cwd, { recursive: true })
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' })
+  })
+
+  it('lets no agent work in the run until its Accept is finished or it is discarded', () => {
+    const run = prepareHalfApplied()
+    const other = startRun(run.project, run.runsDir, run.host)
+    for (const host of [run.host, createHostThatFailsAt(run, 'last.txt', 'renameSync')]) {
+      expect(host.blocksAgents(run.cwd)).toContain('Finish the Accept or discard the run first')
+      expect(host.blocksAgents(other.cwd)).toBeNull()
+      expect(host.blocksAgents(run.project)).toBeNull()
+    }
+    writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
+    expect(createAgentRunHost({ runsDir: run.runsDir }).blocksAgents(run.cwd)).toContain('then discard the run')
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    expect(run.host.blocksAgents(run.cwd)).toBeNull()
+  })
+
+  describe('when the isolated copy was edited after a failed Accept', () => {
+    const APPLIED = { 'package.json': '{}\n', 'code.ts': WITH_ADDED, 'last.txt': 'agent\n' }
+
+    /** Finishes the Accept, and checks that only the reviewed edits were applied and that the copy stays. */
+    function finishAndKeep(run: StartedRun & { project: string }, next: string): AgentRunHost {
+      const copy = readTree(run.cwd)
+      const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+      if (next === 'Accept') {
+        expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      }
+      expect(readTree(run.project)).toEqual(APPLIED)
+      // A later launch keeps the copy too.
+      for (const lists of [host, createAgentRunHost({ runsDir: run.runsDir })]) {
+        expect(lists.list()).toMatchObject([{ settled: 'accepted', copyLeft: true, copyKept: true }])
+        expect(lists.list()[0]?.warning).toContain('holds newer edits that were not accepted. It is in ')
+        expect(lists.list()[0]?.warning).toContain(run.id)
+        // Edits in a finished run could never be accepted.
+        expect(lists.blocksAgents(run.cwd)).toContain('already accepted, so no agent can work in it')
+      }
+      expect(readTree(run.cwd)).toEqual(copy)
+      return host
+    }
+
+    it.each([
+      ['Accept', false],
+      ['Accept', true],
+      ['launch', false],
+      ['launch', true]
+    ])('applies only the reviewed edits and keeps the copy, on the next %s (git: %s)', (next, useGit) => {
+      const run = prepareHalfApplied(useGit)
+      change(run.cwd, { 'code.ts': CODE, 'last.txt': 'later\n', 'more.txt': 'more\n' })
+      const host = finishAndKeep(run, next)
+
+      const asked = host.discard(run.id)
+      expect(asked.ok ? '' : asked.error).toContain('holds newer edits that were not accepted')
+      expect(asked.ok ? '' : asked.error).toContain('Choose Remove copy again')
+      expect(asked).toMatchObject({ asksAboutCopy: true })
+      // The host asks again for as long as the window does not say that it shows the question.
+      expect(host.discard(run.id)).toEqual(asked)
+      expect(existsSync(run.cwd)).toBe(true)
+      expect(host.discard(run.id, true)).toEqual({ ok: true, run: null })
+      expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+      expect(readTree(run.project)).toEqual(APPLIED)
+    })
+
+    it.each<{ label: string; edit: (cwd: string) => void }>([
+      { label: 'a deleted file', edit: (cwd) => rmSync(join(cwd, 'last.txt')) },
+      { label: 'an edit that was put back', edit: (cwd) => writeFiles(cwd, { 'code.ts': CODE }) }
+    ])('keeps the copy for $label', ({ edit }) => {
+      const run = prepareHalfApplied()
+      edit(run.cwd)
+      finishAndKeep(run, 'Accept')
+    })
+
+    it.runIf(canCreateSymlink())('keeps the copy for a new link', () => {
+      const run = prepareHalfApplied()
+      symlinkSync('last.txt', join(run.cwd, 'link.txt'))
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(existsSync(join(run.cwd, 'link.txt'))).toBe(true)
+    })
+
+    it('keeps the copy for a new file outside the opened folder', () => {
+      const root = newProject({ 'web/a.txt': 'start\n', 'web/z-last.txt': 'start\n' }, { git: true })
+      const project = join(root, 'web')
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      writeFiles(dirname(run.cwd), { 'outside.txt': 'later\n' })
+      expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(existsSync(join(dirname(run.cwd), 'outside.txt'))).toBe(true)
+    })
+
+    /** A failed Accept of a run with a new folder that holds only an ignored file. By default its name is ignored. */
+    function prepareIgnoredFolder(ignored = 'logs/build.log'): StartedRun & { project: string } {
+      const rules = '*.log\ncoverage/\n'
+      const project = newProject({ 'a.txt': 'start\n', 'z-last.txt': 'start\n', '.gitignore': rules }, { git: true })
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n', [ignored]: 'ignored\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      return run
+    }
+
+    function cloneAgain({ host, id, project }: StartedRun & { project: string }): void {
+      renameSync(project, `${project}-old`)
+      git(`${project}-old`, ['clone', '--no-hardlinks', `${project}-old`, project])
+      // The first Accept into a new folder only asks.
+      expect(host.accept(id, project).ok).toBe(false)
+    }
+
+    it.each([
+      { next: 'Accept', cloned: false },
+      { next: 'launch', cloned: false },
+      { next: 'Accept', cloned: true }
+    ])('keeps the copy for a new file in a folder of ignored files, on the next $next (new clone: $cloned)', ({ next, cloned }) => {
+      const run = prepareIgnoredFolder()
+      const { project } = run
+      writeFiles(run.cwd, { 'logs/notes.md': 'later\n' })
+      if (cloned) {
+        cloneAgain(run)
+      }
+      const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+      if (next === 'Accept') {
+        expect(host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      }
+      expect(host.list()).toMatchObject([{ settled: 'accepted', copyKept: true }])
+      expect(host.list()[0]?.warning).toContain(`It is in ${run.cwd}.`)
+      expect(readFileSync(join(project, 'z-last.txt'), 'utf8')).toBe('agent\n')
+      expect(existsSync(join(project, 'logs'))).toBe(false)
+      expect(readFileSync(join(run.cwd, 'logs/notes.md'), 'utf8')).toBe('later\n')
+    })
+
+    it.each([
+      { cloned: false, reason: 'holds newer edits that were not accepted' },
+      { cloned: true, reason: 'could not be compared with the review' }
+    ])('keeps the copy when a file replaced an ignored folder (new clone: $cloned)', ({ cloned, reason }) => {
+      const run = prepareIgnoredFolder('coverage/index.html')
+      rmSync(join(run.cwd, 'coverage'), { recursive: true })
+      writeFiles(run.cwd, { coverage: 'later\n' })
+      if (cloned) {
+        cloneAgain(run)
+      }
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain(reason)
+      expect(run.host.list()[0]?.warning).toContain(`It is in ${run.cwd}.`)
+      expect(readFileSync(join(run.cwd, 'coverage'), 'utf8')).toBe('later\n')
+    })
+
+    it('says that the copy could not be compared after a new clone, when it has an ignored folder', () => {
+      // Git names only the folder here, so the review does not know the files in it.
+      const run = prepareIgnoredFolder('coverage/index.html')
+      cloneAgain(run)
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(join(run.cwd, 'coverage/index.html'))).toBe(true)
+    })
+
+    it('removes the copy when a folder still holds only ignored files', () => {
+      const run = prepareIgnoredFolder()
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+      expect(existsSync(run.cwd)).toBe(false)
+    })
+
+    it('keeps the copy when it cannot be compared with the review', () => {
+      const run = prepareHalfApplied(true)
+      const link = readFileSync(join(run.cwd, '.git'), 'utf8')
+      // Git answers with an error then, which says nothing about the files.
+      writeFileSync(join(link.replace('gitdir: ', '').trim(), 'index'), 'broken')
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(run.cwd)).toBe(true)
+    })
+
+    it('names the backups too, and keeps them when the copy is removed', () => {
+      const run = prepare()
+      failAt(run, 'swap/inside.txt')
+      writeFiles(run.cwd, { 'more.txt': 'more\n' })
+      expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true, run: { copyKept: true } })
+      expect(readTree(run.project)).toEqual(FINISHED)
+      expect(run.host.list()[0]?.warning).toContain('app/same.txt, gone.txt, logo.png')
+      expect(run.host.discard(run.id).ok).toBe(false)
+      expect(run.host.discard(run.id, true)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run).sort()).toEqual(REPLACED)
+    })
+
+    it('finishes removing the copy at the next launch once the user confirmed it', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      finishAndKeep(run, 'Accept')
+      expect(run.host.discard(run.id).ok).toBe(false)
+      disk.before = (path, operation) => {
+        if (operation === 'rmSync' && path.startsWith(join(run.runsDir, run.id))) {
+          throw new Error('EBUSY: resource busy or locked')
+        }
+      }
+      expect(run.host.discard(run.id, true).ok).toBe(false)
+      disk.before = null
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+      expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+    })
+
+    it('keeps the copy at the next launch when looking it up fails with another error than a missing folder', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      const copy = readTree(run.cwd)
+      finishAndKeep(run, 'Accept')
+      failRead(run.cwd)
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toMatchObject([{ settled: 'accepted', copyKept: true }])
+      expect(host.discard(run.id)).toMatchObject({ ok: false, asksAboutCopy: true })
+      disk.resolve = null
+      expect(readTree(run.cwd)).toEqual(copy)
+    })
+
+    it('keeps the copy when only the first lookup after the edits were applied fails', () => {
+      const run = prepareHalfApplied()
+      let applied = false
+      disk.before = (path, operation) => {
+        applied ||= operation === 'renameSync' && path === join(run.project, 'last.txt')
+      }
+      let failed = false
+      disk.resolve = (path) => {
+        if (applied && !failed && path === run.cwd) {
+          failed = true
+          throw Object.assign(new Error('EIO: i/o error, lstat'), { code: 'EIO' })
+        }
+        return path
+      }
+      const accepted = run.host.accept(run.id, run.project)
+      disk.before = null
+      disk.resolve = null
+      expect(failed).toBe(true)
+      expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      expect(run.host.list()[0]?.warning).toContain('could not be compared with the review')
+      expect(existsSync(run.cwd)).toBe(true)
+    })
+
+    it('keeps the copy when only the lookup before the check outside the opened folder fails', () => {
+      const root = newProject({ 'web/a.txt': 'start\n', 'web/z-last.txt': 'start\n' }, { git: true })
+      const project = join(root, 'web')
+      const run = { ...startRun(project), project }
+      writeFiles(run.cwd, { 'a.txt': 'agent\n', 'z-last.txt': 'agent\n' })
+      stopRun(run)
+      failAt(run, 'z-last.txt')
+      const copy = dirname(run.cwd)
+      writeFiles(copy, { 'outside.txt': 'later\n' })
+      let applied = false
+      disk.before = (path, operation) => {
+        applied ||= operation === 'renameSync' && path === join(project, 'z-last.txt')
+      }
+      let lookups = 0
+      disk.resolve = (path) => {
+        if (applied && path === copy) {
+          lookups += 1
+          return lookups === 2 ? unreadablePath(path) : path
+        }
+        return path
+      }
+      const accepted = run.host.accept(run.id, project)
+      disk.before = null
+      disk.resolve = null
+      expect(lookups).toBeGreaterThanOrEqual(2)
+      expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+      expect(readFileSync(join(copy, 'outside.txt'), 'utf8')).toBe('later\n')
+    })
+
+    it('does not list the run any more when the user deleted the copy', () => {
+      const run = prepareHalfApplied()
+      writeFiles(run.cwd, { 'last.txt': 'later\n' })
+      finishAndKeep(run, 'Accept')
+      rmSync(run.cwd, { recursive: true })
+      expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    })
+  })
+
+  it('still lists the backups when only the run could be saved as accepted', () => {
+    const run = prepare()
+    let saves = 0
+    disk.before = (path, operation) => {
+      saves += operation === 'renameSync' && path.endsWith('accept.json') ? 1 : 0
+      if (saves > 0 && operation === 'writeFileSync' && path.includes('accept.json')) {
+        throw new Error('ENOSPC: no space left on device')
+      }
+    }
+    expect(run.host.accept(run.id, run.project)).toMatchObject({ ok: true })
+    disk.before = null
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([
+      { settled: 'accepted', backups: ['app/same.txt', 'gone.txt', 'logo.png'] }
+    ])
+  })
+
   it('applies every file again when the project was replaced after the first try', () => {
     const run = prepareHalfApplied()
     renameSync(run.project, `${run.project}-old`)
@@ -450,12 +756,22 @@ describe('an interrupted accept', () => {
     return host
   }
 
-  function failAt(run: StartedRun & { project: string }, path: string, failing = 'renameSync'): string {
+  function acceptFailingAt(
+    run: StartedRun & { project: string },
+    path: string,
+    failing = 'renameSync'
+  ): Extract<AgentRunAcceptResult, { ok: false }> {
     failDisk(run, path, failing)
     const accepted = run.host.accept(run.id, run.project)
     disk.before = null
-    expect(accepted.ok).toBe(false)
-    return accepted.ok ? '' : accepted.error
+    if (accepted.ok) {
+      throw new Error('The accept did not fail.')
+    }
+    return accepted
+  }
+
+  function failAt(run: StartedRun & { project: string }, path: string, failing = 'renameSync'): string {
+    return acceptFailingAt(run, path, failing).error
   }
 
   it('keeps the run, says what is left, and finishes on the next Accept when the disk is full', () => {
@@ -491,8 +807,8 @@ describe('an interrupted accept', () => {
 
   it('warns before each new set of backups is deleted, and then discards', () => {
     const run = prepare()
-    failAt(run, 'app/same.txt')
     // The failed Accept named the first backups. Another try makes a new one that nobody was told about.
+    const shown = shownBy(acceptFailingAt(run, 'app/same.txt'))
     writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
     disk.before = (target, operation) => {
       if (operation === 'renameSync' && target === join(run.project, 'app/same.txt')) {
@@ -501,19 +817,126 @@ describe('an interrupted accept', () => {
     }
     const host = createAgentRunHost({ runsDir: run.runsDir })
     disk.before = null
-    const first = host.discard(run.id)
+    const first = host.discard(run.id, false, shown)
     expect(first.ok ? '' : first.error).toContain('app/same.txt')
     expect(backupsOf(run, 'app/same.txt').sort()).toEqual([text({ 2: 'later' }), text({ 2: 'other' })])
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(first))).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
 
-  it('discards at once when a message already said that every backup would be deleted', () => {
+  it('names the files that keep the edits, and asks before it deletes their originals', () => {
+    const run = prepareHalfApplied()
+    const originals = join(run.runsDir, run.id, 'start')
+    const host = createHostThatFailsAt(run, 'last.txt', 'renameSync')
+    const asked = host.discard(run.id)
+    const error = asked.ok ? '' : asked.error
+    expect(error).toContain('This run was not discarded yet')
+    expect(error).toContain(`already has the agent's edits in code.ts. Discard does not undo them`)
+    expect(error).toContain(originals)
+    expect(error).not.toContain('last.txt')
+    expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('names those files in the message of the failed Accept too, and then discards at once', () => {
+    const run = { ...startRun(newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n' })) }
+    const project = run.host.list()[0]?.canonicalRoot ?? ''
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    stopRun(run)
+    const failed = acceptFailingAt({ ...run, project }, 'b.txt')
+    expect(failed.error).toContain(`already has the agent's edits in a.txt.`)
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
+  })
+
+  it('warns until the window says what it showed, because a reload loses the message while the host lives on', () => {
     const run = prepare()
-    const error = failAt(run, 'app/same.txt')
-    expect(error).toContain('gone.txt')
-    expect(error).toContain('Discard deletes these backups too')
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    const failed = acceptFailingAt(run, 'gone.txt', 'unlinkSync')
+    const kept = readTree(join(run.runsDir, run.id))
+    const backups = backupsOf(run)
+    expect(backups).not.toEqual([])
+    // The reloaded window has shown nothing, however often the host answered before.
+    const asked = run.host.discard(run.id)
+    expect(run.host.discard(run.id)).toEqual(asked)
+    expect(asked.ok ? '' : asked.error).toContain('This run was not discarded yet')
+    expect(shownBy(asked)).toEqual(shownBy(failed))
+    expect(readTree(join(run.runsDir, run.id))).toEqual(kept)
+    expect(backupsOf(run)).toEqual(backups)
+
+    expect(run.host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('warns again with the current files when more were applied after the warning', () => {
+    const project = newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n', 'c.txt': 'c\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n', 'c.txt': 'agent\n' })
+    stopRun(run)
+    const outdated = shownBy(acceptFailingAt(run, 'b.txt'))
+    failAt(run, 'c.txt')
+
+    const asked = run.host.discard(run.id, false, outdated)
+    expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt, b.txt.`)
+    expect(readFileSync(join(run.runsDir, run.id, 'start/b.txt'), 'utf8')).toBe('b\n')
+    expect(run.host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+  })
+
+  it('warns again when a new host replaced a file that the user had put back after the warning', () => {
+    const project = newProject({ 'a.txt': 'a\n', 'b.txt': 'b\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'b.txt': 'agent\n' })
+    writeFileSync(join(project, 'a.txt'), 'user\n')
+    stopRun(run)
+    const failed = acceptFailingAt(run, 'b.txt')
+    expect(backupsOf(run)).toEqual(['user\n'])
+    writeFileSync(join(project, 'a.txt'), 'user\n')
+
+    const host = createHostThatFailsAt(run, 'b.txt', 'renameSync')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    const asked = host.discard(run.id, false, shownBy(failed))
+    expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
+    expect(backupsOf(run)).toEqual(['user\n'])
+    expect(readFileSync(join(run.runsDir, run.id, 'start/a.txt'), 'utf8')).toBe('a\n')
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(backupsOf(run)).toEqual([])
+  })
+
+  it('discards without a question when the user already put the files back', () => {
+    const run = prepareHalfApplied()
+    writeFileSync(join(run.project, 'code.ts'), CODE)
+    const host = createHostThatFailsAt(run, 'code.ts', 'renameSync')
+    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'package.json': '{}\n', 'code.ts': CODE, 'last.txt': 'start\n' })
+  })
+
+  it.each([true, false])("asks about a file with another person's edit only while the agent's is in it (put back: %s)", (putBack) => {
+    const project = newProject({ 'a.txt': text(), 'b.txt': 'b\n' })
+    const run = { ...startRun(project), project }
+    writeFiles(run.cwd, { 'a.txt': text({ 1: 'agent' }), 'b.txt': 'agent\n' })
+    writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
+    stopRun(run)
+    failAt(run, 'b.txt')
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text({ 1: 'agent', 4: 'other' }))
+    if (putBack) {
+      writeFileSync(join(project, 'a.txt'), text({ 4: 'other' }))
+    }
+    const host = createHostThatFailsAt(run, putBack ? 'a.txt' : 'b.txt', 'renameSync')
+    let shown: string | undefined
+    if (!putBack) {
+      const asked = host.discard(run.id)
+      expect(asked.ok ? '' : asked.error).toContain(`already has the agent's edits in a.txt.`)
+      shown = shownBy(asked)
+    }
+    expect(host.discard(run.id, false, shown)).toEqual({ ok: true, run: null })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe(text(putBack ? { 4: 'other' } : { 1: 'agent', 4: 'other' }))
+  })
+
+  it('discards at once when the window showed that every backup would be deleted', () => {
+    const run = prepare()
+    const failed = acceptFailingAt(run, 'app/same.txt')
+    expect(failed.error).toContain('gone.txt')
+    expect(failed.error).toContain('Discard deletes these backups too')
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
     expect(run.host.list()).toEqual([])
   })
 
@@ -529,7 +952,7 @@ describe('an interrupted accept', () => {
     const warned = host.discard(run.id)
     expect(warned.ok ? '' : warned.error).toContain('gone.txt')
     expect(backupsOf(run)).toEqual(['gone, other\n'])
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    expect(host.discard(run.id, false, shownBy(warned))).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
 
@@ -541,12 +964,13 @@ describe('an interrupted accept', () => {
         throw new Error('EBUSY')
       }
     }
-    const first = run.host.discard(run.id)
+    const first = discardTwice(run.host, run.id)
     expect(first.ok ? '' : first.error).toContain('This run was discarded, but the isolated copy could not be removed')
     expect(backupsOf(run)).toEqual([])
 
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+    expect(host.blocksAgents(run.cwd)).toContain('already discarded, so no agent can work in it')
     const second = host.discard(run.id)
     expect(second.ok ? '' : second.error).toContain('This run was discarded, but the isolated copy could not be removed')
     disk.before = null
@@ -621,13 +1045,35 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run).sort()).toEqual(REPLACED)
   })
 
+  it.each(['Accept', 'launch'])('applies nothing on the next %s when the project was replaced after every file was applied', (next) => {
+    const run = prepareHalfApplied()
+    failRecord(run)
+    expect(run.host.accept(run.id, run.project).ok).toBe(false)
+    disk.before = null
+    renameSync(run.project, `${run.project}-old`)
+    const replaced = { 'code.ts': CODE.replace('import x', 'import other'), 'last.txt': 'start\n' }
+    writeFiles(run.project, replaced)
+
+    const host = next === 'launch' ? createAgentRunHost({ runsDir: run.runsDir }) : run.host
+    if (next === 'launch') {
+      expect(host.list()).toMatchObject([{ settled: null }])
+      expect(host.list()[0]?.warning).toContain('is no longer the folder')
+    }
+    const asked = host.accept(run.id, run.project)
+    expect(asked.ok ? '' : asked.error).toContain('Choose Accept again')
+    expect(existsSync(run.cwd)).toBe(true)
+    expect(readTree(run.project)).toEqual(replaced)
+    expect(host.accept(run.id, run.project)).toMatchObject({ ok: true, run: null })
+    expect(readTree(run.project)).toEqual({ 'code.ts': WITH_ADDED.replace('import x', 'import other'), 'last.txt': 'agent\n' })
+  })
+
   it('keeps the run and its backups when it cannot be saved as discarded', () => {
     const run = prepare()
     failAt(run, 'app/same.txt')
     const kept = readTree(join(run.runsDir, run.id))
     const backups = backupsOf(run)
     failRecord(run)
-    const failed = run.host.discard(run.id)
+    const failed = discardTwice(run.host, run.id)
     disk.before = null
     expect(failed.ok ? '' : failed.error).toContain('This run was not discarded, because that could not be saved: ENOSPC')
     expect(run.host.list()).toMatchObject([{ settled: null, copyLeft: false }])
@@ -635,7 +1081,9 @@ describe('an interrupted accept', () => {
     expect(backups).not.toEqual([])
     expect(backupsOf(run)).toEqual(backups)
 
-    expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+    // The failure repeats the warning, so the next click is only a retry.
+    expect(failed.ok ? '' : failed.error).toContain('Discard deletes these backups too')
+    expect(run.host.discard(run.id, false, shownBy(failed))).toEqual({ ok: true, run: null })
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
     expect(backupsOf(run)).toEqual([])
   })
@@ -649,7 +1097,7 @@ describe('an interrupted accept', () => {
         throw new Error('ENOSPC: no space left on device')
       }
     }
-    const discarded = run.host.discard(run.id)
+    const discarded = discardTwice(run.host, run.id)
     disk.before = null
     expect(discarded).toEqual({ ok: true, run: null })
     expect(run.host.list()).toEqual([])
@@ -657,6 +1105,101 @@ describe('an interrupted accept', () => {
     expect(backupsOf(run)).toEqual([])
     expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
     expect(readTree(run.project)).toEqual(project)
+  })
+
+  // Only Linux can say which file or folder a descriptor belongs to.
+  it.runIf(process.platform === 'linux').each([
+    'Discard',
+    'launch'
+  ])('counts as discarded when the removal of the record is not flushed, and keeps the recovery files until the next %s', (next) => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    const runDir = join(run.runsDir, run.id)
+    const { 'run.json': _record, ...kept } = readTree(runDir)
+    const backups = backupsOf(run)
+    expect(backups).not.toEqual([])
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync') {
+        throw new Error('ENOSPC: no space left on device')
+      }
+      if (operation === 'fsyncSync' && readlinkSync(`/proc/self/fd/${path}`) === runDir) {
+        throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
+      }
+    }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const failed = attempt === 0 ? discardTwice(run.host, run.id) : run.host.discard(run.id)
+      expect(failed.ok ? '' : failed.error).toContain('This run was discarded, but the isolated copy could not be removed: EIO')
+      expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+      expect(readTree(runDir)).toEqual(kept)
+      expect(backupsOf(run)).toEqual(backups)
+    }
+    disk.before = null
+
+    if (next === 'Discard') {
+      expect(run.host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(backupsOf(run)).toEqual([])
+    } else {
+      const host = createAgentRunHost({ runsDir: run.runsDir })
+      expect(host.list()).toEqual([])
+      expect(host.unreadable()).toEqual([])
+    }
+    expect(existsSync(runDir)).toBe(false)
+  })
+
+  it('says that the run was discarded when only the record of its Accept cannot be deleted', () => {
+    const run = prepare()
+    failAt(run, 'app/same.txt')
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync' || (operation === 'rmSync' && path.endsWith('accept.json'))) {
+        throw new Error('EBUSY: resource busy or locked')
+      }
+    }
+    const discarded = discardTwice(run.host, run.id)
+    disk.before = null
+    expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    expect(run.host.list()).toMatchObject([{ settled: 'discarded', copyLeft: true }])
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([])
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+  })
+
+  it.each([false, true])('removes the copy after a restart when it was discarded without its record (git: %s)', (useGit) => {
+    const run = prepareHalfApplied(useGit)
+    const runDir = join(run.runsDir, run.id)
+    const accepted = 'backups/22222222-2222-4222-8222-222222222222/1/kept.txt'
+    writeFiles(run.runsDir, { [accepted]: 'kept\n' })
+    disk.before = (path, operation) => {
+      if (operation === 'writeFileSync' || (operation === 'rmSync' && path.startsWith(runDir) && !path.endsWith('run.json'))) {
+        throw new Error('EBUSY: resource busy or locked')
+      }
+    }
+    const discarded = discardTwice(run.host, run.id)
+    expect(discarded.ok ? '' : discarded.error).toContain('This run was discarded, but the isolated copy could not be removed')
+    // A launch that cannot remove it either leaves it for the next one.
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(existsSync(runDir)).toBe(true)
+    disk.before = null
+
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.unreadable()).toEqual([])
+    expect(readTree(run.runsDir)).toEqual({ [accepted]: 'kept\n' })
+    expect(existsSync(runDir)).toBe(false)
+    if (useGit) {
+      expect(git(run.project, ['worktree', 'list'])).not.toContain(run.runsDir)
+    }
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
+  })
+
+  it('removes the worktree of a run that has no record at the next launch', () => {
+    const run = prepareHalfApplied(true)
+    rmSync(join(run.runsDir, run.id, 'run.json'))
+    expect(git(run.project, ['worktree', 'list'])).toContain(run.id)
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toEqual([])
+    expect(git(run.project, ['worktree', 'list'])).not.toContain(run.id)
+    expect(existsSync(join(run.runsDir, run.id))).toBe(false)
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
   it.each([false, true])('discards a run whose whole folder is gone, in a git project: %s', (useGit) => {
@@ -738,9 +1281,7 @@ describe('an interrupted accept', () => {
       expect(readTree(outside)).toEqual(before)
       expect(host.accept(run.id, run.project).ok).toBe(false)
       expect(readTree(outside)).toEqual(before)
-      while (!host.discard(run.id).ok) {
-        // The first Discard names the backups.
-      }
+      expect(discardTwice(host, run.id).ok).toBe(true)
       expect(readTree(outside)).toEqual(before)
     }
   )
@@ -789,7 +1330,7 @@ describe('an interrupted accept', () => {
       expect(asked.ok ? '' : asked.error).toContain('app/same.txt, gone.txt')
       expect(asked.ok ? '' : asked.error).toContain('Discard again to delete them')
       expect(backupsOf(run)).toEqual(backups)
-      expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+      expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
       expect(backupsOf(run)).toEqual([])
       expect(readTree(run.project)).toEqual(project)
     })
@@ -848,12 +1389,22 @@ describe('an interrupted accept', () => {
     expect(host.list()).toMatchObject([{ settled: 'accepted', backups: ['data'] }])
   })
 
-  it('discards a run at once when its saved Accept cannot be read and there are no backups', () => {
-    const run = prepare()
+  it('says that the changed files are unknown when the saved Accept cannot be read, also after a warning that named them', () => {
+    const run = prepareHalfApplied()
+    const named = shownBy(run.host.discard(run.id))
+    const originals = join(run.runsDir, run.id, 'start')
     writeFileSync(join(run.runsDir, run.id, 'accept.json'), 'damaged')
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toMatchObject([{ acceptUnreadable: true, backups: [] }])
-    expect(host.discard(run.id)).toEqual({ ok: true, run: null })
+    const asked = host.discard(run.id, false, named)
+    const error = asked.ok ? '' : asked.error
+    expect(error).toContain('This run was not discarded yet')
+    expect(error).toContain(`it is unknown which files in the open project already have the agent's edits`)
+    expect(error).toContain(originals)
+    expect(readFileSync(join(originals, 'code.ts'), 'utf8')).toBe(CODE)
+    expect(host.discard(run.id, false, shownBy(asked))).toEqual({ ok: true, run: null })
+    expect(existsSync(originals)).toBe(false)
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
   it('does not offer a run whose backups cannot be listed, and keeps them', () => {
@@ -879,6 +1430,88 @@ describe('an interrupted accept', () => {
     const host = createAgentRunHost({ runsDir: run.runsDir })
     expect(host.list()).toEqual([])
     expect(host.unreadable()).toEqual([run.id])
+  })
+
+  it('says that nothing was done and where the run is when it could not be read', () => {
+    const run = prepare()
+    writeFileSync(join(run.runsDir, run.id, 'run.json'), 'damaged')
+    const project = readTree(run.project)
+    const kept = readTree(run.runsDir)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    for (const result of [host.accept(run.id, run.project), host.discard(run.id), host.stop(run.id)]) {
+      const error = result.ok ? '' : result.error
+      expect(error).toContain('nothing was done')
+      expect(error).toContain(join(run.runsDir, run.id))
+    }
+    expect(readTree(run.project)).toEqual(project)
+    expect(readTree(run.runsDir)).toEqual(kept)
+  })
+
+  it('lists if an Accept was started, also when it is not finished or its saved state cannot be read', () => {
+    const run = prepare()
+    expect(run.host.list()).toMatchObject([{ settled: null, acceptStarted: false }])
+    failAt(run, 'app/same.txt')
+    expect(run.host.list()).toMatchObject([{ settled: null, acceptStarted: true }])
+    const statePath = join(run.runsDir, run.id, 'accept.json')
+    const saved = readFileSync(statePath)
+    writeFileSync(statePath, 'damaged')
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([
+      { settled: null, acceptUnreadable: true, acceptStarted: true }
+    ])
+    writeFileSync(statePath, saved)
+    expect(createAgentRunHost({ runsDir: run.runsDir }).list()).toMatchObject([{ settled: 'accepted', acceptStarted: true }])
+  })
+
+  it('says which runs are kept when the folder of all runs could not be read', () => {
+    const run = prepare()
+    const gone = randomUUID()
+    const project = readTree(run.project)
+    const kept = readTree(run.runsDir)
+    failRead(run.runsDir)
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    disk.resolve = null
+    expect(host.unreadable()).toBeNull()
+    for (const act of [(id: string) => host.accept(id, run.project), host.discard, host.stop]) {
+      const result = act(run.id)
+      const error = result.ok ? '' : result.error
+      expect(error).toContain('nothing was done')
+      expect(error).toContain(join(run.runsDir, run.id))
+      expect(act(gone)).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
+    }
+    expect(readTree(run.project)).toEqual(project)
+    expect(readTree(run.runsDir)).toEqual(kept)
+  })
+
+  it.each([true, false])('looks up no path for an id that is not a run id (runs folder could be read: %s)', (readable) => {
+    const run = prepare()
+    const outside = `${run.runsDir}-outside`
+    writeFiles(outside, { 'run.json': 'damaged' })
+    writeFiles(run.runsDir, { 'other/run.json': 'damaged' })
+    if (!readable) {
+      failRead(run.runsDir)
+    }
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    const looked: string[] = []
+    disk.resolve = (path) => {
+      looked.push(path)
+      return path
+    }
+    for (const id of [`../${basename(outside)}`, `${run.id}/../../${basename(outside)}`, 'other', '.']) {
+      for (const result of [host.accept(id, run.project), host.discard(id), host.stop(id)]) {
+        expect(result).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
+      }
+    }
+    disk.resolve = null
+    expect(looked).toEqual([])
+  })
+
+  it('says that the edits may be applied when the user discards a run that the host accepted by itself', () => {
+    const run = prepareHalfApplied()
+    const host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(host.list()).toEqual([])
+    expect(host.discard(run.id)).toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
+    expect(RUN_NOT_AVAILABLE).toContain('may already have been applied')
+    expect(readFileSync(join(run.project, 'code.ts'), 'utf8')).toBe(WITH_ADDED)
   })
 
   it('ignores a planted record that points outside the project', () => {

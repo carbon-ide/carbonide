@@ -37,12 +37,22 @@ export type ChatAttachment = { kind: AttachmentKind; path: string }
 /** A file or folder on this computer that a message can take along. */
 export type ChatFile = ChatAttachment & { name: string; size: number }
 
-export type ChatMessage = {
+/** What the user sends in one message. */
+export type ChatPrompt = {
   prompt: string
   attachments?: ChatAttachment[]
   /** What the context chips stand for. The agent reads it after the prompt. */
   context?: string
 }
+
+/**
+ * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
+ * marks a message of another thread that the user referred to. Those threads share a part of the room.
+ */
+export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true }
+
+/** How the first message of a referred thread starts. The host tells the threads apart by it. */
+export const LINKED_THREAD_INTRO = 'The user refers to the thread "'
 
 /**
  * In these modes the user still approves what goes beyond an edit in the run worktree. Auto lets the vendor approve
@@ -66,8 +76,8 @@ export type ModelChoice = {
 /** A model that the user added because the vendor does not list it. */
 export type CustomModel = { provider: AdapterProvider; id: string; label: string }
 
-/** Saved with the app settings. A part is absent until the user sets it. */
-export type ChatPreferences = {
+/** The chat preferences about models. Each one is absent until the user sets it. */
+export type ModelPreferences = {
   /** For new threads. */
   lastChoice?: ModelChoice
   /** For new threads of one project, by its path. These come before `lastChoice`. */
@@ -77,7 +87,7 @@ export type ChatPreferences = {
   effortKeys?: { increase?: string; decrease?: string }
 }
 
-export type ChatSendRequest = ChatMessage & Partial<ModelChoice> & {
+export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> & {
   /** Made by the sender. Every event of the chat carries it, so a late event of another chat can be ignored. */
   chatId: string
   /** The project the user sees. The host refuses the turn when another one is open by then. */
@@ -92,11 +102,22 @@ export type ChatSendRequest = ChatMessage & Partial<ModelChoice> & {
    */
   provider?: AdapterProvider
   goal?: string
+  /**
+   * Null goes back to the vendor's default in the same session. A provider without a model means that default too, but
+   * Claude and Codex then go on in a new session, which cannot keep the earlier model or effort.
+   */
+  model?: string | null
+  /** The conversation before this prompt. The host passes it on only when it has no session to resume. */
+  history?: ChatMessage[]
+  /** Text that belongs to this prompt and that the agent has not seen yet. It is always passed on. */
+  added?: ChatMessage[]
+  /** The run that holds the edits of this chat, for a host that does not know the chat. */
+  runId?: string
   /** For this turn. The host refuses a mode the agent does not enforce. Without it the turn is Supervised. */
   permissionMode?: PermissionMode
 }
 
-export type ChatSteerRequest = ChatMessage & {
+export type ChatSteerRequest = ChatPrompt & {
   chatId: string
   /** The turn that the message was written for, from `chat.turn`. The host refuses it when another one runs by then. */
   turnId: string
@@ -121,6 +142,11 @@ export type ChatAnswerRequest = {
   /** `files` are absolute paths. The agent gets them in the text of the answer. */
   | { answer: string; files?: string[] }
 )
+
+/** An answer to a question of the agent, as a later session may see it. A secret one is never passed on or saved. */
+export function answerText({ secret }: { secret?: boolean }, answer: string): string {
+  return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
+}
 
 /** `unknown` means that a steered message went out but no answer came, so the agent may have it. */
 export type ChatResult = { ok: true } | { ok: false; error: string; unknown?: true }
@@ -153,9 +179,17 @@ export type ChatAgentEvent = {
 /** Names the turn that runs now. An agent that works on a goal can go on to another one in the same session. */
 export type ChatTurnEvent = { type: 'chat.turn'; turnId: string }
 
+/** A turn got its isolated copy. `branch` is the project's branch at that time, or null when it has none. */
+export type ChatStartedEvent = {
+  type: 'chat.started'
+  runId: string
+  provider: AdapterProvider
+  branch: string | null
+}
+
 export type ChatEvent = {
   chatId: string
-  event: AdapterEvent | ChatReleasedEvent | ChatAgentEvent | ChatTurnEvent
+  event: AdapterEvent | ChatReleasedEvent | ChatStartedEvent | ChatAgentEvent | ChatTurnEvent
 }
 
 export type ChatSkill = {
@@ -176,7 +210,10 @@ export type ChatApi = {
   options: () => Promise<AdapterDescriptor[]>
   /** The usage limits that apply to a model. Starts no turn. Empty when the vendor reports none. */
   limits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  /** Resolves when the turn has started. Its output and its end arrive as events. */
+  /**
+   * Resolves when the turn has started. Its output and its end arrive as events. When it is refused, the agent did not
+   * get the message, and `session.ended` may already have said why.
+   */
   send: (request: ChatSendRequest) => Promise<ChatResult>
   /** Gives a message to the turn that runs. It is refused when the agent cannot take one now. */
   steer: (request: ChatSteerRequest) => Promise<ChatResult>
@@ -192,6 +229,13 @@ export type ChatApi = {
   /** Lets the user choose files for an answer. Resolves with their paths, or none when the user cancels. */
   pickFiles: () => Promise<string[]>
   onEvent: (listener: (event: ChatEvent) => void) => () => void
+}
+
+export const PROVIDER_LABELS: Record<AdapterProvider, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  cursor: 'Cursor',
+  fake: 'The test agent'
 }
 
 /** Across all answers to the questions an agent asks together. */
@@ -313,13 +357,31 @@ function isChatAttachment(value: unknown): value is ChatAttachment {
   )
 }
 
-function isChatMessage({ prompt, attachments, context }: ChatMessage): boolean {
+export function isChatFile(value: unknown): value is ChatFile {
+  const file = value as ChatFile | null
+  return isChatAttachment(file) && typeof file.name === 'string' && typeof file.size === 'number'
+}
+
+function isChatPrompt({ prompt, attachments, context }: ChatPrompt): boolean {
   return (
     isNonEmptyString(prompt) &&
     prompt.length <= MESSAGE_LIMIT &&
     (attachments === undefined ||
       (Array.isArray(attachments) && attachments.length <= MAX_ATTACHMENTS && attachments.every(isChatAttachment))) &&
     (context === undefined || (typeof context === 'string' && context.length <= CONTEXT_LIMIT))
+  )
+}
+
+export function isChatMessages(value: unknown): value is ChatMessage[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (message: ChatMessage | null) =>
+        !!message &&
+        (message.from === 'user' || message.from === 'agent' || message.from === 'context') &&
+        typeof message.text === 'string' &&
+        (message.linked === undefined || message.linked === true)
+    )
   )
 }
 
@@ -349,14 +411,17 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.root) &&
     (request.folder === null || isFolderIdentity(request.folder)) &&
-    isChatMessage(request) &&
+    isChatPrompt(request) &&
     isOptionalText(request.goal) &&
     isOptionalText(request.original) &&
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
     // A model means nothing without its provider.
     (request.provider === undefined
-      ? request.model === undefined && request.effort === undefined && request.serviceTier === undefined
-      : isModelChoice(request))
+      ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
+      : isModelChoice({ ...request, model: request.model ?? undefined })) &&
+    (request.history === undefined || isChatMessages(request.history)) &&
+    (request.added === undefined || isChatMessages(request.added)) &&
+    (request.runId === undefined || isNonEmptyString(request.runId))
   )
 }
 
@@ -369,7 +434,7 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.turnId) &&
     (request.messageId === undefined || (typeof request.messageId === 'string' && UUID.test(request.messageId))) &&
-    isChatMessage(request)
+    isChatPrompt(request)
   )
 }
 
@@ -389,14 +454,10 @@ export function isChatControlRequest(value: unknown): value is ChatControlReques
   )
 }
 
-/** Keeps what is valid, so one damaged entry does not lose the rest. Undefined when nothing is left. */
-export function parseChatPreferences(value: unknown): ChatPreferences | undefined {
-  if (!value || typeof value !== 'object') {
-    return undefined
-  }
-  const raw = value as Record<keyof ChatPreferences, unknown>
+/** Keeps what is valid, so one damaged entry does not lose the rest. */
+export function parseModelPreferences(raw: Partial<Record<keyof ModelPreferences, unknown>>): ModelPreferences {
   const isSaved = (choice: unknown): choice is ModelChoice => isModelChoice(choice) && isVendorProvider(choice.provider)
-  const preferences: ChatPreferences = {}
+  const preferences: ModelPreferences = {}
   if (isSaved(raw.lastChoice)) {
     preferences.lastChoice = raw.lastChoice
   }
@@ -418,7 +479,7 @@ export function parseChatPreferences(value: unknown): ChatPreferences | undefine
       ...(isNonEmptyString(decrease) ? { decrease } : {})
     }
   }
-  return Object.keys(preferences).length > 0 ? preferences : undefined
+  return preferences
 }
 
 function isAnswerFile(value: unknown): value is string {
@@ -457,6 +518,16 @@ function isChatAgentEvent(event: Partial<ChatAgentEvent>): boolean {
   return isAdapterProvider(event.provider) && typeof event.label === 'string' && isAdapterCapabilities(event.capabilities)
 }
 
+function isChatStartedEvent(value: unknown): value is ChatStartedEvent {
+  const event = value as ChatStartedEvent | null | undefined
+  return (
+    event?.type === 'chat.started' &&
+    isNonEmptyString(event.runId) &&
+    isAdapterProvider(event.provider) &&
+    (event.branch === null || typeof event.branch === 'string')
+  )
+}
+
 export function isChatEvent(value: unknown): value is ChatEvent {
   if (!value || typeof value !== 'object') {
     return false
@@ -470,5 +541,5 @@ export function isChatEvent(value: unknown): value is ChatEvent {
   }
   return event?.type === 'chat.agent'
     ? isChatAgentEvent(event as Partial<ChatAgentEvent>)
-    : event?.type === 'chat.released' || isAdapterEvent(event)
+    : event?.type === 'chat.released' || isChatStartedEvent(event) || isAdapterEvent(event)
 }

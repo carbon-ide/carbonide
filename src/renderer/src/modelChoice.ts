@@ -7,20 +7,15 @@ import {
   type AdapterUsageWindow
 } from '../../shared/adapters'
 import {
+  PROVIDER_LABELS,
   allowsChat,
+  type ChatAgent,
   type ChatApi,
-  type ChatPreferences,
   type CustomModel,
   type ModelChoice
 } from '../../shared/chat'
+import type { ChatPreferences } from '../../shared/threads'
 import type { Chat, PickChoice } from './chat'
-
-const PROVIDER_LABELS: Record<AdapterProvider, string> = {
-  claude: 'Claude',
-  codex: 'Codex',
-  cursor: 'Cursor',
-  fake: 'Test agent'
-}
 
 export function providerLabel(provider: AdapterProvider): string {
   return PROVIDER_LABELS[provider]
@@ -43,6 +38,16 @@ export function readyVendors(adapters: AdapterDescriptor[]): AdapterDescriptor[]
     ({ provider, available, login, capabilities }) =>
       isVendorProvider(provider) && available && login?.state === 'ready' && allowsChat(capabilities)
   )
+}
+
+export function readyAgents(adapters: AdapterDescriptor[]): ChatAgent[] {
+  return readyVendors(adapters).map(({ provider, capabilities }) => ({
+    provider,
+    label: providerLabel(provider),
+    permissionModes: capabilities.permissionModes,
+    resume: capabilities.resume,
+    goals: capabilities.goals === true
+  }))
 }
 
 /** The models that the vendor lists, then the ones that the user added. */
@@ -117,7 +122,8 @@ export function shortcutOf(event: KeyPress): string | null {
   if (['Control', 'Meta', 'Alt', 'AltGraph', 'Shift', 'Dead'].includes(key) || !(ctrlKey || metaKey || altKey)) {
     return null
   }
-  if (!altKey && RESERVED.has(key)) {
+  // Alt with these arrows moves through the turns of a thread.
+  if (altKey ? key === 'ArrowUp' || key === 'ArrowDown' : RESERVED.has(key)) {
     return null
   }
   return [ctrlKey && 'Ctrl', metaKey && 'Cmd', altKey && 'Alt', shiftKey && 'Shift', key].filter(Boolean).join('+')
@@ -186,11 +192,13 @@ export function useModelChoices({
   }, [api])
 
   useEffect(() => {
-    setExtras([])
     if (root) {
       refresh()
     }
   }, [refresh, root])
+
+  // The other models were picked for the next message of one thread.
+  useEffect(() => setExtras([]), [root, chat.activeId])
 
   const choiceFor: PickChoice = (thread, asked) => {
     const wanted =
@@ -236,14 +244,7 @@ export function useModelChoices({
   const { choose: chooseForThread, follow } = chat
   // Before the paint, so the rail never shows the permission modes of another agent than the picked one.
   useLayoutEffect(() => {
-    const agents = readyVendors(adapters ?? []).map(({ provider, capabilities }) => ({
-      provider,
-      label: providerLabel(provider),
-      permissionModes: capabilities.permissionModes,
-      resume: capabilities.resume,
-      goals: capabilities.goals === true
-    }))
-    follow({ provider: provider ?? null, agents })
+    follow({ provider: provider ?? null, agents: readyAgents(adapters ?? []) })
   }, [adapters, follow, provider])
 
   const choose = useCallback(

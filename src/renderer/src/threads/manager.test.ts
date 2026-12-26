@@ -1,0 +1,1401 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import type { ChatAgent, ChatResult } from '../../../shared/chat'
+import type { FolderIdentity } from '../../../shared/folder'
+import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
+import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
+import { fakeChat, memoryStore } from './rail.fixture'
+
+const HOUR = 3_600_000
+
+let made: ThreadManager[] = []
+
+const FOLDER: FolderIdentity = { ino: '1', birthtime: '1' }
+
+const texts = (items: ThreadItem[]) => items.map((item) => (item.kind === 'tool' ? item.name : item.text))
+
+const CLAUDE: ChatAgent = {
+  provider: 'claude',
+  label: 'Claude',
+  permissionModes: ['supervised', 'full-access'],
+  resume: true
+}
+
+async function setup({
+  store = memoryStore(),
+  onLimit = 'ask' as OnLimit,
+  titleModel = false,
+  folder = FOLDER,
+  /** The agent that the host names for a thread without a provider. */
+  agent = CLAUDE
+} = {}) {
+  const chat = fakeChat(undefined, agent)
+  const notice = vi.fn()
+  const manager = createThreadManager({
+    root: '/project',
+    folder: () => folder,
+    defaultMode: () => 'supervised',
+    chat: chat.api,
+    store,
+    onLimit: () => onLimit,
+    hasTitleModel: () => titleModel,
+    notice,
+    onReleased: () => undefined
+  })
+  made.push(manager)
+  await vi.advanceTimersByTimeAsync(0)
+  const get = (id: string): Thread => {
+    const thread = manager.find(id)
+    if (!thread) {
+      throw new Error(`There is no thread ${id}.`)
+    }
+    return thread
+  }
+  return {
+    ...chat,
+    store,
+    notice,
+    manager,
+    get,
+    openId: () => manager.getState().openId ?? '',
+    section: (id: string) =>
+      threadSections(manager.getState()).find(({ threads }) => threads.some((thread) => thread.id === id))?.section,
+    status: (id: string) => statusOf(manager.getState(), get(id)),
+    /** Sends a message in a new thread, and ends its turn with a reply. */
+    talk: async (text: string, reply: string | null = 'Done.'): Promise<string> => {
+      manager.newThread()
+      const id = manager.getState().openId ?? ''
+      manager.setDraft(id, { text })
+      manager.send(id)
+      await vi.advanceTimersByTimeAsync(0)
+      if (reply !== null) {
+        chat.emit(id, { type: 'text', text: reply })
+        chat.emit(id, { type: 'session.ended', reason: 'completed' })
+      }
+      return id
+    }
+  }
+}
+
+beforeEach(() => {
+  vi.useFakeTimers()
+})
+
+afterEach(() => {
+  made.forEach((manager) => manager.dispose())
+  made = []
+  vi.useRealTimers()
+})
+
+describe('the thread list', () => {
+  it('creates and switches threads, and shows what each one waits for', async () => {
+    const { manager, get, emit, section, status, talk, openId } = await setup()
+    const first = await talk('First task', null)
+    const second = await talk('Second task', null)
+    expect(first).not.toBe(second)
+    expect([section(first), status(first)]).toEqual(['Working', 'working'])
+
+    emit(first, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
+    expect([section(first), status(first)]).toEqual(['Active', 'approval'])
+    emit(first, { type: 'request.resolved', requestId: 'p' })
+    emit(first, { type: 'question', requestId: 'q', prompt: 'Which?' })
+    expect(status(first)).toBe('input')
+    emit(first, { type: 'session.ended', reason: 'completed' })
+    expect(status(first)).toBe('unread')
+
+    manager.open(first)
+    expect(openId()).toBe(first)
+    expect(status(first)).toBe('idle')
+    expect(get(second).running).toBe(true)
+  })
+
+  it('pins in the order the user chooses', async () => {
+    const { manager, talk } = await setup()
+    const ids = [await talk('A'), await talk('B'), await talk('C')]
+    ids.forEach((id) => manager.pin(id))
+    const pinned = () =>
+      threadSections(manager.getState())
+        .find(({ section }) => section === 'Pinned')
+        ?.threads.map((thread) => thread.title)
+    expect(pinned()).toEqual(['A', 'B', 'C'])
+    manager.movePinned(ids[2]!, ids[0]!)
+    expect(pinned()).toEqual(['C', 'A', 'B'])
+    manager.movePinned(ids[2]!, null)
+    expect(pinned()).toEqual(['A', 'B', 'C'])
+  })
+
+  it('brings a snoozed thread back for an approval, a question, an error, a message, and in time', async () => {
+    const { manager, emit, section, talk } = await setup()
+    const id = await talk('Work', null)
+    const snooze = (): void => {
+      manager.snooze(id, Date.now() + HOUR)
+      expect(section(id)).toBe('Snoozed')
+    }
+    snooze()
+    emit(id, { type: 'text', text: 'Working on it.' })
+    expect(section(id)).toBe('Snoozed')
+    emit(id, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
+    expect(section(id)).toBe('Active')
+    snooze()
+    emit(id, { type: 'question', requestId: 'q', prompt: 'Which?' })
+    expect(section(id)).toBe('Active')
+    snooze()
+    emit(id, { type: 'session.ended', reason: 'error', error: 'Overloaded' })
+    expect(section(id)).toBe('Active')
+    snooze()
+    manager.setDraft(id, { text: 'Again' })
+    manager.send(id)
+    expect(section(id)).toBe('Working')
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    snooze()
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(section(id)).toBe('Active')
+  })
+
+  it('settles after a week without use, and a new message brings the thread back', async () => {
+    const { manager, section, talk } = await setup()
+    const [id, never] = [await talk('Work'), await talk('Keep')]
+    manager.setNeverSettle(never, true)
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect([section(id), section(never)]).toEqual(['Settled', 'Active'])
+    manager.setDraft(id, { text: 'More' })
+    manager.send(id)
+    expect(section(id)).toBe('Working')
+  })
+
+  it('undoes a pin, settle, snooze, archive or discarded draft for five seconds', async () => {
+    const { manager, get, section, talk, openId } = await setup()
+    const id = await talk('Work')
+    const actions = {
+      Pinned: () => manager.pin(id),
+      Settled: () => manager.settle(id),
+      Snoozed: () => manager.snooze(id, Date.now() + HOUR),
+      Archived: () => manager.archive(id)
+    }
+    for (const [name, run] of Object.entries(actions)) {
+      run()
+      expect(section(id)).toBe(name)
+      await vi.advanceTimersByTimeAsync(UNDO_MS - 1)
+      manager.undo()
+      expect(section(id)).toBe('Active')
+    }
+    manager.newThread()
+    const draft = openId()
+    manager.setDraft(draft, { text: 'Not sent' })
+    manager.discardDraft(draft)
+    expect(manager.find(draft)).toBeUndefined()
+    manager.undo()
+    expect(get(draft).draft.text).toBe('Not sent')
+
+    manager.pin(id)
+    await vi.advanceTimersByTimeAsync(UNDO_MS)
+    expect(manager.getState().undo).toBeNull()
+    manager.undo()
+    expect(section(id)).toBe('Pinned')
+  })
+})
+
+describe('a restart', () => {
+  it('restores the list, the open thread and the run of each thread', async () => {
+    const before = await setup()
+    const { manager } = before
+    const [pinned, settled, snoozed, archived, open] = [
+      await before.talk('Pinned one'),
+      await before.talk('Settled one'),
+      await before.talk('Snoozed one'),
+      await before.talk('Archived one'),
+      await before.talk('Open one', null)
+    ]
+    before.publish({ chatId: open, event: { type: 'chat.started', runId: 'run-1', provider: 'codex', branch: 'dev' } })
+    manager.pin(pinned)
+    manager.settle(settled)
+    manager.snooze(snoozed, Date.now() + HOUR)
+    manager.archive(archived)
+    // The window closes without a dispose, as it does when the app quits.
+    manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    expect([pinned, settled, snoozed, archived].map(after.section)).toEqual(['Pinned', 'Settled', 'Snoozed', 'Archived'])
+    expect(after.openId()).toBe(open)
+    expect(after.get(open).items.map((item) => item.kind)).toEqual(['user', 'note'])
+    after.manager.setDraft(open, { text: 'Go on' })
+    after.manager.send(open)
+    expect(after.api.send).toHaveBeenCalledWith({
+      chatId: open,
+      root: '/project',
+      folder: FOLDER,
+      prompt: 'Go on',
+      permissionMode: 'supervised',
+      provider: 'codex',
+      runId: 'run-1',
+      history: [{ from: 'user', text: 'Open one' }]
+    })
+  })
+
+  it('ends the calls of a turn that was cut off, and saves only a part of a long output', async () => {
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'tool', callId: 'a', name: 'Bash', target: 'npm test' })
+    before.emit(id, { type: 'tool.ended', callId: 'a', status: 'completed', output: `${'x'.repeat(50_000)}end`, exitCode: 0 })
+    before.emit(id, { type: 'tool', callId: 'b', name: 'Bash', target: 'npm run build' })
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    const [, done, cut] = after.get(id).items
+    expect(done).toMatchObject({ kind: 'tool', status: 'completed', output: expect.stringMatching(/^…x{9997}end$/) })
+    expect(cut).toMatchObject({ kind: 'tool', status: 'stopped' })
+  })
+
+  it('goes on with the request of a thread that a limit stopped before the restart', async () => {
+    const before = await setup()
+    const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]
+    before.emit(began, { type: 'text', text: 'Half' })
+    for (const id of [began, never]) {
+      before.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    }
+    before.manager.flush()
+
+    const { manager, api } = await setup({ store: memoryStore(before.store.saved) })
+    manager.resume(began)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Continue where you stopped.', original: 'Work' })
+    manager.resume(never)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: never, prompt: 'Look' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('original')
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
+  })
+
+  it('keeps the permission mode of a thread, but not when another folder is at the path', async () => {
+    const before = await setup()
+    const id = await before.talk('Work')
+    before.manager.setMode(id, 'full-access')
+    before.manager.flush()
+    const agent = { provider: 'claude' as const, label: 'Claude', permissionModes: ['supervised' as const, 'full-access' as const], resume: true }
+    for (const [folder, mode] of [[FOLDER, 'full-access'], [{ ino: '2', birthtime: '2' }, 'supervised']] as const) {
+      const after = await setup({ store: memoryStore({ ...before.store.saved }), folder })
+      after.manager.follow({ provider: 'claude', agents: [agent] })
+      after.manager.open(id)
+      expect(after.manager.modeOf(id)).toBe(mode)
+      after.manager.setDraft(id, { text: 'More' })
+      after.manager.send(id, 'stay', [{ provider: 'claude' }])
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ folder, permissionMode: mode })
+    }
+  })
+
+  it('tries a failed save again by itself, and says once that it failed', async () => {
+    const { store, notice, talk } = await setup()
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockRejectedValueOnce(new Error('Full.')).mockRejectedValueOnce(new Error('Full.'))
+    await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('could not be saved'))
+    expect(JSON.stringify(store.saved)).not.toContain('Done.')
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(JSON.stringify(store.saved)).toContain('Done.')
+    expect(notice).toHaveBeenCalledOnce()
+    const saves = store.save.mock.calls.length
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(store.save).toHaveBeenCalledTimes(saves)
+  })
+
+  it.each(['flush', 'dispose'] as const)('saves what is not confirmed yet on %s, and reports when that fails', async (leave) => {
+    const { manager, store, notice, talk } = await setup()
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.flush()
+    expect(store.flush).not.toHaveBeenCalled()
+
+    // The host never answers this save, so nothing says that it is on the disk.
+    store.save.mockReturnValue(new Promise(() => undefined))
+    await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    store.flush.mockReturnValueOnce({ ok: false, error: 'Full.' })
+    manager.flush()
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Full.'))
+    expect(JSON.stringify(store.saved)).not.toContain('Done.')
+    manager[leave]()
+    expect(JSON.stringify(store.saved)).toContain('Done.')
+  })
+
+  it('saves only the threads that changed, and one save at a time', async () => {
+    const { manager, store, talk } = await setup()
+    const [one, two] = [await talk('One'), await talk('Two')]
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockClear()
+    const sent = () => store.save.mock.calls.map(([, { changed }]) => changed.map(({ id }) => id))
+
+    let finish = (): void => undefined
+    store.save.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+    manager.setDraft(one, { text: 'A' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one]])
+    // The first save is still under way, so these wait for the next one.
+    manager.setDraft(two, { text: 'B' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.setDraft(two, { text: 'BC' })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one]])
+    finish()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one], [two]])
+    expect(store.save.mock.lastCall?.[1].changed[0]?.draft.text).toBe('BC')
+
+    // Only the index changes.
+    manager.open(one)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(sent()).toEqual([[one], [two], []])
+    expect(store.save.mock.lastCall?.[1].index).toMatchObject({ openThreadId: one, threads: [two, one] })
+  })
+
+  it('saves the last state on dispose while a save is still under way', async () => {
+    const { manager, store, talk } = await setup()
+    const id = await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    store.save.mockReturnValue(new Promise(() => undefined))
+    manager.setDraft(id, { text: 'A' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.setDraft(id, { text: 'AB' })
+    manager.dispose()
+    expect(store.saved['/project']?.threads.find((thread) => thread.id === id)?.draft.text).toBe('AB')
+  })
+
+  it('saves a discarded draft again after an undo', async () => {
+    const { manager, store, openId } = await setup()
+    const id = openId()
+    manager.setDraft(id, { text: 'Later' })
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.discardDraft(id)
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).not.toContain('Later')
+    manager.undo()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).toContain('Later')
+  })
+
+  it('does not save over threads that could not be read', async () => {
+    const store = memoryStore()
+    store.load.mockRejectedValueOnce(new Error('No access.'))
+    const { notice, talk } = await setup({ store })
+    await talk('Work')
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(notice).toHaveBeenCalledWith(expect.stringContaining('No access.'))
+    expect(store.save).not.toHaveBeenCalled()
+  })
+})
+
+describe('sending', () => {
+  it('gives each of several models a thread of its own', async () => {
+    const { manager, api, get, openId } = await setup()
+    const id = openId()
+    manager.setDraft(id, { text: 'Compare', files: ['/a.png'] })
+    manager.send(id, 'stay', [
+      { provider: 'claude', model: 'opus' },
+      { provider: 'codex' },
+      { provider: 'claude', model: 'haiku' }
+    ])
+    const requests = api.send.mock.calls.map(([request]) => request)
+    expect(requests.map(({ provider, model }) => [provider, model])).toEqual([
+      ['claude', 'opus'],
+      ['codex', undefined],
+      ['claude', 'haiku']
+    ])
+    expect(new Set(requests.map(({ chatId }) => chatId)).size).toBe(3)
+    for (const request of requests) {
+      expect(request).toMatchObject({ prompt: 'Compare', attachments: [{ kind: 'image', path: '/a.png' }] })
+      expect(get(request.chatId).running).toBe(true)
+    }
+  })
+
+  it('goes on in the same thread with another vendor, which gets the run and the earlier messages', async () => {
+    const { manager, api, get, publish, talk } = await setup()
+    const id = await talk('Work')
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+    manager.setDraft(id, { text: 'More' })
+    manager.send(id, 'stay', [{ provider: 'codex', model: 'gpt', effort: 'high' }])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: id,
+      provider: 'codex',
+      model: 'gpt',
+      effort: 'high',
+      runId: 'run-1',
+      history: expect.arrayContaining([{ from: 'user', text: 'Work' }])
+    })
+    // The start of the turn does not undo a choice that the user made for the next message.
+    manager.choose(id, { provider: 'cursor' })
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'codex', branch: null } })
+    expect(get(id)).toMatchObject({ provider: 'cursor', model: null, sent: { codex: { model: 'gpt', effort: 'high' } } })
+  })
+
+  it('keeps the model, effort and speed in a side chat and a fork, and drops them in a new thread', async () => {
+    const { manager, api, get, openId, talk } = await setup()
+    const id = await talk('Work')
+    const choice = { provider: 'claude' as const, model: 'opus', effort: 'high', serviceTier: 'fast' }
+    manager.choose(id, choice)
+    manager.startSide(id, { text: 'Why?' })
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Why?', ...choice })
+    manager.fork(id, get(id).items.findIndex((item) => item.kind === 'agent'))
+    expect(openId()).not.toBe(id)
+    expect(get(openId())).toMatchObject(choice)
+    manager.newThread()
+    expect(get(openId())).toMatchObject({ provider: null, model: null })
+    expect(get(openId()).effort).toBeUndefined()
+  })
+
+  it('leaves a fresh draft open after a background start, and can go to the next thread', async () => {
+    const { manager, get, talk, openId } = await setup()
+    const next = await talk('Next one')
+    vi.setSystemTime(Date.now() + 1)
+    manager.newThread()
+    const first = openId()
+    manager.setDraft(first, { text: 'In the background' })
+    manager.send(first, 'background')
+    expect(get(first).running).toBe(true)
+    const draft = openId()
+    expect(draft).not.toBe(first)
+    expect(get(draft)).toMatchObject({ items: [], draft: { text: '' } })
+
+    manager.setDraft(draft, { text: 'And then this' })
+    manager.send(draft, 'next')
+    expect(get(draft).running).toBe(true)
+    expect(openId()).toBe(next)
+  })
+
+  it('marks a thread that is not on screen when its turn is refused', async () => {
+    const { manager, api, get, status, openId } = await setup()
+    api.send.mockResolvedValue({ ok: false, error: 'No agent is ready.' })
+    const id = openId()
+    manager.setDraft(id, { text: 'Work' })
+    manager.send(id, 'background')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'No agent is ready.' })
+    expect(status(id)).toBe('unread')
+
+    manager.open(id)
+    manager.setDraft(id, { text: 'Again' })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(status(id)).toBe('idle')
+  })
+
+  it.each([
+    ['ends the snooze of a thread whose turn is refused', false, 'Active'],
+    ['keeps the snooze when the user stopped the turn', true, 'Snoozed']
+  ])('%s', async (_name, stops, place) => {
+    const { manager, api, section, openId } = await setup()
+    let refuse: (() => void) | undefined
+    api.send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          refuse = () => resolve({ ok: false, error: 'No agent is ready.' })
+        })
+    )
+    const id = openId()
+    manager.setDraft(id, { text: 'Work' })
+    manager.send(id, 'background')
+    manager.snooze(id, Date.now() + HOUR)
+    if (stops) {
+      manager.stop(id)
+    }
+    refuse?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(section(id)).toBe(place)
+  })
+
+  it('does not let a late refusal of an earlier send or stop change the next turn', async () => {
+    const { manager, api, emit, get, openId } = await setup()
+    const late: Array<() => void> = []
+    const refusal = () =>
+      new Promise<{ ok: false; error: string }>((resolve) => {
+        late.push(() => resolve({ ok: false, error: 'Too late.' }))
+      })
+    api.send.mockImplementationOnce(refusal)
+    api.stop.mockImplementationOnce(refusal)
+    const id = openId()
+    manager.setDraft(id, { text: 'First' })
+    manager.send(id)
+    manager.stop(id)
+    emit(id, { type: 'session.ended', reason: 'cancelled' })
+    manager.setDraft(id, { text: 'Second' })
+    manager.send(id)
+    manager.stop(id)
+
+    late.forEach((refuse) => refuse())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).running).toBe(true)
+    expect(manager.getState().live[id]?.stopping).toBe(true)
+    expect(get(id).items.some((item) => item.kind === 'error')).toBe(false)
+    emit(id, { type: 'text', text: 'Still here.' })
+    expect(texts(get(id).items).at(-1)).toBe('Still here.')
+  })
+
+  it('shows the note of a restarted host in a thread whose turn is over', async () => {
+    const { emit, get, talk } = await setup()
+    const id = await talk('Work')
+    emit(id, { type: 'warning', message: 'The host restarted.' })
+    expect(get(id).items.at(-1)).toEqual({ kind: 'note', text: 'The host restarted.' })
+    expect(get(id).running).toBe(false)
+  })
+
+  it('sends the files and thread references again when it retries a message that the agent did not get', async () => {
+    const { manager, api, talk, openId } = await setup()
+    const other = await talk('Pick a color', 'Blue.')
+    manager.newThread()
+    const id = openId()
+    api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })
+    manager.setDraft(id, { text: 'Use it', files: ['/a.png'], threads: [{ id: other, title: 'Pick a color' }] })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    manager.resume(id)
+    const [first, second] = api.send.mock.calls.slice(-2).map(([request]) => request)
+    // The host has named the agent of the thread by then.
+    expect(second).toEqual({ ...first, provider: 'claude' })
+  })
+
+  it('sends the messages of a thread that the user refers to', async () => {
+    const { manager, api, talk, openId } = await setup()
+    const other = await talk('Pick a color', 'Blue.')
+    manager.newThread()
+    manager.setDraft(openId(), { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
+    manager.send(openId())
+    expect(api.send.mock.lastCall?.[0].added).toEqual([
+      { from: 'context', text: 'The user refers to the thread "Pick a color". Its messages follow.', linked: true },
+      { from: 'context', text: 'The user wrote in that thread:\nPick a color', linked: true },
+      { from: 'context', text: 'The agent wrote in that thread:\nBlue.', linked: true }
+    ])
+  })
+
+  it('still has the messages of a referred thread after a restart, as they were sent', async () => {
+    const before = await setup()
+    const other = await before.talk('Pick a color', 'Blue.')
+    before.manager.newThread()
+    const id = before.openId()
+    before.manager.setDraft(id, { text: 'Use it', threads: [{ id: other, title: 'Pick a color' }] })
+    before.manager.send(id)
+    const added = before.api.send.mock.lastCall?.[0].added ?? []
+    expect(added).toHaveLength(3)
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    // The other thread goes on, but the reference stays what the agent got.
+    before.manager.setDraft(other, { text: 'Red instead' })
+    before.manager.send(other)
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.send(id)
+    const history = [
+      { from: 'user', text: 'Use it\nReferred to the thread "Pick a color"' },
+      // Marked, so the host can keep them from pushing out the thread's own messages.
+      ...added
+    ]
+    expect(after.api.send.mock.lastCall?.[0].history).toEqual(history)
+    after.manager.startSide(id, { text: 'Why?' })
+    expect(after.api.send.mock.lastCall?.[0].history).toEqual([...history, { from: 'user', text: 'Go on' }])
+    // A reference to this thread does not take the messages of its own references along.
+    after.manager.newThread()
+    after.manager.setDraft(after.openId(), { text: 'And this', threads: [{ id, title: 'Use it' }] })
+    after.manager.send(after.openId())
+    expect(JSON.stringify(after.api.send.mock.lastCall?.[0].added)).not.toContain('Blue.')
+  })
+
+  it('keeps accepted answers with their questions for the next session, but no secret and no refused one', async () => {
+    const { manager, api, emit, get, store, talk } = await setup()
+    const id = await talk('Style the card', null)
+    const ask = (requestId: string, prompt: string, secret = false) => {
+      const question = { type: 'question', requestId, prompt, secret } as const
+      emit(id, question)
+      return { ...question, sessionId: 's' }
+    }
+    emit(id, { type: 'text', text: 'Looking.' })
+    const style = ask('q1', 'CSS modules or Tailwind?')
+    api.answer.mockResolvedValueOnce({ ok: false, error: 'Still starting.' })
+    manager.answer(id, style, { answer: 'Tailwind' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(texts(get(id).items)).toEqual(['Style the card', 'Looking.', 'Still starting.'])
+
+    // The agent reacts before the host confirms the answer.
+    api.answer.mockImplementationOnce(async () => {
+      emit(id, { type: 'text', text: 'CSS modules it is.' })
+      return { ok: true }
+    })
+    manager.answer(id, style, { answer: 'CSS modules' })
+    await vi.advanceTimersByTimeAsync(0)
+    manager.answer(id, ask('q2', 'Which API key?', true), { answer: 'sk-123' })
+    await vi.advanceTimersByTimeAsync(0)
+    emit(id, { type: 'text', text: 'Done.' })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+
+    manager.setDraft(id, { text: 'Go on' })
+    manager.send(id)
+    expect(api.send.mock.lastCall?.[0].history).toEqual([
+      { from: 'user', text: 'Style the card' },
+      { from: 'agent', text: 'Looking.' },
+      { from: 'agent', text: 'CSS modules or Tailwind?' },
+      { from: 'user', text: 'CSS modules' },
+      { from: 'agent', text: 'CSS modules it is.' },
+      { from: 'agent', text: 'Which API key?' },
+      { from: 'user', text: '[This answer is secret and was left out.]' },
+      { from: 'agent', text: 'Done.' }
+    ])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(JSON.stringify(store.saved)).toContain('CSS modules')
+    expect(JSON.stringify(store.saved)).not.toContain('sk-123')
+  })
+})
+
+describe('answers that wait for the host at the same time', () => {
+  it.each([
+    ['in the order they were given', [0, 1, 2]],
+    ['in another order', [2, 0, 1]]
+  ])('stay in the order they were given when the host confirms them %s', async (_name, order) => {
+    const { manager, api, emit, get, talk } = await setup()
+    const id = await talk('Style the card', null)
+    const settle: Array<() => void> = []
+    const answer = (requestId: string, ok = true): void => {
+      const question = { type: 'question', requestId, prompt: `${requestId}?` } as const
+      emit(id, question)
+      api.answer.mockReturnValueOnce(
+        new Promise((resolve) => {
+          settle.push(() => resolve(ok ? { ok } : { ok, error: 'Refused.' }))
+        })
+      )
+      manager.answer(id, { ...question, sessionId: 's' }, { answer: `${requestId}!` })
+    }
+    answer('a')
+    answer('refused', false)
+    answer('b')
+    emit(id, { type: 'text', text: 'I see.' })
+    for (const index of order) {
+      settle[index]?.()
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    expect(texts(get(id).items)).toEqual([
+      'Style the card',
+      'a?',
+      'a!',
+      'b?',
+      'b!',
+      'I see.',
+      'Refused.'
+    ])
+  })
+})
+
+describe('side chats and forks', () => {
+  it('keeps a side chat out of its parent until the user adds the result', async () => {
+    const { manager, api, emit, get, section, talk, openId } = await setup()
+    const parent = await talk('Build it', 'Built.')
+    const before = get(parent)
+    manager.setDraft(parent, { text: '/side Why this way?' })
+    manager.send(parent)
+    await vi.advanceTimersByTimeAsync(0)
+    const side = manager.getState().sideId ?? ''
+    expect(openId()).toBe(parent)
+    expect(section(side)).toBeUndefined()
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        chatId: side,
+        prompt: 'Why this way?',
+        history: [
+          { from: 'user', text: 'Build it' },
+          { from: 'agent', text: 'Built.' }
+        ]
+      })
+    )
+    emit(side, { type: 'text', text: 'It is simpler.' })
+    emit(side, { type: 'session.ended', reason: 'completed' })
+    expect(get(parent).items).toEqual(before.items)
+
+    manager.addSideResult(side)
+    expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'It is simpler.' })
+    const added = [{ from: 'context', text: 'The user added this result of a side chat:\nIt is simpler.' }]
+    // The agent did not get the first message, and the end of the turn says why before the refusal does.
+    api.send.mockImplementationOnce(async () => {
+      emit(parent, { type: 'session.ended', reason: 'error', error: 'Remove notes.md.' })
+      return { ok: false, error: 'Remove notes.md.' }
+    })
+    manager.setDraft(parent, { text: 'Go on' })
+    manager.send(parent)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(parent).items.filter((item) => item.kind === 'error')).toHaveLength(1)
+    manager.setDraft(parent, { text: 'Go on' })
+    manager.send(parent)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: parent, added }))
+    expect(get(parent).undelivered).toEqual([])
+  })
+
+  it('takes the files and thread references of the message along', async () => {
+    const { manager, api, get, talk } = await setup()
+    const other = await talk('Pick a color', 'Blue.')
+    const id = await talk('Build it')
+    const draft = { files: ['/shot.png'], threads: [{ id: other, title: 'Pick a color' }] }
+    manager.setDraft(id, { ...draft, text: '/side What is wrong here?' })
+    manager.send(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: manager.getState().sideId,
+      attachments: [{ kind: 'image', path: '/shot.png' }],
+      added: expect.arrayContaining([{ from: 'context', text: expect.stringContaining('Blue.'), linked: true }])
+    })
+
+    manager.setDraft(id, { ...draft, text: '/side' })
+    manager.send(id)
+    expect(get(manager.getState().sideId ?? '').draft).toEqual({ ...draft, text: '', quote: null })
+  })
+
+  it('keeps a side chat that holds only a cited plan', async () => {
+    const { manager, get, talk } = await setup()
+    const id = await talk('Build it')
+    const cite = (): string => {
+      manager.cite(id, 'The plan')
+      manager.setDraft(id, { text: '/side' })
+      manager.send(id)
+      return manager.getState().sideId ?? ''
+    }
+    const closed = cite()
+    manager.closeSide()
+    expect(get(closed).draft.citations).toEqual(['The plan'])
+    const left = cite()
+    manager.newThread()
+    expect(get(left).draft.citations).toEqual(['The plan'])
+  })
+
+  it('keeps an empty draft that has a side chat, and the side chat when the draft is discarded', async () => {
+    const { manager, get, section, talk, openId } = await setup()
+    const other = await talk('Other')
+    manager.newThread()
+    const draft = openId()
+    manager.setDraft(draft, { text: '/side How does routing work?' })
+    manager.send(draft)
+    const side = manager.getState().sideId ?? ''
+    manager.open(other)
+    expect(section(draft)).toBe('Active')
+    manager.newThread()
+    expect(openId()).not.toBe(draft)
+
+    manager.discardDraft(draft)
+    expect(manager.find(draft)).toBeUndefined()
+    expect(section(side)).toBe('Working')
+    manager.undo()
+    expect(get(side).parentId).toBe(draft)
+    expect(section(draft)).toBe('Active')
+  })
+
+  it('sends no history with the first message of a new thread that was an unused side chat', async () => {
+    const before = await setup()
+    const parent = await before.talk('Build it', 'Built.')
+    before.manager.setDraft(parent, { text: '/side' })
+    before.manager.send(parent)
+    const side = before.manager.getState().sideId ?? ''
+    expect(before.get(side).context).toHaveLength(2)
+    before.manager.flush()
+
+    // The parent is gone, and the side chat was loaded as a thread of its own.
+    const saved = before.store.saved['/project']!
+    const threads = saved.threads.filter(({ id }) => id === side).map((thread) => ({ ...thread, parentId: null }))
+    const after = await setup({ store: memoryStore({ '/project': { ...saved, threads } }) })
+    expect(after.openId()).toBe(side)
+    after.manager.setDraft(side, { text: 'Something new' })
+    after.manager.send(side)
+    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: side, prompt: 'Something new' })
+    expect(after.api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
+  })
+
+  it('is named after the question, not after the passage', async () => {
+    const { manager, get, talk } = await setup()
+    const id = await talk('Build it', 'Built.')
+    manager.startSide(id, { quote: 'One\n\nTwo' })
+    const side = manager.getState().sideId ?? ''
+    manager.setDraft(side, { text: 'why this way?' })
+    manager.send(side)
+    expect(get(side).title).toBe('Why this way?')
+  })
+
+  it('forks the conversation up to the chosen reply', async () => {
+    const { manager, api, emit, get, talk, openId } = await setup()
+    const id = await talk('One', 'First reply')
+    manager.setDraft(id, { text: 'Two' })
+    manager.send(id)
+    emit(id, { type: 'text', text: 'Second reply' })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    manager.fork(id, 1)
+    const fork = openId()
+    expect(fork).not.toBe(id)
+    expect(get(fork)).toMatchObject({ title: 'One (fork)', runId: null })
+    expect(texts(get(fork).items)).toEqual(['One', 'First reply'])
+    expect(get(id).items).toHaveLength(4)
+    manager.setDraft(fork, { text: 'Another way' })
+    manager.send(fork)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: fork,
+      history: [
+        { from: 'user', text: 'One' },
+        { from: 'agent', text: 'First reply' }
+      ]
+    })
+  })
+})
+
+describe('usage limits', () => {
+  const limitAt = (time: number) =>
+    ({ type: 'session.ended', reason: 'error', error: 'Limit reached', usagePause: { resetsAt: time / 1000 } }) as const
+
+  it('waits for the user, or resumes at the reset', async () => {
+    const { manager, api, emit, status, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work', null)
+    emit(id, limitAt(Date.now() + HOUR))
+    expect(status(id)).toBe('limited')
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(api.send).toHaveBeenCalledOnce()
+    manager.resume(id)
+    expect(api.send).toHaveBeenCalledTimes(2)
+
+    emit(id, limitAt(Date.now() + HOUR))
+    manager.setResumeAtReset(id, true)
+    await vi.advanceTimersByTimeAsync(HOUR - 1000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(status(id)).toBe('working')
+  })
+
+  it.each(['settle', 'archive'] as const)('does not resume a thread after %s, unless that is undone', async (action) => {
+    const { manager, api, emit, get, section, talk } = await setup({ onLimit: 'resume' })
+    const id = await talk('Work', null)
+    emit(id, limitAt(Date.now() + HOUR))
+    manager[action](id)
+    manager.undo()
+    expect(get(id).limit?.resume).toBe(true)
+    manager[action](id)
+    const place = section(id)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(section(id)).toBe(place)
+  })
+
+  it.each(['settle', 'archive'] as const)('does not resume the side chats of a thread after %s, unless that is undone', async (action) => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    const ask = (question: string): string => {
+      manager.startSide(id, { text: question })
+      return manager.getState().sideId ?? ''
+    }
+    const [limited, running] = [ask('Why?'), ask('How?')]
+    emit(limited, limitAt(Date.now() + HOUR))
+    manager[action](id)
+    expect(get(limited).limit?.resume).toBe(false)
+    manager.undo()
+    expect(get(limited).limit?.resume).toBe(true)
+    manager[action](id)
+    // This one reaches the limit only after the user was done with the thread.
+    emit(running, limitAt(Date.now() + HOUR))
+    const sent = api.send.mock.calls.length
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(sent)
+  })
+
+  it.each(['settle', 'archive'] as const)('resumes a side chat that was started after %s of its parent', async (action) => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager[action](id)
+    await vi.advanceTimersByTimeAsync(1000)
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the choice to resume a side chat of a settled thread while its limit still holds', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    manager.settle(id)
+    emit(side, limitAt(reset))
+    expect(get(side).limit?.resume).toBe(false)
+    manager.setResumeAtReset(side, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    emit(side, limitAt(reset))
+    expect(get(side).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(4)
+  })
+
+  it.each(['after the limit', 'while the turn runs'])(
+    'does not resume by itself when the user picks another provider %s, until that is chosen again',
+    async (time) => {
+      const { manager, api, emit, get, publish, talk } = await setup({ onLimit: 'resume' })
+      vi.setSystemTime(1_800_000_000_000)
+      const id = await talk('Work', null)
+      publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+      const reset = Date.now() + HOUR
+      if (time === 'after the limit') {
+        emit(id, limitAt(reset))
+        manager.choose(id, { provider: 'claude', model: 'opus' })
+        expect(get(id).limit).toEqual({ resetsAt: reset, resume: true, provider: 'claude' })
+        manager.settle(id)
+        manager.choose(id, { provider: 'codex' })
+        manager.undo()
+      } else {
+        manager.choose(id, { provider: 'codex' })
+        emit(id, limitAt(reset))
+      }
+      expect(get(id).limit).toEqual({ resetsAt: reset, resume: false, provider: 'claude' })
+      manager.setResumeAtReset(id, true)
+      expect(get(id).limit?.resume).toBe(false)
+      manager.choose(id, { provider: 'claude' })
+      expect(get(id).limit?.resume).toBe(false)
+      await vi.advanceTimersByTimeAsync(HOUR / 2)
+      expect(api.send).toHaveBeenCalledOnce()
+
+      manager.setResumeAtReset(id, true)
+      await vi.advanceTimersByTimeAsync(HOUR / 2 + 20_000)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(api.send.mock.lastCall?.[0].provider).toBe('claude')
+    }
+  )
+
+  it('does not resume a saved thread with another provider than the one that reached the limit', async () => {
+    const before = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await before.talk('Work', null)
+    before.publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+    before.emit(id, limitAt(Date.now() + HOUR))
+    before.manager.flush()
+    const saved = before.store.saved['/project']!
+    saved.threads = saved.threads.map((thread) => ({ ...thread, provider: 'codex' }))
+    const after = await setup({ store: memoryStore({ '/project': saved }) })
+    after.manager.follow({ provider: 'codex', agents: [CLAUDE, { ...CLAUDE, provider: 'codex', label: 'Codex' }] })
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(after.api.send).not.toHaveBeenCalled()
+  })
+
+  it('does not settle a thread in the sweep that resumes its side chat', async () => {
+    const { manager, api, emit, get, section, status, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    emit(side, limitAt(Date.now() + HOUR))
+    // The host names the agent of the side chat.
+    await vi.advanceTimersByTimeAsync(0)
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(status(side)).toBe('working')
+    expect(section(id)).toBe('Active')
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+  })
+
+  it('does not settle a thread after a week while its side chat is running', async () => {
+    const { manager, emit, get, section, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work')
+    manager.startSide(id, { text: 'Why?' })
+    const side = manager.getState().sideId ?? ''
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect(section(id)).toBe('Active')
+    emit(side, limitAt(Date.now() + HOUR))
+    expect(get(side).limit?.resume).toBe(true)
+    manager.resume(side)
+    // The limit is over once the host accepted the turn.
+    await vi.advanceTimersByTimeAsync(0)
+    emit(side, { type: 'session.ended', reason: 'completed' })
+    manager.sweep()
+    expect(section(id)).toBe('Settled')
+  })
+
+  /** A thread in Full access that waits for a reset, and that Carbonide reads again only after it. */
+  const reopenedAfterReset = async () => {
+    const before = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await before.talk('Work', null)
+    before.publish({ chatId: id, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
+    before.manager.setMode(id, 'full-access')
+    before.emit(id, limitAt(Date.now() + HOUR))
+    before.manager.dispose()
+    vi.setSystemTime(Date.now() + 2 * HOUR)
+    const after = await setup({ store: memoryStore(before.store.saved), agent: { ...CLAUDE, provider: 'codex' } })
+    return { ...after, id }
+  }
+
+  it('waits for the agents after a restart, and then resumes in the mode of the thread', async () => {
+    const { manager, api, get, status, id } = await reopenedAfterReset()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(api.send).not.toHaveBeenCalled()
+    // The model picker asks for them.
+    expect(api.options).not.toHaveBeenCalled()
+    expect([status(id), get(id).limit?.resume]).toEqual(['limited', true])
+
+    manager.follow({ provider: 'claude', agents: [CLAUDE] })
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'full-access' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).limit).toBeNull()
+  })
+
+  it('asks once more for an agent that was not listed, and resumes in a mode that it offers', async () => {
+    const { manager, api, id } = await reopenedAfterReset()
+    api.options.mockResolvedValueOnce([
+      {
+        provider: 'claude',
+        available: true,
+        login: { provider: 'claude', state: 'ready', hint: null },
+        capabilities: { ...EMPTY_CAPABILITIES, permissionModes: ['supervised'], resume: true }
+      }
+    ])
+    manager.follow({ provider: 'codex', agents: [{ ...CLAUDE, provider: 'codex', label: 'Codex' }] })
+    expect(api.send).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.options).toHaveBeenCalledOnce()
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'supervised' })
+  })
+
+  it.each([
+    ['is still not listed', async () => []],
+    ['cannot be asked for', () => Promise.reject(new Error('No answer.'))]
+  ])('lets the host decide about a due thread whose agent %s', async (_name, options) => {
+    const { manager, api, get, id } = await reopenedAfterReset()
+    // The thread is not on screen.
+    manager.newThread()
+    api.options.mockImplementation(options)
+    api.send.mockResolvedValueOnce({ ok: false, error: 'Claude: Log in first.' })
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(api.options).toHaveBeenCalledOnce()
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, provider: 'claude', permissionMode: 'full-access' })
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'Claude: Log in first.' })
+    expect(get(id)).toMatchObject({ unread: true, limit: { resume: false } })
+  })
+
+  it('does not resume a thread when the user turns that off while the agents are asked for', async () => {
+    const { manager, api, id } = await reopenedAfterReset()
+    let list: (() => void) | undefined
+    api.options.mockImplementationOnce(() => new Promise((resolve) => (list = () => resolve([]))))
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.options).toHaveBeenCalledOnce()
+    manager.setResumeAtReset(id, false)
+    list?.()
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(api.send).not.toHaveBeenCalled()
+  })
+
+  it('keeps the limit of a resume that the host refuses, so the user can try it again', async () => {
+    const { manager, api, get, status, id } = await reopenedAfterReset()
+    const { limit } = get(id)
+    api.send.mockResolvedValueOnce({ ok: false, error: 'Not allowed.' })
+    manager.follow({ provider: 'claude', agents: [CLAUDE] })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(get(id).items.at(-1)).toEqual({ kind: 'error', text: 'Not allowed.' })
+    expect(status(id)).toBe('limited')
+    // It is not sent and refused every few seconds.
+    expect(get(id).limit).toEqual({ ...limit, resume: false })
+    expect(api.send).toHaveBeenCalledOnce()
+
+    manager.resume(id)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(get(id).limit).toBeNull()
+  })
+
+  describe('a message that the user stops', () => {
+    /** A thread that waits for a reset, and a new message in it that the host has not answered yet. */
+    const sending = async () => {
+      const rail = await setup({ onLimit: 'resume' })
+      vi.setSystemTime(1_800_000_000_000)
+      const reset = Date.now() + HOUR
+      const id = await rail.talk('Work', null)
+      rail.emit(id, limitAt(reset))
+      expect(rail.get(id).limit?.resume).toBe(true)
+      let answer: ((result: ChatResult) => void) | undefined
+      rail.api.send.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)))
+      const send = (): void => {
+        rail.manager.setDraft(id, { text: 'A mistake' })
+        rail.manager.send(id)
+      }
+      return {
+        ...rail,
+        id,
+        reset,
+        send,
+        answer: async (result: ChatResult): Promise<void> => {
+          answer?.(result)
+          await vi.advanceTimersByTimeAsync(0)
+        },
+        /** Lets the reset pass, and expects that only the two messages from the user were sent. */
+        staysStopped: async (): Promise<void> => {
+          expect(rail.get(id).limit?.resume ?? false).toBe(false)
+          await vi.advanceTimersByTimeAsync(2 * HOUR)
+          expect(rail.api.send).toHaveBeenCalledTimes(2)
+          expect(rail.get(id).running).toBe(false)
+        }
+      }
+    }
+    const refusal = { ok: false, error: 'The turn was stopped before the agent started.' } as const
+    const cancelled = { type: 'session.ended', reason: 'cancelled' } as const
+
+    it.each(['no event', 'the event first', 'the refusal first'])(
+      'is not sent at the reset when the host refuses the turn, with %s',
+      async (order) => {
+        const { manager, emit, id, send, answer, staysStopped } = await sending()
+        send()
+        manager.stop(id)
+        if (order === 'the event first') {
+          emit(id, cancelled)
+        }
+        await answer(refusal)
+        if (order === 'the refusal first') {
+          emit(id, cancelled)
+        }
+        await staysStopped()
+      }
+    )
+
+    it.each(['no event', 'the event first', 'the refusal first', 'the limit'])(
+      'is not sent at the reset when the user stops its run instead, with %s',
+      async (order) => {
+        const { manager, api, publish, emit, id, reset, send, answer, staysStopped } = await sending()
+        send()
+        publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null } })
+        manager.markRunStopped('another run')
+        expect(manager.find(id)?.limit?.resume).toBe(true)
+        manager.markRunStopped('run')
+        if (order === 'the event first') {
+          emit(id, cancelled)
+        } else if (order === 'the limit') {
+          emit(id, limitAt(reset))
+        }
+        await answer({ ok: false, error: 'The session was cancelled before it started.' })
+        if (order === 'the refusal first') {
+          emit(id, cancelled)
+        }
+        await staysStopped()
+        expect(api.stop).not.toHaveBeenCalled()
+      }
+    )
+
+    it.each(['before', 'after'])('is not sent at the reset when Stop comes %s the host accepted the turn', async (time) => {
+      const { manager, emit, id, send, answer, staysStopped } = await sending()
+      send()
+      if (time === 'before') {
+        manager.stop(id)
+      }
+      await answer({ ok: true })
+      if (time === 'after') {
+        manager.stop(id)
+      }
+      emit(id, cancelled)
+      await staysStopped()
+    })
+
+    it('is not sent at the reset when the stopped turn still reaches the limit', async () => {
+      const { manager, emit, id, reset, send, answer, staysStopped } = await sending()
+      send()
+      await answer({ ok: true })
+      manager.stop(id)
+      emit(id, limitAt(reset))
+      await staysStopped()
+    })
+
+    it('is not sent at the reset after the undo of an earlier action', async () => {
+      const { manager, id, send, answer, staysStopped } = await sending()
+      manager.settle(id)
+      send()
+      manager.stop(id)
+      await answer(refusal)
+      manager.undo()
+      await staysStopped()
+    })
+  })
+
+  it('stays snoozed when it resumes at the reset, until the user writes', async () => {
+    const { manager, api, emit, section, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.snooze(id, Date.now() + 7 * 24 * HOUR)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(section(id)).toBe('Snoozed')
+
+    // The same limit still holds, so the thread only waits longer.
+    emit(id, limitAt(reset))
+    expect(section(id)).toBe('Snoozed')
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(section(id)).toBe('Snoozed')
+
+    manager.setDraft(id, { text: 'And then this' })
+    manager.send(id)
+    expect(section(id)).toBe('Working')
+  })
+
+  it('waits between attempts when the limit still holds after its reset, and gives up in the end', async () => {
+    const { api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() - 1000
+    const id = await talk('Work', null)
+    api.send.mockImplementation(async () => {
+      setTimeout(() => emit(id, limitAt(reset)), 1)
+      return { ok: true }
+    })
+    emit(id, limitAt(reset))
+    await vi.advanceTimersByTimeAsync(4 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(2 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(5 * HOUR)
+    expect(api.send.mock.calls.length).toBeLessThanOrEqual(7)
+    expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
+  })
+
+  it('keeps the choice for one thread while the same limit holds, but not for the next limit', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.setResumeAtReset(id, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    emit(id, limitAt(reset))
+    expect(get(id).limit?.resume).toBe(true)
+    await vi.advanceTimersByTimeAsync(6 * 60_000)
+    expect(api.send).toHaveBeenCalledTimes(3)
+
+    emit(id, limitAt(Date.now() + HOUR))
+    expect(get(id).limit?.resume).toBe(false)
+    await vi.advanceTimersByTimeAsync(2 * HOUR)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it('follows the setting again after the user sends a message, even while the same limit holds', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    vi.setSystemTime(1_800_000_000_000)
+    const reset = Date.now() + HOUR
+    const id = await talk('Work', null)
+    emit(id, limitAt(reset))
+    manager.setResumeAtReset(id, true)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    emit(id, { type: 'session.ended', reason: 'completed' })
+
+    manager.setDraft(id, { text: 'And then this' })
+    manager.send(id)
+    emit(id, limitAt(reset))
+    expect(get(id).limit).toEqual({ resetsAt: reset, resume: false })
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps the message that the user is writing when it resumes', async () => {
+    const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+    const id = await talk('Work', null)
+    const draft = { text: 'And then this', files: ['/a.png'] }
+    emit(id, limitAt(Date.now() + HOUR))
+    manager.setDraft(id, draft)
+    await vi.advanceTimersByTimeAsync(HOUR + 20_000)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(get(id).draft).toMatchObject(draft)
+    emit(id, limitAt(Date.now() + HOUR))
+    manager.resume(id)
+    expect(get(id).draft).toMatchObject(draft)
+  })
+
+  it.each([
+    ['resume', 'Active', true],
+    ['snooze', 'Snoozed', false]
+  ] as const)('can %s by default', async (onLimit, place, resume) => {
+    const { emit, get, section, talk } = await setup({ onLimit })
+    vi.setSystemTime(1_800_000_000_000)
+    const id = await talk('Work', null)
+    emit(id, limitAt(Date.now() + HOUR))
+    expect(section(id)).toBe(place)
+    expect(get(id).limit).toEqual({ resetsAt: Date.now() + HOUR, resume })
+  })
+})
+
+describe('titles', () => {
+  it('come from the first prompt, and a title from the user stays', async () => {
+    const { manager, store, get, talk } = await setup()
+    const id = await talk('fix the login')
+    expect(get(id).title).toBe('Fix the login')
+    manager.rename(id, 'Mine')
+    manager.setDraft(id, { text: 'more' })
+    manager.send(id)
+    expect(get(id).title).toBe('Mine')
+    expect(store.title).not.toHaveBeenCalled()
+  })
+
+  it('come from the title model when there is one', async () => {
+    const { manager, store, notice, get, talk } = await setup({ titleModel: true })
+    const id = await talk('fix the login')
+    expect(get(id).title).toBe('A title from the model')
+    store.title.mockResolvedValueOnce({ ok: false, error: 'No key.' })
+    await manager.regenerateTitle(id)
+    expect(notice).toHaveBeenCalledWith('No key.')
+    expect(get(id).title).toBe('Fix the login')
+  })
+
+  it.each([
+    { ok: false, error: 'The title model did not answer.' },
+    { ok: true, title: 'Too late' }
+  ] as const)('stay as the user renames them while the title model works (it succeeds: $ok)', async (result) => {
+    const { manager, store, get, talk } = await setup({ titleModel: true })
+    const id = await talk('fix the login')
+    let finish: ((value: typeof result) => void) | undefined
+    store.title.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const request = manager.regenerateTitle(id)
+    manager.rename(id, 'My title')
+    finish?.(result)
+    await request
+    expect(get(id)).toMatchObject({ title: 'My title', titleFixed: true })
+  })
+
+  it.each([
+    { ok: false, error: 'The title model did not answer.' },
+    { ok: true, title: 'Too late' }
+  ] as const)('stay as the last request made them when an earlier one ends later (it succeeds: $ok)', async (late) => {
+    const { manager, store, notice, get, talk } = await setup({ titleModel: true })
+    let finish: ((value: typeof late) => void) | undefined
+    store.title.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve
+      })
+    )
+    const id = await talk('fix the login')
+    await manager.regenerateTitle(id)
+    expect(get(id).title).toBe('A title from the model')
+    finish?.(late)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).title).toBe('A title from the model')
+    expect(notice).not.toHaveBeenCalled()
+  })
+
+  it('do not come from an answer to a question of the agent', async () => {
+    const { manager, emit, get, talk } = await setup()
+    const id = await talk('fix the login', null)
+    const question = { type: 'question', requestId: 'q', prompt: 'Which page?' } as const
+    emit(id, question)
+    manager.answer(id, { ...question, sessionId: 's' }, { answer: 'The admin page' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).items).toHaveLength(3)
+    await manager.regenerateTitle(id)
+    expect(get(id).title).toBe('Fix the login')
+  })
+})

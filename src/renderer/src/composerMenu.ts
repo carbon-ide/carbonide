@@ -1,7 +1,7 @@
 import { isVendorProvider, type AdapterProvider, type AdapterUsageWindow } from '../../shared/adapters'
 import type { Chat } from './chat'
 import type { ChatState } from './chatState'
-import { fileChip, modelChip, projectChip, threadChip, type ContextChip } from './draft'
+import { fileChip, modelChip, projectChip, threadChip, type ContextChip, type EarlierThread } from './draft'
 import { modelsOf, type ModelChoices } from './modelChoice'
 
 export type MenuTrigger = { kind: '/' | '$' | '@'; query: string; start: number }
@@ -47,8 +47,9 @@ const COMMANDS: Command[] = [
     detail: 'Shorten the conversation for the agent',
     available: ({ agent }) => agent?.capabilities.compact === true
   },
-  { command: 'clear', detail: 'Start an empty chat' },
-  { command: 'fork', detail: 'Go on in a new chat with this conversation' },
+  { command: 'clear', detail: 'Start an empty thread' },
+  { command: 'fork', detail: 'Go on in a new thread with this conversation' },
+  { command: 'side', detail: 'Ask something in a side chat', takesText: true },
   { command: 'context', detail: 'Show what the agent works with' },
   { command: 'goal', detail: 'Set a goal for the agent', takesText: true, available: (_state, takesGoal) => takesGoal },
   { command: 'goal pause', detail: 'Keep the goal, but stop working on it', available: ({ goal }) => goal !== null },
@@ -86,7 +87,9 @@ function chipOption(chip: ContextChip, detail: string): MenuOption {
 
 export function menuOptions(
   trigger: MenuTrigger | null,
-  { state, root, earlier, agents, catalog }: Pick<Chat, 'state' | 'root' | 'earlier' | 'agents' | 'catalog'>,
+  { state, root, earlier, agents, catalog }: Pick<Chat, 'state' | 'root' | 'agents' | 'catalog'> & {
+    earlier: EarlierThread[]
+  },
   /** The provider that the model picker shows. */
   picked?: AdapterProvider,
   /** The agent that would get the message can work on a goal. */

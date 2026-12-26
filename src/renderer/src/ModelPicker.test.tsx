@@ -1,6 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
-import { useCallback, useState } from 'react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
@@ -8,13 +6,10 @@ import {
   type AdapterLoginState,
   type VendorProvider
 } from '../../shared/adapters'
-import type { ChatApi, ChatEvent, ChatPreferences } from '../../shared/chat'
-import { useChat } from './chat'
-import { stubChatApi } from './chat.fixtures'
-import { ChatAnnouncer, ChatTranscript } from './ChatRail'
-import { Composer } from './Composer'
-import { shortcutOf, stepEffort, useModelChoices } from './modelChoice'
-import { ChatThreads, EffortKeyFields, ModelPicker } from './ModelPicker'
+import type { ChatApi, ChatEvent } from '../../shared/chat'
+import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
+import { shortcutOf, stepEffort } from './modelChoice'
+import { setupRail } from './threads/rail.fixture'
 
 const ROOT = '/tmp/one'
 
@@ -51,57 +46,17 @@ function vendors(states: Partial<Record<VendorProvider, AdapterLoginState>>): Ad
   })
 }
 
-function Rail({ api, root, initial, onSave }: {
-  api: ChatApi
-  root: string
-  initial: ChatPreferences
-  onSave: (preferences: ChatPreferences) => void
-}) {
-  const chat = useChat(api, root)
-  const [preferences, setPreferences] = useState(initial)
-  const savePreferences = useCallback(
-    (change: (preferences: ChatPreferences) => ChatPreferences) => setPreferences((current) => change(current)),
-    []
-  )
-  onSave(preferences)
-  const models = useModelChoices({ api, root, chat, preferences, savePreferences })
-  return (
-    <>
-      <ChatThreads chat={chat} models={models} />
-      <ChatTranscript key={chat.activeId} chat={chat} models={models} />
-      <ModelPicker chat={chat} models={models} root={root} />
-      <Composer chat={chat} enabled models={models} />
-      <ChatAnnouncer chat={chat} />
-      <EffortKeyFields preferences={preferences} savePreferences={savePreferences} />
-    </>
-  )
-}
-
-function setup(
+async function setup(
   states: Partial<Record<VendorProvider, AdapterLoginState>>,
-  initial: ChatPreferences = {},
+  initial: Partial<ChatPreferences> = {},
   options: ChatApi['options'] = async () => vendors(states)
 ) {
-  let saved = initial
-  const { api, listeners } = stubChatApi()
-  api.options.mockImplementation(options)
-  const user = userEvent.setup()
-  const rail = (root: string) => (
-    <Rail
-      api={api}
-      root={root}
-      initial={initial}
-      onSave={(preferences) => {
-        saved = preferences
-      }}
-    />
-  )
-  const view = render(rail(ROOT))
+  const { api, user, open, preferences, publish } = await setupRail(ROOT, undefined, { options, preferences: initial })
   return {
     api,
     user,
-    open: (root: string) => view.rerender(rail(root)),
-    preferences: () => saved,
+    open,
+    preferences,
     pick: async (label: string, option: string) => {
       await user.click(await screen.findByRole('combobox', { name: label }))
       await user.click(screen.getByRole('option', { name: option }))
@@ -111,14 +66,15 @@ function setup(
       await user.click(screen.getByRole('button', { name: button }))
       return api.send.mock.lastCall?.[0]
     },
-    emit: (chatId: string, event: ChatEvent['event']) =>
-      act(() => {
-        for (const listener of listeners) {
-          listener({ chatId, event })
-        }
-      })
+    emit: (chatId: string, event: ChatEvent['event']) => publish({ chatId, event })
   }
 }
+
+/** The titles and agents of the "Compare" threads in a section of the thread list. */
+const listed = (section: string) =>
+  within(screen.getByRole('region', { name: section }))
+    .getAllByRole('button', { name: /^Compare/ })
+    .map((row) => row.textContent)
 
 /** What every message has while no folder is known and no other mode is chosen. */
 const COMMON = { root: ROOT, folder: null, permissionMode: 'supervised' }
@@ -127,7 +83,7 @@ const value = async (label: string) => (await screen.findByRole('combobox', { na
 
 describe('the model picker', () => {
   it('lists only the vendors that are ready', async () => {
-    const { user } = setup({ claude: 'missing', codex: 'ready', cursor: 'ready' })
+    const { user } = await setup({ claude: 'missing', codex: 'ready', cursor: 'ready' })
     await user.click(await screen.findByRole('combobox', { name: 'Provider' }))
     const list = screen.getAllByRole('listbox')[0] as HTMLElement
     expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Codex', 'Cursor'])
@@ -135,7 +91,7 @@ describe('the model picker', () => {
   })
 
   it("leaves the model and effort to the vendor's own configuration until the user picks a model", async () => {
-    const { api, pick, send, emit } = setup({ codex: 'ready' })
+    const { api, pick, send, emit } = await setup({ codex: 'ready' })
     expect(await value('Model')).toBe('Set in Codex')
     expect(screen.queryByRole('combobox', { name: 'Effort' })).not.toBeInTheDocument()
     const { chatId = '' } = (await send('First')) ?? {}
@@ -148,11 +104,12 @@ describe('the model picker', () => {
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
     await pick('Model', 'Set in Codex')
     await send('Third')
-    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Third', provider: 'codex' })
+    const history = ['First', 'Second'].map((text) => ({ from: 'user', text }))
+    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Third', provider: 'codex', history })
   })
 
   it('goes back to the model that the thread last used when the provider is changed back', async () => {
-    const { pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { pick, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     await pick('Model', 'Opus')
     await pick('Effort', 'high')
     const { chatId = '' } = (await send('First')) ?? {}
@@ -167,13 +124,22 @@ describe('the model picker', () => {
 
   it('keeps the model of a thread that started before the vendors answered', async () => {
     let answer: ((listed: AdapterDescriptor[]) => void) | undefined
-    const { api, send, emit } = setup({}, {}, () => new Promise((resolve) => (answer = resolve)))
+    const { api, send, emit } = await setup({}, {}, () => new Promise((resolve) => (answer = resolve)))
     const { chatId = '' } = (await send('First')) ?? {}
+    emit(chatId, { type: 'chat.started', runId: 'run', provider: 'claude', branch: null })
     emit(chatId, { type: 'session.started', sessionId: 'a', provider: 'claude', cwd: '/tmp' })
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
-    await act(async () => answer?.(vendors({ claude: 'ready' })))
+    await act(async () => answer?.(vendors({ claude: 'ready', codex: 'ready' })))
     await send('Second')
-    expect(api.send).toHaveBeenLastCalledWith({ ...COMMON, chatId, prompt: 'Second', provider: 'claude' })
+    const history = [{ from: 'user', text: 'First' }]
+    expect(api.send).toHaveBeenLastCalledWith({
+      ...COMMON,
+      chatId,
+      prompt: 'Second',
+      provider: 'claude',
+      runId: 'run',
+      history
+    })
   })
 
   it('skips a vendor that allows no permission mode for chat, and says so', async () => {
@@ -182,14 +148,14 @@ describe('the model picker', () => {
         ? { ...adapter, capabilities: { ...adapter.capabilities, permissionModes: ['auto' as const, 'full-access' as const] } }
         : adapter
     )
-    const { send } = setup({}, {}, async () => listed)
+    const { send } = await setup({}, {}, async () => listed)
     expect(await value('Provider')).toBe('Cursor')
     expect(screen.getByText('Codex allows no permission mode that chat can use.')).toBeInTheDocument()
     expect(await send('Hello')).toMatchObject({ provider: 'cursor' })
   })
 
   it('cannot send without a login, and says how to sign in', async () => {
-    const { api, user } = setup({})
+    const { api, user } = await setup({})
     const alert = await screen.findByRole('alert')
     expect(alert).toHaveTextContent('Claude: Run the claude login.')
     await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
@@ -205,7 +171,7 @@ describe('the model picker', () => {
   })
 
   it('leaves the login check to the host when the vendors could not be asked', async () => {
-    const { api, send } = setup({ claude: 'ready' }, { lastChoice: { provider: 'codex', model: 'gpt' } })
+    const { api, send } = await setup({ claude: 'ready' }, { lastChoice: { provider: 'codex', model: 'gpt' } })
     api.options.mockResolvedValue([])
     await screen.findByRole('combobox', { name: 'Provider' })
     api.options.mockRejectedValueOnce(new Error('Host stopped'))
@@ -216,7 +182,7 @@ describe('the model picker', () => {
   })
 
   it('sends the chosen model, effort and speed, and keeps the transcript when the provider changes', async () => {
-    const { api, pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, pick, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     await pick('Model', 'Opus')
     await pick('Effort', 'high')
     await pick('Speed', 'Fast')
@@ -231,7 +197,12 @@ describe('the model picker', () => {
 
     await pick('Provider', 'Codex')
     await pick('Model', 'GPT')
-    expect(await send('Test it')).toEqual({ ...COMMON, chatId, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium' })
+    const history = [
+      { from: 'user', text: 'Build it' },
+      { from: 'agent', text: 'Built.' }
+    ]
+    const second = { ...COMMON, chatId, prompt: 'Test it', provider: 'codex', model: 'gpt', effort: 'medium', history }
+    expect(await send('Test it')).toEqual(second)
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(screen.getByRole('log')).toHaveTextContent(/Build it.*Built\..*Test it/)
     emit(chatId, { type: 'session.started', sessionId: 'b', provider: 'codex', cwd: '/tmp' })
@@ -239,7 +210,7 @@ describe('the model picker', () => {
   })
 
   it('does not move a thread to another vendor when its own is signed out', async () => {
-    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     await screen.findByRole('combobox', { name: 'Provider' })
     const { chatId = '' } = (await send('Build it')) ?? {}
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
@@ -252,24 +223,25 @@ describe('the model picker', () => {
   })
 
   it('remembers the last choice for new threads, and a project default comes first', async () => {
-    const { user, open, pick, preferences } = setup({ claude: 'ready', codex: 'ready', cursor: 'ready' })
+    const { user, open, pick, preferences } = await setup({ claude: 'ready', codex: 'ready', cursor: 'ready' })
     await pick('Provider', 'Cursor')
     fireEvent.click(screen.getByText('More model options'))
     await user.click(screen.getByRole('checkbox', { name: 'Use for new threads in this project' }))
     await pick('Provider', 'Codex')
     await pick('Model', 'GPT')
     expect(preferences()).toEqual({
+      ...DEFAULT_CHAT_PREFERENCES,
       lastChoice: { provider: 'codex', model: 'gpt', effort: 'medium' },
       projectChoices: { [ROOT]: { provider: 'cursor' } }
     })
-    open('/tmp/two')
+    await open('/tmp/two')
     expect(await value('Provider')).toBe('Codex')
-    open(ROOT)
+    await open(ROOT)
     expect(await value('Provider')).toBe('Cursor')
   })
 
   it('adds a model that the vendor does not list', async () => {
-    const { user, send, preferences, pick } = setup({ claude: 'ready', cursor: 'ready' })
+    const { user, send, preferences, pick } = await setup({ claude: 'ready', cursor: 'ready' })
     fireEvent.click(await screen.findByText('More model options'))
     await user.type(screen.getByLabelText('Other Claude model ID'), 'claude-next')
     await user.type(screen.getByLabelText('Display name'), 'Next')
@@ -286,7 +258,7 @@ describe('the model picker', () => {
   })
 
   it('starts one thread for each chosen model with the same prompt', async () => {
-    const { api, user, pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, pick, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     await pick('Model', 'Opus')
     fireEvent.click(await screen.findByText('More model options'))
     await user.click(screen.getByRole('checkbox', { name: 'Claude Haiku' }))
@@ -303,19 +275,19 @@ describe('the model picker', () => {
     emit(sent[2]?.chatId ?? '', { type: 'text', sessionId: 'c', text: 'From GPT' })
     emit(sent[2]?.chatId ?? '', { type: 'session.ended', sessionId: 'c', reason: 'completed' })
     expect(screen.getByRole('log')).not.toHaveTextContent('From GPT')
-    expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
-      'Claude Opus (running)',
-      'Claude Haiku (running)',
-      'Codex GPT'
-    ])
-    await user.click(screen.getByRole('tab', { name: 'Codex GPT' }))
+    expect(listed('Working')).toHaveLength(2)
+    expect(listed('Working')).toEqual(
+      expect.arrayContaining([expect.stringContaining('Claude · opus'), expect.stringContaining('Claude · haiku')])
+    )
+    expect(listed('Active')).toEqual([expect.stringContaining('Codex · gpt')])
+    await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
     expect(screen.getByRole('log')).toHaveTextContent('CompareFrom GPT')
     // The other models were for that one message.
     expect(await send('Go on')).toMatchObject({ chatId: sent[2]?.chatId, model: 'gpt' })
   })
 
   it('goes on in a used thread when other models get the message too', async () => {
-    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     fireEvent.click(await screen.findByText('More model options'))
     const { chatId = '' } = (await send('Build it')) ?? {}
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
@@ -338,14 +310,14 @@ describe('the model picker', () => {
   const ended = { type: 'session.ended', sessionId: 'a', reason: 'completed' } as const
 
   it('sends the queue of a thread that the rail does not show, with the model of that thread', async () => {
-    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     fireEvent.click(await screen.findByText('More model options'))
     await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
     await send('Compare', 'Send to 2 threads')
     const [claude = '', codex = ''] = api.send.mock.calls.map(([request]) => request.chatId)
     await send('Next', 'Queue')
     expect(api.send).toHaveBeenCalledTimes(2)
-    await user.click(screen.getByRole('tab', { name: /Codex/ }))
+    await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
     expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
     emit(claude, ended)
     expect(api.send).toHaveBeenCalledTimes(3)
@@ -357,7 +329,7 @@ describe('the model picker', () => {
   })
 
   it('uses a model that the message names, and shows it in the picker', async () => {
-    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready', codex: 'ready' }))
     await screen.findByRole('combobox', { name: 'Provider' })
     await user.type(screen.getByLabelText('Message'), '@gpt')
@@ -391,7 +363,7 @@ describe('the model picker', () => {
       ['claude', 'codex'],
       ['codex', 'claude']
     ] as const)('goes by the picked agent after a turn with %s', async (first, second) => {
-      const { api, user, pick, send, emit } = setup({}, {}, async () => withGoals())
+      const { api, user, pick, send, emit } = await setup({}, {}, async () => withGoals())
       await pick('Provider', LABELS[first])
       const { chatId = '' } = (await send('Work')) ?? {}
       emit(chatId, agentWithGoals(first))
@@ -411,7 +383,7 @@ describe('the model picker', () => {
     })
 
     it('goes by the agent of a model that the message names', async () => {
-      const { api, user } = setup({}, {}, async () => withGoals())
+      const { api, user } = await setup({}, {}, async () => withGoals())
       api.agents.mockResolvedValue(withGoals())
       expect(await value('Provider')).toBe('Claude')
       await user.type(message(), '/go')
@@ -426,7 +398,7 @@ describe('the model picker', () => {
     })
 
     it('goes to the running agent while a turn runs, also after another one was picked', async () => {
-      const { api, user, pick, send, emit } = setup({}, {}, async () => withGoals())
+      const { api, user, pick, send, emit } = await setup({}, {}, async () => withGoals())
       await pick('Provider', 'Codex')
       const { chatId = '' } = (await send('Work')) ?? {}
       emit(chatId, agentWithGoals('codex'))
@@ -440,7 +412,7 @@ describe('the model picker', () => {
   })
 
   it('queues a message for a model that was picked during the turn, instead of steering', async () => {
-    const { api, pick, send, emit, user } = setup({ claude: 'ready' })
+    const { api, pick, send, emit, user } = await setup({ claude: 'ready' })
     await pick('Model', 'Haiku')
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, agentOf('claude', 'Claude'))
@@ -455,7 +427,7 @@ describe('the model picker', () => {
   })
 
   it('stops the turn for a message sent now after another model was picked', async () => {
-    const { api, pick, send, emit, user } = setup({ claude: 'ready' })
+    const { api, pick, send, emit, user } = await setup({ claude: 'ready' })
     await pick('Model', 'Haiku')
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, agentOf('claude', 'Claude'))
@@ -473,7 +445,7 @@ describe('the model picker', () => {
   })
 
   it('gives two messages sent now that each name a model a full turn each', async () => {
-    const { api, user, send, emit } = setup({ claude: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, agentOf('claude', 'Claude'))
@@ -499,7 +471,7 @@ describe('the model picker', () => {
   })
 
   it('steers with a message sent now that names the model of the running turn', async () => {
-    const { api, pick, user, send, emit } = setup({ claude: 'ready' })
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
     await pick('Model', 'Opus')
     const { chatId = '' } = (await send('Work')) ?? {}
@@ -514,7 +486,7 @@ describe('the model picker', () => {
   })
 
   it('stops the turn for a message sent now that names the same model after another effort was picked', async () => {
-    const { api, pick, user, send, emit } = setup({ claude: 'ready' })
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
     await pick('Model', 'Opus')
     await pick('Effort', 'low')
@@ -540,7 +512,7 @@ describe('the model picker', () => {
     ['joins the turn', false],
     ['starts after the turn refused it', true]
   ])('does not stop the turn for a recalled model of another vendor, and says so once when the message %s', async (_name, refuse) => {
-    const { api, user, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     api.agents.mockResolvedValue(vendors({ claude: 'ready', codex: 'ready' }))
     await screen.findByRole('combobox', { name: 'Provider' })
     await user.type(screen.getByLabelText('Message'), '@gpt')
@@ -574,7 +546,7 @@ describe('the model picker', () => {
   })
 
   it('keeps the model in a fork, and goes back to the default after /clear', async () => {
-    const { pick, send, emit, user } = setup({ claude: 'ready' }, { projectChoices: { [ROOT]: { provider: 'claude' } } })
+    const { pick, send, emit, user } = await setup({ claude: 'ready' }, { projectChoices: { [ROOT]: { provider: 'claude' } } })
     await pick('Model', 'Haiku')
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, ended)
@@ -589,7 +561,7 @@ describe('the model picker', () => {
       const other = adapter.provider === 'claude' ? ('full-access' as const) : ('auto' as const)
       return { ...adapter, capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, other] } }
     })
-    const { user, pick, send, emit } = setup({}, {}, async () => listed)
+    const { user, pick, send, emit } = await setup({}, {}, async () => listed)
     await pick('Permissions for Claude', 'Full access')
     const first = await send('First')
     expect(first).toMatchObject({ provider: 'claude', permissionMode: 'full-access' })
@@ -609,7 +581,7 @@ describe('the model picker', () => {
       ...adapter,
       capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'auto' as const] }
     }))
-    const { api, user, pick, send } = setup({}, {}, async () => listed)
+    const { api, user, pick, send } = await setup({}, {}, async () => listed)
     api.agents.mockResolvedValue(listed)
     const caution = /Auto can run everything without review/
     const name = async (query: string, option: RegExp): Promise<void> => {
@@ -634,7 +606,7 @@ describe('the model picker', () => {
       ...adapter,
       capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'full-access' as const] }
     }))
-    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
     await pick('Permissions for Claude', 'Full access')
     fireEvent.click(screen.getByText('More model options'))
     await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
@@ -648,9 +620,9 @@ describe('the model picker', () => {
     await user.click(screen.getByRole('button', { name: 'Cite' }))
     emit(second?.chatId ?? '', { type: 'permission', sessionId: 'b', requestId: 'p1', tool: 'Run', detail: 'ls' })
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
-    expect(screen.getByRole('status', { name: 'Chat status' })).toHaveTextContent('Thread 2: Approval needed.')
+    expect(screen.getByRole('status', { name: 'Chat status' })).toHaveTextContent('Plan it: Approval needed.')
 
-    await user.click(screen.getByRole('tab', { name: /^Codex GPT/ }))
+    await user.click(screen.getByRole('button', { name: /^Plan it.*Codex · gpt/ }))
     expect(screen.queryByRole('list', { name: 'Cited in your message' })).not.toBeInTheDocument()
     expect(await value('Permissions for Codex')).toBe('Supervised')
     await user.type(screen.getByLabelText('Message'), 'Not this{Enter}')
@@ -667,7 +639,7 @@ describe('the model picker', () => {
       ...adapter,
       capabilities: { ...adapter.capabilities, resume: true }
     }))
-    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
     await screen.findByRole('combobox', { name: 'Provider' })
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, { type: 'text', sessionId: 'a', text: 'Half' })
@@ -682,13 +654,17 @@ describe('the model picker', () => {
       original: 'Work',
       provider: 'codex',
       model: 'gpt',
-      effort: 'medium'
+      effort: 'medium',
+      history: [
+        { from: 'user', text: 'Work' },
+        { from: 'agent', text: 'Half' }
+      ]
     })
   })
 
   it('retries with the choice that the picker shows after the failed model was removed', async () => {
     const custom = { provider: 'claude' as const, id: 'claude-wrong', label: 'Wrong' }
-    const { api, user, pick, send, emit } = setup({ claude: 'ready' }, { customModels: [custom] })
+    const { api, user, pick, send, emit } = await setup({ claude: 'ready' }, { customModels: [custom] })
     await pick('Model', 'Wrong')
     const { chatId = '', model } = (await send('Work')) ?? {}
     expect(model).toBe('claude-wrong')
@@ -703,7 +679,7 @@ describe('the model picker', () => {
 
   it('retries without a model that the vendor no longer lists', async () => {
     let listed = vendors({ claude: 'ready' })
-    const { api, user, pick, send, emit } = setup({}, {}, async () => listed)
+    const { api, user, pick, send, emit } = await setup({}, {}, async () => listed)
     await pick('Model', 'Haiku')
     const { chatId = '' } = (await send('Work')) ?? {}
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'error', error: 'No such model' })
@@ -719,7 +695,7 @@ describe('the model picker', () => {
   })
 
   it('shows the usage limits of the model, and asks again after a turn', async () => {
-    const { api, pick, send, emit } = setup({ claude: 'ready', codex: 'ready' })
+    const { api, pick, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
     api.limits.mockResolvedValue([{ label: '5 hours', usedPercent: 41.6, windowMinutes: 300, resetsAt: null }])
     await pick('Model', 'Opus')
     expect(await screen.findByText('5 hours: 42% used')).toBeInTheDocument()
@@ -735,7 +711,7 @@ describe('the model picker', () => {
   })
 
   it('changes the effort with the keys that the user set', async () => {
-    const { pick, preferences } = setup({ claude: 'ready' })
+    const { pick, preferences } = await setup({ claude: 'ready' })
     await pick('Model', 'Opus')
     const up = { key: 'ArrowUp', ctrlKey: true, shiftKey: true }
     fireEvent.keyDown(window, up)
@@ -782,5 +758,7 @@ describe('stepEffort and shortcutOf', () => {
     expect(shortcutOf({ ...none, key: 'Control', ctrlKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'v', metaKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'e', altKey: true })).toBe('Alt+E')
+    // These move through the turns of a thread.
+    expect(shortcutOf({ ...none, key: 'ArrowUp', altKey: true })).toBeNull()
   })
 })

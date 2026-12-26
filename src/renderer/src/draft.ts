@@ -1,42 +1,62 @@
-import type { AdapterProvider } from '../../shared/adapters'
 import {
   CONTEXT_LIMIT,
   MESSAGE_LIMIT,
   attachmentsProblem,
+  mediaKind,
   pathProblem,
   type ChatCatalog,
   type ChatFile,
-  type ChatMessage,
+  type ChatPrompt,
   type ChatSkill
 } from '../../shared/chat'
+import type { ChosenModel, ContextChip, ThreadDraft, ThreadLink } from '../../shared/threads'
 
-export type ChosenModel = { provider: AdapterProvider; id: string; label: string }
+export type { ChosenModel, ContextChip } from '../../shared/threads'
 
-/** Something the message refers to besides its text and files. */
-export type ContextChip = {
-  id: string
-  kind: 'file' | 'project' | 'thread' | 'model' | 'quote' | 'review'
-  label: string
-  /** What the agent reads. A model chip has none, because it only chooses who answers. */
-  text?: string
-  /** The path in the text, if it has one. */
-  path?: string
-  model?: ChosenModel
-}
+/** A message with everything that goes with it. The passages that it quotes are already in the text. */
+export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[]; threads?: ThreadLink[] }
 
-export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[] }
-
-/** A conversation that was cleared from the rail and can be mentioned in a message. */
+/** Another conversation of the project that can be mentioned in a message. */
 export type EarlierThread = { id: string; root: string; title: string; text: string }
 
 export const EMPTY_DRAFT: Draft = { text: '', files: [], chips: [] }
+
+/** The files of a message. Nothing but the path is known about one that did not come from the composer. */
+export function filesOf(paths: string[] = [], known: ChatFile[] = []): ChatFile[] {
+  return paths.map(
+    (path) =>
+      known.find((file) => file.path === path) ?? {
+        kind: mediaKind(path) ?? 'file',
+        path,
+        name: path.split(/[\\/]/).at(-1) || path,
+        size: 0
+      }
+  )
+}
+
+/** The message that a thread holds, without the passages that it quotes. */
+export function draftOf({ text, files, attached, chips = [], threads }: ThreadDraft): Draft {
+  return { text, files: filesOf(files, attached), chips, ...(threads.length > 0 ? { threads } : {}) }
+}
+
+/** The fields of a thread's draft for a message. What it quotes stays as it is. */
+export function threadDraftOf({ text, files, chips, threads = [] }: Draft): Omit<ThreadDraft, 'quote' | 'citations'> {
+  return {
+    text,
+    files: files.map(({ path }) => path),
+    attached: files.length > 0 ? files : undefined,
+    chips: chips.length > 0 ? chips : undefined,
+    threads
+  }
+}
 
 /** The host refuses a message without text, so files or chips alone still say what they are for. */
 const ONLY_CONTEXT = 'Look at what I attached.'
 const MAX_THREAD = 100_000
 
-export function isEmptyDraft({ text, files, chips }: Draft): boolean {
-  return text.trim().length === 0 && files.length === 0 && chips.every((chip) => chip.kind === 'model')
+export function isEmptyDraft({ text, files, chips, threads = [] }: Draft): boolean {
+  const attached = files.length + threads.length
+  return text.trim().length === 0 && attached === 0 && chips.every((chip) => chip.kind === 'model')
 }
 
 export function draftModel(draft: Draft): ChosenModel | null {
@@ -81,7 +101,7 @@ export function leftOutNotes(text: string, { skills, leftOut = [] }: ChatCatalog
     .map((skill) => `The skill "${skill.name}" was not used. ${skill.reason}`)
 }
 
-export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatMessage {
+export function toMessage({ text, files, chips }: Draft, skills: ChatSkill[] = []): ChatPrompt {
   const context = [...skillsIn(text, skills), ...chips.flatMap((chip) => (chip.text ? [chip.text] : []))]
   return {
     // Spaces at the start of a line can be Markdown, so only empty lines go.
@@ -117,7 +137,7 @@ function shorten(text: string, length = 40): string {
   return line.length > length ? `${line.slice(0, length - 1)}…` : line
 }
 
-function quoted(text: string): string {
+function quote(text: string): string {
   return text
     .trim()
     .split('\n')
@@ -125,9 +145,9 @@ function quoted(text: string): string {
     .join('\n')
 }
 
-/** Puts what the user cited before the message. */
-export function withCitations(draft: Draft, citations: string[]): Draft {
-  return citations.length > 0 ? { ...draft, text: [...citations.map(quoted), draft.text].join('\n\n') } : draft
+/** A text after the passages that it is about. */
+export function quoted(citations: string[], text: string): string {
+  return [...citations.map(quote), text].join('\n\n')
 }
 
 /** The draft as one text, for a reply that can carry nothing else. */
@@ -143,7 +163,7 @@ export function quoteChip(from: 'reply' | 'plan', text: string, comment: string)
     id: crypto.randomUUID(),
     kind: 'quote',
     label: `Quote: ${shorten(note || text)}`,
-    text: `About this part of your ${from}:\n${quoted(text)}${note ? `\nMy comment: ${note}` : ''}`
+    text: `About this part of your ${from}:\n${quote(text)}${note ? `\nMy comment: ${note}` : ''}`
   }
 }
 

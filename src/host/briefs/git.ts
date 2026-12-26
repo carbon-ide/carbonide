@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
 import { readSmallFile } from './store'
@@ -11,6 +11,10 @@ const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
 const LOCK_WAIT_MS = 50
 const LOCK_WAITS = 6
+/** A link can lead to other links, and also back to itself. */
+const MAX_LINKS = 10
+/** No path is longer. A file that replaced a link can be, and git takes all its text as the target. */
+const MAX_LINK_BYTES = 4096
 
 /** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
 export const REPOSITORY_VARIABLES = [
@@ -112,7 +116,12 @@ function runGit(
 ): Promise<GitResult> {
   return new Promise((resolve) => {
     const failed: GitResult = { code: null, output: Buffer.alloc(0), noRepository: false }
-    const child = startGit(root, args, timeoutMs, 'pipe')
+    let child: ReturnType<typeof startGit> = null
+    try {
+      child = startGit(root, args, timeoutMs, 'pipe')
+    } catch {
+      // Node throws for some errors, such as a command line that is too long, and emits `error` for others.
+    }
     if (!child) {
       resolve(failed)
       return
@@ -291,6 +300,101 @@ function fileStamps(gitDir: string, names: readonly string[]): string {
 export async function gitIgnoresBriefs(root: string): Promise<boolean> {
   const { code } = await runGit(root, ['check-ignore', '-q', '--', `${BRIEFS_DIR}/files/probe.ts.json`])
   return code === 0
+}
+
+/** The paths that git rules ignore. A file that is committed anyway is not ignored. */
+export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<string[]> {
+  const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
+  return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+}
+
+/** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
+export type GitLink = { target: string | null }
+
+/** Null when the path is not such a link. `unknown` when the project uses git and git could not tell. */
+export type GitLinkAnswer = GitLink | null | 'unknown'
+
+/**
+ * The path as a link, when git records it as one but `core.symlinks` is false. Git then keeps a plain file on disk, and
+ * commits all text in it as the target of the link.
+ */
+export async function gitLinkAsFile(root: string, path: string): Promise<GitLinkAnswer> {
+  let link = await recordedLink(root, path)
+  if (!link || link === 'unknown') {
+    return link
+  }
+  const setting = await runGit(root, ['config', '--type=bool', 'core.symlinks'])
+  // Git answers 1 without the setting, and then links work.
+  if (setting.code !== 0 && setting.code !== 1) {
+    return 'unknown'
+  }
+  if (firstLine(setting) !== 'false') {
+    return null
+  }
+  for (let turn = 0; turn < MAX_LINKS && link.target !== null; turn += 1) {
+    const next = await recordedLink(root, link.target)
+    if (!next || next === 'unknown') {
+      return next ?? link
+    }
+    link = next
+  }
+  return { target: null }
+}
+
+/** Whether this folder or one above it has a `.git`, also one that git cannot use. */
+function hasGitEntry(root: string): boolean {
+  for (let folder = root; ; folder = dirname(folder)) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) {
+      return true
+    }
+    if (dirname(folder) === folder) {
+      return false
+    }
+  }
+}
+
+/** Where git's index says that the path leads. Null when it records no link there. */
+async function recordedLink(root: string, path: string): Promise<GitLinkAnswer> {
+  const { code, output, noRepository } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
+  if (code !== 0) {
+    return noRepository || !hasGitEntry(root) ? null : 'unknown'
+  }
+  // `<mode> <id> <stage>\t<path>`, more than once during a conflict.
+  const entries = output.toString('utf8').split('\0').filter((entry) => entry.endsWith(`\t${path}`))
+  const [id, ...others] = new Set(entries.flatMap((entry) => /^120000 ([0-9a-f]+) /.exec(entry)?.[1] ?? []))
+  if (!id) {
+    return null
+  }
+  // The size comes first, because a project can record a blob of any size as a link.
+  const size = others.length === 0 ? await blobSize(root, id) : 0
+  if (size === null) {
+    return 'unknown'
+  }
+  if (size === 0 || size > MAX_LINK_BYTES) {
+    return { target: null }
+  }
+  const { blobs, complete } = await readBlobs(root, [id])
+  const blob = blobs.get(id)
+  if (!complete || !blob) {
+    return 'unknown'
+  }
+  if (blob.includes(0)) {
+    return { target: null }
+  }
+  const text = blob.toString('utf8')
+  const target = relative(root, resolvePath(root, dirname(path), text)).replaceAll(sep, '/')
+  const outside = target === '' || target === '..' || target.startsWith('../') || isAbsolute(target)
+  return { target: outside ? null : target }
+}
+
+/** The size in bytes, without reading the content. Null when git failed or cannot find the blob. */
+async function blobSize(root: string, id: string): Promise<number | null> {
+  const { code, output } = await runGit(root, ['cat-file', '--batch-check'], `${id}\n`)
+  if (code !== 0) {
+    return null
+  }
+  const size = /^[0-9a-f]+ blob (\d+)$/m.exec(output.toString('utf8'))?.[1]
+  return size === undefined ? null : Number(size)
 }
 
 /**

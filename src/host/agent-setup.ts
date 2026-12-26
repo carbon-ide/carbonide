@@ -66,7 +66,7 @@ function readText(path: string): string {
     // Without O_NONBLOCK, opening a named pipe would wait for a writer.
     fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
     const stat = fstatSync(fd)
-    return stat.isFile() && stat.size <= MAX_FILE_BYTES ? readOpenedFile(fd, stat.size) : ''
+    return stat.isFile() && stat.size <= MAX_FILE_BYTES ? readOpenedFile(fd, stat.size).toString('utf8') : ''
   } catch {
     return ''
   } finally {

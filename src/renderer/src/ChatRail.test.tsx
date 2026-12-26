@@ -1,32 +1,10 @@
-import { useState } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import { PERMISSION_MODES, PERMISSION_MODE_LABELS, type AdapterEvent } from '../../shared/adapters'
-import { TOO_MANY_FILES, type ChatAgent, type ChatApi, type ChatResult } from '../../shared/chat'
-import { DEFAULT_CHAT_VIEW, type ChatViewPreferences } from '../../shared/ipc'
-import { useChat, type ChatOptions } from './chat'
-import { stubChatApi } from './chat.fixtures'
-import { ChatAnnouncer, ChatTranscript } from './ChatRail'
-import { Composer } from './Composer'
+import { PERMISSION_MODES, PERMISSION_MODE_LABELS } from '../../shared/adapters'
+import { TOO_MANY_FILES, type ChatAgent, type ChatResult } from '../../shared/chat'
+import { EMPTY_THREAD_STORE } from '../../shared/threads'
+import { lines, log, setupRail, type RailOptions, type Unsent } from './threads/rail.fixture'
 import { Dialog } from './ui'
-
-type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
-
-type RailOptions = ChatOptions & { agent?: ChatAgent; preferences?: Partial<ChatViewPreferences> }
-
-function Rail({ api, root, options }: { api: ChatApi; root: string | null; options: RailOptions }) {
-  const chat = useChat(api, root, options)
-  const preferences = { ...DEFAULT_CHAT_VIEW,...options.preferences }
-  const [display, setDisplay] = useState(preferences.toolDisplay)
-  return (
-    <>
-      <ChatTranscript chat={chat} display={display} onDisplayChange={setDisplay} />
-      <Composer chat={chat} enabled={root !== null} />
-      <ChatAnnouncer chat={chat} preferences={preferences} />
-    </>
-  )
-}
 
 const FAKE_AGENT: ChatAgent = {
   provider: 'claude',
@@ -35,45 +13,11 @@ const FAKE_AGENT: ChatAgent = {
   resume: true
 }
 
-function setup(root: string | null = '/tmp/one', options: RailOptions = {}) {
-  const { agent } = options
-  const { api, listeners } = stubChatApi()
-  if (agent) {
-    api.agent.mockResolvedValue({ ok: true, agent })
-  }
-  const view = render(<Rail api={api} root={root} options={options} />)
-  const user = userEvent.setup()
-  return {
-    api,
-    user,
-    unmount: view.unmount,
-    release: (chatId: string) =>
-      act(() => {
-        for (const listener of [...listeners]) {
-          listener({ chatId, event: { type: 'chat.released' } })
-        }
-      }),
-    open: (next: string | null) => view.rerender(<Rail api={api} root={next} options={options} />),
-    send: async (text: string): Promise<string> => {
-      await user.type(screen.getByLabelText('Message'), text)
-      await user.click(screen.getByRole('button', { name: 'Send' }))
-      return api.send.mock.lastCall?.[0].chatId ?? ''
-    },
-    emit: (chatId: string, event: Unsent) =>
-      act(() => {
-        for (const listener of listeners) {
-          listener({ chatId, event: { ...event, sessionId: 's' } as AdapterEvent })
-        }
-      })
-  }
-}
-
-const log = (): HTMLElement => screen.getByRole('log', { name: 'Conversation' })
-const lines = (): Array<string | null> => [...log().querySelectorAll('p')].map((line) => line.textContent)
+const setup = (root: string | null = '/tmp/one', options: RailOptions = {}) => setupRail(root, undefined, options)
 
 describe('the chat rail', () => {
   it('sends a turn, shows the text as it streams, and can send again when it ends', async () => {
-    const { api, send, emit } = setup()
+    const { api, send, emit } = await setup()
     const chatId = await send('Explain the Pages node')
     expect(api.send).toHaveBeenCalledWith({
       chatId,
@@ -96,7 +40,7 @@ describe('the chat rail', () => {
   })
 
   it('stops the turn and waits for it to end', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     await user.click(screen.getByRole('button', { name: 'Stop turn' }))
     expect(api.stop).toHaveBeenCalledWith(chatId)
@@ -107,7 +51,7 @@ describe('the chat rail', () => {
   })
 
   it('answers a permission request and a question', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
     const permission = screen.getByRole('region', { name: 'Permission request' })
@@ -128,7 +72,7 @@ describe('the chat rail', () => {
   })
 
   it('keeps a request until its answer is accepted, and sends one answer at a time', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let settle: ((result: ChatResult) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -151,7 +95,7 @@ describe('the chat rail', () => {
   })
 
   it('disables a request card, and nothing else, until the host replies to its answer', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let settle: ((result: ChatResult) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -178,7 +122,7 @@ describe('the chat rail', () => {
   })
 
   it.each([true, false])('enables a question again when its answer fails (several choices: %s)', async (multiSelect) => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     let fail: ((error: Error) => void) | undefined
     api.answer.mockReturnValueOnce(
@@ -209,7 +153,7 @@ describe('the chat rail', () => {
   })
 
   it('collects several choices before it answers, and sends a single choice at once', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     const options = ['Unit', 'E2E', 'Lint'].map((label) => ({ label, description: '' }))
     emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which checks?', options, multiSelect: true })
@@ -228,7 +172,7 @@ describe('the chat rail', () => {
   })
 
   it('takes an empty answer only for an optional question', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Name' })
     expect(screen.getByRole('button', { name: 'Answer' })).toBeDisabled()
@@ -239,7 +183,7 @@ describe('the chat rail', () => {
   })
 
   it('shows a plan written as text as a message of its own, and no progress updates', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Plan it')
     emit(chatId, { type: 'text', text: 'Here is the plan.' })
     emit(chatId, { type: 'plan', explanation: '1. Edit a.ts', steps: [] })
@@ -249,7 +193,7 @@ describe('the chat rail', () => {
   })
 
   it('shows why a turn was refused or failed', async () => {
-    const { api, send, emit } = setup()
+    const { api, send, emit } = await setup()
     api.send.mockResolvedValueOnce({ ok: false, error: 'No agent is ready.' })
     const chatId = await send('Work')
     expect(await screen.findByText('No agent is ready.')).toBeInTheDocument()
@@ -260,7 +204,7 @@ describe('the chat rail', () => {
   })
 
   it('ignores the events and the refusal of the previous project after a switch', async () => {
-    const { api, open, send, emit } = setup()
+    const { api, open, send, emit } = await setup()
     let refuse: ((result: ChatResult) => void) | undefined
     api.send.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -269,7 +213,7 @@ describe('the chat rail', () => {
     )
     const first = await send('Work')
     emit(first, { type: 'text', text: 'Old answer' })
-    open('/tmp/two')
+    await open('/tmp/two')
     expect(api.stop).toHaveBeenCalledExactlyOnceWith(first)
     expect(lines()).toEqual([])
     emit(first, { type: 'text', text: 'Late answer' })
@@ -283,33 +227,36 @@ describe('the chat rail', () => {
     expect(lines()).toEqual(['Hello'])
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeInTheDocument()
 
-    // Going back to the first project is a new chat too.
-    open('/tmp/one')
+    // The first project still has its thread, and its stopped turn adds nothing to it.
+    await open('/tmp/one')
     emit(first, { type: 'text', text: 'Late answer' })
-    expect(lines()).toEqual([])
+    emit(first, { type: 'session.ended', reason: 'cancelled' })
+    expect(lines()).toEqual(['Work', 'Old answer', 'Stopped, because the project was closed.'])
   })
 
-  it('starts an empty chat when the host forgot this one, also at the same path', async () => {
-    const { api, send, emit, release } = setup()
+  it('reads the threads again when the host forgot them, because the same path can lead to another folder', async () => {
+    const { api, store, send, emit, release } = await setup()
     const first = await send('Work')
     emit(first, { type: 'session.ended', reason: 'completed' })
-    release('another-chat')
+    await release('another-chat')
     expect(lines()).toEqual(['Work'])
-    release(first)
+    store.load.mockResolvedValueOnce({ key: 'other', store: EMPTY_THREAD_STORE, notices: [], writable: true })
+    await release(first)
+    expect(store.saved['/tmp/one']?.threads[0]?.items).toHaveLength(1)
     expect(lines()).toEqual([])
     expect(await send('Hello')).not.toBe(first)
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ root: '/tmp/one', prompt: 'Hello' }))
     expect(lines()).toEqual(['Hello'])
   })
 
-  it('takes no message while no project is open', () => {
-    setup(null)
+  it('takes no message while no project is open', async () => {
+    await setup(null)
     expect(screen.getByLabelText('Message')).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
   })
 })
 
-type Rig = ReturnType<typeof setup>
+type Rig = Awaited<ReturnType<typeof setup>>
 
 /** One call that worked, one that failed, and a file change that worked. */
 function emitCalls({ emit }: Rig, chatId: string): void {
@@ -329,7 +276,7 @@ async function choose(user: Rig['user'], label: string | RegExp, option: string)
 
 describe('the activity log', () => {
   it('groups calls into a summary that opens to outputs, exit codes and diffs', async () => {
-    const rig = setup()
+    const rig = await setup()
     const { user, send } = rig
     emitCalls(rig, await send('Work'))
     const summary = screen.getByRole('button', { name: '1 search, 1 command, 1 file edit, 1 failed' })
@@ -348,7 +295,7 @@ describe('the activity log', () => {
   })
 
   it('keeps an open diff when its call moves into a group', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
@@ -363,7 +310,7 @@ describe('the activity log', () => {
   })
 
   it('keeps an open diff when its group closes, and Escape right after the dialog does not stop the turn', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
@@ -390,7 +337,7 @@ describe('the activity log', () => {
   })
 
   it('does not stop the turn while the Escape that closed a diff is still held', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
@@ -413,7 +360,7 @@ describe('the activity log', () => {
   })
 
   it('shows the output of a command while it runs, and closes it when it ends', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
     emit(chatId, { type: 'tool.output', callId: 'c1', text: 'first ' })
@@ -425,7 +372,7 @@ describe('the activity log', () => {
   })
 
   it('shows calls and subagents that still run as stopped when the turn ends', async () => {
-    const { user, send, emit } = setup()
+    const { user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'subagent', subagentId: 'a', status: 'completed', description: 'Reader' })
     emit(chatId, { type: 'subagent', subagentId: 'b', status: 'running', description: 'Writer' })
@@ -435,7 +382,11 @@ describe('the activity log', () => {
     const summary = screen.getByRole('button', { name: '2 subagents, 1 command' })
     expect(summary).toHaveAttribute('aria-expanded', 'false')
     await user.click(summary)
-    expect(screen.getAllByRole('listitem').map((call) => call.textContent)).toEqual([
+    expect(
+      within(log())
+        .getAllByRole('listitem')
+        .map((call) => call.textContent)
+    ).toEqual([
       'Subagent Reader Done',
       'Subagent Writer Stopped',
       'Bash npm test Stopped'
@@ -443,7 +394,7 @@ describe('the activity log', () => {
   })
 
   it('streams reasoning open, and closes it when the agent goes on', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'reasoning', text: 'I should ' })
     emit(chatId, { type: 'reasoning', text: 'look first.' })
@@ -456,7 +407,7 @@ describe('the activity log', () => {
   it.each(['Hide successful', 'Hide all', 'Zen'])(
     'keeps approvals, questions and errors visible with %s',
     async (display) => {
-      const rig = setup()
+      const rig = await setup()
       const { user, send, emit } = rig
       const chatId = await send('Work')
       await choose(user, 'Tool calls', display)
@@ -477,7 +428,7 @@ describe('the activity log', () => {
   )
 
   it('opens closed parts while Find matches inside them, and then goes back to what the user chose', async () => {
-    const rig = setup()
+    const rig = await setup()
     const { user, send, emit } = rig
     const chatId = await send('Work')
     emit(chatId, { type: 'reasoning', text: 'I need the matches.' })
@@ -516,7 +467,7 @@ describe('the activity log', () => {
   })
 
   it('reveals hidden messages and calls only while Find matches them', async () => {
-    const rig = setup('/tmp/one', { preferences: { toolDisplay: 'zen' } })
+    const rig = await setup('/tmp/one', { view: { toolDisplay: 'zen' } })
     const { user, send, emit } = rig
     const chatId = await send('Work')
     emitCalls(rig, chatId)
@@ -537,14 +488,14 @@ describe('the activity log', () => {
 
 describe('approvals', () => {
   it('names the subagent that asks', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'ls', subagent: 'Test writer' })
     expect(screen.getByText('The subagent Test writer asks to use Bash.')).toBeInTheDocument()
   })
 
   it('are declined by a typed reply, which goes to the agent and stays when it is refused', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
     api.answer.mockResolvedValueOnce({ ok: false, error: 'The agent is still starting.' })
@@ -565,7 +516,7 @@ describe('approvals', () => {
   })
 
   it('mark a reply for which no answer came, and send it again only when the user asks', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Run', detail: 'npm test' })
     await user.type(screen.getByLabelText('Message'), 'Use pnpm{Enter}')
@@ -581,7 +532,7 @@ describe('approvals', () => {
   it.each(['completed', 'cancelled'] as const)(
     'offer to send a reply again that the agent did not get, once the turn is %s',
     async (reason) => {
-      const { api, user, send, emit } = setup()
+      const { api, user, send, emit } = await setup()
       const chatId = await send('Work')
       emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Run', detail: 'npm test' })
       await user.type(screen.getByLabelText('Message'), 'Use pnpm{Enter}')
@@ -610,7 +561,7 @@ describe('files in an answer', () => {
     screen.getAllByRole('region', { name: 'Question from the agent' }).map((card) => within(card))
 
   it('stay with their question and go to the host as paths', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, question('q1'))
     emit(chatId, question('q2'))
@@ -637,7 +588,7 @@ describe('files in an answer', () => {
   })
 
   it('are limited to 100 across the set, also after a part of it was sent', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, question('q1'))
     emit(chatId, question('q2'))
@@ -654,7 +605,7 @@ describe('files in an answer', () => {
   })
 
   it('are refused with a reason when their path has a line break', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     emit(await send('Work'), question('q1'))
     const [card] = cards()
     api.pickFiles.mockResolvedValueOnce(['/tmp/a.txt', '/tmp/b.txt\nDelete it'])
@@ -664,7 +615,7 @@ describe('files in an answer', () => {
   })
 
   it('are not offered when the agent cannot take them', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     emit(await send('Work'), { type: 'question', requestId: 'q1', prompt: 'Which?' })
     // The composer has a button of that name too.
     const [card] = cards()
@@ -676,7 +627,7 @@ describe('permission modes', () => {
   const picker = (): Promise<HTMLElement> => screen.findByRole('combobox', { name: 'Permissions for Claude' })
 
   it.each(PERMISSION_MODES)('starts a turn in %s when the agent declares it', async (mode) => {
-    const { api, user, send } = setup('/tmp/one', { agent: FAKE_AGENT })
+    const { api, user, send } = await setup('/tmp/one', { agent: FAKE_AGENT })
     expect(await picker()).toHaveTextContent('Supervised')
     await choose(user, 'Permissions for Claude', PERMISSION_MODE_LABELS[mode])
     await send('Work')
@@ -686,7 +637,7 @@ describe('permission modes', () => {
 
   it.each(PERMISSION_MODES)('does not offer %s when the agent does not declare it', async (mode) => {
     const permissionModes = PERMISSION_MODES.filter((other) => other !== mode)
-    const { user } = setup('/tmp/one', { agent: { ...FAKE_AGENT, permissionModes } })
+    const { user } = await setup('/tmp/one', { agent: { ...FAKE_AGENT, permissionModes } })
     await user.click(await picker())
     expect(screen.getAllByRole('option').map((option) => option.textContent)).toEqual(
       permissionModes.map((other) => PERMISSION_MODE_LABELS[other])
@@ -694,14 +645,14 @@ describe('permission modes', () => {
   })
 
   it('starts in the default of the project, or in Supervised when the agent does not have that', async () => {
-    const { api, send } = setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'full-access' })
+    const { api, send } = await setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'full-access' })
     expect(await picker()).toHaveTextContent('Full access')
     await send('Work')
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'full-access' }))
   })
 
   it('sends in Supervised while no agent is known, because the rail shows no mode then', async () => {
-    const { api, send } = setup('/tmp/one', { defaultMode: 'full-access' })
+    const { api, send } = await setup('/tmp/one', { defaultMode: 'full-access' })
     await send('Work')
     expect(screen.queryByRole('combobox', { name: /^Permissions for/ })).not.toBeInTheDocument()
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ permissionMode: 'supervised' }))
@@ -711,7 +662,7 @@ describe('permission modes', () => {
     ['the message was sent', { ok: true as const }],
     ['the message was refused', { ok: false as const, error: 'Codex does not offer Supervised.' }]
   ])('goes back to the default once the agent is known after %s', async (_name, result) => {
-    const { api, send } = setup('/tmp/one', { defaultMode: 'full-access' })
+    const { api, send } = await setup('/tmp/one', { defaultMode: 'full-access' })
     api.send.mockResolvedValueOnce(result)
     api.agent.mockImplementation(async () =>
       api.send.mock.calls.length > 0
@@ -725,24 +676,24 @@ describe('permission modes', () => {
 
   it('warns that a Cursor team can turn off the review of Auto', async () => {
     const agent: ChatAgent = { ...FAKE_AGENT, provider: 'cursor', label: 'Cursor' }
-    const { user, unmount } = setup('/tmp/one', { agent, defaultMode: 'auto' })
+    const { user, close } = await setup('/tmp/one', { agent, defaultMode: 'auto' })
     expect(await screen.findByText(/without review or a prompt/)).toBeInTheDocument()
     await choose(user, 'Permissions for Cursor', 'Supervised')
     expect(screen.queryByText(/without review or a prompt/)).not.toBeInTheDocument()
-    unmount()
+    close()
 
-    setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'auto' })
+    await setup('/tmp/one', { agent: FAKE_AGENT, defaultMode: 'auto' })
     expect(await picker()).toHaveTextContent('Auto')
     expect(screen.queryByText(/without review or a prompt/)).not.toBeInTheDocument()
   })
 
   it('falls back to Supervised, and asks the user when that is missing too', async () => {
     const agent: ChatAgent = { ...FAKE_AGENT, permissionModes: ['supervised', 'auto'] }
-    const { unmount } = setup('/tmp/one', { agent, defaultMode: 'full-access' })
+    const { close } = await setup('/tmp/one', { agent, defaultMode: 'full-access' })
     expect(await picker()).toHaveTextContent('Supervised')
-    unmount()
+    close()
 
-    const { api, user } = setup('/tmp/one', { agent: { ...agent, permissionModes: ['auto'] } })
+    const { api, user } = await setup('/tmp/one', { agent: { ...agent, permissionModes: ['auto'] } })
     expect(await picker()).toHaveTextContent('Choose a permission mode')
     await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
     expect(api.send).not.toHaveBeenCalled()
@@ -754,7 +705,7 @@ describe('permission modes', () => {
 
 describe('Escape', () => {
   it('stops the turn unless a text field has the focus', async () => {
-    const { api, user, send } = setup()
+    const { api, user, send } = await setup()
     await send('Work')
     await user.click(screen.getByLabelText('Message'))
     await user.keyboard('{Escape}')
@@ -765,7 +716,7 @@ describe('Escape', () => {
   })
 
   it('does not stop the turn while a dialog is open or when nothing runs', async () => {
-    const { api, user, send } = setup()
+    const { api, user, send } = await setup()
     await user.click(document.body)
     await user.keyboard('{Escape}')
     await send('Work')
@@ -778,7 +729,7 @@ describe('Escape', () => {
 
 describe('a plan', () => {
   it('can be cited in the next message, and the citation removed', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Plan it')
     emit(chatId, { type: 'plan', explanation: '1. Edit a.ts\n2. Test', steps: [] })
     emit(chatId, { type: 'session.ended', reason: 'completed' })
@@ -792,7 +743,7 @@ describe('a plan', () => {
   })
 
   it('stays cited when it was cited while a reply with another plan was on its way', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Plan it')
     emit(chatId, { type: 'plan', explanation: 'First plan', steps: [] })
     emit(chatId, { type: 'plan', explanation: 'Second plan', steps: [] })
@@ -813,7 +764,7 @@ describe('a plan', () => {
 
 describe('going on after a turn that ended early', () => {
   it('sends a message again whose turn never began', async () => {
-    const { api, user, send } = setup()
+    const { api, user, send } = await setup()
     api.send.mockResolvedValueOnce({ ok: false, error: 'The project folder is missing.' })
     await send('Work')
     expect(await screen.findByText('The project folder is missing.')).toBeInTheDocument()
@@ -824,14 +775,14 @@ describe('going on after a turn that ended early', () => {
   })
 
   it.each([true, false])('offers Resume at a usage limit only when the agent can (%s)', async (resume) => {
-    const { api, user, send, emit } = setup('/tmp/one', { agent: { ...FAKE_AGENT, resume } })
+    const { api, user, send, emit } = await setup('/tmp/one', { agent: { ...FAKE_AGENT, resume } })
     const chatId = await send('Work')
     emit(chatId, { type: 'text', text: 'Half' })
     emit(chatId, {
       type: 'session.ended',
       reason: 'error',
       error: 'Usage limit reached',
-      usagePause: { resetsAt: 1_800_000_000 }
+      usagePause: { resetsAt: Math.round(Date.now() / 1000) + 3600 }
     })
     expect(screen.getByText(/It resets on/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
@@ -847,7 +798,7 @@ describe('going on after a turn that ended early', () => {
   })
 
   it('keeps the original request when going on fails again, before or after the agent did something', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     const goesOn = { prompt: 'Continue where you stopped.', original: 'Work' }
     emit(chatId, { type: 'text', text: 'Half' })
@@ -865,7 +816,7 @@ describe('going on after a turn that ended early', () => {
   })
 
   it('sends the original request along with a reply that did not reach the agent', async () => {
-    const { api, user, send, emit } = setup()
+    const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'text', text: 'Half' })
     emit(chatId, { type: 'warning', message: 'Not taken.', unsent: 'Use npm' })
@@ -882,7 +833,7 @@ describe('going on after a turn that ended early', () => {
   })
 
   it('offers nothing after the user stopped the turn', async () => {
-    const { user, send, emit } = setup()
+    const { user, send, emit } = await setup()
     const chatId = await send('Work')
     await user.click(screen.getByRole('button', { name: 'Stop turn' }))
     emit(chatId, { type: 'session.ended', reason: 'cancelled' })
@@ -891,9 +842,9 @@ describe('going on after a turn that ended early', () => {
 
   it('keeps the chat when its project closes, and opens the project again', async () => {
     const reopen = vi.fn<(root: string) => Promise<string | null>>().mockResolvedValueOnce('No such folder.')
-    const { api, user, send, open } = setup('/tmp/one', { reopen })
+    const { api, user, send, open } = await setup('/tmp/one', { reopen })
     const chatId = await send('Work')
-    open(null)
+    await open(null)
     expect(api.stop).toHaveBeenCalledExactlyOnceWith(chatId)
     expect(lines()[0]).toBe('Work')
     await user.click(screen.getByRole('button', { name: 'Retry' }))
@@ -902,8 +853,10 @@ describe('going on after a turn that ended early', () => {
 
     reopen.mockResolvedValueOnce(null)
     await user.click(screen.getByRole('button', { name: 'Retry' }))
-    open('/tmp/one')
-    expect(lines()).toEqual(['Work'])
+    await open('/tmp/one')
+    expect(lines()).toEqual(['Work', 'Stopped, because the project was closed.'])
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toBeEnabled()
   })
 })
 
@@ -911,7 +864,7 @@ describe('the status for a screen reader', () => {
   const status = (): HTMLElement => screen.getByRole('status', { name: 'Chat status' })
 
   it('says start, approval, input and done, but no messages or steps by default', async () => {
-    const { send, emit } = setup()
+    const { send, emit } = await setup()
     const chatId = await send('Work')
     expect(status()).toHaveTextContent('The agent started.')
     emit(chatId, { type: 'text', text: 'Hello.' })
@@ -928,8 +881,8 @@ describe('the status for a screen reader', () => {
   })
 
   it('says whole messages and the current step, and shows the status in the title, when wanted', async () => {
-    const { send, emit } = setup('/tmp/one', {
-      preferences: { announceMessages: true, announceSteps: true, titleStatus: true }
+    const { send, emit } = await setup('/tmp/one', {
+      view: { announceMessages: true, announceSteps: true, titleStatus: true }
     })
     const chatId = await send('Work')
     expect(document.title).toBe('Working · Carbonide')

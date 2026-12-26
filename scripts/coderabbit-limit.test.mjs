@@ -1524,11 +1524,12 @@ function workflowStepScript(stepName) {
     .replaceAll('${{ steps.pause.outcome }}', 'success')
     // A CI runner has /tmp to itself, but test runs on one computer share it.
     // Without this, two runs at once read each other's CodeRabbit replies.
-    .replaceAll('/tmp/', '"$RUNNER_TEMP"/')
+    .replaceAll('/tmp/', '"$STEP_TMP"/')
 }
 
 function runWorkflowStep(stepName, comments, options = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'coderabbit-workflow-step-'))
+  // The space shows that no step breaks when the temporary folder has one in its path.
+  const dir = mkdtempSync(join(tmpdir(), 'coderabbit workflow step-'))
   const bin = join(dir, 'bin')
   const runnerTemp = join(dir, 'runner')
   const log = join(dir, 'gh.log')
@@ -1623,12 +1624,9 @@ exit 1
   )
   chmodSync(join(bin, 'sleep'), 0o755)
   chmodSync(join(bin, 'gh'), 0o755)
-  // The workflow keeps its files at fixed /tmp paths. Each GitHub job has its
-  // own machine, but test runs on one machine would overwrite each other.
   const stepTmp = join(dir, 'tmp')
   mkdirSync(stepTmp)
-  const stepScript = workflowStepScript(stepName).replaceAll('/tmp/', () => `${stepTmp}/`)
-  const result = spawnSync('bash', ['-c', stepScript], {
+  const result = spawnSync('bash', ['-c', workflowStepScript(stepName)], {
     encoding: 'utf8',
     cwd: options.cwd ?? repoRoot,
     env: {
@@ -1642,6 +1640,7 @@ exit 1
       GH_HEAD_SHA: options.headSha ?? 'abc123',
       GH_LOST: lostPath,
       RUNNER_TEMP: runnerTemp,
+      STEP_TMP: stepTmp,
       GITHUB_OUTPUT: outputPath,
       PR_NUMBER: '1',
       HEAD_SHA: 'abc123',

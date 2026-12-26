@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_CHAT_SETTINGS, type CarbonideSettings } from '../shared/ipc'
+import { DEFAULT_CHAT_PREFERENCES, MAX_LIST_WIDTH } from '../shared/threads'
 import { readSettings, rememberOpenedProject, updateSettings, writeSettings } from './persist'
 
 describe('persist', () => {
@@ -14,12 +15,13 @@ describe('persist', () => {
       lastProjectPath: null,
       recentProjects: [],
       windowBounds: null,
+      chat: DEFAULT_CHAT_PREFERENCES,
       chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: {}
     })
   })
 
-  it('round-trips window bounds, theme, and last project path', () => {
+  it('round-trips window bounds, theme, last project path, and chat preferences', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     const settings: CarbonideSettings = {
       theme: 'docs',
@@ -27,12 +29,27 @@ describe('persist', () => {
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
+      chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
       chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
       permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
     }
     writeSettings(dir, settings)
 
     expect(readSettings(dir)).toEqual(settings)
+    expect(updateSettings(dir, { theme: 'graphite' }).chat).toEqual(settings.chat)
+  })
+
+  it('keeps valid chat preferences next to wrong ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    writeFileSync(
+      join(dir, 'carbonide-state.json'),
+      JSON.stringify({ chat: { listWidth: 9000, onLimit: 'later', titles: { model: 'small', endpoint: 3 } } })
+    )
+    expect(readSettings(dir).chat).toEqual({
+      ...DEFAULT_CHAT_PREFERENCES,
+      listWidth: MAX_LIST_WIDTH,
+      titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'small' }
+    })
   })
 
   it('ignores a corrupt settings file', () => {
@@ -53,7 +70,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     updateSettings(dir, { composer: { followUp: 'steer' } })
     updateSettings(dir, { composer: { liveMarkdown: false } })
-    updateSettings(dir, { chat: { lastChoice: { provider: 'codex' } } })
+    updateSettings(dir, { chat: { ...DEFAULT_CHAT_PREFERENCES, lastChoice: { provider: 'codex' } } })
     expect(readSettings(dir).composer).toEqual({ ...DEFAULT_CHAT_SETTINGS, followUp: 'steer', liveMarkdown: false })
   })
 
@@ -63,6 +80,7 @@ describe('persist', () => {
     const custom = { provider: 'claude' as const, id: 'claude-next', label: 'Next' }
     updateSettings(dir, {
       chat: {
+        ...DEFAULT_CHAT_PREFERENCES,
         lastChoice,
         projectChoices: { '/tmp/one': { provider: 'claude' }, '/tmp/two': { provider: 'gone' as 'claude' } },
         customModels: [custom, { ...custom, id: '' }]
@@ -70,6 +88,7 @@ describe('persist', () => {
     })
     rememberOpenedProject(dir, '/tmp/one')
     expect(updateSettings(dir, { theme: 'docs' }).chat).toEqual({
+      ...DEFAULT_CHAT_PREFERENCES,
       lastChoice,
       projectChoices: { '/tmp/one': { provider: 'claude' } },
       customModels: [custom]

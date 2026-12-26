@@ -27,8 +27,8 @@ import {
   type StartedRun
 } from './accept.fixtures'
 import { createAgentRunHost } from './agent-runs'
-import { canCreateSymlink, git } from './agent-runs.fixtures'
-import { disk } from './disk.fixtures'
+import { canCreateSymlink, commitAll, git } from './agent-runs.fixtures'
+import { disk, unreadablePath } from './disk.fixtures'
 
 vi.mock('node:fs', async (original) => (await import('./disk.fixtures')).watchDisk(await original()))
 
@@ -439,7 +439,7 @@ describe('an accepted run whose isolated copy cannot be removed', () => {
 })
 
 // Windows cannot open a folder to flush it.
-it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when the folder of a saved record cannot be flushed', () => {
+it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when the first flush of each saved record fails', () => {
   const project = newProject({ 'a.txt': START })
   const run = startRun(project)
   writeFileSync(join(run.cwd, 'a.txt'), 'agent\n')
@@ -449,7 +449,7 @@ it.skipIf(process.platform === 'win32')('accepts, and keeps the run listed, when
   const failed = new Set<string>()
   disk.before = (path, operation) => {
     // The flush right after the rename of a record is the one of its folder.
-    if (operation === 'fsyncSync' && saved) {
+    if (operation === 'fsyncSync' && saved && !failed.has(saved)) {
       failed.add(saved)
       saved = ''
       throw Object.assign(new Error('EIO: i/o error, fsync'), { code: 'EIO' })
@@ -606,6 +606,102 @@ describe('a file that changes while accept runs', () => {
   })
 })
 
+describe('a run that changes the .gitignore of a submodule', () => {
+  function startSubmoduleRun(ignore: string): { run: StartedRun; project: string } {
+    const child = newProject({ 'index.ts': 'ui\n', '.gitignore': ignore }, { git: true })
+    const project = newProject({}, { git: true })
+    git(project, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(project, ['commit', '-m', 'submodule'])
+    return { run: startRun(project), project }
+  }
+
+  it.each([
+    { label: 'starts to ignore a reviewed file', before: 'dist/\n', after: 'dist/\nbuild/\n', applied: true },
+    { label: 'stops ignoring a file that was left out', before: 'build/\n', after: 'dist/\n', applied: false }
+  ])('removes the copy when the new rule $label', ({ before, after, applied }) => {
+    const { run, project } = startSubmoduleRun(before)
+    writeFiles(run.cwd, { 'libs/ui/.gitignore': after, 'libs/ui/build/out.js': 'built\n' })
+    expect(stopRun(run).changed.includes('libs/ui/build/out.js')).toBe(applied)
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: null })
+    expect(readFileSync(join(project, 'libs/ui/.gitignore'), 'utf8')).toBe(after)
+    expect(existsSync(join(project, 'libs/ui/build/out.js'))).toBe(applied)
+    expect(existsSync(run.cwd)).toBe(false)
+  })
+
+  it('keeps the copy when a reviewed file that is now ignored was edited again', () => {
+    const { run, project } = startSubmoduleRun('dist/\n')
+    writeFiles(run.cwd, { 'libs/ui/.gitignore': 'build/\n', 'libs/ui/build/out.js': 'built\n' })
+    stopRun(run)
+    disk.before = (path, operation) => {
+      if (operation === 'renameSync' && path === join(project, 'libs/ui/build/out.js')) {
+        disk.before = null
+        writeFiles(run.cwd, { 'libs/ui/build/out.js': 'later\n' })
+      }
+    }
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, run: { copyKept: true } })
+    expect(readFileSync(join(project, 'libs/ui/build/out.js'), 'utf8')).toBe('built\n')
+    expect(readFileSync(join(run.cwd, 'libs/ui/build/out.js'), 'utf8')).toBe('later\n')
+  })
+})
+
+describe('a failed lookup while the ignored files are listed', () => {
+  // A chat discards an unchanged run without a question. The review reads the copy twice before this lookup.
+  it.each([
+    { label: 'the submodule', inCopy: false, path: 'libs/ui', failing: 1 },
+    { label: 'its copy', inCopy: true, path: 'libs/ui', failing: 3 },
+    { label: 'its .git', inCopy: false, path: 'libs/ui/.git', failing: 1 }
+  ])('does not call a run with an ignored file unchanged when looking up $label fails', ({ inCopy, path, failing }) => {
+    const child = newProject({ 'index.ts': 'ui\n', '.gitignore': 'dist/\n' }, { git: true })
+    const project = newProject({}, { git: true })
+    git(project, ['-c', 'protocol.file.allow=always', 'submodule', 'add', child, 'libs/ui'])
+    git(project, ['commit', '-m', 'submodule'])
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'libs/ui/dist/out.js': 'built\n' })
+    expect(stopRun(run).changed).toEqual([])
+    const target = join(inCopy ? run.cwd : project, path)
+    let lookups = 0
+    disk.resolve = (current) => {
+      lookups += current === target ? 1 : 0
+      return current === target && lookups === failing ? unreadablePath(current) : current
+    }
+    const unchanged = run.host.unchanged(run.id)
+    disk.resolve = null
+    expect(lookups).toBeGreaterThanOrEqual(failing)
+    expect(unchanged).toBe(false)
+  })
+
+  it.each([false, true])('keeps the copy for a newer file at the path of a nested repository (lookup fails: %s)', (fails) => {
+    const project = newProject({ 'a.txt': START, '.gitignore': 'build/\n' }, { git: true })
+    const nested = join(project, 'vendor')
+    writeFiles(nested, { 'index.ts': 'nested\n' })
+    commitAll(nested)
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n', 'vendor/note.txt': 'agent\n' })
+    stopRun(run)
+    let applied = false
+    disk.before = (path, operation) => {
+      if (!applied && operation === 'renameSync' && path === join(project, 'a.txt')) {
+        applied = true
+        writeFiles(run.cwd, { 'vendor/build/new.js': 'later\n' })
+      }
+    }
+    let lookups = 0
+    disk.resolve = (path) => {
+      if (applied && path === join(nested, '.git')) {
+        lookups += 1
+        return fails ? unreadablePath(path) : path
+      }
+      return path
+    }
+    const accepted = run.host.accept(run.id, project)
+    disk.before = null
+    disk.resolve = null
+    expect(lookups).toBeGreaterThanOrEqual(1)
+    expect(accepted).toMatchObject({ ok: true, run: { settled: 'accepted', copyKept: true } })
+    expect(readFileSync(join(run.cwd, 'vendor/build/new.js'), 'utf8')).toBe('later\n')
+  })
+})
+
 describe('a project folder that is not the same any more', () => {
   it.each([true, false])('asks before the first accept into a folder that was cloned again (git: %s)', (useGit) => {
     const project = newProject({ 'a.txt': START, '.gitignore': 'ignored.txt\n' }, { git: useGit })
@@ -626,6 +722,27 @@ describe('a project folder that is not the same any more', () => {
     accept(run, project)
     expect(readTree(project)).toEqual({ ...before, 'a.txt': 'agent\ntwo\nthree\nfour\nnew clone\n' })
     expect(readFileSync(join(old, 'a.txt'), 'utf8')).toBe(START)
+  })
+
+  it.each([true, false])('keeps the copy only for an edit outside the opened folder of a new clone (edit: %s)', (edited) => {
+    const root = newProject({ 'web/a.txt': START, 'shared/b.txt': START }, { git: true })
+    const project = join(root, 'web')
+    const run = startRun(project)
+    writeFiles(run.cwd, { 'a.txt': 'agent\n' })
+    stopRun(run)
+    const outside = join(run.cwd, '../shared/b.txt')
+    if (edited) {
+      writeFileSync(outside, 'later\n')
+    }
+    renameSync(root, `${root}-old`)
+    git(`${root}-old`, ['clone', '--no-hardlinks', `${root}-old`, root])
+
+    expect(refused(run, project)).toContain('Choose Accept again')
+    const warning = accept(run, project)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('agent\n')
+    expect(readFileSync(join(root, 'shared/b.txt'), 'utf8')).toBe(START)
+    expect(existsSync(outside)).toBe(edited)
+    expect(warning.includes('could not be compared with the review')).toBe(edited)
   })
 
   it.each([true, false])('asks before the first accept into a folder that was moved (git: %s)', (useGit) => {

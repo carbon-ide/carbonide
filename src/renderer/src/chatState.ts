@@ -1,45 +1,23 @@
-import type { AdapterEvent, AdapterUsagePause, AdapterUsageWindow, SubagentStatus } from '../../shared/adapters'
+import type { AdapterEvent, AdapterUsagePause, AdapterUsageWindow } from '../../shared/adapters'
 import {
   MAX_ANSWER_FILES,
   type ChatAgentEvent,
-  type ChatFile,
-  type ChatMessage,
-  type ChatTurnEvent
+  type ChatPrompt,
+  type ChatTurnEvent,
+  type ModelChoice
 } from '../../shared/chat'
-import { EMPTY_DRAFT, toMessage, type ContextChip, type Draft } from './draft'
+import type { ThreadItem, ThreadMedia, ThreadSubagent, ThreadText, ThreadTool } from '../../shared/threads'
+import { EMPTY_DRAFT, toMessage, type Draft } from './draft'
 
-export type ChatTool = {
-  kind: 'tool'
-  callId: string | null
-  name: string
-  target: string | null
-  /** The subagent that made the call. */
-  subagentId: string | null
-  /** `stopped` is a call that still ran when the turn ended. */
-  status: 'running' | 'completed' | 'error' | 'stopped'
-  output: string
-  exitCode: number | null
-  diff: string | null
-}
+export type ChatTool = ThreadTool
 
-export type ChatSubagent = { kind: 'subagent'; id: string; status: SubagentStatus; text: string }
+export type ChatSubagent = ThreadSubagent
 
-export type ChatText = {
-  kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error'
-  text: string
-  /** What the user sent with the message. */
-  files?: ChatFile[]
-  chips?: ContextChip[]
-  /** Names a message to a running turn, so a later warning can say what became of it. */
-  messageId?: string
-  /** Set when nothing says if the agent got the message. `resent` is one that the user sent again. */
-  delivery?: 'unknown' | 'resent'
-}
+export type ChatText = ThreadText
 
-/** An image or video from the agent. The text is its path. */
-export type ChatMedia = { kind: 'media'; text: string }
+export type ChatMedia = ThreadMedia
 
-export type ChatItem = ChatText | ChatMedia | ChatTool | ChatSubagent
+export type ChatItem = ThreadItem
 
 export type ChatAsk = Extract<AdapterEvent, { type: 'permission' | 'question' }>
 
@@ -116,6 +94,8 @@ export type ChatState = {
   instructions: string[]
   usage: AdapterUsageWindow[] | null
   goal: { objective: string; status: string | null } | null
+  /** The model that the newest turn started with. Null when nobody chose one. */
+  turnChoice: ModelChoice | null
   /** The host holds the chat for a goal change without a turn, so messages wait as they do for a turn. */
   changingGoal: boolean
   suggestion: string | null
@@ -154,6 +134,7 @@ export const EMPTY_CHAT: ChatState = {
   instructions: [],
   usage: null,
   goal: null,
+  turnChoice: null,
   changingGoal: false,
   suggestion: null,
   context: null
@@ -315,7 +296,7 @@ export function startWork(state: ChatState, request: ChatRequest | null = null):
   }
 }
 
-export function wholeText({ prompt, context }: ChatMessage): string {
+export function wholeText({ prompt, context }: ChatPrompt): string {
   return [prompt, context].filter(Boolean).join('\n\n')
 }
 
@@ -343,6 +324,15 @@ function requestOf({ draft, text, original }: ChatRequest): string {
   return draft.text === CONTINUE_PROMPT ? original : `${original}\n\n${text}`
 }
 
+/** Calls and subagents that still ran when their turn ended get no result any more. */
+export function stopCalls(items: ChatItem[]): ChatItem[] {
+  return items.map((item) =>
+    (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
+      ? { ...item, status: 'stopped' }
+      : item
+  )
+}
+
 function recoveryOf(
   { request, unsent: replies, began, status }: ChatState,
   outcome: ChatState['outcome'],
@@ -361,7 +351,7 @@ function recoveryOf(
   return { draft: { ...EMPTY_DRAFT, text: unsent || CONTINUE_PROMPT }, original: requestOf(request), pause }
 }
 
-function endTurn(
+export function endTurn(
   state: ChatState,
   outcome: 'completed' | 'cancelled' | 'error',
   pause: AdapterUsagePause | null = null
@@ -369,11 +359,7 @@ function endTurn(
   const recovery = recoveryOf(state, outcome, pause)
   return {
     ...state,
-    items: state.items.map((item) =>
-      (item.kind === 'tool' || item.kind === 'subagent') && item.status === 'running'
-        ? { ...item, status: 'stopped' }
-        : item
-    ),
+    items: stopCalls(state.items),
     asks: [],
     files: {},
     sentFiles: {},

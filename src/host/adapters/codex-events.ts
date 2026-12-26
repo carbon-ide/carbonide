@@ -172,12 +172,14 @@ export function itemEvents(sessionId: string, item: CodexItem, phase: 'started' 
   return item.type === 'contextCompaction' ? [{ type: 'compacted', sessionId }] : []
 }
 
-/** The account has no usage left until every window that is used up has reset. */
+/**
+ * The account has no usage left until every window that is used up has reset. Null when one of them does not say when
+ * that is.
+ */
 export function usagePause(limits: CodexRateLimits): AdapterUsagePause {
-  const resets = usageWindows(limits).flatMap((window) =>
-    window.usedPercent >= 100 && window.resetsAt !== null ? [window.resetsAt] : []
-  )
-  return { resetsAt: resets.length > 0 ? Math.max(...resets) : null }
+  const used = usageWindows(limits).filter((window) => window.usedPercent >= 100)
+  const resets = used.flatMap((window) => window.resetsAt ?? [])
+  return { resetsAt: resets.length > 0 && resets.length === used.length ? Math.max(...resets) : null }
 }
 
 export function planSteps(plan: unknown): AdapterPlanStep[] {

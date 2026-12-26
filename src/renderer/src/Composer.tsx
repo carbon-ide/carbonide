@@ -22,7 +22,7 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
-import { permissionModeOptions,type Chat, type FollowUp } from './chat'
+import { permissionModeOptions, type Chat, type FollowUp, type SendMode } from './chat'
 import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
@@ -33,18 +33,17 @@ import {
   isEmptyDraft,
   leftOutNotes,
   readStash,
-  threadChip,
   toMessage,
   toReply,
   withChip,
-  withCitations,
   writeStash,
   type Draft,
   type StashedDraft
 } from './draft'
 import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
-import { Button, IconButton, Select, dialogJustClosed } from './ui'
+import { draftPrompt, sideCommand, takeReferences } from './threads/model'
+import { Button, IconButton, Select } from './ui'
 import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
 
 /**
@@ -64,54 +63,65 @@ function movedSelection(before: string, after: string, { start, end }: Selection
   return start + moved >= 0 && after.endsWith(before.slice(start)) ? { start: start + moved, end: end + moved } : null
 }
 
-const TEXT_INPUT =
-  'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
-
-/** Escape stops the turn, unless it could mean something else where the focus is. */
-function useEscapeToStop(running: boolean, stop: () => void): void {
-  useEffect(() => {
-    if (!running) {
-      return
-    }
-    const onKey = (event: globalThis.KeyboardEvent): void => {
-      const typing = document.activeElement?.closest(TEXT_INPUT)
-      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
-      // A held key repeats, also after it closed a dialog.
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
-        return
-      }
-      event.preventDefault()
-      stop()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [running, stop])
+/** A part of the message that is not its text. */
+function Chip({
+  label,
+  title,
+  icon,
+  onOpen,
+  onRemove
+}: {
+  label: string
+  title?: string
+  icon?: ReactElement
+  onOpen?: () => void
+  onRemove: () => void
+}): ReactElement {
+  return (
+    <li className="chat-chip">
+      {icon}
+      {onOpen ? (
+        <button type="button" className="chat-chip__label chat-link" title={title} onClick={onOpen}>
+          {label}
+        </button>
+      ) : (
+        <span className="chat-chip__label" title={title}>
+          {label}
+        </span>
+      )}
+      <IconButton label={`Remove ${label}`} onClick={onRemove}>
+        <XCircleIcon size={12} />
+      </IconButton>
+    </li>
+  )
 }
 
 export type ComposerProps = {
   chat: Chat
-  enabled: boolean
   files?: FilesApi
   settings?: ChatSettings
+  /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
   onPreview?: (path: string) => void
 }
 
+/** Writes the next message of one thread. The message is a part of that thread, so it is still there after a restart. */
 export function Composer({
   chat,
-  enabled,
   files: filesApi,
   settings = DEFAULT_CHAT_SETTINGS,
   models,
   onPreview
 }: ComposerProps): ReactElement {
-  const { state, root, incoming, takeIncoming, loadCatalog, loadAgents, agent, mode, citations } = chat
+  const { state, root, loadCatalog, loadAgents, agent, mode, enabled, isSide } = chat
+  const { draft, setDraft, quote, citations } = chat
   const { status, suggestion, asks, answering } = state
+  // A question for a side chat does not wait for the turn.
+  const isSideQuestion = quote === null && sideCommand(draft.text) !== null
   /** A typed message declines this request and says what to do instead. */
-  const approval = status === 'running' ? asks.find((ask) => ask.type === 'permission') : undefined
+  const approval =
+    status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
   const declining = approval !== undefined && answering.includes(approval.requestId)
-  useEscapeToStop(status === 'running', chat.stop)
-  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT)
   const [caret, setCaret] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
   /** Files that are still being read. A message sent now would leave them out. */
@@ -136,20 +146,15 @@ export function Composer({
   useEffect(() => {
     setStash(readStash(root))
     setStashOpen(false)
-    // Files and chips were chosen for the agent of the project that was open.
-    setDraft((current) =>
-      current.files.length + current.chips.length > 0 ? { ...current, files: [], chips: [] } : current
-    )
     setRecalled(null)
   }, [root])
 
+  // Something outside of the composer can put a part of the message there, and the user goes on in the text.
   useEffect(() => {
-    if (incoming.length > 0) {
-      setDraft((current) => incoming.reduce(withChip, current))
-      takeIncoming()
+    if (chat.takeFocus()) {
       input.current?.focus()
     }
-  }, [incoming, takeIncoming])
+  })
 
   useLayoutEffect(() => {
     if (nextCaret.current !== null) {
@@ -163,7 +168,9 @@ export function Composer({
   const trigger = found && found.start !== dismissed ? found : null
   const kind = trigger?.kind ?? null
   const query = trigger?.query
-  const { earlier, agents, catalog } = chat
+  const { agents, catalog } = chat
+  // Every part of a reply changes the threads, so their texts are only put together when the picker opens.
+  const earlier = useMemo(() => (kind === '@' ? chat.earlier() : []), [kind])
   const provider = models?.choice?.provider
   const takesGoal = chat.takesGoal(draft)
   const options = useMemo(
@@ -195,7 +202,7 @@ export function Composer({
 
   const replaceDraft = (next: Draft): void => {
     nextCaret.current = next.text.length
-    setDraft(next)
+    setDraft(() => next)
     setProblem(null)
   }
 
@@ -274,7 +281,26 @@ export function Composer({
     })
   }
 
+  /** Turns references to other threads into chips. Returns false when the text has none. */
+  const pasteReferences = (text: string): boolean => {
+    const { text: rest, threads } = takeReferences(text, chat.findThread)
+    if (threads.length === 0) {
+      return false
+    }
+    setDraft((current) => {
+      const known = new Set(current.threads?.map((link) => link.id))
+      return { ...current, threads: [...(current.threads ?? []), ...threads.filter((link) => !known.has(link.id))] }
+    })
+    // What is left of the text goes on in the line that the reference was in.
+    insertText(rest.replace(/\r\n|\r|\n/g, ' '))
+    return true
+  }
+
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (pasteReferences(event.clipboardData.getData('text/plain'))) {
+      event.preventDefault()
+      return
+    }
     if (!filesApi) {
       return
     }
@@ -357,36 +383,42 @@ export function Composer({
     } else if (status !== 'idle') {
       chat.note('Wait for the current turn to finish, or stop it first.')
     } else {
-      const thread = chat.clear(name === 'fork')
-      if (name === 'fork' && thread) {
-        next = withChip(next, threadChip(thread))
-      }
+      // The rest of the message goes on in the new thread.
+      chat.clear(next, name === 'fork')
+      return true
     }
     setRecalled(null)
     replaceDraft(next)
     return true
   }
 
-  const limitProblem = useMemo(() => draftProblem(withCitations(draft, citations)), [citations, draft])
+  const limitProblem = useMemo(
+    () => draftProblem({ ...draft, text: draftPrompt({ text: draft.text, quote, citations }) }),
+    [citations, draft, quote]
+  )
   const empty = isEmptyDraft(draft)
   // While a turn runs, the message can wait in the queue until an agent is ready again.
-  const blocked = (models?.blocked === true || mode === null) && status === 'idle'
+  const blocked = (models?.blocked === true || mode === null) && (status === 'idle' || isSideQuestion)
   const ready = enabled && !blocked && !empty && reading === 0 && limitProblem === null
   const caution = enabled ? chat.cautionFor(draft) : null
   const named = draftModel(draft)
   /** The other models that get this message, without the one that the message itself names. */
-  const others = (models?.extras ?? []).filter(
-    (extra) => extra.provider !== named?.provider || extra.model !== named.id
-  )
+  const others = isSideQuestion
+    ? []
+    : (models?.extras ?? []).filter((extra) => extra.provider !== named?.provider || extra.model !== named.id)
 
-  const send = (followUp: FollowUp): void => {
+  const send = (followUp: FollowUp, sendMode: SendMode = 'stay'): void => {
     if (!ready || runCommand(draft.text)) {
       return
     }
-    chat.sendToEach(draft, followUp, others)
-    models?.setExtras([])
     setRecalled(null)
-    replaceDraft(EMPTY_DRAFT)
+    setProblem(null)
+    nextCaret.current = 0
+    chat.sendToEach(followUp, models?.choice ?? null, others, sendMode)
+    // A side question goes to one model only, so the others still wait for the next message.
+    if (!isSideQuestion) {
+      models?.setExtras([])
+    }
   }
 
   /** What the send key and the first button do. */
@@ -399,13 +431,9 @@ export function Composer({
       return
     }
     const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
-    void chat.answer(approval, reply, leftOutNotes(draft.text, catalog)).then((ok) => {
-      // What the user typed since then stays.
-      if (ok && latest.current === draft) {
-        setRecalled(null)
-        replaceDraft(EMPTY_DRAFT)
-      }
-    })
+    // The message leaves the composer when the host took it. What the user typed since then stays.
+    chat.answer(approval, reply, leftOutNotes(draft.text, catalog))
+    setRecalled(null)
   }
 
   const choose = (option: MenuOption): void => {
@@ -445,7 +473,9 @@ export function Composer({
     return true
   }
 
-  const saveStash = (next: StashedDraft[]): boolean => {
+  /** The composer of a side chat changes the same stash, so each change starts from the saved one. */
+  const changeStash = (change: (saved: StashedDraft[]) => StashedDraft[]): boolean => {
+    const next = change(readStash(root))
     if (!root || !writeStash(root, next)) {
       setProblem('The draft could not be stashed.')
       return false
@@ -456,15 +486,18 @@ export function Composer({
   }
 
   const stashDraft = (): void => {
-    if (saveStash([{ id: crypto.randomUUID(), draft }, ...stash])) {
+    if (changeStash((saved) => [{ id: crypto.randomUUID(), draft }, ...saved])) {
       replaceDraft(EMPTY_DRAFT)
     }
   }
 
+  const removeStashed = (entry: StashedDraft): boolean =>
+    changeStash((saved) => saved.filter((other) => other.id !== entry.id))
+
   const restore = (entry: StashedDraft): void => {
-    const others = stash.filter((other) => other.id !== entry.id)
     // Text that is in the composer now takes the place of the restored draft.
-    if (saveStash(empty ? others : [{ id: crypto.randomUUID(), draft }, ...others])) {
+    const kept = empty ? [] : [{ id: crypto.randomUUID(), draft }]
+    if (changeStash((saved) => [...kept, ...saved.filter((other) => other.id !== entry.id)])) {
       replaceDraft(entry.draft)
       input.current?.focus()
     }
@@ -537,14 +570,16 @@ export function Composer({
     ? 'Open a project to chat'
     : approval
       ? 'Decline and say what to do instead'
-      : (suggested ?? 'Ask anything')
+      : (suggested ?? (isSide ? 'Ask anything' : 'Ask anything, or /side for a side chat'))
+  const { threads = [] } = draft
+  const hasChips = quote !== null || draft.files.length + draft.chips.length + threads.length > 0
 
   return (
     <>
       <ChatQueue chat={chat} />
       <form
         className="chat-composer"
-        aria-label="Composer"
+        aria-label={isSide ? 'Side composer' : 'Composer'}
         onSubmit={(event) => {
           event.preventDefault()
           submit()
@@ -571,11 +606,7 @@ export function Composer({
                 <Button size="small" kind="ghost" onClick={() => restore(entry)}>
                   Restore
                 </Button>
-                <Button
-                  size="small"
-                  kind="ghost"
-                  onClick={() => saveStash(stash.filter((other) => other.id !== entry.id))}
-                >
+                <Button size="small" kind="ghost" onClick={() => removeStashed(entry)}>
                   Delete
                 </Button>
               </li>
@@ -594,55 +625,48 @@ export function Composer({
             ))}
           </ul>
         ) : null}
-        {draft.files.length + draft.chips.length > 0 ? (
+        {hasChips ? (
           <ul className="chat-composer__chips" aria-label="Attached">
+            {quote === null ? null : <Chip label="Selected passage" title={quote} onRemove={chat.dropQuote} />}
             {draft.files.map((file) => (
-              <li key={file.path} className="chat-chip">
-                {file.kind === 'folder' ? <FolderIcon size={12} /> : <FileIcon size={12} />}
-                {file.kind === 'folder' || !onPreview ? (
-                  <span className="chat-chip__label" title={file.path}>
-                    {file.name}
-                  </span>
-                ) : (
-                  <button
-                    type="button"
-                    className="chat-chip__label chat-link"
-                    title={file.path}
-                    onClick={() => onPreview(file.path)}
-                  >
-                    {file.name}
-                  </button>
-                )}
-                <IconButton
-                  label={`Remove ${file.name}`}
-                  onClick={() =>
-                    setDraft((current) => ({
-                      ...current,
-                      files: current.files.filter((other) => other.path !== file.path)
-                    }))
-                  }
-                >
-                  <XCircleIcon size={12} />
-                </IconButton>
-              </li>
+              <Chip
+                key={file.path}
+                label={file.name}
+                title={file.path}
+                icon={file.kind === 'folder' ? <FolderIcon size={12} /> : <FileIcon size={12} />}
+                onOpen={file.kind === 'folder' || !onPreview ? undefined : () => onPreview(file.path)}
+                onRemove={() =>
+                  setDraft((current) => ({
+                    ...current,
+                    files: current.files.filter((other) => other.path !== file.path)
+                  }))
+                }
+              />
             ))}
             {draft.chips.map((chip) => (
-              <li key={chip.id} className="chat-chip">
-                <span className="chat-chip__label" title={chip.text}>
-                  {chip.label}
-                </span>
-                <IconButton
-                  label={`Remove ${chip.label}`}
-                  onClick={() =>
-                    setDraft((current) => ({
-                      ...current,
-                      chips: current.chips.filter((other) => other.id !== chip.id)
-                    }))
-                  }
-                >
-                  <XCircleIcon size={12} />
-                </IconButton>
-              </li>
+              <Chip
+                key={chip.id}
+                label={chip.label}
+                title={chip.text}
+                onRemove={() =>
+                  setDraft((current) => ({
+                    ...current,
+                    chips: current.chips.filter((other) => other.id !== chip.id)
+                  }))
+                }
+              />
+            ))}
+            {threads.map((link) => (
+              <Chip
+                key={link.id}
+                label={`Thread: ${link.title}`}
+                onRemove={() =>
+                  setDraft((current) => ({
+                    ...current,
+                    threads: current.threads?.filter((other) => other.id !== link.id)
+                  }))
+                }
+              />
             ))}
           </ul>
         ) : null}
@@ -668,7 +692,7 @@ export function Composer({
             </ul>
           ) : null}
           <label className="chat-composer__label" htmlFor={inputId}>
-            Message
+            {isSide ? 'Side message' : 'Message'}
           </label>
           <div className={`chat-composer__text${styled ? ' chat-composer__text--styled' : ''}`}>
             {styled ? (
@@ -738,7 +762,10 @@ export function Composer({
               size="small"
               kind="ghost"
               aria-expanded={stashOpen}
-              onClick={() => setStashOpen((open) => !open)}
+              onClick={() => {
+                setStash(readStash(root))
+                setStashOpen((open) => !open)
+              }}
             >
               Stashed ({stash.length})
             </Button>
@@ -763,7 +790,11 @@ export function Composer({
                   disabled={!ready}
                   onClick={approval ? () => send(settings.followUp) : undefined}
                 >
-                  {others.length > 0 ? `${followUpLabel}, and send to ${threadCount}` : followUpLabel}
+                  {isSideQuestion
+                    ? 'Send'
+                    : others.length > 0
+                      ? `${followUpLabel}, and send to ${threadCount}`
+                      : followUpLabel}
                 </Button>
               )}
               <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
@@ -772,9 +803,24 @@ export function Composer({
             </>
           )}
         </div>
+        {enabled && !isSide ? (
+          <div className="chat-rail__actions">
+            {(['background', 'next'] as const).map((sendMode) => (
+              <Button
+                key={sendMode}
+                size="small"
+                kind="ghost"
+                disabled={!ready || (status !== 'idle' && !isSideQuestion)}
+                onClick={() => send(settings.followUp, sendMode)}
+              >
+                {sendMode === 'background' ? 'Send in background' : 'Send and go to next'}
+              </Button>
+            ))}
+          </div>
+        ) : null}
         {enabled && agent ? (
           <Select
-            label={`Permissions for ${agent.label}`}
+            label={`${isSide ? 'Side permissions' : 'Permissions'} for ${agent.label}`}
             disabled={status !== 'idle'}
             value={mode ?? ''}
             placeholder="Choose a permission mode"

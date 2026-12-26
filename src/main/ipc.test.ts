@@ -1,11 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { FilesResult } from '../shared/chat'
 import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
+import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
 
@@ -17,10 +19,14 @@ vi.mock('electron', () => ({
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
-    showMessageBox: vi.fn()
+    showMessageBox: vi.fn(),
+    showMessageBoxSync: vi.fn()
   },
   ipcMain: {
     handle: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
+      handlers.set(channel, handler)
+    }),
+    on: vi.fn((channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => {
       handlers.set(channel, handler)
     })
   }
@@ -43,6 +49,9 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
       onBriefsUpdated: () => undefined,
+      checkSkills: async () => null,
+      addSkills: async () => ({ ok: true, changed: [] }),
+      removeSkills: async () => ({ ok: true, changed: [] }),
       startAgentRun: async () => ({ ok: false, error: 'Open a project before starting an agent run.' }),
       stopAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       listAgentRuns: async () => ({ runs: [] }),
@@ -224,6 +233,7 @@ describe('settings IPC', () => {
     registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
     const settingsSet = handlers.get(IPC_CHANNELS.settingsSet)
     const chat = {
+      ...DEFAULT_CHAT_PREFERENCES,
       lastChoice: { provider: 'codex', model: 'gpt', effort: 'high' },
       projectChoices: { '/tmp/one': { provider: 'claude' } },
       customModels: [{ provider: 'claude', id: 'claude-next', label: 'Next' }],
@@ -294,14 +304,25 @@ describe('agent run IPC', () => {
 
     await expect(handlers.get(IPC_CHANNELS.agentRunStop)?.({}, '')).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     await expect(handlers.get(IPC_CHANNELS.agentRunAccept)?.({}, 12)).resolves.toEqual({
       ok: false,
-      error: 'That agent run is not available.'
+      error: RUN_NOT_AVAILABLE
     })
     expect(stopAgentRun).not.toHaveBeenCalled()
     expect(acceptAgentRun).not.toHaveBeenCalled()
+
+    // Only a real true says that the window showed the question about a kept copy.
+    for (const [shown, passed] of [[true, true], [undefined, false], ['yes', false]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', passed, undefined)
+    }
+    // Only a string can be the token of a warning.
+    for (const [shown, passed] of [['token', 'token'], [true, undefined], [null, undefined]]) {
+      await handlers.get(IPC_CHANNELS.agentRunDiscard)?.({}, 'run-1', false, shown)
+      expect(discardAgentRun).toHaveBeenLastCalledWith('run-1', false, passed)
+    }
 
     context.host.stopAgentRun = async () => {
       throw new Error('The host exited')
@@ -390,7 +411,7 @@ describe('settings IPC', () => {
     handlers.clear()
     registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
     const set = (patch: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, patch)
-    const chat = { lastChoice: { provider: 'codex', model: 'gpt' } }
+    const chat = { ...DEFAULT_CHAT_PREFERENCES, lastChoice: { provider: 'codex', model: 'gpt' } }
     set({ chat })
     set({ chatView: { toolDisplay: 'zen', titleStatus: true } })
     set({ chatView: { toolDisplay: 'loud', announceSteps: 'yes' } })
@@ -529,6 +550,83 @@ describe('settings IPC', () => {
     await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: false })
     context.host.getProject = async () => ({ root: `/${other}` })
     await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: true })
+  })
+})
+
+describe('threads IPC', () => {
+  const opened = (openThreadId: string | null): ThreadsChange => ({
+    index: { version: 1, openThreadId, threads: [] },
+    changed: []
+  })
+
+  it('saves only files that were loaded for an opened project', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
+    const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => ({ root })
+    handlers.clear()
+    registerIpc(context)
+    const load = async (path: string) => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, path)) as ThreadsLoad
+    const save = (key: string, store: unknown) => handlers.get(IPC_CHANNELS.threadsSave)?.({}, key, store)
+
+    await expect(load('/tmp/unknown-next')).rejects.toThrow('opened project')
+    const { key } = await load(root)
+    expect(() => save('../carbonide-state', opened(null))).toThrow('not saved')
+    expect(() => save(key, { version: 1 })).toThrow('not saved')
+    save(key, opened('a'))
+    expect((await load(root)).store.openThreadId).toBe('a')
+
+    const event = { returnValue: undefined as unknown }
+    handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, opened('b'))
+    expect(event.returnValue).toEqual({ ok: true })
+    expect((await load(root)).store.openThreadId).toBe('b')
+  })
+
+  it('asks what to do when the threads of a closing window cannot be saved', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-open-'))
+    const context = contextFor(dir, async () => ({ ok: true, root }))
+    context.host.getProject = async () => ({ root })
+    handlers.clear()
+    registerIpc(context)
+    const load = async () => (await handlers.get(IPC_CHANNELS.threadsLoad)?.({}, root)) as ThreadsLoad
+    const { key } = await load()
+    const flush = (openThreadId: string): unknown => {
+      const event = { returnValue: undefined as unknown }
+      handlers.get(IPC_CHANNELS.threadsFlush)?.(event, key, opened(openThreadId))
+      return event.returnValue
+    }
+    const { dialog } = await import('electron')
+    const ask = vi.mocked(dialog.showMessageBoxSync)
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    // A file in the place of the folder makes every write fail.
+    const folder = join(dir, 'threads')
+    writeFileSync(folder, '')
+
+    ask.mockReturnValueOnce(1)
+    expect(flush('a')).toEqual({ ok: false, error: expect.any(String) })
+    expect(ask).toHaveBeenCalledOnce()
+
+    ask.mockImplementationOnce(() => {
+      rmSync(folder)
+      return 0
+    })
+    expect(flush('b')).toEqual({ ok: true })
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect((await load()).store.openThreadId).toBe('b')
+    vi.mocked(console.error).mockRestore()
+  })
+
+  it('saves chat preferences next to the theme', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { listHidden: true } })
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: 'docs' })
+    expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat: { listHidden: true, listWidth: 220 } })
+    // A damaged patch does not reset what is saved.
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: [] })
+    expect(readSettings(dir).chat.listHidden).toBe(true)
   })
 })
 
