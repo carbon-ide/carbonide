@@ -134,7 +134,10 @@ export function FileView({
   const canFollow = isStale && (!isChanged || current === draft.text)
   useEffect(() => {
     if (canFollow && file?.text !== undefined && current !== null) {
-      changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) })
+      // The new text can be one that is only to be read, for example with mixed line ends.
+      changeDraft(
+        file.editable ? { text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) } : null
+      )
     }
   })
 

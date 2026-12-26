@@ -335,6 +335,17 @@ describe('a file that the user and the agent both changed', () => {
     await waitFor(() => expect(editor()).toHaveValue('agent\n'))
   })
 
+  it('stops the edit when the new text of the agent can only be read', async () => {
+    const { workspace, id, emit, send } = await setupEditor()
+    await send('Go on')
+    const file = textFile('a\r\nb\n', 'h2', { editable: false, note: 'Mixed line ends.' })
+    workspace.read.mockResolvedValue({ ok: true, file })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(await screen.findByText('Mixed line ends.')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Edit' })).not.toBeInTheDocument()
+  })
+
   it('asks about a saved text that the agent wrote over', async () => {
     const { workspace, user, click } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }

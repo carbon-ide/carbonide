@@ -37,6 +37,7 @@ const MAX_LISTED = 20_000
 const LIST_TIMEOUT_MS = 20_000
 const RUN_GONE = 'This run is not available any more.'
 const NO_PROJECT = 'Open a project first.'
+const MIXED_LINE_ENDS = 'The lines of this file do not all end with LF or all with CRLF, so it can only be read.'
 
 const KINDS: Record<string, FileKind> = {
   '.md': 'markdown',
@@ -102,6 +103,12 @@ function readBytes(path: string, limit: number): Buffer | null {
 
 function isTextContent(content: Buffer): boolean {
   return !content.includes(0) && isUtf8(content)
+}
+
+/** A text area knows only one line end, so a save of a text with several would change lines that nobody touched. */
+function hasOneLineEnd(text: string): boolean {
+  const ends = new Set(text.match(/\r\n|\r|\n/g))
+  return ends.size < 2 && !ends.has('\r')
 }
 
 /** The text on the disk, or null when there is none any more. */
@@ -281,7 +288,8 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       return { ok: true, file: { ...file, note } }
     }
     const editable = editablePath(run, path)
-    return { ok: true, file: { ...file, editable: editable.ok, note: editable.ok ? null : editable.error } }
+    const note = !editable.ok ? editable.error : hasOneLineEnd(file.text ?? '') ? null : MIXED_LINE_ENDS
+    return { ok: true, file: { ...file, editable: note === null, note } }
   }
 
   /** Keeps what the user saved, so the agent cannot replace it unnoticed. */

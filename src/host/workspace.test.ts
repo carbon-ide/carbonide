@@ -52,6 +52,22 @@ describe('the list of files', () => {
   })
 })
 
+describe('the line ends of a file', () => {
+  it.each([
+    ['LF', 'a\nb\n', true],
+    ['CRLF', 'a\r\nb\r\n', true],
+    ['none', 'a', true],
+    ['CRLF first, then LF', 'a\r\nb\nc\n', false],
+    ['LF first, then CRLF', 'a\nb\r\n', false],
+    ['CR', 'a\rb\r', false]
+  ])('decide whether it can be edited: %s', (_name, text, editable) => {
+    const { runId, cwd, call } = openWorkspace(initGitProject('one'))
+    writeFileSync(join(cwd, PAGE), text)
+    const note = editable ? null : expect.stringContaining('do not all end with LF or all with CRLF')
+    expect(call('read', { runId, path: PAGE })).toMatchObject({ ok: true, file: { text, editable, note } })
+  })
+})
+
 describe('a file that the user and the agent both changed', () => {
   it.skipIf(ignoresFolderPermissions)('keeps the text of the user when it cannot be written', () => {
     const { runId, cwd, workspace, call, hashOf } = openConflict()
