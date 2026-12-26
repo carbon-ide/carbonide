@@ -435,10 +435,13 @@ export function createCheckpoints(): Checkpoints {
         const reason = `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}`
         const lost = changes.undo()
         if (lost.length > 0) {
-          const places = lost.map(({ path, kept }) => `${path} is now ${kept}`).join(', ')
+          const places = lost
+            .map(({ path, kept }) => `${path} is kept at ${kept} and belongs at ${join(run.folder, path)}`)
+            .join('; ')
           return {
             ok: false,
-            error: `${reason} These files could not be put back either: ${places}. Copy them before you accept or discard the run.`
+            // Accept takes a file that is missing in the isolated copy for one that the agent deleted.
+            error: `${reason} These files could not be put back either: ${places}. Before Accept, put each of them back at its path in the isolated copy, because Accept removes every file from the open project that is missing there. Copying them to another folder is only enough before Discard. Both delete the kept files.`
           }
         }
         changes.forget()
