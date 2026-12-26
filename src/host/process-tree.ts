@@ -266,7 +266,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   let killFrom: number | null = null
   /**
    * What the last complete list of `end` found, until it got SIGKILL. Kept for a later round whose list is late. Each
-   * is killed from here only once, because another process can have its number after that.
+   * is killed from here only once, because another process can have its number after that. Always empty on Windows,
+   * where the first signal already ends a process and its number can be used again at once.
    */
   let last: ProcessEntry[] = []
   /** The last complete list still had a process of the target. */
@@ -314,7 +315,10 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
         const rest = waits ? [] : last.map(({ pid }) => pid)
-        new Set([...liveRoots(), ...rest]).forEach((pid) => signal(pid, 'SIGKILL'))
+        // On Windows only a list that was just made tells whose number it is. The roots were left to taskkill above.
+        if (process.platform !== 'win32') {
+          new Set([...liveRoots(), ...rest]).forEach((pid) => signal(pid, 'SIGKILL'))
+        }
         if (!waits) {
           last = []
         }
@@ -328,7 +332,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       killFrom ??= Date.now() + (callsAgain ? TERM_GRACE_MS : Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2))
       const untilKill = killFrom - Date.now()
       found.forEach((entry) => stop(entry, untilKill <= 0))
-      last = untilKill <= 0 ? [] : found
+      last = untilKill <= 0 || process.platform === 'win32' ? [] : found
       const left = deadline - Date.now()
       if (left <= 0) {
         return 'running'

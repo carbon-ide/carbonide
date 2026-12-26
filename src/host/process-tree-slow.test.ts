@@ -24,7 +24,9 @@ vi.mock('node:child_process', async (original) => ({
       Math.min(time, timeout)
     )
     return { pid: 999_999 }
-  }) as unknown as typeof execFile
+  }) as unknown as typeof execFile,
+  // Stands in for taskkill, which does nothing here.
+  spawn: () => new EventEmitter()
 }))
 
 const platform = process.platform
@@ -137,6 +139,21 @@ describe('ending processes where the list is made by a program', () => {
     if (times.includes(Infinity)) {
       // Another process can have the number by the time the next round ends.
       await vi.advanceTimersByTimeAsync(LONGEST_LIST_MS)
+      expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+    }
+  })
+
+  it.each([
+    ['a process that got a signal before', true, [3000, Infinity], [[502, 'SIGTERM']]],
+    ['an agent that still runs', false, [Infinity], []]
+  ])('sends nothing on Windows when the list is late, for %s', async (_name, ended, times, signals) => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 1000', '502 501 2000'].join('\n')
+    listTimes = [...times]
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 1000, ended }], tags: [] }))
+    // No other call follows the second one, which is when the processes of the last list are killed elsewhere.
+    for (const callsAgain of [true, false]) {
+      await expect(result(tree.end(5000, { callsAgain }))).resolves.toBe('running')
       expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
     }
   })
