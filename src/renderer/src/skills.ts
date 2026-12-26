@@ -157,23 +157,23 @@ export function useSkills(
           currentRun.current = null
           setRunning(null)
         }
-        // The result says nothing about another project that shows by now, so there it is only a line with its project.
-        const elsewhere = currentProject.current !== null && currentProject.current !== root
-        const prefix = elsewhere ? `${root}: ` : ''
+        // Once another project is open, or none, the result is only a line with its project.
+        const stillOpen = currentProject.current === root
+        const prefix = stillOpen ? '' : `${root}: `
         if (result.ok) {
           report(`${prefix}${kind === 'remove' ? 'Removed' : 'Added'} ${result.changed.join(', ') || 'nothing'}`)
         } else {
-          if (!elsewhere) {
+          if (stillOpen) {
             fail(result.error)
           }
           report(`${prefix}${result.error}`)
         }
         if (kind === 'offer' && seen.paste) {
           // The command acts on the project in the window, so it is no help for another one, or when none is open.
-          const hint = currentProject.current === root ? ` ${PASTE_HINT}` : ''
+          const hint = stillOpen ? ` ${PASTE_HINT}` : ''
           report(`${prefix}AGENTS.md was left alone, because ${seen.paste.reason}.${hint}`)
         }
-        if (!elsewhere) {
+        if (stillOpen) {
           void check()
         }
       })

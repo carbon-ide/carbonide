@@ -304,7 +304,7 @@ describe('SkillsDialog', () => {
   it.each([
     ['names the command with the text to paste', ROOT, ''],
     ['leaves that command out when another project is open by then', '/tmp/other', `${ROOT}: `],
-    ['leaves that command out when no project is open by then', null, '']
+    ['leaves that command out when no project is open by then', null, `${ROOT}: `]
   ])('%s', async (_what, openRoot, prefix) => {
     const reason = 'it is a link to a file outside the project'
     const paste = { path: 'AGENTS.md', reason, text: TEXT }
@@ -325,6 +325,25 @@ describe('SkillsDialog', () => {
       [`${prefix}Added .carbon/skills/update/SKILL.md`],
       [`${prefix}AGENTS.md was left alone, because ${reason}.${hint}`]
     ])
+  })
+
+  it.each([
+    ['offer', 'Add files', 'add'],
+    ['remove', 'Remove files', 'remove']
+  ] as const)('only reports a late error after the project was closed, for %s', async (kind, button, method) => {
+    api.check.mockResolvedValue({ ...MISSING, ask: false, removals: THERE.removals, notices: [] })
+    let answer = (): void => undefined
+    api[method].mockReturnValue(
+      new Promise((resolve) => (answer = () => resolve({ ok: false, changed: [], error: 'Refused.' })))
+    )
+    const { rerender } = render(<Window root={ROOT} />)
+    await act(async () => ask(kind))
+    await userEvent.click(await screen.findByRole('button', { name: button }))
+    rerender(<Window root={null} />)
+    fail.mockClear()
+    await act(async () => answer())
+    expect(report.mock.calls).toEqual([[`${ROOT}: Refused.`]])
+    expect(fail).not.toHaveBeenCalled()
   })
 
   it('only says why AGENTS.md is left alone when there is no file to paste into', async () => {
