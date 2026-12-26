@@ -595,16 +595,19 @@ describe('the files of a run', () => {
     expect(readFileSync(join(root, 'list.txt'), 'utf8')).toBe('user\nb\nc\nagent\n')
   })
 
-  it('opens files outside the workspace, and files of the project, only to read them', async () => {
+  it('opens files of the project only to read them, and no files outside the workspace', async () => {
     const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'notes.md')
     writeFileSync(outside, '# Notes\n')
     const { root, turn, call } = await openReview(steps())
     const { runId } = await turn('Work')
-    const read = await call('read', { runId, path: outside })
-    expect(read).toMatchObject({ ok: true, file: { kind: 'markdown', editable: false, text: '# Notes\n' } })
-    const base = read.ok ? read.file.hash : ''
+    for (const [from, path] of [[runId, outside], [runId, '../../run.json'], [null, outside], [null, '..']] as const) {
+      await expect(call('read', { runId: from, path })).resolves.toEqual({
+        ok: false,
+        error: expect.stringContaining('outside the workspace')
+      })
+    }
     for (const path of [outside, '../escape.txt', '.git', 'node_modules/x.js']) {
-      await expect(call('save', { runId, path, text: 'x', base })).resolves.toMatchObject({
+      await expect(call('save', { runId, path, text: 'x', base: 'x' })).resolves.toMatchObject({
         ok: false,
         error: expect.stringContaining('only be read')
       })
@@ -627,7 +630,8 @@ describe('the files of a run', () => {
     const { runId } = await turn('Work')
     for (const path of ['folder/secret.txt', 'file.txt']) {
       const read = await call('read', { runId, path })
-      expect(read).toMatchObject({ ok: true, file: { editable: false } })
+      // The view asks for the file again by this path, so it must not be the one outside.
+      expect(read).toMatchObject({ ok: true, file: { path, editable: false } })
       const saved = await call('save', { runId, path, text: 'changed', base: read.ok ? read.file.hash : '' })
       expect(saved).toMatchObject({ ok: false })
     }

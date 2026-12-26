@@ -176,6 +176,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     agentRuns,
     checkpoints,
     projectRoot: () => canonicalCurrentRoot ?? currentRoot,
+    openedRoot: () => currentRoot,
     publishRuns
   })
   const chat = createChatHost({

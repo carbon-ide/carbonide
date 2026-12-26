@@ -25,6 +25,9 @@ const CANDIDATE = new RegExp([CODE_BLOCK, INLINE_CODE, LINK].map(({ source }) =>
 /** The folders of Next.js that have parentheses: `(group)`, and `(.)`, `(..)` and `(...)` before a name. */
 const ROUTE_GROUP = /(^|\/)(?:\((?:\.{1,3}|[\w-]+)\))+/g
 
+/** `//host/share`, also with backslashes. Windows sends the login of the user to that host. */
+const NETWORK_PATH = /^[\\/]{2}/
+
 /** The target of a link is a file when it has a folder, a known ending, a line, or the same text as the label. */
 function namesFile(path: string, hasLine: boolean, label: string): boolean {
   return hasLine || /[\\/]/.test(path) || /^\.\w/.test(path) || CODE_FILE.test(path) || path === label
@@ -54,7 +57,7 @@ function placeOf(target: string, label?: string): FilePlace | null {
     // A text in backticks is mostly code, so only a clear file name counts.
     return null
   }
-  return { path, line: Number(at) || null }
+  return NETWORK_PATH.test(path) ? null : { path, line: Number(at) || null }
 }
 
 /** Finds the files that a message of the agent names. Everything else stays as it was written. */

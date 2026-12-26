@@ -18,6 +18,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
+import * as nodePath from 'node:path'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
 
@@ -43,6 +44,32 @@ export function isInside(parent: string, child: string): boolean {
   const to = canonicalPath(child)
   const contained = relative(from, to)
   return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
+}
+
+/**
+ * Where a path is inside one of the folders, or null when it is in none. It reads only the text. On Windows, a mere look
+ * at a path such as `//host/share` connects to that host and sends it the login of the user.
+ */
+export function placeInside(
+  roots: string[],
+  named: string,
+  paths: Pick<typeof nodePath, 'isAbsolute' | 'parse' | 'relative' | 'resolve' | 'sep'> = nodePath
+): string | null {
+  const driveOf = (path: string): string => paths.parse(path).root.toLowerCase()
+  for (const root of roots) {
+    const target = paths.resolve(root, named)
+    const inside = paths.relative(root, target)
+    // `relative` ignores leading backslashes, so it can take a network path for one on a drive.
+    if (
+      driveOf(root) === driveOf(target) &&
+      inside !== '..' &&
+      !inside.startsWith(`..${paths.sep}`) &&
+      !paths.isAbsolute(inside)
+    ) {
+      return inside
+    }
+  }
+  return null
 }
 
 // The device number is left out because it can change when the computer restarts or a drive is mounted again.

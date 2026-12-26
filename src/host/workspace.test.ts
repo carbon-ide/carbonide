@@ -14,6 +14,7 @@ function openWorkspace(project: string) {
     agentRuns: host,
     checkpoints,
     projectRoot: () => project,
+    openedRoot: () => project,
     publishRuns: () => undefined
   })
   const call = <Method extends WorkspaceMethod>(method: Method, request: WorkspaceRequest<Method>) =>

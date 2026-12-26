@@ -27,7 +27,7 @@ import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agen
 import type { Checkpoints } from './checkpoints'
 import { canMergeLines, mergeLines } from './merge'
 import { readDiff, readHistory } from './run-diffs'
-import { canonicalPath, ensureParent, isInside, RUN_SKIP_DIRS } from './run-files'
+import { canonicalPath, ensureParent, isInside, placeInside, RUN_SKIP_DIRS } from './run-files'
 import { git } from './run-git'
 import { MAX_ZIP_ENTRIES, readZipEntries } from './zip'
 
@@ -69,6 +69,8 @@ export type WorkspaceHostOptions = {
   checkpoints: Checkpoints
   /** The folder of the open project, with every link resolved. */
   projectRoot: () => string | null
+  /** The same folder by the path that the user opened. */
+  openedRoot: () => string | null
   publishRuns: () => void
 }
 
@@ -186,7 +188,7 @@ function listFiles(root: string): string[] {
 }
 
 export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHost {
-  const { agentRuns, checkpoints, projectRoot, publishRuns } = options
+  const { agentRuns, checkpoints, projectRoot, openedRoot, publishRuns } = options
   /** The user's edits by run and by the path of the file. */
   const edits = new Map<string, Map<string, UserEdit>>()
 
@@ -204,16 +206,17 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     if (run.locked) {
       return { ok: false, error: run.locked }
     }
-    const absolute = resolve(run.cwd, named)
-    const inside = toSlashes(relative(run.cwd, absolute))
-    if (!inside || inside.startsWith('../') || inside === '..' || !isInside(run.cwd, dirname(absolute))) {
+    const place = placeInside([run.cwd], named)
+    const absolute = join(run.cwd, place ?? '')
+    if (!place || !isInside(run.cwd, dirname(absolute))) {
       return { ok: false, error: 'This file is outside the workspace, so it can only be read.' }
     }
+    const inside = toSlashes(place)
     if (inside.split('/').some((part) => RUN_SKIP_DIRS.has(part) || part.toLowerCase() === '.git')) {
       return { ok: false, error: 'This file belongs to a tool folder, so it can only be read.' }
     }
     // A folder on the way can be a link to another place in the copy. The real path is then the one to check.
-    if (canonicalPath(dirname(absolute)) !== join(canonicalPath(run.cwd), dirname(relative(run.cwd, absolute)))) {
+    if (canonicalPath(dirname(absolute)) !== join(canonicalPath(run.cwd), dirname(place))) {
       return { ok: false, error: 'This file is behind a link, so it can only be read.' }
     }
     const stat = lstatSync(absolute, { throwIfNoEntry: false })
@@ -229,7 +232,12 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     if (root === null) {
       return failed(runId === null ? NO_PROJECT : RUN_GONE, RUN_GONE)
     }
-    let absolute = resolve(root, path)
+    const opened = runId === null ? openedRoot() : null
+    const place = placeInside(opened === null ? [root] : [root, opened], path)
+    if (place === null) {
+      return failed(`${path} is outside the workspace, so it cannot be opened here.`, '')
+    }
+    let absolute = join(root, place)
     let content: Buffer | null
     try {
       absolute = realpathSync(absolute)
@@ -242,10 +250,10 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     if (!content) {
       return failed(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, so it cannot be shown.`, '')
     }
+    // A link can lead out of the folder.
     const inside = isInside(root, absolute)
-    const shown = inside ? toSlashes(relative(root, resolve(root, path))) : absolute
     const known = KINDS[extname(absolute).toLowerCase()] ?? 'text'
-    const base = { path: shown, hash: hashOf(content), editable: false, note: null }
+    const base = { path: toSlashes(place), hash: hashOf(content), editable: false, note: null }
     if (known === 'pdf') {
       return { ok: true, file: { ...base, kind: 'pdf', data: content.toString('base64') } }
     }

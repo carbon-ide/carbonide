@@ -17,7 +17,7 @@ export type FileKind = 'text' | 'markdown' | 'json' | 'html' | 'csv' | 'pdf' | '
 export type ZipEntry = { path: string; size: number }
 
 export type WorkspaceFile = {
-  /** Relative to the opened folder, or absolute for a file outside of it. */
+  /** Relative to the opened folder. */
   path: string
   kind: FileKind
   /** For every kind that is text. */
