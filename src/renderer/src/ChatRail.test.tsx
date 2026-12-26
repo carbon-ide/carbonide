@@ -428,6 +428,22 @@ describe('the activity log', () => {
     }
   )
 
+  it('keeps a completed subagent with Hide successful only when one of its calls failed', async () => {
+    const { send, emit } = await setup('/tmp/one', { view: { toolDisplay: 'hide-successful' } })
+    const chatId = await send('Work')
+    for (const [subagentId, description, status] of [
+      ['s1', 'Run the tests', 'error'],
+      ['s2', 'Find callers', 'completed']
+    ] as const) {
+      emit(chatId, { type: 'subagent', subagentId, status: 'running', description })
+      emit(chatId, { type: 'tool', callId: subagentId, name: 'Bash', target: 'npm test', subagentId })
+      emit(chatId, { type: 'tool.ended', callId: subagentId, status })
+      emit(chatId, { type: 'subagent', subagentId, status: 'completed', description })
+    }
+    expect(screen.getByRole('button', { name: /Subagent Run the tests/ })).toBeInTheDocument()
+    expect(screen.queryByText('Find callers')).not.toBeInTheDocument()
+  })
+
   it('reveals hidden messages and calls only while Find matches them', async () => {
     const rig = await setup('/tmp/one', { view: { toolDisplay: 'zen' } })
     const { user, send, emit } = rig

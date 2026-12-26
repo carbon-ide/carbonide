@@ -25,6 +25,11 @@ function isIntermediate(items: ChatItem[], index: number): boolean {
   return next?.kind === 'agent'
 }
 
+/** A subagent can complete its work although one of its calls failed. */
+function hasFailedCall(item: Activity): boolean {
+  return item.kind === 'subagent' && (item.items ?? []).some((step) => step.kind === 'tool' && step.status === 'error')
+}
+
 /** Approvals and questions are not items, so no display mode can hide them. */
 function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolean {
   const item = items[index]
@@ -32,7 +37,7 @@ function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolea
     return true
   }
   if (isActivity(item)) {
-    return display === 'hide-successful' && item.status !== 'completed'
+    return display === 'hide-successful' && (item.status !== 'completed' || hasFailedCall(item))
   }
   if (display !== 'zen') {
     return true
