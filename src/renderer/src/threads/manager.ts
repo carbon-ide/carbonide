@@ -601,7 +601,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const maxMode = modeLimit(thread)
     // Only a thread of the list gets the tool, so a child cannot start children of its own.
     const delegates = thread.parentId === null && !thread.delegated
-    const delegateTo = delegates ? namedModels(original ?? prompt, state.target.models ?? []) : []
+    const named = (text: string): ModelChoice[] => (delegates ? namedModels(text, state.target.models ?? []) : [])
+    const inPrompt = named(prompt)
+    const inOriginal = named(original ?? '').filter(
+      ({ provider, model }) => !inPrompt.some((entry) => entry.provider === provider && entry.model === model)
+    )
+    // The host prefers the first one, so a model in a reply wins over one in the request that it goes on with.
+    const delegateTo = [...inPrompt, ...inOriginal]
     updateChat(
       id,
       (current) => ({

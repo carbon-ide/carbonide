@@ -1020,6 +1020,29 @@ describe('child threads', () => {
     expect(get(id)).toMatchObject({ provider: 'claude', model: 'opus' })
   })
 
+  it.each([
+    ['No, let @codex/gpt-5 do this', ['gpt-5', 'opus']],
+    ['No, let @claude/opus do this', ['opus']],
+    ['Leave the API alone', ['opus']]
+  ])('names the models of a reply that is sent again before those of the request (%s)', async (reply, models) => {
+    const { manager, api, emit, talk } = await setup()
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [
+        { provider: 'claude', model: 'opus', label: 'Opus' },
+        { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+      ]
+    })
+    const id = await talk('Let @claude/opus test this', null)
+    emit(id, { type: 'warning', message: 'Not taken.', unsent: reply })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    manager.resume(id)
+    const request = api.send.mock.lastCall?.[0]
+    expect(request).toMatchObject({ prompt: reply, original: 'Let @claude/opus test this' })
+    expect(request?.delegateTo?.map(({ model }) => model)).toEqual(models)
+  })
+
   it('remembers Always allow for the next thread, until the user takes it back', async () => {
     const { manager, api, delegates, emit, status, talk } = await setup()
     const first = await talk('First', null)
