@@ -217,7 +217,7 @@ function RewindDialog({
       </Checkbox>
       <p className="chat-rail__weak">
         {canRevert
-          ? 'This also undoes your own edits of these files since then. Only the isolated copy changes, not the open project.'
+          ? 'This also undoes your own edits since then. Newer files are deleted, even if a rule added to .gitignore since then ignores them. Only the isolated copy changes, not the open project.'
           : 'The files from before this message are not available, so the files stay as they are.'}
       </p>
     </Dialog>

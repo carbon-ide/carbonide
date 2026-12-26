@@ -44,7 +44,10 @@ export type Checkpoints = {
   /** Saves the files of a run under a hidden ref, so no branch of the user gets a commit. */
   save: (run: RunWorkspace, id: string) => CheckpointResult
   has: (run: RunWorkspace, id: string) => boolean
-  /** Puts the files of the run back as they were. Ignored files and tool folders stay as they are. */
+  /**
+   * Puts the files of the run back as they were. Tool folders and the files that the rules of the checkpoint ignore stay
+   * as they are. Newer files that only a newer rule ignores are deleted.
+   */
   restore: (run: RunWorkspace, id: string) => CheckpointResult
   /** The commit of a checkpoint, or null when it is gone. */
   commit: (run: RunWorkspace, id: string) => string | null

@@ -358,6 +358,7 @@ describe('Edit from here', () => {
     const { api, user, id, click, send } = rail
     api.rewind.mockResolvedValue({ ok: true, note: 'The next message starts a new session.' })
     await editFrom(rail, 1)
+    expect(screen.getByText(/Newer files are deleted, even if a rule added to \.gitignore/)).toBeInTheDocument()
     await user.click(revert())
     await click('Go back')
     expect(api.rewind).toHaveBeenCalledWith({
