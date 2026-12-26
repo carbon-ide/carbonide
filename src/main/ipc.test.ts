@@ -424,6 +424,14 @@ describe('settings IPC', () => {
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
     expect(handlers.get(IPC_CHANNELS.settingsGet)?.({})).toMatchObject({ permissionModes })
+
+    set({ delegateApproval: { root: '/tmp/one', folder } })
+    set({ delegateApproval: { root: '/tmp/two', folder } })
+    set({ delegateApproval: { root: '/tmp/three' } })
+    set({ delegateApproval: { root: 'relative', folder } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/one': folder, '/tmp/two': folder })
+    set({ delegateApproval: { root: '/tmp/one', folder: null } })
+    expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/two': folder })
   })
 })
 

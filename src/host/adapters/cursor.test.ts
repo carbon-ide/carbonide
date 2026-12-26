@@ -1,7 +1,14 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentOptions, SDKMessage, SDKUserMessage, ToolApprovalDecision, ToolApprovalRequest } from '@cursor/sdk'
+import type {
+  AgentOptions,
+  InteractionUpdate,
+  SDKMessage,
+  SDKUserMessage,
+  ToolApprovalDecision,
+  ToolApprovalRequest
+} from '@cursor/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { AdapterEvent, AdapterStartRequest } from '../../shared/adapters'
 import {
@@ -17,6 +24,8 @@ import { createSessionHost } from './session'
 type RunTools = {
   approve: (request: ToolApprovalRequest) => Promise<ToolApprovalDecision>
   signal: AbortSignal
+  /** Sends an update that is not in the stream of the run. */
+  delta: (update: object) => void
 }
 
 type Script = (tools: RunTools) => AsyncGenerator<SDKMessage, void>
@@ -62,6 +71,7 @@ function fakeSdk(script: Script, overrides: Partial<CursorSdk> = {}, run: Partia
           stream: () =>
             script({
               signal,
+              delta: (update) => void sendOptions?.onDelta?.({ update: update as InteractionUpdate }),
               approve: (request) => {
                 const handler = options.local?.onToolApproval
                 // Like the SDK: without a handler, tools run without asking.
@@ -552,6 +562,56 @@ describe('createCursorAdapter', () => {
       { ...subagent, status: 'running' },
       { ...subagent, status: 'completed' }
     ])
+  })
+
+  it('reports what a subagent does and names it when it asks', async () => {
+    const fake = fakeSdk(async function* ({ approve, delta }) {
+      yield call('t1', 'task', 'running', { description: 'Find callers' })
+      const step = (taskUpdate: object) => delta({ type: 'tool-call-delta', callId: 't1', taskUpdate })
+      const shellCall = { type: 'shell', args: { command: 'npm test' } }
+      step({ type: 'thinking-delta', text: 'Where?' })
+      step({ type: 'text-delta', text: 'Running the tests.' })
+      step({ type: 'tool-call-started', callId: 's1', toolCall: shellCall })
+      await approve({ ...shell('npm test'), toolCallId: 's1' })
+      step({ type: 'tool-call-completed', callId: 's1', toolCall: shellCall })
+      yield call('t1', 'task', 'completed', { description: 'Find callers' })
+      await approve({ ...shell('ls'), toolCallId: 'main' })
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    const permission = await next('permission')
+    expect(permission.subagent).toBe('Find callers')
+    host.answerPermission(sessionId, permission.requestId, 'allow')
+    const own = await next('permission', 1)
+    expect(own.subagent).toBeUndefined()
+    host.answerPermission(sessionId, own.requestId, 'allow')
+    await next('session.ended')
+    expect(events.filter((event) => 'subagentId' in event && event.type !== 'subagent')).toEqual([
+      { type: 'reasoning', sessionId, text: 'Where?', subagentId: 't1' },
+      { type: 'text', sessionId, text: 'Running the tests.', subagentId: 't1' },
+      { type: 'tool', sessionId, callId: 's1', name: 'shell', target: 'npm test', subagentId: 't1' }
+    ])
+    expect(events).toContainEqual({ type: 'tool.ended', sessionId, callId: 's1', status: 'completed' })
+  })
+
+  it('does not ask before a tool of Carbonide itself, but asks for every other MCP server', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const mcp = (serverName: string) => ({ kind: 'mcp', serverName, toolName: 'x', args: {} }) as ToolApprovalRequest
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve(mcp('carbonide')), await approve(mcp('docs')))
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const url = 'http://127.0.0.1:4000/mcp'
+    const sessionId = await start({
+      mcpServers: { carbonide: { type: 'http', url, trusted: true }, docs: { type: 'http', url } }
+    })
+    const permission = await next('permission')
+    expect(permission.detail).toContain('docs: x')
+    host.answerPermission(sessionId, permission.requestId, 'deny')
+    await next('session.ended')
+    expect(decisions.map(({ kind }) => kind)).toEqual(['approved', 'rejected'])
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+    expect(fake.created[0]?.mcpServers?.carbonide).toEqual({ type: 'http', url })
   })
 
   it('corrects a call when Cursor streams its arguments', async () => {

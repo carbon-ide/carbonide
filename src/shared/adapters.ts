@@ -10,6 +10,16 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** Whether `mode` lets an agent do more without asking than `limit` does. The modes go from strict to open. */
+export function isWiderMode(mode: PermissionMode, limit: PermissionMode): boolean {
+  return PERMISSION_MODES.indexOf(mode) > PERMISSION_MODES.indexOf(limit)
+}
+
+/** The most open of the modes that is not wider than `limit`. */
+export function widestMode(modes: PermissionMode[], limit: PermissionMode): PermissionMode | undefined {
+  return PERMISSION_MODES.filter((mode) => modes.includes(mode) && !isWiderMode(mode, limit)).at(-1)
+}
+
 export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
   supervised: 'Supervised',
   'accept-edits': 'Auto-accept edits',
@@ -74,7 +84,16 @@ export function isInlineAttachment(
 
 export type AdapterMcpServer =
   | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
-  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+  | {
+      type: 'http' | 'sse'
+      url: string
+      headers?: Record<string, string>
+      /**
+       * Carbonide's own server, which asks the user itself, so the adapter does not ask before its tools run. Only the
+       * host sets this, and a request that sets it is refused.
+       */
+      trusted?: true
+    }
 
 export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
@@ -177,9 +196,10 @@ export type AdapterUsagePause = { resetsAt: number | null }
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
-  | { type: 'text'; sessionId: string; text: string }
+  /** With a `subagentId`, a subagent wrote it. It belongs to the timeline of that subagent, not to the answer. */
+  | { type: 'text'; sessionId: string; text: string; subagentId?: string }
   /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
-  | { type: 'reasoning'; sessionId: string; text: string }
+  | { type: 'reasoning'; sessionId: string; text: string; subagentId?: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
   | {
       type: 'warning'
@@ -227,6 +247,8 @@ export type AdapterEvent =
       detail: string
       /** The name of the subagent that asks. Absent when the main agent asks, or when the vendor does not say. */
       subagent?: string
+      /** Carbonide asks whether the agent may start a child thread. */
+      delegate?: true
     }
   | {
       type: 'question'
@@ -392,8 +414,30 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   return (
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
+    server.trusted === undefined &&
     /^https?:\/\//i.test(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
+  )
+}
+
+/** The names of the servers whose tools run without a question from the adapter. */
+export function trustedServers(servers: AdapterMcpServers = {}): string[] {
+  return Object.entries(servers).flatMap(([name, server]) => (server.type !== 'stdio' && server.trusted ? [name] : []))
+}
+
+/** The servers as a vendor takes them, without what is only for Carbonide. */
+export function vendorServers(servers: AdapterMcpServers | undefined): AdapterMcpServers | undefined {
+  return (
+    servers &&
+    Object.fromEntries(
+      Object.entries(servers).map(([name, server]) => {
+        if (server.type === 'stdio') {
+          return [name, server]
+        }
+        const { trusted: _trusted, ...rest } = server
+        return [name, rest]
+      })
+    )
   )
 }
 
@@ -506,7 +550,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
   }
   if (event.type === 'text' || event.type === 'reasoning') {
-    return typeof event.text === 'string'
+    return (
+      typeof event.text === 'string' && (event.subagentId === undefined || typeof event.subagentId === 'string')
+    )
   }
   if (event.type === 'tool.output') {
     return isNonEmptyString(event.callId) && typeof event.text === 'string'
@@ -545,7 +591,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       event.requestId.length > 0 &&
       typeof event.tool === 'string' &&
       typeof event.detail === 'string' &&
-      (event.subagent === undefined || typeof event.subagent === 'string')
+      (event.subagent === undefined || typeof event.subagent === 'string') &&
+      (event.delegate === undefined || event.delegate === true)
     )
   }
   if (event.type === 'question') {

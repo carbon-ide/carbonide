@@ -270,7 +270,7 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
     if (item.kind === 'agent' || item.kind === 'plan') {
       return [{ from: 'agent', text: item.text }]
     }
-    return item.kind === 'side' ? [sideResult(item.text)] : []
+    return item.kind === 'side' ? [sideResult(item.text, item.delegated)] : []
   })
 }
 
@@ -285,8 +285,14 @@ export function historyOf(thread: Thread): ChatMessage[] {
   ]
 }
 
-export function sideResult(text: string): ChatMessage {
-  return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
+export function sideResult(text: string, delegated?: true): ChatMessage {
+  const source = delegated ? 'child thread' : 'side chat'
+  return { from: 'context', text: `The user added this result of a ${source}:\n${text}` }
+}
+
+/** What a thread that belongs to another one is called. */
+export function sideName({ delegated }: Pick<Thread, 'delegated'>): string {
+  return delegated ? 'Child thread' : 'Side chat'
 }
 
 /**

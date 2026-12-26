@@ -38,8 +38,8 @@ const send = (message) => {
   else process.stdout.write(line)
 }
 const notify = (method, params) => send({ method, params })
-const say = (delta, threadId = thread) =>
-  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
+const say = (delta, threadId = thread, itemId = `m-${threadId}`) =>
+  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId, delta })
 
 function ask(method, params) {
   const id = nextServerId++
@@ -183,12 +183,45 @@ async function runTurn(text) {
     const item = { type: 'collabAgentToolCall', id: 'c-1', prompt: 'Look', receiverThreadIds: [CHILD] }
     notify('item/started', { threadId: thread, item: { ...item, agentsStates: {} } })
     say('child text', CHILD)
+    const command = { type: 'commandExecution', id: 'child-cmd', command: 'ls' }
+    notify('item/started', { threadId: CHILD, item: command })
+    notify('item/completed', {
+      threadId: CHILD,
+      item: { ...command, status: 'completed', aggregatedOutput: 'a.ts', exitCode: 0 }
+    })
     notify('turn/completed', { threadId: CHILD, turn: { id: 'child-turn', status: 'completed', error: null } })
     notify('item/completed', {
       threadId: thread,
       item: { ...item, agentsStates: { [CHILD]: { status: 'completed', message: 'Found it' } } }
     })
     say(' after subagent')
+    if (text.includes('wait')) {
+      const wait = { type: 'collabAgentToolCall', id: 'c-2', receiverThreadIds: [CHILD], agentsStates: {} }
+      notify('item/completed', { threadId: thread, item: wait })
+      say('## Res', thread, 'm-2')
+      say('more child text', CHILD, 'm-child-2')
+      say('ult', thread, 'm-2')
+      // Not streamed.
+      notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm-3', text: 'Bye' } })
+    }
+  }
+  if (text.includes('think twice')) {
+    const think = (threadId, itemId, delta) =>
+      notify('item/reasoning/summaryTextDelta', { threadId, turnId: activeTurn, itemId, delta })
+    const wait = { type: 'collabAgentToolCall', id: 'c-3', receiverThreadIds: [CHILD], agentsStates: {} }
+    notify('item/completed', { threadId: thread, item: wait })
+    think(thread, 'r-2', 'Wait for ')
+    think(CHILD, 'r-child-1', 'Read a.ts.')
+    think(thread, 'r-2', 'the agent.')
+    notify('item/completed', { threadId: thread, item: { ...wait, id: 'c-4' } })
+    // Not streamed.
+    for (const [threadId, id] of [[thread, 'r-3'], [CHILD, 'r-child-2']]) {
+      notify('item/completed', { threadId, item: { type: 'reasoning', id, summary: ['Check the result.'] } })
+    }
+  }
+  if (text.includes('child goes on')) {
+    // Not streamed.
+    notify('item/completed', { threadId: CHILD, item: { type: 'agentMessage', id: 'm-child-3', text: 'Two are tests.' } })
   }
   if (text.includes('plan')) {
     notify('turn/plan/updated', {

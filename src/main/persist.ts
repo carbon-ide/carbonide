@@ -41,7 +41,7 @@ export function updateSettings(
   }
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
-  const { permissionMode } = patch
+  const { permissionMode, delegateApproval } = patch
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
     lastProjectPath:
@@ -55,7 +55,13 @@ export function updateSettings(
           ...current.permissionModes,
           [permissionMode.root]: { mode: permissionMode.mode, folder: permissionMode.folder }
         }
-      : current.permissionModes
+      : current.permissionModes,
+    delegateApprovals: delegateApproval
+      ? Object.fromEntries([
+          ...Object.entries(current.delegateApprovals).filter(([root]) => root !== delegateApproval.root),
+          ...(delegateApproval.folder ? [[delegateApproval.root, delegateApproval.folder] as const] : [])
+        ])
+      : current.delegateApprovals
   }
   writeSettings(userDataDir, next)
   return next

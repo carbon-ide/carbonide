@@ -22,6 +22,8 @@ export type ThreadsOptions = {
   defaultMode?: PermissionMode
   /** The folder that was opened. Another one at the same path gets its own threads. */
   folder?: FolderIdentity | null
+  /** Whether agents start child threads in the project without asking, and how to remember that. */
+  delegates?: { allowed: boolean; allow: () => void }
   /** Opens a project again. Resolves with the reason when it cannot. */
   reopen?: (root: string) => Promise<string | null>
 }
@@ -38,7 +40,7 @@ export function useThreads(
   root: string | null,
   preferences: ChatPreferences,
   notice: (text: string) => void,
-  { defaultMode = 'supervised', folder = null, reopen }: ThreadsOptions = {}
+  { defaultMode = 'supervised', folder = null, delegates, reopen }: ThreadsOptions = {}
 ): OpenThreads | null {
   const [manager, setManager] = useState<ThreadManager | null>(null)
   /** Counts how often the host forgot the chats. The same path can lead to another folder, so `root` does not show it. */
@@ -51,8 +53,8 @@ export function useThreads(
   const reopening = useRef(false)
   /** The threads of the manager that was disposed last. */
   const last = useRef<typeof left>(null)
-  const latest = useRef({ preferences, notice, folder, defaultMode })
-  latest.current = { preferences, notice, folder, defaultMode }
+  const latest = useRef({ preferences, notice, folder, defaultMode, delegates })
+  latest.current = { preferences, notice, folder, defaultMode, delegates }
   if (folder && root !== null && (root !== knownFolder.root || !matchesFolder(folder, knownFolder.folder))) {
     setKnownFolder({ root, folder })
     if (knownFolder.folder && root === knownFolder.root) {
@@ -72,6 +74,8 @@ export function useThreads(
       root,
       folder: () => latest.current.folder,
       defaultMode: () => latest.current.defaultMode,
+      delegatesAllowed: () => latest.current.delegates?.allowed === true,
+      allowDelegates: () => latest.current.delegates?.allow(),
       chat: api.chat,
       store: api.threads,
       onLimit: () => latest.current.preferences.onLimit,
@@ -88,7 +92,8 @@ export function useThreads(
       window.removeEventListener('pagehide', next.flush)
       next.dispose()
       const state = next.getState()
-      last.current = state.ready ? { root, state } : null
+      // Only the pane of the open thread offers Retry, so nothing may take its place any more.
+      last.current = state.ready ? { root, state: { ...state, wide: false } } : null
       setManager(null)
     }
   }, [api, root, released, replaced])
