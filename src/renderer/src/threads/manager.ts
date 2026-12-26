@@ -25,6 +25,7 @@ import {
   type Thread,
   type ThreadDraft,
   type ThreadItem,
+  type ThreadLink,
   type ThreadStore,
   type ThreadsApi,
   type ThreadsChange
@@ -90,14 +91,11 @@ import {
   leftOutNotes,
   namesUnknownSkill,
   quoted,
-  threadChip,
   threadDraftOf,
   toMessage,
-  toThread,
   withChip,
   type ContextChip,
-  type Draft,
-  type EarlierThread
+  type Draft
 } from '../draft'
 import { readyAgents } from '../modelChoice'
 import {
@@ -1024,12 +1022,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return false
   }
 
-  /** The conversation as text for another thread. */
-  function conversationOf(thread: Thread): EarlierThread | null {
-    const said = toThread(root, thread.items.flatMap((item) => (item.kind === 'tool' ? [] : [item])))
-    return said && { ...said, id: thread.id, title: threadTitle(thread) }
-  }
-
   /**
    * Goes on after a turn that ended early. The choice is the one that the picker shows. Without it, the thread keeps its
    * own, which the vendor may not offer any more.
@@ -1575,19 +1567,23 @@ export function createThreadManager(options: ThreadManagerOptions) {
     compact,
     setGoal,
     note,
-    /** Opens an empty thread with this draft. A fork keeps the model and mentions the conversation. */
+    /** Opens an empty thread with this draft. A fork keeps the model, and its agent gets the conversation. */
     clear: (id: string, draft: Draft, fork = false): void => {
       const from = find(id)
       if (!from) {
         return
       }
-      const mentioned = fork ? conversationOf(from) : null
+      const context = fork ? historyOf(from) : []
       // The draft held the command.
       update(id, (thread) => ({ ...thread, draft: EMPTY_DRAFT }))
       openDraft()
       const next = state.openId ?? ''
-      update(next, (thread) => (fork ? withChoice(thread, choiceOf(from)) : thread))
-      editMessage(next, () => (mentioned ? withChip(draft, threadChip(mentioned)) : draft))
+      update(next, (thread) => (fork ? { ...withChoice(thread, choiceOf(from)), context } : thread))
+      if (context.length > 0) {
+        // The transcript does not show the context, so this says that it is there.
+        note(next, `This thread goes on from "${threadTitle(from)}". The agent gets that conversation.`)
+      }
+      editMessage(next, () => draft)
       wantsFocus.add(next)
     },
     editMessage,
@@ -1599,11 +1595,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     takeFocus: (id: string): boolean => wantsFocus.delete(id),
     history: (): Draft[] => history,
     /** The conversations that a message of the thread can mention, newest first. */
-    earlier: (id: string): EarlierThread[] =>
+    earlier: (id: string): ThreadLink[] =>
       state.threads
-        .filter((thread) => thread.id !== id && thread.archivedAt === null)
+        .filter((thread) => thread.id !== id && thread.archivedAt === null && !isDraft(thread))
         .sort((left, right) => right.activeAt - left.activeAt)
-        .flatMap((thread) => conversationOf(thread) ?? []),
+        .map((thread) => ({ id: thread.id, title: threadTitle(thread) })),
     loadCatalog: (): void => {
       catalogRead += 1
       const read = catalogRead

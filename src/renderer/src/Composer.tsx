@@ -36,6 +36,7 @@ import {
   toMessage,
   toReply,
   withChip,
+  withThreads,
   writeStash,
   type Draft,
   type StashedDraft
@@ -169,7 +170,7 @@ export function Composer({
   const kind = trigger?.kind ?? null
   const query = trigger?.query
   const { agents, catalog } = chat
-  // Every part of a reply changes the threads, so their texts are only put together when the picker opens.
+  // Every part of a reply changes the threads, so they are only listed when the picker opens.
   const earlier = useMemo(() => (kind === '@' ? chat.earlier() : []), [kind])
   const provider = models?.choice?.provider
   const takesGoal = chat.takesGoal(draft)
@@ -287,10 +288,7 @@ export function Composer({
     if (threads.length === 0) {
       return false
     }
-    setDraft((current) => {
-      const known = new Set(current.threads?.map((link) => link.id))
-      return { ...current, threads: [...(current.threads ?? []), ...threads.filter((link) => !known.has(link.id))] }
-    })
+    setDraft((current) => withThreads(current, threads))
     // What is left of the text goes on in the line that the reference was in.
     insertText(rest.replace(/\r\n|\r|\n/g, ' '))
     return true
@@ -450,7 +448,11 @@ export function Composer({
     const inserted = option.type === 'insert' ? option.text : ''
     const next = { ...draft, text: text.slice(0, start) + inserted + text.slice(caret) }
     const refused = option.type === 'chip' ? chipProblem(option.chip) : null
-    replaceDraft(option.type === 'chip' && !refused ? withChip(next, option.chip) : next)
+    if (option.type === 'thread') {
+      replaceDraft(withThreads(next, [option.link]))
+    } else {
+      replaceDraft(option.type === 'chip' && !refused ? withChip(next, option.chip) : next)
+    }
     setProblem(refused)
     nextCaret.current = start + inserted.length
     input.current?.focus()

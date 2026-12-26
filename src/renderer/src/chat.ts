@@ -7,9 +7,9 @@ import {
   type PermissionMode
 } from '../../shared/adapters'
 import { isSentAsImage, type ChatAgent, type ChatCatalog, type ModelChoice } from '../../shared/chat'
-import type { Thread } from '../../shared/threads'
+import type { Thread, ThreadLink } from '../../shared/threads'
 import type { ChatAsk, ChatState, ChatText } from './chatState'
-import { draftModel, filesOf, toMessage, type ContextChip, type Draft, type EarlierThread } from './draft'
+import { draftModel, filesOf, toMessage, type ContextChip, type Draft } from './draft'
 import { providerLabel, sameChoice } from './modelChoice'
 
 export type FollowUp = 'queue' | 'steer'
@@ -112,13 +112,13 @@ export type Chat = {
    * when that started a turn, which took the files and chips of the draft.
    */
   setGoal: (objective: string | null, paused?: boolean, draft?: Draft) => boolean
-  /** Opens an empty thread with this draft. A fork keeps the model and mentions the conversation. */
+  /** Opens an empty thread with this draft. A fork keeps the model, and its agent gets the conversation. */
   clear: (draft: Draft, fork?: boolean) => void
   note: (text: string) => void
   /** Prompts from earlier in any thread, oldest first. */
   history: () => Draft[]
   /** The other conversations of the project, newest first. */
-  earlier: () => EarlierThread[]
+  earlier: () => ThreadLink[]
   catalog: ChatCatalog
   /** Null until the vendors answered. */
   agents: AdapterDescriptor[] | null

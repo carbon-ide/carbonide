@@ -1,7 +1,8 @@
 import { isVendorProvider, type AdapterProvider, type AdapterUsageWindow } from '../../shared/adapters'
+import type { ThreadLink } from '../../shared/threads'
 import type { Chat } from './chat'
 import type { ChatState } from './chatState'
-import { fileChip, modelChip, projectChip, threadChip, type ContextChip, type EarlierThread } from './draft'
+import { fileChip, modelChip, projectChip, type ContextChip } from './draft'
 import { modelsOf, type ModelChoices } from './modelChoice'
 
 export type MenuTrigger = { kind: '/' | '$' | '@'; query: string; start: number }
@@ -11,6 +12,7 @@ export type MenuOption = { key: string; label: string; detail: string } & (
   /** Replaces what was typed after the trigger. */
   | { type: 'insert'; text: string }
   | { type: 'chip'; chip: ContextChip }
+  | { type: 'thread'; link: ThreadLink }
 )
 
 const MAX_OPTIONS = 50
@@ -88,7 +90,7 @@ function chipOption(chip: ContextChip, detail: string): MenuOption {
 export function menuOptions(
   trigger: MenuTrigger | null,
   { state, root, earlier, agents, catalog }: Pick<Chat, 'state' | 'root' | 'agents' | 'catalog'> & {
-    earlier: EarlierThread[]
+    earlier: ThreadLink[]
   },
   /** The provider that the model picker shows. */
   picked?: AdapterProvider,
@@ -129,7 +131,9 @@ export function menuOptions(
     .flatMap(({ provider, capabilities }) => capabilities.models.map(({ id, label }) => ({ provider, id, label })))
   return [
     ...matching(root ? [projectChip(root)] : [], query, (chip) => chip.label).map((chip) => chipOption(chip, 'Project')),
-    ...matching(earlier, query, (thread) => thread.title).map((thread) => chipOption(threadChip(thread), 'Thread')),
+    ...matching(earlier, query, (link) => link.title).map(
+      (link): MenuOption => ({ type: 'thread', key: `thread:${link.id}`, label: link.title, detail: 'Thread', link })
+    ),
     ...matching(models, query, (model) => model.label).map((model) => chipOption(modelChip(model), 'Model')),
     ...matching(catalog.files, query, (path) => path)
       .slice(0, MAX_OPTIONS)

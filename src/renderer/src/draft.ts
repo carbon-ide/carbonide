@@ -16,9 +16,6 @@ export type { ChosenModel, ContextChip } from '../../shared/threads'
 /** A message with everything that goes with it. The passages that it quotes are already in the text. */
 export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[]; threads?: ThreadLink[] }
 
-/** Another conversation of the project that can be mentioned in a message. */
-export type EarlierThread = { id: string; root: string; title: string; text: string }
-
 export const EMPTY_DRAFT: Draft = { text: '', files: [], chips: [] }
 
 /** The files of a message. Nothing but the path is known about one that did not come from the composer. */
@@ -52,7 +49,6 @@ export function threadDraftOf({ text, files, chips, threads = [] }: Draft): Omit
 
 /** The host refuses a message without text, so files or chips alone still say what they are for. */
 const ONLY_CONTEXT = 'Look at what I attached.'
-const MAX_THREAD = 100_000
 
 export function isEmptyDraft({ text, files, chips, threads = [] }: Draft): boolean {
   const attached = files.length + threads.length
@@ -67,6 +63,12 @@ export function draftModel(draft: Draft): ChosenModel | null {
 export function withChip(draft: Draft, chip: ContextChip): Draft {
   const others = draft.chips.filter((other) => other.id !== chip.id && (chip.kind !== 'model' || other.kind !== 'model'))
   return { ...draft, chips: [...others, chip] }
+}
+
+/** Refers to other threads of the project. The agent gets their messages with this one. */
+export function withThreads(draft: Draft, links: ThreadLink[]): Draft {
+  const { threads = [] } = draft
+  return { ...draft, threads: [...threads, ...links.filter((link) => !threads.some(({ id }) => id === link.id))] }
 }
 
 /** The names after a `$`. A name can have spaces, so the longest skill that fits is the one that is meant. */
@@ -199,30 +201,6 @@ export function projectChip(root: string): ContextChip {
 
 export function modelChip(model: ChosenModel): ContextChip {
   return { id: `model:${model.provider}:${model.id}`, kind: 'model', label: model.label, model }
-}
-
-export function threadChip(thread: EarlierThread): ContextChip {
-  return {
-    id: `thread:${thread.id}`,
-    kind: 'thread',
-    label: thread.title,
-    text: `An earlier conversation, "${thread.title}":\n\n${thread.text}`
-  }
-}
-
-/** Keeps what was said. The end matters most, so a long conversation loses its start. */
-export function toThread(root: string, items: Array<{ kind: string; text: string }>): EarlierThread | null {
-  const said = items.filter(({ kind }) => kind === 'user' || kind === 'agent' || kind === 'plan')
-  if (said.length === 0) {
-    return null
-  }
-  const text = said.map((item) => `${item.kind === 'user' ? 'User' : 'Agent'}: ${item.text}`).join('\n\n')
-  return {
-    id: crypto.randomUUID(),
-    root,
-    title: shorten(said[0]?.text ?? ''),
-    text: text.length > MAX_THREAD ? `(The start is left out.)\n${text.slice(-MAX_THREAD)}` : text
-  }
 }
 
 export type StashedDraft = { id: string; draft: Draft }

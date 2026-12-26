@@ -300,13 +300,15 @@ export function sideResult(text: string): ChatMessage {
 
 /**
  * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
- * message of this conversation.
+ * message of this conversation. The conversation that it goes on from comes along, but not the threads that it refers to.
  */
 export function linkedThread(thread: Thread): ChatMessage[] {
   const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
   return [
     { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
-    ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
+    ...historyOf(thread)
+      .filter(({ linked }) => !linked)
+      .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }
 

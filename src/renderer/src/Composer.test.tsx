@@ -1769,7 +1769,12 @@ describe('commands', () => {
     await user.type(message(), 'Go on{Enter}')
     const sent = api.send.mock.lastCall?.[0]
     expect(sent?.chatId).not.toBe(first)
-    expect(sent?.context).toContain('User: Explain pages\n\nAgent: They are routes.')
+    expect(sent?.context).toBeUndefined()
+    expect(sent?.added?.map(({ text }) => text)).toEqual([
+      'The user refers to the thread "Explain pages". Its messages follow.',
+      'The user wrote in that thread:\nExplain pages',
+      'The agent wrote in that thread:\nThey are routes.'
+    ])
   })
 
   it('forks the conversation into a new chat', async () => {
@@ -1777,9 +1782,9 @@ describe('commands', () => {
     await begin('Explain pages')
     end()
     await user.type(message(), '/fork{Enter}')
-    expect(lines()).toEqual([])
+    expect(lines()).toEqual(['This thread goes on from "Explain pages". The agent gets that conversation.'])
     await user.type(message(), 'Go on{Enter}')
-    expect(api.send.mock.lastCall?.[0].context).toContain('User: Explain pages')
+    expect(api.send.mock.lastCall?.[0].history).toEqual([{ from: 'user', text: 'Explain pages' }])
   })
 
   it.each([

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ChatItem } from './chatState'
 import { chatEntries } from './chatView'
 import { triggerAt } from './composerMenu'
-import { EMPTY_DRAFT, toMessage, toThread } from './draft'
+import { EMPTY_DRAFT, toMessage } from './draft'
 import { csvRows } from './FilePreview'
 import { markdownParts } from './liveMarkdown'
 import { shownMedia, textParts } from './transcriptText'
@@ -147,17 +147,6 @@ describe('messages', () => {
     expect(used('$Code Review the page, then $c++ (new)')).toEqual(['Code Review', 'c++ (new)'])
     expect(used('$Code, $update.')).toEqual(['Code', 'update'])
     expect(used('$updates cost$update $Codes')).toEqual([])
-  })
-
-  it('keeps the end of a very long conversation', () => {
-    const thread = toThread('/p', [
-      { kind: 'user', text: 'x'.repeat(200_000) },
-      { kind: 'note', text: 'Stopped.' },
-      { kind: 'agent', text: 'The end' }
-    ])
-    expect(thread?.text.length).toBeLessThan(101_000)
-    expect(thread?.text).toMatch(/^\(The start is left out\.\)[\s\S]*Agent: The end$/)
-    expect(toThread('/p', [])).toBeNull()
   })
 
   it('reads quoted CSV cells', () => {
