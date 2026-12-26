@@ -48,6 +48,11 @@ export const LONGEST_LIST_MS = 20_000
 const MAX_LIST_BYTES = 256 * 1024 * 1024
 /** The clock of the process list and the one of Node can differ a little. */
 const CLOCK_SLACK_MS = 1000
+/**
+ * A process that started this much later than a root with the same number is another one. This is longer than the slack
+ * above, because the start of a root is taken by our own clock around the launch.
+ */
+const REUSED_AFTER_MS = 10_000
 
 function hasTag(pid: string, tags: string[]): boolean {
   try {
@@ -195,14 +200,18 @@ export function selectProcesses(
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
   // Once another process has the number of one that ended, that number says nothing about the target any more. A start
-  // that differs from the known one shows the same, also when nobody has reported the end of the root.
-  const usable = new Map(
-    roots.flatMap((root) => {
-      const started = byPid.get(root.pid)?.started
-      const reused = started !== undefined && (root.ended || (known.get(root.pid) ?? started) !== started)
-      return reused ? [] : [[root.pid, root] as const]
-    })
-  )
+  // that differs from the known one shows the same, also when nobody has reported the end of the root. So does a start
+  // on Windows that is clearly later than the root's, unless the root is held and so still has its number.
+  function isReused(root: ProcessRoot): boolean {
+    const entry = byPid.get(root.pid)
+    if (!entry) {
+      return false
+    }
+    const { started, startedAt } = entry
+    const later = !root.held && startedAt !== null && startedAt > root.startedAt + REUSED_AFTER_MS
+    return root.ended || later || (known.get(root.pid) ?? started) !== started
+  }
+  const usable = new Map(roots.flatMap((root) => (isReused(root) ? [] : [[root.pid, root] as const])))
   const earlier = new Set(
     [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
   )

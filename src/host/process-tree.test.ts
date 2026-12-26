@@ -58,6 +58,18 @@ describe('selectProcesses', () => {
     const entries = [windows(11, 10, 6000), windows(12, 10, 1000), windows(13, 11, 7000), windows(14, 11, 2000)]
     expect(select(entries, [{ ...root, ended: true }])).toEqual([11, 13])
   })
+
+  it.each([
+    ['leaves a much later process with the number of a root alone, and what it started', 15_001, undefined, []],
+    ['takes a root whose start differs only a little from the reported one', 15_000, undefined, [10, 11]],
+    ['takes a root that this process holds, whatever its start is', 15_001, true, [10, 11]]
+  ])('%s, in the first list of Windows', (_name, startedAt, held, selected) => {
+    const entries = [
+      entry(10, 1, { group: null, startedAt }),
+      entry(11, 10, { group: null, startedAt: startedAt + 1000 })
+    ]
+    expect(select(entries, [{ ...root, held }])).toEqual(selected)
+  })
 })
 
 describe('reading the process list', () => {
