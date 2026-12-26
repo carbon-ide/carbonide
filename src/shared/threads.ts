@@ -32,6 +32,8 @@ export type ThreadText = {
   linked?: ChatMessage[]
   /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
   asked?: true
+  /** Set on a reply that was sent again. What it goes on with, oldest first: the request, then each such reply. */
+  earlier?: string[]
   /** The result comes from a child thread and not from a side chat. */
   delegated?: true
 }
@@ -286,6 +288,7 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
     (value.asked === undefined || value.asked === true) &&
+    (value.earlier === undefined || isStrings(value.earlier)) &&
     (value.delegated === undefined || value.delegated === true)
   )
 }

@@ -3,6 +3,7 @@ import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
 import type { ChatAgent, ChatDelegatedEvent, ChatResult } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
+import type { DelegateModel } from '../chat'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
 import { fakeChat, memoryStore } from './rail.fixture'
 
@@ -1058,6 +1059,81 @@ describe('child threads', () => {
     manager.resume(id)
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Use npm' })
     expect(sentModels()).toEqual(models)
+  })
+
+  it('names only the models that are there at the Retry', async () => {
+    const { manager, api, emit, talk } = await setup()
+    const custom: DelegateModel = { provider: 'claude', model: 'my-model', label: 'Mine' }
+    const gpt: DelegateModel = { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+    const follow = (models: DelegateModel[]): void => manager.follow({ provider: 'claude', agents: [CLAUDE], models })
+    const failAndRetry = (id: string, models: DelegateModel[]): void => {
+      emit(id, { type: 'text', text: 'Half' })
+      emit(id, { type: 'session.ended', reason: 'error', error: 'Failed.' })
+      follow(models)
+      manager.resume(id)
+    }
+
+    // The models load only after the first send.
+    const early = await talk('Let @codex/gpt-5 test this', null)
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
+    failAndRetry(early, [gpt, custom])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: early,
+      delegateTo: [{ provider: 'codex', model: 'gpt-5' }]
+    })
+
+    // The user removes a custom model before the Retry.
+    const removed = await talk('Let @claude/my-model test this', null)
+    expect(api.send.mock.lastCall?.[0].delegateTo).toEqual([{ provider: 'claude', model: 'my-model' }])
+    failAndRetry(removed, [gpt])
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: removed, original: 'Let @claude/my-model test this' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
+  })
+
+  it.each([
+    ['before', false],
+    ['after', true]
+  ])('names the same models after a restart, when a limit came %s the agent did something', async (_when, works) => {
+    const request = 'Let @claude/opus test this'
+    const reply = 'No, let @codex/gpt-5 do this'
+    const before = await setup()
+    const plain = await before.talk('Let @codex/gpt-5 test this', null)
+    const replied = await before.talk(request, null)
+    before.emit(replied, { type: 'warning', message: 'Not taken.', unsent: reply })
+    before.emit(replied, { type: 'session.ended', reason: 'completed' })
+    before.manager.resume(replied)
+    for (const id of [plain, replied]) {
+      if (works) {
+        before.emit(id, { type: 'text', text: 'Half' })
+      }
+      before.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    }
+    before.manager.flush()
+
+    const { manager, api } = await setup({ store: memoryStore(before.store.saved) })
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [
+        { provider: 'claude', model: 'opus', label: 'Opus' },
+        { provider: 'codex', model: 'gpt-5', label: 'GPT-5' }
+      ]
+    })
+    manager.resume(plain)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: plain,
+      delegateTo: [{ provider: 'codex', model: 'gpt-5' }]
+    })
+    manager.resume(replied)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      chatId: replied,
+      prompt: works ? 'Continue where you stopped.' : reply,
+      original: works ? `${request}\n\n${reply}` : request,
+      delegateTo: [
+        { provider: 'codex', model: 'gpt-5' },
+        { provider: 'claude', model: 'opus' }
+      ]
+    })
   })
 
   it('remembers Always allow for the next thread, until the user takes it back', async () => {

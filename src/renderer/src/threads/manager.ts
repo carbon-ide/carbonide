@@ -199,12 +199,7 @@ type Turn = {
 }
 
 /** What to send to go on with a thread whose last turn ended early. */
-type Recovery = {
-  prompt: string
-  original: string | null
-  /** The models that the turn could delegate to. Not known for a thread from an earlier launch. */
-  delegateTo?: ModelChoice[]
-}
+type Recovery = Pick<NonNullable<ChatState['recovery']>, 'prompt' | 'earlier'>
 
 /** Reads it from the transcript, for a thread from an earlier launch. */
 function savedRecovery({ items }: Thread): Recovery | null {
@@ -213,12 +208,11 @@ function savedRecovery({ items }: Thread): Recovery | null {
   if (!last || !isPrompt(last)) {
     return null
   }
-  const request = items.filter(isPrompt).findLast(({ text }) => text !== CONTINUE_PROMPT)?.text ?? null
-  const began = hasWork(items.slice(at))
-  return {
-    prompt: began ? CONTINUE_PROMPT : last.text,
-    original: began || last.text === CONTINUE_PROMPT ? request : null
-  }
+  const request = items.filter(isPrompt).findLast(({ text }) => text !== CONTINUE_PROMPT)
+  const earlier = request?.earlier ?? []
+  return hasWork(items.slice(at)) || last.text === CONTINUE_PROMPT
+    ? { prompt: CONTINUE_PROMPT, earlier: request ? [...earlier, request.text] : [] }
+    : { prompt: last.text, earlier }
 }
 
 function savedItem<Item extends ThreadItem>(item: Item): Item {
@@ -562,17 +556,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     {
       files = [],
       links = [],
-      original = null,
-      delegateTo: kept,
+      earlier = [],
       again = false,
       atReset = false
     }: {
       files?: string[]
       links?: ThreadLink[]
-      /** The request that the prompt goes on with. */
-      original?: string | null
-      /** The models of the turn that the prompt goes on with. Without them, `original` is searched. */
-      delegateTo?: ModelChoice[]
+      /** What the prompt goes on with, oldest first: the request, then each reply that was sent again. */
+      earlier?: string[]
       /** The agent did not get the last message, and this is the same one. */
       again?: boolean
       /** The thread goes on by itself, because its limit was reset. */
@@ -609,17 +600,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const maxMode = modeLimit(thread)
     // Only a thread of the list gets the tool, so a child cannot start children of its own.
     const delegates = thread.parentId === null && !thread.delegated
-    const named = (text: string): ModelChoice[] => (delegates ? namedModels(text, state.target.models ?? []) : [])
-    const inPrompt = named(prompt)
-    const earlier = (kept ?? named(original ?? '')).filter(
-      ({ provider, model }) => !inPrompt.some((entry) => entry.provider === provider && entry.model === model)
-    )
-    // The host prefers the first one, so a model in a reply wins over those of the turn that it goes on with.
-    const delegateTo = [...inPrompt, ...earlier]
+    // The host prefers the first one, so the newest text goes first.
+    const delegateTo = (delegates ? [prompt, ...earlier.toReversed()] : [])
+      .flatMap((text) => namedModels(text, state.target.models ?? []))
+      .filter(
+        ({ provider, model }, index, named) =>
+          named.findIndex((entry) => entry.provider === provider && entry.model === model) === index
+      )
     updateChat(
       id,
       (current) => ({
-        ...startTurn(current, prompt, original, delegateTo),
+        ...startTurn(current, prompt, earlier),
         items: [
           ...current.items,
           {
@@ -627,7 +618,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
             text: prompt,
             ...(files.length > 0 ? { files } : {}),
             ...(links.length > 0 ? { threads: links } : {}),
-            ...(linked.length > 0 ? { linked } : {})
+            ...(linked.length > 0 ? { linked } : {}),
+            // After a restart, only the transcript can tell that this is not a request of its own.
+            ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {})
           }
         ]
       }),
@@ -651,7 +644,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         root,
         folder,
         prompt,
-        ...(original === null ? {} : { original }),
+        ...(earlier.length > 0 ? { original: earlier.join('\n\n') } : {}),
         // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
         permissionMode: taken ?? 'supervised',
         // The user chose from the modes of this agent, so the turn must not go to another one.
@@ -709,14 +702,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (choice) {
       update(id, (current) => withChoice(current, choice))
     }
-    const { prompt, original, delegateTo } = recovery
+    const { prompt, earlier } = recovery
     const at = thread.items.findLastIndex(isPrompt)
     const last = thread.items[at]
     // The agent did not get this message, so its files and threads go with it again.
     const again = last !== undefined && isPrompt(last) && last.text === prompt && !hasWork(thread.items.slice(at))
     return post(id, prompt, {
-      original,
-      delegateTo,
+      earlier,
       atReset,
       ...(again ? { files: last.files, links: last.threads, again } : {})
     })

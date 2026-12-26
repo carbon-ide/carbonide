@@ -1,5 +1,5 @@
 import type { AdapterEvent, AdapterUsagePause } from '../../shared/adapters'
-import { MAX_ANSWER_FILES, type ModelChoice } from '../../shared/chat'
+import { MAX_ANSWER_FILES } from '../../shared/chat'
 import type { ThreadItem, ThreadSubagent, ThreadText, ThreadTool } from '../../shared/threads'
 
 export type ChatTool = ThreadTool
@@ -29,10 +29,11 @@ export type ChatState = {
   split: boolean
   /** What the user sent for the current or last turn. */
   prompt: string
-  /** The request that `prompt` goes on with. Null when the prompt is a request of its own. */
-  original: string | null
-  /** The models that the turn can delegate to. The host prefers the first one. */
-  delegateTo: ModelChoice[]
+  /**
+   * What `prompt` goes on with, oldest first: the request, then each reply that was sent again. Empty when the prompt is
+   * a request of its own.
+   */
+  earlier: string[]
   /** The agent did something in this turn, so its conversation has the prompt. */
   began: boolean
   /** Replies to an approval in this turn that did not reach the agent. */
@@ -42,12 +43,7 @@ export type ChatState = {
   /** How the last turn ended. Null while one runs, and before the first. */
   outcome: 'completed' | 'cancelled' | 'error' | null
   /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
-  recovery: {
-    prompt: string
-    original: string | null
-    delegateTo: ModelChoice[]
-    pause: AdapterUsagePause | null
-  } | null
+  recovery: { prompt: string; earlier: string[]; pause: AdapterUsagePause | null } | null
   /** How full the context window was when the vendor last reported it. */
   context: Extract<AdapterEvent, { type: 'context-usage' }> | null
 }
@@ -62,8 +58,7 @@ export const EMPTY_CHAT: ChatState = {
   status: 'idle',
   split: false,
   prompt: '',
-  original: null,
-  delegateTo: [],
+  earlier: [],
   began: false,
   unsent: [],
   step: null,
@@ -144,18 +139,12 @@ function withSubagentItem(state: ChatState, id: string, item: ChatText | ChatToo
   })
 }
 
-export function startTurn(
-  state: ChatState,
-  prompt: string,
-  original: string | null = null,
-  delegateTo: ModelChoice[] = []
-): ChatState {
+export function startTurn(state: ChatState, prompt: string, earlier: string[] = []): ChatState {
   return {
     ...withItem(state, { kind: 'user', text: prompt }),
     status: 'running',
     prompt,
-    original,
-    delegateTo,
+    earlier,
     began: false,
     unsent: [],
     step: null,
@@ -165,11 +154,8 @@ export function startTurn(
 }
 
 /** Everything that the user asked for in the turn, also when it went on with an earlier one. */
-function requestOf({ prompt, original }: ChatState): string {
-  if (original === null) {
-    return prompt
-  }
-  return prompt === CONTINUE_PROMPT ? original : `${original}\n\n${prompt}`
+function requestOf({ prompt, earlier }: ChatState): string[] {
+  return prompt === CONTINUE_PROMPT && earlier.length > 0 ? earlier : [...earlier, prompt]
 }
 
 /** Calls and subagents that still ran when their turn ended get no result any more. */
@@ -193,7 +179,7 @@ export function endTurn(
   const unsent = state.unsent.join('\n\n')
   const again = !unsent && !state.began
   const prompt = again ? state.prompt : unsent || CONTINUE_PROMPT
-  const original = again ? state.original : requestOf(state)
+  const earlier = again ? state.earlier : requestOf(state)
   return {
     ...state,
     items: stopCalls(state.items),
@@ -205,10 +191,7 @@ export function endTurn(
     split: true,
     step: null,
     outcome,
-    recovery:
-      cutOff || (unsent && outcome === 'completed')
-        ? { prompt, original, delegateTo: state.delegateTo, pause }
-        : null
+    recovery: cutOff || (unsent && outcome === 'completed') ? { prompt, earlier, pause } : null
   }
 }
 
