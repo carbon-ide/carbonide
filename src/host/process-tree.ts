@@ -326,18 +326,24 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
     const begun = target()
-    const endedBefore = new Set(begun.roots.flatMap(({ pid, ended }) => (ended ? [pid] : [])))
+    // By number and start, because an ended root and a running one can have the same number.
+    const id = ({ pid, startedAt }: ProcessRoot): string => `${pid} ${startedAt}`
+    const endedBefore = new Set(begun.roots.filter(({ ended }) => ended).map(id))
     const entries = await listProcesses(begun.tags, timeoutMs)
     if (!entries || entries === 'late') {
       return entries
     }
     // A root can end while the list is made. The list can still show it, and that entry leads to what it started, so the
-    // root counts as not ended here. It is left out itself, because another process can have its number by now.
+    // root counts as not ended here. It is left out itself, because another process can have its number by now, unless
+    // a running root has that number.
     const { roots } = target()
-    const justEnded = new Set(roots.flatMap(({ pid, ended }) => (ended && !endedBefore.has(pid) ? [pid] : [])))
+    const running = new Set(roots.flatMap(({ pid, ended }) => (ended ? [] : [pid])))
+    const justEnded = new Set(
+      roots.flatMap((root) => (root.ended && !endedBefore.has(id(root)) && !running.has(root.pid) ? [root.pid] : []))
+    )
     const listedRoots = roots.map((root) => ({
       ...root,
-      ended: endedBefore.has(root.pid),
+      ended: endedBefore.has(id(root)),
       held: root.held && !root.ended
     }))
     const found = selectProcesses(entries, listedRoots, known).filter(({ pid }) => !justEnded.has(pid))
