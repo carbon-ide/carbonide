@@ -355,6 +355,7 @@ export function createCheckpoints(): Checkpoints {
       const { files, links } = run.readTree()
       const present = new Set([...files, ...Object.keys(links)].filter((path) => !isGitName(path)))
       const gone: string[] = []
+      const written: string[] = []
       const listed = check(runGit(run, ['ls-files', '-z', '-t', '-s'], undefined, env), failed)
       for (const line of listed.split('\0').filter(Boolean)) {
         const tab = line.indexOf('\t')
@@ -363,7 +364,11 @@ export function createCheckpoints(): Checkpoints {
         if (mode === '160000' || path.split('/').some((part) => RUN_SKIP_DIRS.has(part))) {
           continue
         }
-        if (tag === 'S' || (mode === '120000' && isCopiedLink(run.folder, path, committedLink(oid)))) {
+        const leftOut = tag === 'S' && !ownEntry(run.folder, path)
+        if (tag === 'S' && !leftOut) {
+          written.push(path)
+        }
+        if (leftOut || (mode === '120000' && isCopiedLink(run.folder, path, committedLink(oid)))) {
           present.delete(path)
         } else if (!present.has(path)) {
           // A tracked file that a rule ignores is still tracked.
@@ -375,6 +380,8 @@ export function createCheckpoints(): Checkpoints {
           }
         }
       }
+      // Git does not read a file that is marked as left out, even when the agent wrote it.
+      update(['--no-skip-worktree'], written)
       update(['--force-remove'], gone)
       // An agent at work can delete a file before git reads it.
       update(['--add', '--remove', '--replace'], [...present])

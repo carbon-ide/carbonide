@@ -118,6 +118,23 @@ describe('the changes since a commit', () => {
     }
   })
 
+  it('have a file outside a sparse checkout that the agent wrote', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'other/a.txt': 'a\n', 'other/b.txt': 'b\n', 'other/c.txt': 'c\n', 'other/d.txt': 'd\n' })
+    git(project, ['sparse-checkout', 'set', 'app'])
+    const opened = openCheckpoints(project)
+    mkdirSync(join(opened.cwd, 'other/c.txt'), { recursive: true })
+    writeFileSync(join(opened.cwd, 'other/a.txt'), 'new\n')
+    writeFileSync(join(opened.cwd, 'other/b.txt'), 'b\n')
+    writeFileSync(join(opened.cwd, 'other/c.txt/inner.txt'), 'inner\n')
+    // The file d.txt is still left out, and b.txt has the text of the commit.
+    const expected = ['added other/c.txt/inner.txt', 'deleted other/c.txt', 'edited other/a.txt']
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      expect(changesIn(opened, scope).sort()).toEqual(expected)
+    }
+  })
+
   it.skipIf(!canCreateSymlink())('have a link only when it leads to another place', () => {
     const project = initGitProject('one')
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
