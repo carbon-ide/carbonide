@@ -292,6 +292,42 @@ describe('ending processes where the list is made by a program', () => {
   })
 
   it.each([
+    ['long after', 59_000, ['501 4 59500', '502 501 59600']],
+    ['soon after', 3000, ['501 4 3500', '502 501 3600']]
+  ])('leaves a later program alone that started %s a root that ends while the list is made', async (_name, now, later) => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    vi.setSystemTime(now)
+    listed = ['4 0 500', ...later].join('\n')
+    listTimes = [1000]
+    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
+    await vi.advanceTimersByTimeAsync(100)
+    root.ended = true
+    await expect(result(ending)).resolves.toBe('gone')
+    expect(process.kill).not.toHaveBeenCalled()
+  })
+
+  it('ends a process of the agent that has the number of a root that ends while the list is made', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    vi.setSystemTime(59_000)
+    listed = ['4 0 500', '502 501 2000', '501 502 59500'].join('\n')
+    listTimes = [1000]
+    // The parent ends at its signal, so no later list connects the other process to the agent.
+    vi.mocked(process.kill).mockImplementation((pid) => {
+      if (pid === 502) {
+        listed = ['4 0 500', '501 502 59500'].join('\n')
+      }
+      return true
+    })
+    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
+    await vi.advanceTimersByTimeAsync(100)
+    root.ended = true
+    await expect(result(ending)).resolves.toBe('running')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [501, 'SIGTERM'], [501, 'SIGKILL']])
+  })
+
+  it.each([
     ['ended before the list', true],
     ['ends while the list is made', false]
   ])('ends a running root that has the number of one that %s', async (_name, ended) => {

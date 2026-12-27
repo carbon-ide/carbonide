@@ -21,6 +21,12 @@ export type ProcessRoot = {
   held?: boolean
 }
 
+/** A root as it was for one list. */
+type ListedRoot = ProcessRoot & {
+  /** Set when the root ended while the list was made: when the list was begun. The root still had its number then. */
+  ranAt?: number
+}
+
 export type ProcessTarget = {
   roots: ProcessRoot[]
   /** Entries of the environment, as `NAME=value`, that mark a process as one of the target. */
@@ -199,25 +205,36 @@ function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[
  */
 export function selectProcesses(
   entries: ProcessEntry[],
-  roots: ProcessRoot[],
+  roots: ListedRoot[],
   known: ReadonlyMap<number, string> = new Map(),
   self = process.pid
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
   // Once another process has the number of one that ended, that process is not part of the target any more. A start that
   // differs from the known one shows the same, also when nobody has reported the end of the root. So does a start
-  // on Windows that is clearly later than the root's, unless the root is held and so still has its number.
-  function isReused(root: ProcessRoot): boolean {
+  // on Windows that is clearly later than the root's, unless the root is held and so still has its number. For a root
+  // that ended while the list was made, the start time alone tells: a later program started after the list was begun.
+  function isReused(root: ListedRoot): boolean {
     const entry = byPid.get(root.pid)
     if (!entry) {
       return false
     }
     const { started, startedAt } = entry
+    if (root.ranAt !== undefined && startedAt !== null) {
+      return startedAt > root.ranAt
+    }
+    const endedBefore = root.ended && root.ranAt === undefined
     const later = !root.held && startedAt !== null && startedAt > root.startedAt + REUSED_AFTER_MS
-    return root.ended || later || (known.get(root.pid) ?? started) !== started
+    return endedBefore || later || (known.get(root.pid) ?? started) !== started
   }
   const usable = new Map(roots.flatMap((root) => (isReused(root) ? [] : [[root.pid, root] as const])))
   const reused = roots.filter(isReused)
+  // The entry of a root that ended while the list was made leads to what it started, but gets no signal itself, because
+  // another process can have its number by now. This does not apply when a running root has that number.
+  const running = new Set(roots.flatMap(({ pid, ended }) => (ended ? [] : [pid])))
+  const justEnded = new Set(
+    [...usable.values()].flatMap(({ pid, ranAt }) => (ranAt !== undefined && !running.has(pid) ? [pid] : []))
+  )
   const earlier = new Set(
     [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
   )
@@ -262,7 +279,7 @@ export function selectProcesses(
       }
     }
   }
-  return entries.filter((entry) => selected.has(entry.pid))
+  return entries.filter(({ pid }) => selected.has(pid) && !justEnded.has(pid))
 }
 
 function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
@@ -326,6 +343,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
     const begun = target()
+    const begunAt = Date.now()
     // By number and start, because an ended root and a running one can have the same number.
     const id = ({ pid, startedAt }: ProcessRoot): string => `${pid} ${startedAt}`
     const endedBefore = new Set(begun.roots.filter(({ ended }) => ended).map(id))
@@ -333,20 +351,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     if (!entries || entries === 'late') {
       return entries
     }
-    // A root can end while the list is made. The list can still show it, and that entry leads to what it started, so the
-    // root counts as not ended here. It is left out itself, because another process can have its number by now, unless
-    // a running root has that number.
-    const { roots } = target()
-    const running = new Set(roots.flatMap(({ pid, ended }) => (ended ? [] : [pid])))
-    const justEnded = new Set(
-      roots.flatMap((root) => (root.ended && !endedBefore.has(id(root)) && !running.has(root.pid) ? [root.pid] : []))
+    // The target is read again, because a root can end while the list is made.
+    const listedRoots = target().roots.map((root) =>
+      root.ended && !endedBefore.has(id(root)) ? { ...root, ranAt: begunAt } : root
     )
-    const listedRoots = roots.map((root) => ({
-      ...root,
-      ended: endedBefore.has(id(root)),
-      held: root.held && !root.ended
-    }))
-    const found = selectProcesses(entries, listedRoots, known).filter(({ pid }) => !justEnded.has(pid))
+    const found = selectProcesses(entries, listedRoots, known)
     found.forEach(({ pid, started }) => known.set(pid, started))
     leftover = found.length > 0
     return found
