@@ -286,6 +286,24 @@ describe('the files of a run', () => {
     expect(ends()).toEqual(['row 2001', 'row 8000', 6000])
   })
 
+  it('shows the end of a file that got shorter than the part on screen', async () => {
+    const { workspace, id, emit, send, click, pane } = await setup()
+    await send('Where?')
+    emit(id, { type: 'text', text: 'See `app/long.txt:5000`.' })
+    const show = (count: number) => {
+      const text = Array.from({ length: count }, (_, index) => `row ${index + 1}\n`).join('')
+      workspace.read.mockResolvedValue({ ok: true, file: textFile(text, { path: 'app/long.txt' }) })
+    }
+    show(9000)
+    await click('`app/long.txt:5000`')
+    const body = pane().getByText('row 5000').closest('.diff__body')!
+    show(3000)
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await pane().findByText('row 3000')
+    const rows = [...body.querySelectorAll('.diff__text')].map((row) => row.textContent)
+    expect([rows[0], rows.at(-1), rows.length]).toEqual(['row 1001', 'row 3000', 2000])
+  })
+
   it('opens from the preview of a link without a line, but not for a file outside of the project', async () => {
     const { files, workspace, id, emit, send, click, pane } = await setup()
     await send('Where else?')
