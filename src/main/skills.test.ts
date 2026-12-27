@@ -107,6 +107,7 @@ describe('skills IPC', () => {
         state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
         folder: person,
         files: createThemeFiles({ folder: person, themes: () => [], changed: () => undefined }),
+        restoreFolder: vi.fn(),
         settingsChanged: vi.fn()
       }
     })

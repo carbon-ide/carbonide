@@ -1,5 +1,4 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
-import { mkdirSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { IPC_CHANNELS } from '../shared/ipc'
@@ -19,10 +18,13 @@ const NOT_VALID: ThemeFailure = { ok: false, error: 'That theme is not valid.' }
 
 /** Answers what the window asks about theme files. The window names themes by their id, never by a path. */
 export function registerThemeIpc(
-  context: { themes: Pick<Themes, 'state' | 'folder' | 'files'>; getWindow: () => BrowserWindow | null },
+  context: {
+    themes: Pick<Themes, 'state' | 'folder' | 'files' | 'restoreFolder'>
+    getWindow: () => BrowserWindow | null
+  },
   vsCode: VsCodeThemes = createVsCodeThemes()
 ): void {
-  const { folder, files, state } = context.themes
+  const { folder, files, state, restoreFolder } = context.themes
 
   ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
     // The page waits for this, so it never paints with other colors first.
@@ -75,7 +77,7 @@ export function registerThemeIpc(
   ipcMain.handle(IPC_CHANNELS.themeOpenFolder, async (): Promise<{ ok: true } | ThemeFailure> => {
     try {
       // The user may have deleted it while the app was open.
-      mkdirSync(folder, { recursive: true })
+      restoreFolder()
     } catch {
       return { ok: false, error: 'The themes folder could not be made.' }
     }

@@ -1,4 +1,4 @@
-import { watch } from 'chokidar'
+import { watch, type FSWatcher } from 'chokidar'
 import { mkdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { readContainedFile } from '../host/contained-file'
@@ -34,9 +34,11 @@ export type Themes = {
   /** The folder of the theme files. */
   folder: string
   files: ThemeFiles
+  /** Makes the folder if it is gone, and watches and reads it anew. Throws when it cannot be made. */
+  restoreFolder: () => void
   /** Reads the saved choice again. */
   settingsChanged: () => void
-  /** Resolves when changes of the folder are seen. */
+  /** Resolves when changes of the folder are seen for the first time. */
   watching: Promise<void>
   close: () => Promise<void>
 }
@@ -204,28 +206,39 @@ export function createThemes(options: {
   // What the app saves itself is shown at once, without the watch of the folder.
   const files = createThemeFiles({ folder, themes: () => found.themes, changed: readAgain })
 
-  let watched = folder
-  try {
-    // The folder itself may be a link that the user made. Links inside it are not followed.
-    watched = realpathSync(folder)
-  } catch {
-    // It could not be made. Nothing is reported then.
+  const startWatch = (): FSWatcher => {
+    let watched = folder
+    try {
+      // The folder itself may be a link that the user made. Links inside it are not followed.
+      watched = realpathSync(folder)
+    } catch {
+      // It could not be made. Nothing is reported then.
+    }
+    return (
+      watch(watched, { ignoreInitial: true, followSymlinks: false, depth: 0, ignorePermissionErrors: true })
+        // A file can be saved between the last read and the start of the watch.
+        .once('ready', reload)
+        .on('add', reload)
+        .on('change', reload)
+        .on('unlink', reload)
+        .on('error', (error) => console.error('The themes folder is not watched.', error))
+    )
   }
-  const watcher = watch(watched, { ignoreInitial: true, followSymlinks: false, depth: 0, ignorePermissionErrors: true })
+  let watcher = startWatch()
   const watching = new Promise<void>((resolve) => {
-    watcher.once('ready', () => {
-      // A file can be saved between the first read and the start of the watch.
-      reload()
-      resolve()
-    })
+    watcher.once('ready', () => resolve())
   })
-  watcher.on('add', reload).on('change', reload).on('unlink', reload)
-  watcher.on('error', (error) => console.error('The themes folder is not watched.', error))
 
   return {
     state: () => state,
     folder,
     files,
+    restoreFolder: () => {
+      mkdirSync(folder, { recursive: true })
+      // A watch ends when its folder is deleted, and does not come back with the folder, whoever makes that again.
+      void watcher.close()
+      watcher = startWatch()
+    },
     settingsChanged: publish,
     watching,
     close: async () => {

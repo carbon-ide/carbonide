@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog, shell } from 'electron'
@@ -89,6 +89,24 @@ describe('theme IPC', () => {
     expect(shell.openPath).toHaveBeenCalledWith(themesFolder(dir))
     vi.mocked(shell.openPath).mockResolvedValueOnce('No app')
     expect(await call(IPC_CHANNELS.themeOpenFolder)).toEqual({ ok: false, error: 'No app' })
+  })
+
+  it('makes a deleted themes folder again, and sees the files that come into it', async () => {
+    const wait = { timeout: 5000 }
+    const names = (): string[] => themes.state().themes.map(({ name }) => name)
+    await themes.watching
+    rmSync(themesFolder(dir), { recursive: true })
+    await vi.waitFor(() => expect(names()).not.toContain('Kelp'), wait)
+
+    onFiles.mockClear()
+    expect(await call(IPC_CHANNELS.themeOpenFolder)).toEqual({ ok: true })
+    // After the read at the start of the watch, only the watch itself can find a file.
+    await vi.waitFor(() => expect(onFiles).toHaveBeenCalled(), wait)
+    const file = join(themesFolder(dir), 'kelp.json')
+    writeFileSync(file, KELP)
+    await vi.waitFor(() => expect(names()).toContain('Kelp'), wait)
+    writeFileSync(file, JSON.stringify({ name: 'Kelp two', type: 'dark' }))
+    await vi.waitFor(() => expect(names()).toContain('Kelp two'), wait)
   })
 
   it('adds a VS Code theme from the list or from a file', async () => {

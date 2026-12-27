@@ -66,7 +66,7 @@ import { readProjectThreads, writeProjectThreads } from './threads'
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
-  themes: Pick<Themes, 'state' | 'folder' | 'files' | 'settingsChanged'>
+  themes: Pick<Themes, 'state' | 'folder' | 'files' | 'restoreFolder' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
   mcp: McpStore
 }

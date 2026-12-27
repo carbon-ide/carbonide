@@ -61,6 +61,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
       folder: themesFolder(dir),
       files: createThemeFiles({ folder: themesFolder(dir), themes: () => [], changed: () => undefined }),
+      restoreFolder: vi.fn(),
       settingsChanged: vi.fn()
     },
     host: {
