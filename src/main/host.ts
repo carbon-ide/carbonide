@@ -159,8 +159,9 @@ const RESTART_WAITS =
   'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying. If this takes long, end the process of that agent yourself, or restart Carbonide.'
 /** The pauses between the looks for old agents after a restart. Later, only an action looks for them. */
 const WRITER_LOOK_PAUSES_MS = [1000, 5000, 15_000, 30_000, 60_000]
-const OLD_AGENT_WRITES =
-  'An agent from before the background process restarted can still be writing in the folder of its run, so nothing was changed. Try again in a moment. If this message stays, end the process of that agent yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.'
+const oldAgentWrites = (result: string): string =>
+  `An agent from before the background process restarted can still be writing in the folder of its run, so ${result}. Try again in a moment. If this message stays, end the process of that agent yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.`
+const STOPPED_BEFORE_START = 'The turn was stopped before the agent started.'
 const RESTART_UNSURE =
   'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
@@ -208,7 +209,7 @@ export function createHostRuntime(options: {
   let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false, tree: null }
   /**
    * Earlier hosts with agents that can still write, and how long the last look for them could take. The running host
-   * does not know these agents, so Accept and Discard are held back here.
+   * does not know these agents, so everything that touches an existing run is held back here.
    */
   const oldWriters = new Map<HostProcesses, number>()
   let checkingWriters: Promise<void> | null = null
@@ -237,6 +238,8 @@ export function createHostRuntime(options: {
    * begin before the last one is answered.
    */
   const startingChats = new Map<string, number>()
+  /** The messages that wait for the look for old agents. A stop takes them out, because no host has them yet. */
+  const heldMessages = new Set<{ chatId: string }>()
   /** The runs of the last list that a host sent. */
   let lastRuns: AgentRunList['runs'] = []
   /** The run of each Accept without an answer. The last list can be older than such an Accept. */
@@ -427,6 +430,11 @@ export function createHostRuntime(options: {
       }
       await endOldWriters()
     }
+  }
+
+  /** Whether an existing run may only be touched once `oldWritersEnded` says so. */
+  function mustLookFirst(): boolean {
+    return restarting !== null || oldWriters.size > 0
   }
 
   /** Resolves with false while an agent of an earlier host can still write in the folder of its run. */
@@ -658,13 +666,10 @@ export function createHostRuntime(options: {
   }
 
   /** Until the host answers, the work has no session here that a closing window could stop. */
-  async function whileStarting(
-    chatId: string,
-    payload: Extract<HostRequest, { type: 'chat.send' | 'chat.control' }>
-  ): Promise<ChatResult> {
+  async function whileStarting(chatId: string, start: () => Promise<ChatSendResult>): Promise<ChatSendResult> {
     startingChats.set(chatId, (startingChats.get(chatId) ?? 0) + 1)
     try {
-      return await requestChat(payload)
+      return await start()
     } finally {
       const left = (startingChats.get(chatId) ?? 1) - 1
       if (left > 0) {
@@ -675,6 +680,22 @@ export function createHostRuntime(options: {
     }
   }
 
+  /** A message that goes on in an existing run must not put a second agent next to an old one. */
+  async function sendMessage(chat: ChatSendRequest): Promise<ChatSendResult> {
+    if (chat.runId !== undefined && mustLookFirst()) {
+      const held = { chatId: chat.chatId }
+      heldMessages.add(held)
+      const ended = await oldWritersEnded()
+      if (!heldMessages.delete(held)) {
+        return { ok: false, error: STOPPED_BEFORE_START }
+      }
+      if (!ended) {
+        return { ok: false, error: oldAgentWrites('the message was not sent') }
+      }
+    }
+    return requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
+  }
+
   async function changeSkills(payload: SkillsHostRequest): Promise<SkillsResult> {
     const response = await request({ ...payload, id: randomUUID() })
     return response.type === 'skills.done'
@@ -682,8 +703,11 @@ export function createHostRuntime(options: {
       : { ok: false, changed: [], error: 'The host could not change the files.' }
   }
 
-  function stopChat(chatId: string): Promise<ChatResult> {
-    return requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
+  async function stopChat(chatId: string): Promise<ChatResult> {
+    const held = [...heldMessages].filter((message) => message.chatId === chatId)
+    held.forEach((message) => heldMessages.delete(message))
+    const result = await requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
+    return held.length > 0 ? { ok: true } : result
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -702,8 +726,8 @@ export function createHostRuntime(options: {
     runId: string
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
-    if ((restarting || oldWriters.size > 0) && !(await oldWritersEnded())) {
-      return { ok: false, error: OLD_AGENT_WRITES }
+    if (mustLookFirst() && !(await oldWritersEnded())) {
+      return { ok: false, error: oldAgentWrites('nothing was changed') }
     }
     try {
       const response = await request({ ...work, id: randomUUID(), runId })
@@ -945,9 +969,10 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
       return response.type === 'chat.limits' ? response.windows : []
     },
-    sendChat: (chat) => deliverChat(whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' })),
+    sendChat: (chat) => deliverChat(whileStarting(chat.chatId, () => sendMessage(chat))),
     steerChat: (chat) => deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' })),
-    controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
+    controlChat: (chat) =>
+      whileStarting(chat.chatId, () => requestChat({ ...chat, id: randomUUID(), type: 'chat.control' })),
     getChatCatalog: async (root) => {
       const response = await request({ id: randomUUID(), type: 'chat.catalog', root })
       if (response.type !== 'chat.cataloged') {

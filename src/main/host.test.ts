@@ -476,6 +476,41 @@ describe('createHostRuntime', () => {
         expect(endProcesses).toHaveBeenCalledTimes(2)
       })
 
+      it('hold back a chat message only when it goes on in an existing run', async () => {
+        const { runtime, ports, endProcesses, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        const message = { chatId: 'chat-1', root: '/tmp/project', folder: { ino: '1', birthtime: '1' }, prompt: 'Go on' }
+        const refused = runtime.sendChat({ ...message, runId: 'run-1' })
+        await vi.advanceTimersByTimeAsync(0)
+        finish('running')
+        await expect(refused).resolves.toEqual({ ok: false, error: expect.stringContaining('the message was not sent') })
+        expect(sentTypes(ports[1])).toEqual([])
+
+        void runtime.sendChat({ ...message, chatId: 'chat-2' })
+        expect(sentTypes(ports[1])).toEqual(['chat.send'])
+        expect(endProcesses).toHaveBeenCalledTimes(2)
+
+        void runtime.sendChat({ ...message, runId: 'run-1' })
+        await vi.advanceTimersByTimeAsync(0)
+        finish('gone')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(sentTypes(ports[1])).toEqual(['chat.send', 'chat.send'])
+      })
+
+      it('let a stop take back a message that waits for the look', async () => {
+        const { runtime, ports, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        const folder = { ino: '1', birthtime: '1' }
+        const sent = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/project', folder, prompt: 'Go on', runId: 'run-1' })
+        await vi.advanceTimersByTimeAsync(0)
+        runtime.stopAllChats()
+        finish('gone')
+        await expect(sent).resolves.toEqual({ ok: false, error: expect.stringContaining('stopped before') })
+        expect(sentTypes(ports[1])).toEqual(['chat.stop'])
+      })
+
       it('are looked for in the background, until they are gone', async () => {
         const { runtime, ports, endProcesses, finish } = crash()
         finish('running')
