@@ -19,6 +19,8 @@ export type CloneProgress = {
   step: string
   /** Null while Git does not say how much there is. */
   percent: number | null
+  /** The clone is complete and its project opens now, so there is nothing left to cancel. */
+  cloned?: true
 }
 
 /** What the start screen can do. Only one new folder is made at a time. */

@@ -246,6 +246,23 @@ describe('start screen IPC', () => {
     expect(existsSync(path)).toBe(true)
   })
 
+  it('says that a clone is complete before its project opens', async () => {
+    const { dir, context, openProject, call } = setup()
+    const send = vi.fn()
+    context.getWindow = () => ({ webContents: { send } }) as unknown as ReturnType<IpcContext['getWindow']>
+    const path = join(dir, 'projects', 'shop')
+    const clone = vi.spyOn(context.newProjects, 'clone').mockResolvedValueOnce({ ok: false, canceled: true })
+    expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: false, canceled: true })
+    expect(send).not.toHaveBeenCalled()
+
+    clone.mockResolvedValueOnce({ ok: true, path })
+    openProject.mockImplementation(async (root: string) => {
+      expect(send).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.startCloneProgress, expect.objectContaining({ cloned: true }))
+      return { ok: true, root }
+    })
+    expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: true, root: path })
+  })
+
   it('opens nothing after a refused folder or address', async () => {
     const { dir, openProject, call } = setup()
     expect(await call(IPC_CHANNELS.startCreate, '/etc/shop')).toMatchObject({ ok: false })

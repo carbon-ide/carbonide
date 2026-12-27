@@ -449,7 +449,17 @@ export function StartScreen({
   useEffect(() => {
     void api?.start.recents().then(setRecents, () => undefined)
   }, [api, attempt])
-  useEffect(() => api?.start.onCloneProgress(setProgress), [api])
+  useEffect(
+    () =>
+      api?.start.onCloneProgress((next) => {
+        setProgress(next)
+        if (next.cloned) {
+          // A Cancel that came too late did nothing, and the project opens.
+          setCanceling(false)
+        }
+      }),
+    [api]
+  )
   useEffect(() => input.current?.focus(), [])
   // Another project can be opened from the menu, and nobody waits for the clone then.
   useEffect(
@@ -703,7 +713,11 @@ export function StartScreen({
             Try the sample project
           </Button>
         </div>
-        {work?.kind === 'clone' ? (
+        {work?.kind === 'clone' && progress?.cloned ? (
+          <p className="start-screen__work" role="status">
+            {work.name} is cloned. Opening the project
+          </p>
+        ) : work?.kind === 'clone' ? (
           <div className="start-screen__work">
             <span role="status">
               {canceling ? `Canceling the clone of ${work.name}` : `Cloning ${work.name}`}

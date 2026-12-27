@@ -347,6 +347,23 @@ describe('a clone', () => {
     expect(button('Open a folder')).not.toHaveAttribute('aria-disabled')
   })
 
+  it('cannot be canceled any more while its project opens', async () => {
+    const { change, finish, report } = slowClone()
+    const { user } = setup({ change })
+    await user.click(button('Clone from GitHub'))
+    await user.type(screen.getByLabelText('Repository address'), ADDRESS)
+    await screen.findByText('/home/me/projects/shop')
+    await user.keyboard('{Enter}')
+    // This click came too late.
+    await user.click(button('Cancel'))
+    await report({ step: 'Opening the project', percent: null, cloned: true })
+    expect(screen.getByText('shop is cloned. Opening the project')).toBeInTheDocument()
+    expect(screen.queryByText('Canceling the clone of shop')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel' })).not.toBeInTheDocument()
+    await finish({ ok: true, root: '/home/me/projects/shop' })
+    expect(screen.queryByText('shop is cloned. Opening the project')).not.toBeInTheDocument()
+  })
+
   it('says why it failed, and keeps the address for another try', async () => {
     const { user } = setup({
       change: (api) =>

@@ -48,6 +48,7 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import type { CloneProgress } from '../shared/start'
 import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
@@ -186,13 +187,15 @@ export function registerIpc(context: IpcContext): void {
     openCreated(await newProjects.create(path))
   )
 
-  ipcMain.handle(IPC_CHANNELS.startClone, async (_event, address: unknown, path: unknown) =>
-    openCreated(
-      await newProjects.clone(address, path, (progress) =>
-        context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
-      )
-    )
-  )
+  ipcMain.handle(IPC_CHANNELS.startClone, async (_event, address: unknown, path: unknown) => {
+    const report = (progress: CloneProgress): void =>
+      context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
+    const made = await newProjects.clone(address, path, report)
+    if (made.ok) {
+      report({ step: 'Opening the project', percent: null, cloned: true })
+    }
+    return openCreated(made)
+  })
 
   ipcMain.handle(IPC_CHANNELS.startCancelClone, () => newProjects.cancel())
 
