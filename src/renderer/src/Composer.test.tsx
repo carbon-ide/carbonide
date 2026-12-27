@@ -1660,6 +1660,30 @@ describe('pickers', () => {
     )
   })
 
+  it('reads the skills before it declines with a message that names one', async () => {
+    const { api, begin, emit } = await setup()
+    let read: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValue(new Promise((resolve) => (read = resolve)))
+    await begin()
+    emit({ type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    // The cursor is not at the name, so no picker opens and loads the skills.
+    fireEvent.change(message(), { target: { value: 'Use $review for this' } })
+    expect(api.catalog).not.toHaveBeenCalled()
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(api.catalog).toHaveBeenCalledOnce()
+    expect(button('Decline and send')).toBeDisabled()
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    expect(api.answer).not.toHaveBeenCalled()
+
+    const skills = [{ name: 'review', description: '', path: '/home/me/review/SKILL.md' }]
+    await act(async () => read({ files: [], skills }))
+    const feedback = 'Use $review for this\n\nUse the skill "review". Read /home/me/review/SKILL.md and follow it.'
+    expect(api.answer).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requestId: 'p1', decision: 'deny', feedback })
+    )
+    expect(message()).toHaveValue('')
+  })
+
   it('does not decline an approval with a message that refers to a thread', async () => {
     const { api, user, begin, emit, end } = await setup()
     await begin('Fix login')

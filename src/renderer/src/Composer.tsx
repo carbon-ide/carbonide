@@ -38,10 +38,8 @@ import {
   draftModel,
   draftProblem,
   isEmptyDraft,
-  leftOutNotes,
   readStash,
   toMessage,
-  toReply,
   withChip,
   withThreads,
   writeStash,
@@ -432,9 +430,8 @@ export function Composer({
       setProblem('A reply to an approval cannot refer to a thread. Remove the thread, or send this after the approval.')
       return
     }
-    const reply = { decision: 'deny' as const,feedback: toReply(draft, catalog.skills) }
     // The message leaves the composer when the host took it. What the user typed since then stays.
-    chat.answer(approval, reply, leftOutNotes(draft.text, catalog))
+    chat.decline(approval, draft)
     setRecalled(null)
   }
 

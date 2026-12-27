@@ -103,6 +103,7 @@ import {
   quoted,
   threadDraftOf,
   toMessage,
+  toReply,
   withChip,
   type ContextChip,
   type Draft
@@ -726,7 +727,28 @@ export function createThreadManager(options: ThreadManagerOptions) {
     work.then(settle, () => settle({ ok: false, error: 'The host did not answer.', unknown: true }))
   }
 
-  /** Skills are only loaded with the composer's picker, so a message that names another one waits until they are read. */
+  /**
+   * Skills are only loaded with the composer's picker, so a text that names another one waits until they are read. Null
+   * when the text names none that is unknown.
+   */
+  function readSkillsFor(text: string): Promise<ChatCatalog> | null {
+    const known = state.catalog
+    if (!namesUnknownSkill(text, known.skills)) {
+      return null
+    }
+    // No skills is an answer too. Only a read that failed leaves the ones from before.
+    return chat
+      .catalog(root)
+      .catch(() => known)
+      .then((found) => {
+        if (!disposed) {
+          options.onLeftOut?.(root, found.leftOut ?? [])
+        }
+        return found
+      })
+  }
+
+  /** Sends a message with the skills that it names. */
   async function deliver(
     id: string,
     draft: Draft,
@@ -742,17 +764,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       return result
     }
-    const known = state.catalog
-    if (!namesUnknownSkill(draft.text, known.skills)) {
-      return sendWith(known)
+    const reading = readSkillsFor(draft.text)
+    if (!reading) {
+      return sendWith(state.catalog)
     }
-    // No skills is an answer too. Only a read that failed leaves the ones from before.
-    const found = await chat.catalog(root).catch(() => known)
+    const found = await reading
     if (disposed) {
       // Nobody could stop a turn that starts now.
       return { ok: false, error: CHAT_CLOSED }
     }
-    options.onLeftOut?.(root, found.leftOut ?? [])
     return sendWith(found)
   }
 
@@ -1978,18 +1998,52 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     },
 
+    /** Declines a request with the message that the user is writing. */
+    decline: (id: string, ask: ChatAsk, draft: Draft): void => {
+      const { requestId } = ask
+      const written = find(id)?.draft
+      const { answering } = state.live[id] ?? NOT_LIVE
+      if (answering.includes(requestId)) {
+        return
+      }
+      const declineWith = (catalog: ChatCatalog): void => {
+        const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
+        manager.answer(id, ask, reply, leftOutNotes(draft.text, catalog), written)
+      }
+      const reading = readSkillsFor(draft.text)
+      if (!reading) {
+        declineWith(state.catalog)
+        return
+      }
+      // The request takes no other answer while the skills are read.
+      setLive(id, { answering: [...answering, requestId] })
+      void reading.then((catalog) => {
+        if (disposed) {
+          return
+        }
+        const current = state.live[id] ?? NOT_LIVE
+        setLive(id, { answering: current.answering.filter((entry) => entry !== requestId) })
+        declineWith(catalog)
+      })
+    },
+
     /**
-     * Answers a request. The feedback of a denial is the message that the user is writing, so it takes the citations
-     * along. The transcript shows the notes below it.
+     * Answers a request. The feedback of a denial is the message that the user wrote, so it takes the citations of
+     * `written` along. The transcript shows the notes below it.
      */
-    answer: (id: string, ask: ChatAsk, reply: ChatReply, notes: string[] = []): void => {
+    answer: (
+      id: string,
+      ask: ChatAsk,
+      reply: ChatReply,
+      notes: string[] = [],
+      written: ThreadDraft = find(id)?.draft ?? EMPTY_DRAFT
+    ): void => {
       const { requestId } = ask
       const { answering } = state.live[id] ?? NOT_LIVE
       if (answering.includes(requestId)) {
         return
       }
       const typed = 'decision' in reply ? (reply.feedback ?? '') : ''
-      const written = find(id)?.draft ?? EMPTY_DRAFT
       const { citations = [] } = written
       const feedback = typed ? quoted(citations, typed) : null
       const files = 'files' in reply ? (reply.files ?? []) : []

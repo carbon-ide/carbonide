@@ -153,8 +153,9 @@ export type Chat = {
   removeQueued: (id: string) => void
   resume: () => void
   stop: () => void
-  /** What the host took from the draft leaves it. The transcript shows the notes below the feedback. */
-  answer: (ask: ChatAsk, reply: ChatReply, notes?: string[]) => void
+  answer: (ask: ChatAsk, reply: ChatReply) => void
+  /** Declines a request with this draft, which gets the skills that it names. What the host took leaves the composer. */
+  decline: (ask: ChatAsk, draft: Draft) => void
   attach: (ask: ChatAsk) => void
   detach: (ask: ChatAsk, path: string) => void
   compact: () => void
