@@ -112,6 +112,18 @@ export function stepEffort(choice: ModelChoice, model: AdapterModel | undefined,
 
 /** Editing keys, the command palette, the search in the chat, and the keys that send a message. */
 const RESERVED = new Set(['A', 'C', 'F', 'K', 'V', 'X', 'Y', 'Z', 'Enter'])
+/** The other shortcuts of the window. With Shift, most of these keys are still free. */
+const WINDOW_KEYS = new Set(['B', 'Shift+B', 'J', 'N', 'O', ','])
+
+function isReserved(key: string, shift: boolean): boolean {
+  return RESERVED.has(key) || WINDOW_KEYS.has(shift ? `Shift+${key}` : key)
+}
+
+/** A shortcut that was saved before the window took its keys. It does nothing any more. */
+export function isTakenShortcut(shortcut: string): boolean {
+  const parts = shortcut.split('+')
+  return !parts.includes('Alt') && isReserved(parts.at(-1) ?? '', parts.includes('Shift'))
+}
 
 type KeyPress = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
 
@@ -123,7 +135,7 @@ export function shortcutOf(event: KeyPress): string | null {
     return null
   }
   // Alt with these arrows moves through the turns of a thread.
-  if (altKey ? key === 'ArrowUp' || key === 'ArrowDown' : RESERVED.has(key)) {
+  if (altKey ? key === 'ArrowUp' || key === 'ArrowDown' : isReserved(key, shiftKey)) {
     return null
   }
   return [ctrlKey && 'Ctrl', metaKey && 'Cmd', altKey && 'Alt', shiftKey && 'Shift', key].filter(Boolean).join('+')
