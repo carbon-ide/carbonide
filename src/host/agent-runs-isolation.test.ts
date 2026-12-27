@@ -1767,6 +1767,30 @@ describe('createAgentRunHost', () => {
     host.discard(started.run.id)
   })
 
+  it('replaces or removes a committed link that leads to nothing in the new worktree', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('ignored-link')
+    writeFileSync(join(project, '.gitignore'), 'node_modules\n')
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync('../app', join(project, 'node_modules/app'))
+    symlinkSync('node_modules/app', join(project, 'linked'))
+    symlinkSync('missing', join(project, 'deleted'))
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'links'])
+    unlinkSync(join(project, 'deleted'))
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { warning: null } })
+    if (!started.ok) {
+      return
+    }
+    expect(readlinkSync(join(started.run.cwd, 'linked'))).toBe('app')
+    expect(lstatSync(join(started.run.cwd, 'deleted'), { throwIfNoEntry: false })).toBeUndefined()
+    host.discard(started.run.id)
+  })
+
   it('refuses to start when the repository config defines a git filter', () => {
     const project = initGitProject('local-filter')
     const marker = join(project, 'filter-ran')
