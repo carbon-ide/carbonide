@@ -49,6 +49,8 @@ export function createCarbonideApi(): CarbonideApi {
     },
     briefs: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.briefsGet),
+      confirm: (root: string, id: string, line: string) =>
+        ipcRenderer.invoke(IPC_CHANNELS.briefsConfirm, root, id, line),
       onUpdated: (listener) => subscribe<BriefSnapshot>(IPC_CHANNELS.briefsUpdated, listener)
     },
     skills: {

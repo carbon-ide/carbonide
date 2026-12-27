@@ -14,6 +14,7 @@ import {
   parseChatPreferences,
   parseChatSettings,
   readChatView,
+  type BriefConfirmResult,
   type CarbonideSettings,
   type ChatAgentResult,
   type ChatCatalog,
@@ -148,7 +149,21 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  /** Every folder that the host checked. "Not now" names one of them, wherever the project path leads by then. */
+  ipcMain.handle(
+    IPC_CHANNELS.briefsConfirm,
+    async (_event, root: unknown, id: unknown, line: unknown): Promise<BriefConfirmResult> => {
+      if (typeof root !== 'string' || typeof id !== 'string' || typeof line !== 'string') {
+        return { ok: false, error: 'Open a project first.' }
+      }
+      try {
+        return await context.host.confirmBrief(root, id, line)
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : 'The host did not answer.' }
+      }
+    }
+  )
+
+  /** Every folder that the host checked."Not now" names one of them, wherever the project path leads by then. */
   const checkedFolders = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.skillsCheck, async (_event, root: unknown): Promise<SkillsCheck | SkillsRefusal | null> => {

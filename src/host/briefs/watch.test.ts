@@ -288,6 +288,27 @@ describe('watching briefs', () => {
     await waitFor(() => project.latest()?.briefs[HI]?.line === 'Says hi')
   })
 
+  it('drops the mark of a brief that the user confirms, and only for the open project', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const project = await open(root, { briefMarkDelayMs: 100 })
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hello"'))
+    await waitFor(() => project.latest()?.marks.includes(HI) === true)
+
+    const confirm = async (request: { root: string; line: string }): Promise<HostResponse | undefined> => {
+      await project.host.handleRequest({ id: 'confirm', type: 'briefs.confirm', node: HI, ...request })
+      return project.responses.at(-1)
+    }
+    expect(await confirm({ root: `${root}-other`, line: 'Says hi' })).toMatchObject({
+      type: 'briefs.confirmed',
+      result: { ok: false, error: 'That project is no longer open.' }
+    })
+    expect(await confirm({ root, line: 'Says hi' })).toMatchObject({ type: 'briefs.confirmed', result: { ok: true } })
+    await waitFor(() => project.latest()?.marks.includes(HI) === false)
+    expect(project.latest()?.briefs[HI]).toEqual({ status: 'current', line: 'Says hi' })
+  })
+
   it('answers briefs.get with the newest briefs', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)

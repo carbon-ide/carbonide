@@ -347,11 +347,57 @@ describe('marking briefs', () => {
     put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
     put(root, GREET_PATH, CHANGED)
     const index = await open(root)
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words', edited: true })
     const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
     expect(saved).toEqual({ ok: true, kept: ['greet'] })
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words', edited: true })
     expect(index.status(FILE)).toBe('current')
+  })
+
+  it('confirms the line of an agent, of a person and of a group, and leaves each line alone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    expect([FILE, HI].map(index.status)).toEqual(['stale', 'stale'])
+    const before = JSON.parse(read(root, briefFile(GREET_PATH)))
+    const fileLine = index.snapshot()?.briefs[FILE]?.line ?? ''
+
+    expect(await index.confirm(HI, 'My own words')).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
+    expect(index.status(FILE)).toBe('stale')
+    expect(await index.confirm(FILE, fileLine)).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[FILE]).toEqual({ status: 'current', line: fileLine })
+    const after = JSON.parse(read(root, briefFile(GREET_PATH)))
+    expect(after.brief).toEqual({ ...before.brief, inputHash: expect.any(String) })
+    expect(after.brief.inputHash).not.toBe(before.brief.inputHash)
+
+    const group = 'feat:shared:lib'
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'Shared' } } })
+    put(root, 'lib/more.ts', 'export const more = 1\n')
+    put(root, 'app/page.tsx', "import { more } from '../lib/more'\nexport default function Page() { return more }\n")
+    await index.reload()
+    expect(index.status(group)).toBe('stale')
+    expect(await index.confirm(group, 'Shared')).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'Shared' })
+  })
+
+  it('does not confirm a line that changed since the user saw it, or a card that is gone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'From git'))
+    const before = read(root, briefFile(GREET_PATH))
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: false, error: expect.stringContaining('changed') })
+    expect(await index.confirm('fn:lib/greet.ts::gone:0', 'Says hi')).toEqual({
+      ok: false,
+      error: 'That card is no longer on the map.'
+    })
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
   })
 
   it('does not mark briefs as missing while their brief file is left alone', async () => {
@@ -881,10 +927,10 @@ describe('moving briefs', () => {
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     await index.reload()
     const line = (): unknown => index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']
-    expect(line()).toEqual({ status: 'current', line: 'My own words' })
+    expect(line()).toEqual({ status: 'current', line: 'My own words', edited: true })
     put(root, 'lib/hello.ts', CHANGED)
     await index.reload()
-    expect(line()).toEqual({ status: 'stale', line: 'My own words' })
+    expect(line()).toEqual({ status: 'stale', line: 'My own words', edited: true })
     expect(read(root, briefFile('lib/copy.ts'))).toBe(copy)
   })
 
@@ -900,7 +946,7 @@ describe('moving briefs', () => {
 
     renameSync(join(root, 'lib/hello.ts'), join(root, GREET_PATH))
     await index.reload()
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
   })
 
   it("moves an agent's line with a second rename while closed, and leaves a person's hidden line in its old file", async () => {
@@ -954,7 +1000,7 @@ describe('moving briefs', () => {
     index.close()
 
     const again = await open(root, 0)
-    expect(again.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
+    expect(again.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words', edited: true })
     expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
   })
 
@@ -967,7 +1013,7 @@ describe('moving briefs', () => {
     await index.reload()
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     await index.reload()
-    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words', edited: true })
   })
 
   it("keeps a person's later line at a name whose earlier line moved away, when its code goes too", async () => {
@@ -981,7 +1027,7 @@ describe('moving briefs', () => {
     writeBriefs(root, GREET_PATH, { symbols: { greet: { line: 'Says hello' } } })
     put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hello', 'My later words'))
     await index.reload()
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My later words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My later words', edited: true })
     rmSync(join(root, GREET_PATH))
     await index.reload()
     await index.refresh()
@@ -1143,8 +1189,8 @@ describe('removing briefs', () => {
     put(root, GREET_PATH, GREET)
     put(root, blog, page)
     await second.reload()
-    expect(second.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
-    expect(second.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'My blog' })
+    expect(second.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
+    expect(second.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'My blog', edited: true })
   })
 
   it('keeps the brief of a file that comes back while git is asked', async (context) => {

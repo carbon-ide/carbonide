@@ -173,6 +173,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),
+      confirm: vi.fn().mockResolvedValue({ ok: true }),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     skills: {

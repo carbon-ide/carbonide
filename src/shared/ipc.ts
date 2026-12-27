@@ -1,5 +1,5 @@
 import { APP_NAME } from './shell'
-import { isBriefSnapshot, type BriefSnapshot } from './briefs'
+import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
 import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
@@ -87,7 +87,7 @@ export {
   isModelChoice,
   parseChatPreferences
 }
-export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
+export type { BriefConfirmResult, BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
 export type {
@@ -117,6 +117,7 @@ export const IPC_CHANNELS = {
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
   briefsGet: 'carbonide:briefs:get',
+  briefsConfirm: 'carbonide:briefs:confirm',
   briefsUpdated: 'carbonide:briefs:updated',
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
@@ -278,6 +279,8 @@ export type CarbonideApi = {
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
+    /** Says that this line of a card still fits its code. Refused when another line is there by now. */
+    confirm: (root: string, id: string, line: string) => Promise<BriefConfirmResult>
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
   skills: SkillsApi
@@ -330,6 +333,7 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'briefs.get' }
+  | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string }
   | ({ id: string } & SkillsHostRequest)
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
@@ -389,6 +393,7 @@ export type HostResponse =
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
+  | { id: string; type: 'briefs.confirmed'; result: BriefConfirmResult }
   | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
   | { id: string; type: 'skills.done'; result: SkillsResult }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }

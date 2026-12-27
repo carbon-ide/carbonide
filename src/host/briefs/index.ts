@@ -1,13 +1,12 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BriefSnapshot, NodeBrief } from '../../shared/briefs'
-import type { Graph } from '../../shared/graph'
+import type { BriefConfirmResult, BriefSnapshot, NodeBrief } from '../../shared/briefs'
+import { groupMembers, type Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
 import { inventory, isCode, isStyle, type Inventory } from '../graph/discover'
 import {
   HASH_TEXT_LIMIT,
   HASH_TURN_MS,
-  groupMembers,
   hashSourceFile,
   type SourceFileHashes
 } from '../graph/sourceHash'
@@ -55,6 +54,8 @@ export type SaveBriefsRequest = {
   drafts: BriefDrafts
   /** The code the lines were written for. The code on disk now is used when this is left out. */
   inputHash?: string
+  /** The line that the user saw. Nothing is saved when another one is there by now. */
+  shown?: { symbol: string | null; line: string }
 }
 
 export type SaveBriefsResult = { ok: true; kept: string[] } | { ok: false; error: string }
@@ -83,6 +84,8 @@ export type BriefIndex = {
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
   graphLoading: () => void
   save: (request: SaveBriefsRequest) => Promise<SaveBriefsResult>
+  /** Says that `line` still fits the code of this card. The line stays as it is, whoever wrote it. */
+  confirm: (id: string, line: string) => Promise<BriefConfirmResult>
   snapshot: () => BriefSnapshot | null
   close: () => void
 }
@@ -489,7 +492,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if (source.status === 'unreadable') {
         markStatus = 'unreadable'
       }
-      briefs.push([node.id, { status, line: brief?.line ?? null }])
+      briefs.push([node.id, nodeBrief(brief, status, markStatus === 'unknown' || markStatus === 'unreadable')])
       places.set(node.id, {
         key: placeKey(path, node.symbol),
         status: markStatus,
@@ -501,11 +504,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const target: BriefTarget = { kind: 'group', id }
       const brief = getBrief(storedDoc(stored, target), null)
       const status = briefStatus(brief, inputHash)
-      briefs.push([id, { status, line: brief?.line ?? null }])
+      const blocked = !brief && isBlocked(stored, target)
+      briefs.push([id, nodeBrief(brief, status, blocked)])
       places.set(id, {
         key: id,
         // Code that cannot be read can make this mark wrong for a while. That is accepted, it is only a hint.
-        status: !brief && isBlocked(stored, target) ? 'unknown' : status,
+        status: blocked ? 'unknown' : status,
         path: null,
         version: inputHash
       })
@@ -891,6 +895,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const codeHash = request.inputHash ?? inputHash
     let applied: AppliedDrafts | undefined
     const result = updateBriefDoc(root, target, (current) => {
+      if (request.shown && getBrief(current, request.shown.symbol)?.line !== request.shown.line) {
+        applied = { ok: false, errors: ['This brief changed in the meantime. Look at the new line first.'] }
+        return copyDoc(current)
+      }
       applied = applyDrafts(current, target, codeHash, drafts)
       return applied.ok ? applied.doc : copyDoc(current)
     })
@@ -904,6 +912,24 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { ok: true, kept: applied.kept }
   }
 
+  async function confirm(id: string, line: string): Promise<BriefConfirmResult> {
+    const graph = options.graph()?.graph
+    const node = graph?.nodes.find((entry) => entry.id === id)
+    const target: BriefTarget | null = node?.file
+      ? { kind: 'file', path: node.file }
+      : graph?.groups.some((group) => group.id === id)
+        ? { kind: 'group', id }
+        : null
+    if (!target) {
+      return { ok: false, error: 'That card is no longer on the map.' }
+    }
+    const symbol = node?.symbol ?? null
+    const drafts: BriefDrafts =
+      symbol === null ? { brief: { confirm: true } } : { symbols: { [symbol]: { confirm: true } } }
+    const saved = await save({ target, drafts, shown: { symbol, line } })
+    return saved.ok ? { ok: true } : saved
+  }
+
   return {
     refresh,
     sourcesChanged: marks.filesChanged,
@@ -911,6 +937,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       graphLoaded = false
     },
     save,
+    confirm,
     snapshot: () => latest,
     close: () => {
       closed = true
@@ -919,6 +946,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       clearTimeout(retryTimer)
       clearTimeout(markTimer)
     }
+  }
+}
+
+function nodeBrief(brief: Brief | null, status: NodeBrief['status'], blocked: boolean): NodeBrief {
+  return {
+    status,
+    line: brief?.line ?? null,
+    ...(brief && isHumanBrief(brief) ? { edited: true as const } : {}),
+    ...(blocked ? { blocked: true as const } : {})
   }
 }
 
