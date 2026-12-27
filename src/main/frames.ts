@@ -21,20 +21,21 @@ export const FRAME_POLICY = [
 /**
  * Switches for Chromium that keep the whole window on this computer. The policy above does not cover WebRTC, and a page
  * can get WebRTC back from a frame of its own. So the network refuses every other computer, by name and by address, and
- * no proxy of the system can find one instead. The exceptions are for the renderer server of `npm run dev`. The main
- * process, the host, and the agents use the network of Node, which this does not change.
+ * no proxy of the system can find one instead. This computer is refused too, except when `devServer` says that the window
+ * comes from the renderer server of `npm run dev`. The main process, the host, and the agents use the network of Node,
+ * which this does not change.
  */
-export const NETWORK_SWITCHES: ReadonlyArray<readonly [name: string, value: string | undefined]> = [
-  [
-    'host-resolver-rules',
-    ['MAP * ~NOTFOUND', ...['localhost', '127.0.0.1', '::1', '[::1]'].map((host) => `EXCLUDE ${host}`)].join(', ')
-  ],
-  ['no-proxy-server', undefined]
-]
+export function networkSwitches(devServer: boolean): Array<[name: string, value: string | undefined]> {
+  const allowed = devServer ? ['localhost', '127.0.0.1', '::1', '[::1]'] : []
+  return [
+    ['host-resolver-rules', ['MAP * ~NOTFOUND', ...allowed.map((host) => `EXCLUDE ${host}`)].join(', ')],
+    ['no-proxy-server', undefined]
+  ]
+}
 
 /**
  * The window sends the page as a message, because no URL of the page can be opened from outside then. Removing WebRTC is
- * only a first barrier, because a frame inside the page has it again. `NETWORK_SWITCHES` is there for that one.
+ * only a first barrier, because a frame inside the page has it again. `networkSwitches` is there for that one.
  */
 const LOADER = `<!doctype html>
 <meta charset="utf-8">

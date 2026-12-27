@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FRAME_SCHEME, FRAME_URL } from '../shared/visual'
-import { frameResponse, isAllowedFrameUrl, NETWORK_SWITCHES } from './frames'
+import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createMainWindowOptions } from './window'
 
 function policyOf(text: string): Record<string, string> {
@@ -52,8 +52,15 @@ describe('the page that shows HTML of an agent', () => {
 })
 
 describe('the network of the window', () => {
-  it('finds no other computer, because the policy of a page does not cover WebRTC', () => {
-    const switches = new Map(NETWORK_SWITCHES)
+  it('finds no computer, not even this one, because the policy of a page does not cover WebRTC', () => {
+    const switches = new Map(networkSwitches(false))
+    expect(switches.get('host-resolver-rules')).toBe('MAP * ~NOTFOUND')
+    // A proxy would look the names up itself.
+    expect(switches.has('no-proxy-server')).toBe(true)
+  })
+
+  it('finds only this computer when a server there has the renderer', () => {
+    const switches = new Map(networkSwitches(true))
     expect(switches.get('host-resolver-rules')?.split(', ')).toEqual([
       'MAP * ~NOTFOUND',
       // `npm run dev` serves the renderer from here.
@@ -62,7 +69,6 @@ describe('the network of the window', () => {
       'EXCLUDE ::1',
       'EXCLUDE [::1]'
     ])
-    // A proxy would look the names up itself.
     expect(switches.has('no-proxy-server')).toBe(true)
   })
 })
