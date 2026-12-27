@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { endProcesses, type ProcessRoot } from '../host/process-tree'
+import { processTree, type ProcessRoot } from '../host/process-tree'
 import type { CloneProgress } from '../shared/start'
 
 const END_MS = 5000
@@ -79,7 +79,7 @@ export function runGit(args: string[], { cwd, signal, onLine, env }: GitOptions)
       child.once('error', () => done())
     })
     const onAbort = (): void => {
-      const ending = root ? endProcesses({ roots: [root], tags: [] }, END_MS) : Promise.resolve()
+      const ending = root ? processTree(() => ({ roots: [root], tags: [] })).end(END_MS) : Promise.resolve()
       void ending
         .then(() => Promise.race([closed, new Promise((done) => setTimeout(done, END_MS).unref())]))
         .finally(() => reject(signal?.reason))

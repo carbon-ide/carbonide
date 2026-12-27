@@ -9,6 +9,8 @@ export const CLOSE_LIMIT_MS = 5000
 export const SHUTDOWN_CANCEL_MS = 1000
 /** How long the host then has to kill the processes that are left, and to see that they are gone. */
 export const SHUTDOWN_END_MS = 2000
+/** How long a host waits before it exits, so its report of what is left arrives. */
+export const LEFT_REPORT_MS = 100
 /** The time a host may need besides its two steps. */
 const HOST_EXIT_MARGIN_MS = 500
 /** How long the main process waits for the host to exit before it kills it and its agents. */

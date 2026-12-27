@@ -90,16 +90,25 @@ type SidebarTab = 'files' | 'threads'
 
 /**
  * `listed` is the run in the list at the moment the error arrived, if it was there. `discardToken` comes with a text
- * that warns about Discard.
+ * that warns about Discard. `restartToken` is set while the window asks about a restart of the background process.
  */
 type RunError = RunMessage & {
   listed: AgentRunSnapshot | undefined
+  restartToken?: string
   discardToken?: string
 }
 
-/** Compares what an error can be about: if the run is listed, its status, if it is settled, and if its copy is left. */
+/**
+ * Compares what an error can be about: if the run is listed, its status, if it is settled, if its copy is left, and if
+ * its agent needs a restart to end.
+ */
 function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
-  return a?.status === b?.status && a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
+  return (
+    a?.status === b?.status &&
+    a?.settled === b?.settled &&
+    a?.copyLeft === b?.copyLeft &&
+    a?.needsRestart === b?.needsRestart
+  )
 }
 
 export function ProductWindow(): ReactElement {
@@ -429,6 +438,7 @@ export function ProductWindow(): ReactElement {
       setHeartbeat(payload)
       void refreshProject()
     })
+    const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
@@ -467,6 +477,7 @@ export function ProductWindow(): ReactElement {
     return () => {
       stopBriefs()
       stopHeartbeat()
+      stopNotices()
       stopChanged()
       stopGraph()
       stopGraphFailed()
@@ -663,14 +674,35 @@ export function ProductWindow(): ReactElement {
           setCopyQuestions((current) => ({ ...current, [runId]: { run: listed ?? run, text: result.error } }))
           return
         }
-        const { error: text, discardToken } = result
-        setRunErrors((current) => ({ ...current, [runId]: { run: listed ?? run, listed, text, discardToken } }))
+        const { error: text, discardToken, restartToken } = result
+        setRunErrors((current) => ({
+          ...current,
+          [runId]: { run: listed ?? run, listed, text, discardToken, restartToken }
+        }))
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
   /** The errors of runs that are not in the list any more. */
   const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
+
+  const stuck = Object.values(runErrors).find(({ restartToken }) => restartToken !== undefined)
+
+  /** The error stays after a no, and the next action on the run asks again. */
+  const answerRestart = ({ run, restartToken }: RunError, restart: boolean): void => {
+    setRunErrors((current) =>
+      Object.fromEntries(Object.entries(current).map(([id, entry]) => [id, { ...entry, restartToken: undefined }]))
+    )
+    if (!restart || restartToken === undefined) {
+      return
+    }
+    setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
+    void api?.host
+      .restart(restartToken)
+      .then(() => clearRunError(run.id))
+      .catch(() => pushLine('The background process could not be restarted.'))
+      .finally(() => setBusyRunIds((current) => current.filter((id) => id !== run.id)))
+  }
 
   const skillsRun = skills.running?.root === projectRoot ? skills.running : null
   const skillsRunning = skillsRun !== null
@@ -1123,7 +1155,16 @@ export function ProductWindow(): ReactElement {
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}
       />
-      <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen} />
+      <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen || stuck !== undefined} />
+      <Dialog
+        open={stuck !== undefined && !paletteOpen && !settingsOpen}
+        title="Restart the background process?"
+        description="The agent of this run did not stop, so the run stays blocked. A restart ends that agent and every other agent that is working now. The edits so far stay in their runs, and the runs can be used again once every agent has ended."
+        confirmLabel="Restart"
+        cancelLabel="Not now"
+        onCancel={() => stuck && answerRestart(stuck, false)}
+        onConfirm={() => stuck && answerRestart(stuck, true)}
+      />
       <Dialog
         open={settingsOpen}
         title="Settings"

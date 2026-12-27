@@ -469,6 +469,34 @@ describe('a chat turn', () => {
     expect(readFileSync(join(run?.cwd ?? '', path), 'utf8')).toContain('edited')
   })
 
+  it.each([
+    ['keeps its run when it wrote something by then', true],
+    ['removes its run when it wrote nothing', false]
+  ])('waits for the agent of a failed start to close, and then %s', async (_name, writes) => {
+    let close = (): void => undefined
+    const broken: AgentAdapter = {
+      ...createFakeAdapter(),
+      start: async (context) => {
+        context.hold?.(new Promise((resolve) => (close = resolve)))
+        throw new Error('The agent crashed.')
+      }
+    }
+    const { send, runs } = await openChat([broken])
+    await expect(send('Work')).resolves.toMatchObject({ ok: false })
+    const [run] = await runs()
+    expect(run).toMatchObject({ status: 'review', changed: [] })
+    expect(existsSync(run?.cwd ?? '')).toBe(true)
+
+    if (writes) {
+      writeFileSync(join(run?.cwd ?? '', 'late.txt'), 'late\n')
+    }
+    close()
+    await vi.waitFor(async () => {
+      const kept = writes ? [expect.objectContaining({ id: run?.id, changed: ['late.txt'] })] : []
+      expect(await runs()).toEqual(kept)
+    })
+  })
+
   const endTurn = (reason: 'completed' | 'error') => (context: AdapterSessionContext) =>
     context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
   it.each([
