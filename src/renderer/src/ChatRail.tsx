@@ -655,7 +655,6 @@ export function SubagentPane({
   waitsFor,
   manager,
   wide,
-  lead,
   children
 }: {
   subagent: ChatSubagent
@@ -664,7 +663,6 @@ export function SubagentPane({
   waitsFor: 'approval' | 'input' | null
   manager: ThreadManager | null
   wide: boolean
-  lead?: ReactNode
   children?: ReactNode
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
@@ -677,7 +675,6 @@ export function SubagentPane({
       {...{ [REGION]: 'panel' }}
     >
       <div className="chat-pane__top">
-        {lead}
         <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
         {manager ? (
           <>
@@ -869,6 +866,12 @@ export function useStopKey(stop: (() => void) | null, shortcut: string | null): 
 /** Old lines are dropped. A screen reader has read them by then. */
 const MAX_ANNOUNCED = 20
 
+/** The status of the open thread for the title of the window. Null when there is none, or when the user does not want it. */
+export function titleStatusOf(state: ThreadsState | null, { titleStatus }: ChatViewPreferences): string | null {
+  const open = state?.threads.find((thread) => thread.id === state.openId)
+  return titleStatus && state && open ? chatStatus(chatState(state, open)) : null
+}
+
 /** Says what happens in the threads to a screen reader, and in the window title when the user wants that. */
 export function ChatAnnouncer({
   state,
@@ -877,7 +880,7 @@ export function ChatAnnouncer({
   state: ThreadsState | null
   preferences: ChatViewPreferences
 }): ReactElement {
-  const { announceMessages, announceSteps, titleStatus } = preferences
+  const { announceMessages, announceSteps } = preferences
   const [lines, setLines] = useState<Array<{ id: number; text: string }>>([])
   const previous = useRef<ThreadsState | null>(null)
   const nextId = useRef(0)
@@ -909,8 +912,8 @@ export function ChatAnnouncer({
     }
   }, [announceMessages, announceSteps, state])
 
-  const open = state?.threads.find((thread) => thread.id === state.openId)
-  const status = titleStatus && state && open ? chatStatus(chatState(state, open)) : null
+  // The taskbar and the window switcher show this title. The page draws the title bar, which has the status too.
+  const status = titleStatusOf(state, preferences)
   useEffect(() => {
     document.title = status ? `${status} · ${APP_NAME}` : APP_NAME
     return () => {
@@ -954,8 +957,6 @@ export type ThreadPaneProps = {
   runs: AgentRunSnapshot[]
   /** Opens changes or a file of the thread. Absent when the thread can only be read. */
   onReview?: (threadId: string, target: ReviewTarget) => void
-  /** Shown before the title, for the button that shows or hides the list. */
-  lead?: ReactNode
   /** The side chat takes the place of its parent. */
   wide?: boolean
   /** The run reviews of this thread. */
@@ -980,7 +981,6 @@ export function ThreadPane({
   onCopy,
   runs,
   onReview,
-  lead,
   wide = false,
   children
 }: ThreadPaneProps): ReactElement {
@@ -1036,7 +1036,6 @@ export function ThreadPane({
       }}
     >
       <div className="chat-pane__top">
-        {lead}
         <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
           {thread ? `${isSide ? `${name}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
         </div>

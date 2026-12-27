@@ -5,12 +5,15 @@ import { App } from './App'
 import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { writeStash } from './draft'
 import { Galleries, shouldShowGalleries } from './Galleries'
+import { stubFrameApi } from './shell/frame.fixtures'
 import { stubThemeApi } from './theme.fixtures'
 import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
     appName: 'Carbonide',
+    platform: 'linux',
+    frame: stubFrameApi(),
     host: {
       heartbeat: vi.fn().mockResolvedValue({ at: 1, count: 1 }),
       onHeartbeat: vi.fn().mockReturnValue(() => undefined)

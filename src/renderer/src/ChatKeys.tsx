@@ -3,6 +3,7 @@ import type { ChatSettings } from '../../shared/ipc'
 import {
   CHAT_KEY_ACTIONS,
   CHAT_KEY_LABELS,
+  WINDOW_KEY_LABELS,
   canBind,
   chatKeys,
   isPressed,
@@ -44,7 +45,7 @@ export function useChatKeys(keys: ChatKeys, actions: Partial<Record<ChatKeyActio
   }, [])
 }
 
-/** The attribute of each part of the rail that F6 goes to. */
+/** The attribute of each part of the window that F6 goes to: the thread list, and the parts of the chat. */
 export const REGION = 'data-region'
 
 function focusRegion(region: HTMLElement): void {
@@ -55,17 +56,18 @@ function focusRegion(region: HTMLElement): void {
   target?.focus()
 }
 
-/** F6 goes to the next part of the rail, and Shift+F6 to the one before. */
-export function useRegionKeys(root: { current: HTMLElement | null }): void {
+/** F6 goes to the next part on screen, and Shift+F6 to the one before. */
+export function useRegionKeys(): void {
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       const { key, shiftKey, ctrlKey, metaKey, altKey } = event
       if (key !== 'F6' || ctrlKey || metaKey || altKey || event.defaultPrevented || isBehindDialog()) {
         return
       }
-      const regions = [...(root.current?.querySelectorAll<HTMLElement>(`[${REGION}]`) ?? [])].filter(
-        // A composer that cannot be used has nothing to go to.
-        (region) => region.hasAttribute('tabindex') || getFocusable(region).length > 0
+      const regions = [...document.querySelectorAll<HTMLElement>(`[${REGION}]`)].filter(
+        // A closed panel is hidden, and a composer that cannot be used has nothing to go to.
+        (region) =>
+          !region.closest('[hidden]') && (region.hasAttribute('tabindex') || getFocusable(region).length > 0)
       )
       if (regions.length === 0) {
         return
@@ -80,7 +82,7 @@ export function useRegionKeys(root: { current: HTMLElement | null }): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [root])
+  }, [])
 }
 
 /** What already uses the shortcut, or null. */
@@ -95,7 +97,8 @@ export function usedBy(
       (action): [string, string | null] => [CHAT_KEY_LABELS[action], keys[action]]
     ),
     ['Increase effort', effortKeys?.increase],
-    ['Decrease effort', effortKeys?.decrease]
+    ['Decrease effort', effortKeys?.decrease],
+    ...Object.entries(WINDOW_KEY_LABELS).map(([key, label]): [string, string] => [label, key])
   ]
   return taken.find(([, other]) => other && overlaps(shortcut, other))?.[0] ?? null
 }

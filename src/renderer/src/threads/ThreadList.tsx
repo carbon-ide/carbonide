@@ -181,15 +181,16 @@ function ThreadActions({
 export function ThreadList({
   manager,
   state,
-  width,
   pathOf,
+  onOpen,
   onAttach,
   onCopy
 }: {
   manager: ThreadManager
   state: ThreadsState
-  width: number
   pathOf: (file: File) => string | null
+  /** A thread was chosen or started. */
+  onOpen?: () => void
   /** Files or folders were dropped on a thread. */
   onAttach: (id: string, paths: string[]) => void
   onCopy: (text: string) => void
@@ -250,7 +251,10 @@ export function ThreadList({
             type="button"
             className="thread-list__open"
             aria-current={thread.id === state.openId ? 'true' : undefined}
-            onClick={() => manager.open(thread.id)}
+            onClick={() => {
+              manager.open(thread.id)
+              onOpen?.()
+            }}
           >
             <span className="thread-list__title">{title}</span>
             <span className="thread-list__meta">
@@ -292,7 +296,7 @@ export function ThreadList({
   }
 
   return (
-    <nav className="thread-list" aria-label="Threads" style={{ width }} {...{ [REGION]: 'threads' }}>
+    <nav className="thread-list" aria-label="Threads" {...{ [REGION]: 'threads' }}>
       <div className="thread-list__top">
         <SearchField
           label="Search threads"
@@ -300,7 +304,13 @@ export function ThreadList({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <IconButton label="New thread" onClick={() => manager.newThread()}>
+        <IconButton
+          label="New thread"
+          onClick={() => {
+            manager.newThread()
+            onOpen?.()
+          }}
+        >
           <PlusIcon size={16} />
         </IconButton>
       </div>

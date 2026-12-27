@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { flushSync } from 'react-dom'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
@@ -8,10 +9,10 @@ import {
   type DiffViewPreferences
 } from '../../../shared/ipc'
 import { chatKeys } from '../../../shared/keys'
-import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences, type Thread } from '../../../shared/threads'
+import type { ChatPreferences, Thread } from '../../../shared/threads'
 import type { Chat } from '../chat'
 import { useChatKeys, useRegionKeys } from '../ChatKeys'
-import { ChatAnnouncer, SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
+import { SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
 import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
@@ -19,57 +20,16 @@ import { ModelPicker } from '../ModelPicker'
 import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
-import { Button, IconButton } from '../ui'
-import { SidebarIcon } from '../ui/icons/Icon'
-import { statusOf, threadSections, visiblePanes } from './manager'
+import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
-import { ThreadList } from './ThreadList'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
-const KEY_STEP = 20
-
-function ListResizer({ width, onChange }: { width: number; onChange: (width: number, done: boolean) => void }): ReactElement {
-  const [drag, setDrag] = useState<{ x: number; width: number } | null>(null)
-  return (
-    <div
-      className="thread-list__resizer"
-      role="separator"
-      aria-label="Resize thread list"
-      aria-orientation="vertical"
-      aria-valuemin={MIN_LIST_WIDTH}
-      aria-valuemax={MAX_LIST_WIDTH}
-      aria-valuenow={width}
-      tabIndex={0}
-      onKeyDown={(event) => {
-        const step = event.key === 'ArrowLeft' ? -KEY_STEP : event.key === 'ArrowRight' ? KEY_STEP : 0
-        if (step) {
-          event.preventDefault()
-          onChange(clampListWidth(width + step), true)
-        }
-      }}
-      onPointerDown={(event) => {
-        event.currentTarget.setPointerCapture?.(event.pointerId)
-        setDrag({ x: event.clientX, width })
-      }}
-      onPointerMove={(event) => {
-        if (drag) {
-          onChange(clampListWidth(drag.width + event.clientX - drag.x), false)
-        }
-      }}
-      onPointerUp={() => {
-        if (drag) {
-          setDrag(null)
-          onChange(width, true)
-        }
-      }}
-    />
-  )
-}
-
-/** The rail: the thread list, the open thread, a side chat next to it, and the changes and files of one of them. */
+/** The chat: the open thread, a side chat next to it, and the changes and files of one of them. */
 export function ThreadRail({
   api,
+  hidden = false,
+  onShow,
   root,
   open,
   preferences,
@@ -89,6 +49,10 @@ export function ThreadRail({
   notice
 }: {
   api: CarbonideApi | undefined
+  /** The panel is closed. The chat stays alive, so what is open and typed in it is still there when it comes back. */
+  hidden?: boolean
+  /** Opens the panel, for a shortcut that needs it. */
+  onShow?: () => void
   /** The open project, or null. */
   root: string | null
   open: OpenThreads | null
@@ -113,9 +77,6 @@ export function ThreadRail({
   onRunAction: (run: AgentRunSnapshot, action: RunAction, copyQuestionShown?: boolean) => void
   notice: (text: string) => void
 }): ReactElement {
-  const { listHidden } = preferences
-  const [width, setWidth] = useState(preferences.listWidth)
-  useEffect(() => setWidth(preferences.listWidth), [preferences.listWidth])
   const state = open?.state ?? null
   const manager = open?.manager ?? null
   const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
@@ -133,14 +94,14 @@ export function ThreadRail({
     (path: string, bases: string[], threadId: string | undefined) => setPreview({ path, bases, threadId }),
     []
   )
-  // Escape stops one turn at a time, and only one on screen. The side chat was opened last, so it goes first.
-  const running = [panes?.side, panes?.main].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
+  // The shortcut stops one turn at a time, and only one on screen.
+  const running = state && threadToStop(state)
   const keys = chatKeys(composer)
-  useStopKey(manager && running ? () => manager.stop(running.id) : null, keys.stop)
+  useStopKey(manager && running && !hidden ? () => manager.stop(running.id) : null, keys.stop)
   const chat = useThreadChat(manager, state, thread)
   const sideChat = useThreadChat(manager, state, besideThread)
   const rail = useRef<HTMLElement>(null)
-  useRegionKeys(rail)
+  useRegionKeys()
   /** The open threads in the order of the list. */
   const listed = (): Thread[] =>
     state ? threadSections(state).flatMap(({ section, threads }) => (section === 'Archived' ? [] : threads)) : []
@@ -182,27 +143,30 @@ export function ThreadRail({
       target.cite(cited)
     }
   }
+  /** The chat has to be on screen first, or its fields could not take the focus. */
+  const inView = (run: () => void) => (): void => {
+    if (hidden && onShow) {
+      flushSync(onShow)
+    }
+    run()
+  }
   useChatKeys(
     keys,
     manager
       ? {
-          model: () => openChoices('.chat-rail__model', '.chat-rail__picker'),
-          permissions: () => openChoices('.chat-composer__permissions'),
-          cite: citeSelection,
-          'new-thread': () => manager.newThread(),
-          'next-thread': () => stepThread(1),
-          'previous-thread': () => stepThread(-1),
-          ...Object.fromEntries(Array.from({ length: 9 }, (_, at) => [`thread-${at + 1}`, () => goToThread(at)]))
+          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__picker')),
+          permissions: inView(() => openChoices('.chat-composer__permissions')),
+          cite: inView(citeSelection),
+          'new-thread': inView(() => manager.newThread()),
+          'next-thread': inView(() => stepThread(1)),
+          'previous-thread': inView(() => stepThread(-1)),
+          ...Object.fromEntries(
+            Array.from({ length: 9 }, (_, at) => [`thread-${at + 1}`, inView(() => goToThread(at))])
+          )
         }
       : {}
   )
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
-  const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
-  const onAttach = (id: string, paths: string[]): void => {
-    if (api) {
-      void manager?.attach(id, () => api.files.describe(paths))
-    }
-  }
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
@@ -298,14 +262,6 @@ export function ThreadRail({
     runs,
     ...(canReview ? { onReview: openReview } : {})
   }
-  const listToggle = manager ? (
-    <IconButton
-      label={listHidden ? 'Show thread list' : 'Hide thread list'}
-      onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
-    >
-      <SidebarIcon size={16} />
-    </IconButton>
-  ) : null
   const hiddenMessages = hiddenRunMessages.map(({ kind, run, text, hide }) => (
     <div key={`${kind}:${run.id}`} className="product-shell__run">
       <p className="product-shell__run-project">
@@ -317,27 +273,6 @@ export function ThreadRail({
 
   return (
     <aside ref={rail} className="product-shell__chat" aria-label="Chat">
-      {manager && state && !listHidden ? (
-        <>
-          <ThreadList
-            manager={manager}
-            state={state}
-            width={width}
-            pathOf={pathOf}
-            onAttach={onAttach}
-            onCopy={onCopy}
-          />
-          <ListResizer
-            width={width}
-            onChange={(next, done) => {
-              setWidth(next)
-              if (done) {
-                savePreferences((saved) => ({ ...saved, listWidth: next }))
-              }
-            }}
-          />
-        </>
-      ) : null}
       {wide ? null : (
         <ThreadPane
           {...pane}
@@ -347,7 +282,6 @@ export function ThreadRail({
           lost={open?.lost}
           models={models}
           picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
-          lead={listToggle}
         >
           {threadRuns.map((run) => reviewIn(chat, run))}
           {hiddenMessages}
@@ -361,7 +295,6 @@ export function ThreadRail({
           waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
           manager={manager}
           wide={wide}
-          lead={wide ? listToggle : null}
         >
           {wide ? hiddenMessages : null}
         </SubagentPane>
@@ -372,7 +305,6 @@ export function ThreadRail({
           chat={sideChat}
           folder={folderOf(sideChat)}
           wide={wide}
-          lead={wide ? listToggle : null}
         >
           {besideRuns.map((run) => reviewIn(sideChat, run))}
           {wide ? hiddenMessages : null}
@@ -406,18 +338,6 @@ export function ThreadRail({
         }
         onClose={() => setPreview(null)}
       />
-      <ChatAnnouncer state={state} preferences={view} />
-      {/* Always there, so a screen reader announces the text when it appears. */}
-      <div className="thread-undo" aria-live="polite">
-        {state?.undo ? (
-          <>
-            <span>{state.undo}</span>
-            <Button size="small" kind="secondary" onClick={() => manager?.undo()}>
-              Undo
-            </Button>
-          </>
-        ) : null}
-      </div>
     </aside>
   )
 }

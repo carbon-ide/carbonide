@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
@@ -9,6 +9,7 @@ import {
 import type { ChatApi, ChatEvent } from '../../shared/chat'
 import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
 import { shortcutOf, stepEffort } from './modelChoice'
+import { EffortKeyFields } from './ModelPicker'
 import { lines, setupRail } from './threads/rail.fixture'
 
 const ROOT = '/tmp/one'
@@ -763,6 +764,12 @@ describe('the model picker', () => {
   })
 })
 
+it('says that the window took a shortcut that was saved earlier', () => {
+  const preferences = { ...DEFAULT_CHAT_PREFERENCES, effortKeys: { increase: 'Ctrl+J', decrease: 'Ctrl+Shift+J' } }
+  render(<EffortKeyFields preferences={preferences} savePreferences={() => undefined} />)
+  expect(screen.getByText(/^Carbonide now uses/)).toHaveTextContent('Carbonide now uses Ctrl+J for something else.')
+})
+
 describe('stepEffort and shortcutOf', () => {
   it('stop at the ends, and take only combinations with a modifier', () => {
     const model = { id: 'm', label: 'M', efforts: ['low', 'high'] }
@@ -779,6 +786,11 @@ describe('stepEffort and shortcutOf', () => {
     expect(shortcutOf({ ...none, key: 'Control', ctrlKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'v', metaKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'e', altKey: true })).toBe('Alt+E')
+    for (const key of ['b', 'j', 'n', 'o', ',']) {
+      expect(shortcutOf({ ...none, key, ctrlKey: true })).toBeNull()
+    }
+    expect(shortcutOf({ ...none, key: 'B', ctrlKey: true, shiftKey: true })).toBeNull()
+    expect(shortcutOf({ ...none, key: 'J', ctrlKey: true, shiftKey: true })).toBe('Ctrl+Shift+J')
     // These move through the turns of a thread.
     expect(shortcutOf({ ...none, key: 'ArrowUp', altKey: true })).toBeNull()
   })

@@ -1,10 +1,12 @@
 import {
   useCallback,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactElement
+  type ReactElement,
+  type ReactNode
 } from 'react'
 import { TreeItem, type TreeItemKind } from './TreeItem'
 
@@ -14,6 +16,12 @@ export type TreeNode = {
   kind?: TreeItemKind
   children?: TreeNode[]
   disabled?: boolean
+  /** Shown at the end of the row. */
+  meta?: ReactNode
+  /** Marks a row that needs the user, such as a changed file. */
+  changed?: boolean
+  /** Added to the row. */
+  className?: string
 }
 
 export type TreeProps = {
@@ -24,6 +32,8 @@ export type TreeProps = {
   expandedIds?: string[]
   defaultExpandedIds?: string[]
   onExpandedChange?: (ids: string[]) => void
+  /** A file was clicked, or Enter was pressed on it. Moving to it with the arrow keys only selects it. */
+  onActivate?: (id: string) => void
   label?: string
   className?: string
 }
@@ -70,6 +80,7 @@ export function Tree({
   expandedIds,
   defaultExpandedIds = [],
   onExpandedChange,
+  onActivate,
   label = 'Tree',
   className
 }: TreeProps): ReactElement {
@@ -86,6 +97,9 @@ export function Tree({
     return items
   }, [expandedSet, nodes])
   const itemRefs = useRef(new Map<string, HTMLButtonElement>())
+  /** The row that had the focus when React detached it. Most rows are attached again in the same update. */
+  const detachedFocus = useRef<string | null>(null)
+  const lastVisible = useRef(visible)
 
   const focusId = useCallback((id: string | null) => {
     if (!id) return
@@ -108,15 +122,38 @@ export function Tree({
     [onSelectedChange, selectedControlled]
   )
 
+  // When the row with the focus goes away, the focus moves to the nearest row instead of leaving the tree.
+  useLayoutEffect(() => {
+    const id = detachedFocus.current
+    const before = lastVisible.current
+    detachedFocus.current = null
+    lastVisible.current = visible
+    if (id === null || itemRefs.current.has(id)) return
+    const index = before.findIndex((item) => item.node.id === id)
+    if (index < 0) return
+    const enabled = new Map(visible.filter((item) => !item.node.disabled).map((item) => [item.node.id, item]))
+    const parentId = before[index]?.parentId
+    const near = [...before.slice(index + 1), ...before.slice(0, index).reverse()].find((item) =>
+      enabled.has(item.node.id)
+    )
+    // A folder that closed around the row stands for it.
+    const next = parentId && enabled.get(parentId)?.expanded === false ? parentId : near?.node.id
+    if (!next) return
+    setSelected(next)
+    focusId(next)
+  })
+
   const activate = useCallback(
     (item: VisibleNode) => {
       if (item.node.disabled) return
       setSelected(item.node.id)
       if (item.kind === 'folder') {
         setExpanded(toggleId(currentExpanded, item.node.id))
+      } else {
+        onActivate?.(item.node.id)
       }
     },
-    [currentExpanded, setExpanded, setSelected]
+    [currentExpanded, onActivate, setExpanded, setSelected]
   )
 
   const move = useCallback(
@@ -222,9 +259,17 @@ export function Tree({
             <TreeItem
               ref={(element) => {
                 if (element) itemRefs.current.set(item.node.id, element)
-                else itemRefs.current.delete(item.node.id)
+                else {
+                  if (itemRefs.current.get(item.node.id) === document.activeElement) {
+                    detachedFocus.current = item.node.id
+                  }
+                  itemRefs.current.delete(item.node.id)
+                }
               }}
               label={item.node.label}
+              meta={item.node.meta}
+              changed={item.node.changed}
+              className={item.node.className}
               kind={item.kind}
               expanded={item.expanded}
               selected={selected}

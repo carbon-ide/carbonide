@@ -3,7 +3,15 @@ import { describe, expect, it } from 'vitest'
 import * as icons from './Icon'
 
 const { LINE_WIDTH, THIN_LINE_WIDTH, ...components } = icons
-const THIN = ['CloseIcon', 'SidebarIcon']
+const THIN = [
+  'CloseIcon',
+  'SidebarIcon',
+  'BottomPanelIcon',
+  'RightPanelIcon',
+  'MinimizeIcon',
+  'MaximizeIcon',
+  'RestoreIcon'
+]
 
 describe('icons', () => {
   it.each(Object.entries(components))('draws %s with the line width of its kind', (name, Icon) => {

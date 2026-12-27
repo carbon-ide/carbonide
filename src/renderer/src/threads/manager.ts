@@ -244,6 +244,8 @@ export type ThreadManagerOptions = {
   onLimit: () => OnLimit
   hasTitleModel: () => boolean
   notice: (text: string) => void
+  /** The chat is closed at first, so a saved thread that opens is not read yet. `setHidden` changes it later. */
+  hidden: boolean
   /** Gets the skills that the host left out, each time the catalog of the project is read. */
   onLeftOut?: (root: string, skills: LeftOutSkill[]) => void
   /** The host forgot the chats, because another folder was opened. It can be behind the same path. */
@@ -462,6 +464,12 @@ export function hasBusyChild(state: ThreadsState, thread: Thread): boolean {
   )
 }
 
+/** The thread whose turn Stop ends. The side chat was opened last, so it goes first. Null when nothing on screen runs. */
+export function threadToStop(state: ThreadsState): Thread | null {
+  const { main, side } = visiblePanes(state)
+  return [side, main].find((thread) => thread?.running && !state.live[thread.id]?.stopping) ?? null
+}
+
 /** Stop has something to end: the turn of the thread, or that of a child thread. */
 export function canStop(state: ThreadsState, thread: Thread): boolean {
   return state.threads.some(
@@ -527,6 +535,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const pick: { current: PickChoice } = { current: (thread, wanted) => wanted ?? thread.choice }
   /** What the user sent from the composer, oldest first. */
   let history: Draft[] = []
+  /** The chat is closed, so the user sees none of the threads. */
+  let hidden = options.hidden
   /** The threads whose text field gets the focus when it is next on screen. */
   const wantsFocus = new Set<string>()
   /** Counts the reads of the catalog, so a slow one does not replace a newer one. */
@@ -680,7 +690,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function isSeen(id: string): boolean {
-    return seenThreads(state).includes(id)
+    return !hidden && seenThreads(state).includes(id)
   }
 
   /** Changes what is on screen. The user sees the threads that appear, so their results are read. */
@@ -688,7 +698,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const before = seenThreads(state)
     const after = seenThreads({ ...state, ...change })
     const threads = change.threads ?? state.threads
-    const isRead = (thread: Thread): boolean => thread.unread && after.includes(thread.id)
+    const isRead = (thread: Thread): boolean => !hidden && thread.unread && after.includes(thread.id)
     set({
       ...change,
       ...(change.threads || threads.some(isRead)
@@ -2705,6 +2715,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     openSubagent: (threadId: string, id: string) => show({ subagent: { threadId, id }, wide: false }),
     closeSubagent: () => show({ subagent: null, wide: false }),
+    /** Says whether the chat is closed. What ended in the meantime counts as read when it opens again. */
+    setHidden: (next: boolean): void => {
+      if (next !== hidden) {
+        hidden = next
+        show({})
+      }
+    },
     /** Shows the side chat or the subagent in the place of the open thread, or next to it again. */
     setWide: (wide: boolean) => show({ wide }),
     /** Adds the last reply of a side chat to its parent. The parent's agent gets it with the next message. */

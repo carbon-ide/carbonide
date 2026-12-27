@@ -82,6 +82,16 @@ export function overlaps(a: string, b: string): boolean {
   return spellings(a).some((name) => spellings(b).includes(name))
 }
 
+/** What the window itself does with a key. With Shift, most of these keys are still free. */
+export const WINDOW_KEY_LABELS: Record<string, string> = {
+  'Mod+O': 'Open project',
+  'Mod+,': 'Settings',
+  'Mod+N': 'New thread',
+  'Mod+B': 'Show or hide the sidebar',
+  'Mod+J': 'Show or hide the bottom panel',
+  'Mod+Shift+B': 'Show or hide the chat'
+}
+
 /** Editing keys and the command palette. */
 const RESERVED = ['A', 'C', 'K', 'V', 'X', 'Y', 'Z']
 

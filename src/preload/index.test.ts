@@ -60,6 +60,18 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
   })
 
+  it('names the system, and gives the title bar only named actions', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { frame, platform } = createCarbonideApi()
+
+    expect(platform).toBe(process.platform)
+    await frame.control('toggle-maximize')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.frameControl, 'toggle-maximize')
+    await frame.edit('paste')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.frameEdit, 'paste')
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

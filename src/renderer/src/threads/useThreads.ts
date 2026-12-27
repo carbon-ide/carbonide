@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PermissionMode } from '../../../shared/adapters'
 import type { ChatApi, LeftOutSkill } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
@@ -20,6 +20,8 @@ export type OpenThreads =
 export type ThreadsOptions = {
   /** The mode that a new thread of the project starts in. */
   defaultMode?: PermissionMode
+  /** The chat is closed, so a result that arrives is not read yet. */
+  hidden?: boolean
   /** The folder that was opened. Another one at the same path gets its own threads. */
   folder?: FolderIdentity | null
   /** Whether agents start child threads in the project without asking, and how to remember that. */
@@ -42,7 +44,7 @@ export function useThreads(
   root: string | null,
   preferences: ChatPreferences,
   notice: (text: string) => void,
-  { defaultMode = 'supervised', folder = null, delegates, reopen, onLeftOut }: ThreadsOptions = {}
+  { defaultMode = 'supervised', hidden = false, folder = null, delegates, reopen, onLeftOut }: ThreadsOptions = {}
 ): OpenThreads | null {
   const [manager, setManager] = useState<ThreadManager | null>(null)
   /** Counts how often the host forgot the chats. The same path can lead to another folder, so `root` does not show it. */
@@ -55,8 +57,8 @@ export function useThreads(
   const reopening = useRef(false)
   /** The threads of the manager that was disposed last. */
   const last = useRef<typeof left>(null)
-  const latest = useRef({ preferences, notice, folder, defaultMode, delegates, onLeftOut })
-  latest.current = { preferences, notice, folder, defaultMode, delegates, onLeftOut }
+  const latest = useRef({ preferences, notice, hidden, folder, defaultMode, delegates, onLeftOut })
+  latest.current = { preferences, notice, hidden, folder, defaultMode, delegates, onLeftOut }
   if (folder && root !== null && (root !== knownFolder.root || !matchesFolder(folder, knownFolder.folder))) {
     setKnownFolder({ root, folder })
     if (knownFolder.folder && root === knownFolder.root) {
@@ -86,6 +88,8 @@ export function useThreads(
         return Boolean(endpoint.trim() && model.trim())
       },
       notice: (text) => latest.current.notice(text),
+      // The saved threads can be there before the effect below runs for this manager.
+      hidden: latest.current.hidden,
       onLeftOut: (from, skills) => latest.current.onLeftOut?.(from, skills),
       onReleased: () => setReleased((count) => count + 1)
     })
@@ -100,6 +104,14 @@ export function useThreads(
       setManager(null)
     }
   }, [api, root, released, replaced])
+
+  // Also while the saved threads are read, because the chat can be closed or opened before they are there.
+  // Panels are saved for each project, so `hidden` can already be that of the next one while this manager is still here.
+  useLayoutEffect(() => {
+    if (manager?.root === root) {
+      manager?.setHidden(hidden)
+    }
+  }, [manager, root, hidden])
 
   const retry = useCallback(() => {
     if (!reopen || !left || reopening.current) {

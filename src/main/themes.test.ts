@@ -13,6 +13,19 @@ import {
 import { readSettings, settingsPath, updateSettings } from './persist'
 import { createThemeReader, createThemes, MAX_THEME_BYTES, themesFolder, type SystemTheme, type Themes } from './themes'
 
+vi.mock('../host/contained-file', async (original) => {
+  const real = await original<typeof import('../host/contained-file')>()
+  return {
+    ...real,
+    readContainedFile: (...args: Parameters<typeof real.readContainedFile>) => {
+      if (args[1].endsWith('fails.json')) {
+        throw new Error('EIO')
+      }
+      return real.readContainedFile(...args)
+    }
+  }
+})
+
 const KELP = { name: 'Kelp', type: 'dark', colors: { text: '#E2EFEA' } }
 
 const open: Themes[] = []
@@ -120,6 +133,35 @@ describe('createThemeReader', () => {
       expect(colors('deep')).toMatchObject({ border: '#222222', text: '#333333' })
     })
 
+    it.each([
+      ['invalid', { ...DEEP, colors: { border: 'red' } }],
+      ['too large', 'x'.repeat(MAX_THEME_BYTES + 1)],
+      ['unreadable', null]
+    ])('keeps the colors it last showed while it is %s, also when its base changes', (_what, broken) => {
+      const { dir, save } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
+      const read = createThemeReader(themesFolder(dir))
+      const deep = (): unknown => read().themes.find(({ id }) => id === 'deep')
+      const working = deep()
+      const path = join(themesFolder(dir), 'deep.json')
+      if (broken === null) {
+        // A folder in the place of the file cannot be read as one.
+        rmSync(path)
+        mkdirSync(path)
+      } else {
+        save('deep.json', broken)
+      }
+      expect(deep()).toEqual(working)
+      for (const text of ['#333333', '#444444']) {
+        save('kelp.json', { ...KELP, colors: { text } })
+        expect(deep()).toEqual(working)
+      }
+      expect(read().problems).toEqual([expect.stringMatching(/^deep\.json: .* The last working colors stay\.$/)])
+
+      rmSync(path, { recursive: true })
+      save('deep.json', DEEP)
+      expect(deep()).toMatchObject({ colors: { border: '#111111', text: '#444444' } })
+    })
+
     it('keeps its last colors when the base is deleted, and names it', () => {
       const { dir } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
       const read = createThemeReader(themesFolder(dir))
@@ -186,6 +228,32 @@ describe('createThemeReader', () => {
       expect.stringMatching(/^"a\uFFFDb\.json": the file name must have 1 to 100 characters/),
       expect.stringMatching(/^"x{59}…: the file name must have 1 to 100 characters/)
     ])
+  })
+
+  it.each([
+    ['name', (nested: string) => `{"name":${nested},"type":"dark"}`],
+    ['colors', (nested: string) => `{"name":"Deep","type":"dark","colors":${nested}}`],
+    ['text', (nested: string) => `{"name":"Deep","type":"dark","colors":{"text":${nested}}}`]
+  ])('starts with thousands of nested brackets in "%s", and reads the other files', (value, textWith) => {
+    const { dir } = userFolder({
+      'deep.json': textWith('['.repeat(30_000) + ']'.repeat(30_000)),
+      'kelp.json': KELP
+    })
+    const state = start(dir).themes.state()
+    expect(state.themes.at(-1)?.id).toBe('kelp')
+    expect(state.problems).toEqual([
+      expect.stringMatching(new RegExp(`^deep\\.json: "${value}" must be .*, not a value that is nested too deeply\\.$`))
+    ])
+  })
+
+  it('reports a file that fails in an unexpected way, and reads the other files', () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { dir } = userFolder({ 'fails.json': KELP, 'kelp.json': KELP })
+    const { themes, problems } = createThemeReader(themesFolder(dir))()
+    expect(themes.at(-1)?.id).toBe('kelp')
+    expect(problems).toEqual(['fails.json: the file cannot be read.'])
+    expect(logged).toHaveBeenCalledOnce()
+    logged.mockRestore()
   })
 
   it('has only the built-in themes without a folder', () => {
