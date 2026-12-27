@@ -1090,6 +1090,35 @@ describe('host graph loads', () => {
     expect(await branch()).toBe('feat/shell')
   })
 
+  it.each([
+    ['while it is open', 20],
+    ['and it is opened again', 60_000]
+  ])('finds a repository that is created for a project inside another one, %s', async (when, gitFolderRetryMs) => {
+    const outer = writeNextApp('outer')
+    const root = join(outer, 'web')
+    renameSync(writeNextApp('inner'), root)
+    const init = (cwd: string, branch: string): unknown =>
+      execFileSync('git', ['init', '-b', branch], { cwd, stdio: 'ignore' })
+    init(outer, 'outer')
+    const host = createHostRuntime({ watch: () => silentWatch(), gitFolderRetryMs })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const branch = async (): Promise<unknown> => {
+      await host.handleRequest({ id: 'project', type: 'project.get' })
+      const state = recorder.responses.at(-1)
+      return state?.type === 'project.state' ? state.branch : undefined
+    }
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await vi.waitFor(async () => expect(await branch()).toBe('outer'), { timeout: 5000 })
+    init(root, 'inner')
+    if (when !== 'while it is open') {
+      await host.handleRequest({ id: 'close', type: 'project.close' })
+      await host.handleRequest({ id: 'again', type: 'project.open', path: root })
+    }
+    await vi.waitFor(async () => expect(await branch()).toBe('inner'), { timeout: 5000 })
+  })
+
   it('rejects an open that does not finish compiling in time', async () => {
     const first = writeNextApp('first')
     const second = writeNextApp('second')

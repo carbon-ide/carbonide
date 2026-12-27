@@ -85,7 +85,7 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
-  /** How long to wait before the git folder of a project without one is looked for again. */
+  /** How long to wait before the git folder of the project is looked for again. */
   gitFolderRetryMs?: number
   delegateWaitMs?: number
   sessionEndTimeoutMs?: number
@@ -136,8 +136,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /** The folder that was at the path when the project was opened. The path can lead to another one later. */
   let currentFolder: FolderIdentity | null = null
   /**
-   * Where git keeps the open project, once git has said so. The window asks for the branch every second, so without a
-   * folder git is only asked again after `retryAt`. The user can run `git init` later.
+   * Where git keeps the open project, once git has said so. The window asks for the branch every second, so git
+   * is only asked again after `retryAt`. The user can run `git init` later, also in a folder of another repository.
    */
   let gitFolder: { root: string; path: string | null; retryAt: number } | null = null
 
@@ -146,12 +146,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (root === null) {
       return null
     }
-    if (gitFolder?.root !== root || (gitFolder.path === null && performance.now() >= gitFolder.retryAt)) {
-      // No second search starts while this one runs.
-      const found = { root, path: null as string | null, retryAt: Infinity }
+    if (gitFolder?.root !== root || performance.now() >= gitFolder.retryAt) {
+      // No second search starts while this one runs, and the folder from before counts until it ends.
+      const found = { root, path: gitFolder?.root === root ? gitFolder.path : null, retryAt: Infinity }
       gitFolder = found
       void findGitDir(root)
-        .catch(() => null)
+        .catch(() => found.path)
         .then((path) => {
           found.path = path
           found.retryAt = performance.now() + (options.gitFolderRetryMs ?? GIT_FOLDER_RETRY_MS)
@@ -482,6 +482,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     currentRoot = null
     canonicalCurrentRoot = null
     currentFolder = null
+    gitFolder = null
     clearGraph()
     briefIndex?.close()
     briefIndex = null
