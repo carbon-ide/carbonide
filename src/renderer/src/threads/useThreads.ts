@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PermissionMode } from '../../../shared/adapters'
 import type { ChatApi, LeftOutSkill } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
@@ -20,6 +20,8 @@ export type OpenThreads =
 export type ThreadsOptions = {
   /** The mode that a new thread of the project starts in. */
   defaultMode?: PermissionMode
+  /** The chat is closed, so a result that arrives is not read yet. */
+  hidden?: boolean
   /** The folder that was opened. Another one at the same path gets its own threads. */
   folder?: FolderIdentity | null
   /** Whether agents start child threads in the project without asking, and how to remember that. */
@@ -42,7 +44,7 @@ export function useThreads(
   root: string | null,
   preferences: ChatPreferences,
   notice: (text: string) => void,
-  { defaultMode = 'supervised', folder = null, delegates, reopen, onLeftOut }: ThreadsOptions = {}
+  { defaultMode = 'supervised', hidden = false, folder = null, delegates, reopen, onLeftOut }: ThreadsOptions = {}
 ): OpenThreads | null {
   const [manager, setManager] = useState<ThreadManager | null>(null)
   /** Counts how often the host forgot the chats. The same path can lead to another folder, so `root` does not show it. */
@@ -100,6 +102,9 @@ export function useThreads(
       setManager(null)
     }
   }, [api, root, released, replaced])
+
+  // Also while the saved threads are read, because the one that opens then is not on screen either.
+  useLayoutEffect(() => manager?.setHidden(hidden), [manager, hidden])
 
   const retry = useCallback(() => {
     if (!reopen || !left || reopening.current) {

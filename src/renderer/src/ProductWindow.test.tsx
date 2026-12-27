@@ -1297,6 +1297,26 @@ describe('ProductWindow', () => {
       expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
     })
 
+    it.each(['completed', 'error'] as const)('keeps a turn unread that ends while the chat is closed: %s', async (reason) => {
+      let emit: (event: ChatEvent) => void = () => undefined
+      const { user } = await openWindow(() => {
+        window.carbonide.chat.onEvent = (listener) => {
+          emit = listener
+          return () => undefined
+        }
+      })
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      const { chatId } = vi.mocked(window.carbonide.chat.send).mock.lastCall![0]
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
+      await act(async () => emit({ chatId, event: { type: 'session.ended', sessionId: 's', reason } }))
+      expect(threads.getByText(/Unread result/)).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      expect(threads.queryByText(/Unread result/)).not.toBeInTheDocument()
+    })
+
     it('has the commands of the palette in its menus, and runs them', async () => {
       const { user } = await openWindow()
       const titles: string[] = []

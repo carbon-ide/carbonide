@@ -534,6 +534,7 @@ export function ProductWindow(): ReactElement {
 
   const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
     defaultMode,
+    hidden: !right.open,
     folder: projectFolder,
     delegates: { allowed: delegatesAllowed, allow: () => allowDelegates(true) },
     reopen: openRecent,
