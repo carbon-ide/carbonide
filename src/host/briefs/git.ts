@@ -364,6 +364,31 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return result
 }
 
+/**
+ * The paths in other git repositories inside this one that are not submodules, such as a cloned library. Git never lists
+ * their files, so a worktree does not get them. Null when git could not tell.
+ */
+export async function gitNestedPaths(root: string, paths: readonly string[]): Promise<string[] | null> {
+  const folders = new Set<string>()
+  for (const path of paths) {
+    for (let folder = dirname(path); folder !== '.' && !folders.has(folder); folder = dirname(folder)) {
+      folders.add(folder)
+    }
+  }
+  const checkouts = [...folders].filter((folder) => existsSync(join(root, folder, '.git')))
+  if (checkouts.length === 0) {
+    return []
+  }
+  // A folder with a `.git` can also be a submodule, or have files that this repository tracks. Git names only the other
+  // ones as a whole, with a slash at the end.
+  const { code, output } = await runGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+  if (code !== 0) {
+    return null
+  }
+  const nested = output.toString('utf8').split('\0').filter((entry) => entry.endsWith('/'))
+  return paths.filter((path) => nested.some((folder) => path.startsWith(folder)))
+}
+
 /** Whether a `.gitignore` that counts here can be missing on disk. Null when git could not tell. */
 async function rulesNeedIndex(root: string): Promise<boolean | null> {
   const sparse = await isSet(root, 'core.sparseCheckout')

@@ -37,6 +37,7 @@ import {
   gitHeadStamp,
   gitIgnoredPaths,
   gitIgnoresBriefs,
+  gitNestedPaths,
   gitRunsUseWorktree,
   gitSignature,
   waitForIndexLock,
@@ -422,14 +423,16 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 
   /**
-   * The files that git ignores, when agent runs use a worktree. The copy does not have such a source file, and Accept
-   * would leave out such a brief file.
+   * The files that git ignores or that belong to another repository, when agent runs use a worktree. The copy does not
+   * have such a source file, and Accept would leave out such a brief file.
    */
   async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
     const { ignored, failed } = await gitIgnoredPaths(root, paths)
-    const useWorktree = ignored.length > 0 && (await gitRunsUseWorktree(root))
-    gitFailed ||= failed || useWorktree === null
-    return new Set(useWorktree ? ignored : [])
+    const nested = await gitNestedPaths(root, paths)
+    const missing = [...ignored, ...(nested ?? [])]
+    const useWorktree = missing.length > 0 && (await gitRunsUseWorktree(root))
+    gitFailed ||= failed || nested === null || useWorktree === null
+    return new Set(useWorktree ? missing : [])
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */

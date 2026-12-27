@@ -13,8 +13,9 @@ export type NodeBrief = {
   /** The brief or its code cannot be read now, so nobody knows whether it needs an agent. */
   blocked?: true
   /**
-   * Git ignores the file, or a member of the group, so the copy that an agent works in does not have it. Or git ignores
-   * the brief file, so Accept would leave out what the agent writes.
+   * Git ignores the file, or a member of the group, or it belongs to another repository inside the project. So the copy
+   * that an agent works in does not have it. Or git ignores the brief file, so Accept would leave out what the agent
+   * writes.
    */
   ignored?: true
 }

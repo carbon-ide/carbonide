@@ -18,6 +18,7 @@ import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { BriefConfirmResult, BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
+import { createAgentRunHost } from '../agent-runs'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
 import { HASH_TEXT_LIMIT, HASH_TURN_MS } from '../graph/sourceHash'
@@ -537,6 +538,28 @@ describe('marking briefs', () => {
     const index = await open(root)
     expect(index.snapshot()?.briefs['file:libs/ui/index.ts']).toBeDefined()
     expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/gen.ts', 'file:next-env.d.ts'])
+  })
+
+  it('names files of another repository in the project, but not ones that the project tracks', async () => {
+    const root = makeProject({ 'vendor/own/index.ts': 'export const own = 1\n' })
+    commitAll(root)
+    put(root, 'vendor/lib/src/index.ts', 'export const lib = 1\n')
+    commitAll(join(root, 'vendor/lib'))
+    // This one was tracked before it got a repository of its own, so a run has its files, also the new ones.
+    git(join(root, 'vendor/own'), 'init', '-q', '-b', 'main')
+    put(root, 'vendor/own/new.ts', 'export const fresh = 1\n')
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:vendor/own/new.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:vendor/lib/src/index.ts'])
+
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { id, cwd } = started.run
+    expect(['vendor/lib/src/index.ts', 'vendor/own/new.ts'].map((path) => existsSync(join(cwd, path)))).toEqual([false, true])
+    host.discard(id)
   })
 
   it('names ignored files in a folder of the repository, but not when git ignores the whole project', async () => {
