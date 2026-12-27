@@ -68,6 +68,25 @@ describe('a new rule that ignores files', () => {
     expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
     expect(changesIn(opened, { type: 'turn', checkpointId: 'second' })).toEqual([])
   })
+
+  it('does not make them look deleted in turns whose end was never saved', () => {
+    const project = initGitProject('one')
+    const opened = openCheckpoints(project)
+    const { cwd, workspace, checkpoints } = opened
+    const write = (path: string): void => {
+      mkdirSync(join(cwd, path, '..'), { recursive: true })
+      writeFileSync(join(cwd, path), 'x\n')
+    }
+    write('data/seed.json')
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, '.gitignore'), 'data/\n')
+    // After a restart, the next message goes on in the same run.
+    expect(createCheckpoints().save(workspace(), 'second')).toEqual({ ok: true })
+    write('later.txt')
+    expect(checkpoints.commit(workspace(), endOf('first'))).not.toBeNull()
+    expect(changesIn(opened, { type: 'turn', checkpointId: 'first' })).toEqual(['added .gitignore'])
+    expect(changesIn(opened, { type: 'turn', checkpointId: 'second' })).toEqual(['added later.txt'])
+  })
 })
 
 describe('the changes since a commit', () => {

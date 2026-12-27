@@ -324,22 +324,41 @@ export function createCheckpoints(): Checkpoints {
     return found.ok && found.stdout ? found.stdout : null
   }
 
+  function saveFiles(run: RunWorkspace, id: string): void {
+    const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
+    const { tree, entries } = currentTree(run, false, since)
+    const commit = check(
+      runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
+      'The checkpoint could not be saved.'
+    )
+    const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
+    mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
+    writeJson(accessFile(run, id), Object.fromEntries(access))
+    check(runGit(run, ['update-ref', `${REFS}/${run.id}/${id}`, commit]), 'The checkpoint could not be saved.')
+  }
+
   /**
    * A turn has no end when Carbonide closed during it or its end could not be saved. It ends where the next one starts, so
-   * its diff does not show the edits of later turns.
+   * its diff does not show the edits of later turns. Each end is a tree of its own, because it also has the files of its
+   * own start that a newer rule ignores.
    */
-  function endEarlierTurns(run: RunWorkspace, id: string, commit: string): void {
+  function endEarlierTurns(run: RunWorkspace, id: string): void {
     if (id.endsWith(END)) {
       return
     }
     const prefix = `${REFS}/${run.id}/`
     const listed = runGit(run, ['for-each-ref', '--format=%(refname)', prefix])
+    if (!listed.ok) {
+      return
+    }
     const saved = new Set(listed.stdout.split('\n').map((ref) => ref.slice(prefix.length)))
     const open = [...saved].filter((name) => name && name !== id && !name.endsWith(END) && !saved.has(endOf(name)))
-    if (listed.ok && open.length > 0) {
-      const commands = open.map((name) => `create ${prefix}${endOf(name)} ${commit}\n`)
-      // When this fails, the next checkpoint tries again.
-      runGit(run, ['update-ref', '--stdin'], commands.join(''))
+    for (const name of open) {
+      try {
+        saveFiles(run, endOf(name))
+      } catch {
+        // The next checkpoint tries again.
+      }
     }
   }
 
@@ -465,17 +484,8 @@ export function createCheckpoints(): Checkpoints {
   return {
     save: (run, id) => {
       try {
-        const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
-        const { tree, entries } = currentTree(run, false, since)
-        const commit = check(
-          runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
-          'The checkpoint could not be saved.'
-        )
-        const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
-        mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
-        writeJson(accessFile(run, id), Object.fromEntries(access))
-        check(runGit(run, ['update-ref', `${REFS}/${run.id}/${id}`, commit]), 'The checkpoint could not be saved.')
-        endEarlierTurns(run, id, commit)
+        saveFiles(run, id)
+        endEarlierTurns(run, id)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: reasonOf(error, 'The checkpoint could not be saved.') }
