@@ -419,6 +419,42 @@ describe('a file that the user and the agent both changed', () => {
     expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['more text', ' second', 'one\nmine second'],
+    ['the original text again', '{Backspace>4/}', 'one\n']
+  ])('keeps what the user typed after opening the file again while the choice is on its way: %s', async (_name, keys, text) => {
+    const { user, workspace, id, emit, send, click, editor, pane } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await waitFor(() => expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine'))
+    // The panel can send another text than the draft.
+    await user.type(versions().getByRole('textbox', { name: 'Your text' }), '!')
+    let finish: (result: WorkspaceResult<'resolve'>) => void = () => undefined
+    workspace.resolve.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve
+        })
+    )
+    workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
+    // The new view has not read the file yet, so it shows the editor.
+    workspace.read.mockImplementation(() => new Promise(() => undefined))
+    await click('Keep my text', versions())
+    await click('All files')
+    await click('app/page.tsx', pane())
+    await user.type(editor(), keys)
+
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine!', 'h3') })
+    await act(async () => finish({ ok: true, hash: 'h3' }))
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'one\nmine!', hash: 'h2' })
+    expect(editor()).toHaveValue(text)
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
+    await click('Save')
+    expect(workspace.save).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx', text, base: 'h3' })
+  })
+
   it('shows both texts when a save is refused, also when the agent deleted the file', async () => {
     const { user, workspace, click, editor } = await setupEditor()
     await user.type(editor(), 'mine')

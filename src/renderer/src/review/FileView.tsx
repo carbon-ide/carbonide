@@ -175,8 +175,15 @@ export function FileView({
       ? { path, mine: fromEditor(draft.text, draft.crlf), agent: file?.text ?? null, hash: file?.hash ?? null }
       : null
 
-  /** Runs one change. A file that changed in the meantime is read again, which then shows both texts. */
-  const change = (work: Promise<{ ok: true; hash?: string } | { ok: false; error?: string }>): void => {
+  /**
+   * Runs one change. A file that changed in the meantime is read again, which then shows both texts. `text` is the one
+   * that was sent, as the editor has it, and `replaced` is the hash of the file that it replaces.
+   */
+  const change = (
+    work: Promise<{ ok: true; hash?: string } | { ok: false; error?: string }>,
+    text: string,
+    replaced: string | undefined
+  ): void => {
     const sent = draft
     setBusy(true)
     setError(null)
@@ -189,7 +196,7 @@ export function FileView({
             // A later text started from the one that is saved now, also when it is the original text again.
             const later =
               latest && sent && done.hash !== undefined && latest.base === sent.base
-                ? { ...latest, before: sent.text, base: done.hash, replaced: sent.base }
+                ? { ...latest, before: text, base: done.hash, replaced }
                 : latest
             changeDraft(!later || latest === sent || later.text === later.before ? null : later)
             onSaved()
@@ -212,7 +219,8 @@ export function FileView({
   }
   const save = (): void => {
     if (draft && runId !== null && isChanged && !busy && !locked) {
-      change(workspace.save({ runId, path, text: fromEditor(draft.text, draft.crlf), base: draft.base }))
+      const text = fromEditor(draft.text, draft.crlf)
+      change(workspace.save({ runId, path, text, base: draft.base }), draft.text, draft.base)
     }
   }
 
@@ -280,7 +288,13 @@ export function FileView({
         <ConflictPanel
           conflict={conflict}
           busy={busy || locked}
-          onKeep={(keep, text) => change(workspace.resolve({ runId, path, keep, text, hash: conflict.hash }))}
+          onKeep={(keep, text) =>
+            change(
+              workspace.resolve({ runId, path, keep, text, hash: conflict.hash }),
+              toEditor(text),
+              conflict.hash ?? undefined
+            )
+          }
         />
       ) : draft ? (
         <textarea
