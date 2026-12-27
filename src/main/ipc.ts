@@ -37,7 +37,7 @@ import {
   type SkillsResult
 } from '../shared/skills'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
-import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
+import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -402,7 +402,8 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
-    return describeFiles(valid)
+    // The host can be busy for seconds, so a file on this computer must not wait for it.
+    return describeFiles(valid, knownFolders(), openProject)
   })
 
   ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
@@ -419,7 +420,7 @@ export function registerIpc(context: IpcContext): void {
         ? { title: 'Attach a folder', properties: ['openDirectory'] }
         : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
-    return describeFiles(result.canceled ? [] : result.filePaths)
+    return describePicked(result.canceled ? [] : result.filePaths)
   })
 
   /** The folders of the runs. The host sends the list before the agent of a new run starts. */
@@ -428,20 +429,22 @@ export function registerIpc(context: IpcContext): void {
     runFolders = runs.map((run) => run.cwd)
   })
 
+  const knownFolders = (): string[] => [...runFolders, ...readSettings(context.userDataDir).recentProjects]
+
+  /** The project is missing from the recent ones when the settings could not be saved. */
+  async function openProject(): Promise<string[]> {
+    const project = await context.host.getProject().catch(() => null)
+    return project?.root ? [project.root] : []
+  }
+
   /**
    * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
    * another computer inside them, so the window can only choose among folders that are known here.
    */
   async function openedFolders(folders: string[]): Promise<string[]> {
-    const known = new Set([...runFolders, ...readSettings(context.userDataDir).recentProjects])
-    if (folders.some((folder) => !known.has(folder))) {
-      // The project is missing from the recent ones when the settings could not be saved.
-      const project = await context.host.getProject().catch(() => null)
-      if (project?.root) {
-        known.add(project.root)
-      }
-    }
-    return folders.filter((folder) => known.has(folder))
+    const saved = knownFolders()
+    const known = folders.every((folder) => saved.includes(folder)) ? saved : [...saved, ...(await openProject())]
+    return folders.filter((folder) => known.includes(folder))
   }
 
   ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
@@ -450,7 +453,11 @@ export function registerIpc(context: IpcContext): void {
       : { ok: false, error: 'That file could not be opened.' }
   })
 
-  void removeOldAttachments(context.userDataDir)
+  // Only the window can read the stashes, so it asks for this when it starts.
+  ipcMain.handle(IPC_CHANNELS.filesRemoveOld, async (_event, stashed: unknown): Promise<void> => {
+    const isKnown = Array.isArray(stashed) && stashed.every((text) => typeof text === 'string')
+    await removeOldAttachments(context.userDataDir, isKnown ? stashed : null)
+  })
 
   /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()

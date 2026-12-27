@@ -129,6 +129,21 @@ describe('createHostRuntime', () => {
     await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
   })
 
+  it('does not know if the agent got a message that starts a turn when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
+    // The message never left, so it is known that the agent does not have it.
+    await expect(runtime.sendChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const sending = runtime.sendChat(message)
+    child.emit('exit', 1)
+    await expect(sending).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
   it('fails to read the catalog when the host refuses it', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

@@ -127,6 +127,37 @@ function savedIds(folder: string): string[] {
     : []
 }
 
+/**
+ * The text of every saved thread of every project, also of the ones that were set aside. Throws when one is missing or
+ * damaged, because nobody can tell what it said.
+ */
+export function savedThreadTexts(userDataDir: string): string[] {
+  const root = join(userDataDir, 'threads')
+  // The system can leave hidden files of its own in any folder.
+  const namesIn = (folder: string): string[] => readdirSync(folder).filter((name) => !name.startsWith('.'))
+  if (!pathExists(root)) {
+    return []
+  }
+  return namesIn(root).flatMap((key) => {
+    const folder = threadsFolder(userDataDir, key)
+    const indexPath = threadsIndexPath(folder)
+    const index = pathExists(indexPath) ? readJson(indexPath) : null
+    const lost = isThreadsIndex(index) ? index.threads.find((id) => !pathExists(threadFilePath(folder, id))) : undefined
+    if (lost !== undefined) {
+      throw new Error(`The file at ${threadFilePath(folder, lost)} is missing.`)
+    }
+    // A write that was cut off leaves a `.tmp` file next to the one that it was meant to replace.
+    const names = namesIn(folder).filter((name) => !name.endsWith('.tmp'))
+    return names.map((name) => {
+      const path = join(folder, name)
+      if (readJson(path) === undefined) {
+        throw new Error(`The file at ${path} could not be read.`)
+      }
+      return readFileSync(path, 'utf8')
+    })
+  })
+}
+
 /** Undefined when the file is not a plain file with JSON in it. */
 function readJson(path: string): unknown {
   if (!lstatSync(path).isFile()) {

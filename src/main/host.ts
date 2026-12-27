@@ -561,6 +561,18 @@ export function createHostRuntime(options: {
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
   }
 
+  /** Sends a message. When the host exits before it answers, the agent could have the message by then. */
+  async function deliverChat(work: Promise<ChatSendResult>): Promise<ChatSendResult> {
+    try {
+      return await work
+    } catch (error) {
+      if (error instanceof Error && error.message === HOST_EXITED) {
+        return { ok: false, error: HOST_EXITED, unknown: true }
+      }
+      throw error
+    }
+  }
+
   /** Until the host answers, the work has no session here that a closing window could stop. */
   async function whileStarting(
     chatId: string,
@@ -846,15 +858,8 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
       return response.type === 'chat.limits' ? response.windows : []
     },
-    sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
-    steerChat: (chat) =>
-      requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }).catch((error: unknown): ChatResult => {
-        if (error instanceof Error && error.message === HOST_EXITED) {
-          // The agent could have the message by then.
-          return { ok: false, error: HOST_EXITED, unknown: true }
-        }
-        throw error
-      }),
+    sendChat: (chat) => deliverChat(whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' })),
+    steerChat: (chat) => deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' })),
     controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
     getChatCatalog: async (root) => {
       const response = await request({ id: randomUUID(), type: 'chat.catalog', root })
