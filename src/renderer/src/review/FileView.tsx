@@ -121,11 +121,8 @@ export function FileView({
   const isChanged = draft !== null && isDraftChanged(draft)
   // Also without a text, because the agent can write content that is not text.
   const isStale = draft !== null && file !== null && file.hash !== draft.base
-  /**
-   * Nothing of the user would be lost, so the new text can take the place of the old one. Not while the user merges,
-   * because the panel would close as soon as both texts are equal for a moment.
-   */
-  const canFollow = isStale && (!isChanged || (current === draft.text && !draft.isMerge))
+  /** Nothing of the user would be lost, so the new text can take the place of the old one. */
+  const canFollow = isStale && (!isChanged || current === draft.text)
   // Before the browser paints, so the old editor is never on screen together with the new file.
   useLayoutEffect(() => {
     // Not during a request, because the draft must still be the same when that fails.
@@ -145,10 +142,9 @@ export function FileView({
       : null
 
   const save = (): void => {
-    const base = draft?.base ?? null
-    if (draft && base !== null && runId !== null && isChanged && !readOnly) {
+    if (draft && runId !== null && isChanged && !readOnly) {
       const text = fromEditor(draft.text, draft.crlf)
-      void drafts.send(runId, path, true, () => workspace.save({ runId, path, text, base }))
+      void drafts.send(runId, path, () => workspace.save({ runId, path, text, base: draft.base }))
     }
   }
 
@@ -173,11 +169,7 @@ export function FileView({
         ) : null}
         {draft ? (
           <>
-            <Button
-              size="small"
-              disabled={readOnly || !isChanged || draft.base === null || conflict !== null}
-              onClick={save}
-            >
+            <Button size="small" disabled={readOnly || !isChanged || conflict !== null} onClick={save}>
               Save
             </Button>
             <Button size="small" kind="secondary" disabled={isPending} onClick={() => changeDraft(null)}>
@@ -223,8 +215,8 @@ export function FileView({
           isPending={isPending}
           error={error}
           locked={locked}
-          onChange={(text) => changeDraft({ ...draft, text, isMerge: true })}
-          onKeep={(keep) => sendChoice({ drafts, workspace, runId }, conflict, keep, true)}
+          onChange={(text) => changeDraft({ ...draft, text, before: null })}
+          onKeep={(keep) => void drafts.send(runId, path, () => sendChoice(workspace, runId, conflict, keep))}
         />
       ) : draft ? (
         <textarea

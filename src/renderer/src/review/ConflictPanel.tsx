@@ -22,7 +22,7 @@ export function ConflictPanel({
   onKeep
 }: {
   conflict: EditConflict
-  /** The host did not answer the last request for this file yet. */
+  /** The last request for this file is not finished yet. */
   isPending: boolean
   /** Why the last request for this file failed. */
   error: string | null
@@ -42,18 +42,13 @@ export function ConflictPanel({
           ? `You changed ${path}, and the agent deleted it. Choose what to keep.`
           : agent === null
             ? `You and the agent both changed ${path}. The new content of the agent is not text, so it cannot be shown. Choose what to keep.`
-            : `You and the agent both changed ${path}. Choose which text to keep.${onChange ? ' You can edit yours first.' : ''}`}
+            : `You and the agent both changed ${path}. Choose which text to keep.${onChange ? ' You can edit yours first.' : ' To mix them, keep one and then edit the file.'}`}
       </p>
       {error ? (
         <p className="chat-rail__item chat-rail__item--error" role="alert">
           {error}
         </p>
       ) : null}
-      {onChange ? null : (
-        <p className="chat-rail__weak">
-          You have a newer text for this file in the editor, so this one can only be read. The newer one stays.
-        </p>
-      )}
       {isPending ? <PendingNote /> : null}
       <div className="review__versions">
         <label className="review__version">

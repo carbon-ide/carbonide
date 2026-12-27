@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type ReactElement } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { DiffViewPreferences } from '../../../shared/ipc'
 import type { ReviewComment } from '../../../shared/threads'
 import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
@@ -6,10 +6,9 @@ import { Button, IconButton, SearchField, Tabs } from '../ui'
 import { XCircleIcon } from '../ui/icons/Icon'
 import { ChangesView, type ReviewTurn } from './ChangesView'
 import { ConflictPanel } from './ConflictPanel'
-import { isDraftChanged, sendChoice, useFileDrafts, type FileDrafts } from './drafts'
+import { sendChoice, useFileDrafts, type FileDrafts } from './drafts'
 import type { FilePlace } from './fileLinks'
 import { FileView } from './FileView'
-import { fromEditor, hasCrlf, toEditor } from './lineEnds'
 import { useLoaded } from './useLoaded'
 
 const MAX_LISTED = 200
@@ -63,46 +62,51 @@ function FilePicker({
   )
 }
 
-/** An edit that the user saved during a turn, and that the agent wrote over. */
+/**
+ * An edit that the user saved during a turn, and that the agent wrote over. Both texts can only be read, and a text for
+ * this file in the editor stays as it is.
+ */
 function LostEdit({
   workspace,
   runId,
   conflict,
-  drafts,
-  locked
+  locked,
+  choicesRead,
+  onAnswer
 }: {
   workspace: WorkspaceApi
   runId: string
   conflict: EditConflict
-  drafts: FileDrafts
   locked: boolean
+  /** How many choices were answered when the list with this conflict was asked for. */
+  choicesRead: number
+  /** Reads the files and the list again. Gives the number of this choice. */
+  onAnswer: () => number
 }): ReactElement {
-  const { path } = conflict
-  const { draft, isPending, error } = useFileDrafts(drafts, (all) => all.entry(runId, path))
-  const before = toEditor(conflict.mine)
-  /** The draft goes on from the lost text, so it is the text of the user here too. */
-  const own = draft?.before === before ? draft : null
-  /** Another text in the editor would be lost if this panel wrote to the draft. */
-  const hasOther = draft !== null && !own && isDraftChanged(draft)
-  const shown = own ? { ...conflict, mine: fromEditor(own.text, own.crlf) } : conflict
+  const [isSent, setIsSent] = useState(false)
+  /** The number of the last choice that worked. An older list still has the conflict that it ended. */
+  const [settled, setSettled] = useState(0)
+  const [error, setError] = useState<string | null>(null)
+  const keep = async (which: 'mine' | 'agent'): Promise<void> => {
+    setIsSent(true)
+    setError(null)
+    const answer = await sendChoice(workspace, runId, conflict, which)
+    // Also after a failure, because the agent can have changed the file.
+    const choice = onAnswer()
+    if (answer.ok) {
+      setSettled(choice)
+    } else {
+      setError(answer.error ?? null)
+    }
+    setIsSent(false)
+  }
   return (
     <ConflictPanel
-      conflict={shown}
-      isPending={isPending}
+      conflict={conflict}
+      isPending={isSent || choicesRead < settled}
       error={error}
       locked={locked}
-      onChange={
-        hasOther
-          ? undefined
-          : (text) =>
-              drafts.set(runId, path, {
-                ...(own ?? { before, base: null, crlf: hasCrlf(conflict.mine) }),
-                text,
-                isMerge: true
-              })
-      }
-      // Any other text in the editor stays, and the user is asked about it on its own.
-      onKeep={(keep) => sendChoice({ drafts, workspace, runId }, shown, keep, own !== null)}
+      onKeep={(which) => void keep(which)}
     />
   )
 }
@@ -141,10 +145,18 @@ export function ReviewPane({
   const [file, setFile] = useState<FilePlace | null>(target.file ?? null)
   /** Also counts what the user saved, here or in an earlier pane. */
   const saved = useFileDrafts(drafts, (all) => all.version())
-  const seen = useMemo(() => ({ version, saved }), [version, saved])
+  /** How many choices about lost edits were answered. The ref has the number before the next render. */
+  const [choices, setChoices] = useState(0)
+  const lastChoice = useRef(0)
+  const onAnswer = (): number => {
+    lastChoice.current += 1
+    setChoices(lastChoice.current)
+    return lastChoice.current
+  }
+  const seen = useMemo(() => ({ version, saved, choices }), [version, saved, choices])
   const onRename = useCallback((path: string) => setFile((current) => current && { ...current, path }), [])
   const { value: lost } = useLoaded(
-    () => (runId === null ? Promise.resolve(null) : workspace.conflicts({ runId })),
+    async () => (runId === null ? null : { choices, result: await workspace.conflicts({ runId }) }),
     String(runId),
     seen
   )
@@ -170,16 +182,17 @@ export function ReviewPane({
         </IconButton>
       </div>
       <div className="review__body">
-        {lost?.ok && runId !== null
-          ? lost.conflicts.map((conflict) => (
+        {lost?.result.ok && runId !== null
+          ? lost.result.conflicts.map((conflict) => (
               <LostEdit
-                // Without the hash, so the text area keeps the focus when the agent changes the file again.
+                // Without the hash, so an error and a choice on its way stay when the agent changes the file again.
                 key={JSON.stringify([runId, conflict.path])}
                 workspace={workspace}
                 runId={runId}
                 conflict={conflict}
-                drafts={drafts}
                 locked={locked}
+                choicesRead={lost.choices}
+                onAnswer={onAnswer}
               />
             ))
           : null}

@@ -568,26 +568,47 @@ describe('a file that the user and the agent both changed', () => {
     expect(screen.queryByText('Your text cannot be saved there.')).not.toBeInTheDocument()
   })
 
-  it('keeps the merged text of a lost edit and the error when the pane is closed before the choice fails', async () => {
-    const { user, workspace, click, runAction } = await setup()
+  it('shows the error of a failed choice about a lost edit only in its panel, and only while that is open', async () => {
+    const { workspace, click, runAction } = await setup()
+    const failure = 'The file could not be saved.'
     const conflict = { path: 'app/page.tsx', mine: 'a\r\nb\r\n', agent: 'agent\n', hash: 'h2' }
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
-    await click('Open changes')
-    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'c')
-    const answer = holdAnswer<'resolve'>(workspace.resolve)
+    workspace.resolve.mockResolvedValue({ ok: false, error: failure })
+    await click('app/page.tsx:2')
     await click('Keep my text', versions())
-    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ text: 'a\r\nb\r\nc' })
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ text: 'a\r\nb\r\n' })
+    // The file is open too, and must not show it.
+    expect(screen.getAllByText(failure)).toHaveLength(1)
+    expect(versions().getByText(failure)).toBeInTheDocument()
+    expect(versions().getByRole('button', { name: 'Keep my text' })).toBeEnabled()
+
+    // The lost edit goes away on its own.
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })
     await click('Close changes and files')
-    await answer.give({ ok: false, error: 'The file could not be saved.' })
-    // The text is only in the draft, so Accept must not lose it.
+    await click('app/page.tsx:2')
+    expect(await screen.findByRole('button', { name: 'Edit' })).toBeEnabled()
+    expect(screen.queryByText(failure)).not.toBeInTheDocument()
     await click('Accept')
-    expect(runAction).not.toHaveBeenCalled()
-    await click('Open changes')
-    expect(versions().getByText('The file could not be saved.')).toBeInTheDocument()
-    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('a\nb\nc')
+    expect(runAction).toHaveBeenCalledOnce()
   })
 
-  it('locks the editor during the choice about an earlier save, and keeps the newer text in it', async () => {
+  it('says in the panel of a lost edit that the file changed again, and shows the new text of the agent', async () => {
+    const { workspace, click } = await setup()
+    const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
+    const newer = { ...conflict, agent: 'newer\n', hash: 'h3' }
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
+    await click('Open changes')
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [newer] })
+    workspace.resolve.mockResolvedValue({ ok: false, conflict: newer })
+    await click('Keep my text', versions())
+    expect(versions().getByText(/^The file changed again/)).toBeInTheDocument()
+    await waitFor(() => expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('newer\n'))
+    await click('Keep my text', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\n', hash: 'h3' })
+  })
+
+  it('keeps a newer text in the editor during and after the choice about an earlier save', async () => {
     const { user, workspace, click, editor } = await setupEditor()
     await user.type(editor(), 'newer')
     await click('Close changes and files')
@@ -595,17 +616,14 @@ describe('a file that the user and the agent both changed', () => {
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     await click('app/page.tsx:2')
     const answer = holdAnswer<'resolve'>(workspace.resolve)
-    // Typing here would replace the newer text in the editor.
-    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'late')
-    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\n')
     await click('Keep my text', versions())
-    await user.type(editor(), 'late')
-    expect(editor()).toHaveValue('one\nnewer')
+    await user.type(editor(), '!')
+    expect(editor()).toHaveValue('one\nnewer!')
 
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })
     workspace.read.mockResolvedValue({ ok: true, file: textFile('mine\n', 'h2') })
     await answer.give({ ok: true })
-    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nnewer')
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nnewer!')
     expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('mine\n')
   })
 
@@ -700,53 +718,48 @@ describe('a file that the user and the agent both changed', () => {
     expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
   })
 
-  it('asks about a saved text that the agent wrote over', async () => {
-    const { workspace, user, click } = await setup()
+  it('asks about a saved text that the agent wrote over, which can only be read there', async () => {
+    const { workspace, user, click, runAction } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     await click('Open changes')
     await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'both')
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\n')
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })
     await click('Keep my text', versions())
-    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\nboth', hash: 'h2' })
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\n', hash: 'h2' })
     await waitFor(() => expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument())
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledOnce()
   })
 
-  it('takes no more text while the choice is on its way, and takes it again when that fails', async () => {
-    const { workspace, user, click } = await setup()
+  it('keeps both buttons disabled after a choice that worked until the list is read again', async () => {
+    const { workspace, click, id, emit, send } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
-    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
-    let fail = (): void => undefined
-    workspace.resolve.mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          fail = () => resolve({ ok: false, error: 'The file could not be saved.' })
-        })
-    )
-    await click('Open changes')
-    const mine = () => versions().getByRole('textbox', { name: 'Your text' })
-    await click('Keep my text', versions())
-    await user.type(mine(), 'late')
-    expect(mine()).toHaveValue('mine\n')
-    await act(async () => fail())
-    expect(screen.getByText('The file could not be saved.')).toBeInTheDocument()
-    await user.type(mine(), 'more')
-    expect(mine()).toHaveValue('mine\nmore')
-  })
-
-  it('keeps what the user typed in the choice when the agent changes the file again', async () => {
-    const { workspace, user, click, id, emit, send } = await setup()
-    const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
+    const buttons = () =>
+      ['Keep my text', 'Keep the text of the agent'].map((name) => versions().getByRole('button', { name }))
+    const expectDisabled = () => buttons().forEach((button) => expect(button).toBeDisabled())
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     await click('Open changes')
-    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'both')
     await send('Go on')
-    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [{ ...conflict, agent: 'newer\n', hash: 'h3' }] })
+    // This list is asked for before the choice, so it does not count.
+    const asked = workspace.conflicts.mock.calls.length
+    const early = holdAnswer<'conflicts'>(workspace.conflicts)
     emit(id, { type: 'session.ended', reason: 'completed' })
-    await waitFor(() => expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('newer\n'))
-    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\nboth')
+    await waitFor(() => expect(workspace.conflicts.mock.calls.length).toBeGreaterThan(asked))
+    const answer = holdAnswer<'resolve'>(workspace.resolve)
     await click('Keep my text', versions())
-    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\nboth', hash: 'h3' })
+    expectDisabled()
+    await answer.give({ ok: true })
+    expectDisabled()
+    const late = holdAnswer<'conflicts'>(workspace.conflicts)
+    await early.give({ ok: true, conflicts: [conflict] })
+    expectDisabled()
+
+    // The agent wrote over the file again, so there is a new choice.
+    await late.give({ ok: true, conflicts: [{ ...conflict, agent: 'newer\n', hash: 'h3' }] })
+    expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('newer\n')
+    buttons().forEach((button) => expect(button).toBeEnabled())
   })
 })
 

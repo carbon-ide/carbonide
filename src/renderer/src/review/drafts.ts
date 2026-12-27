@@ -4,13 +4,14 @@ import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
 /** A text that the user did not save yet. */
 export type FileDraft = {
   text: string
-  /** The text that the user started from. */
-  before: string
-  /** The hash of that text. Null when only a choice can save the draft, because the file has another text by now. */
-  base: string | null
+  /**
+   * The text that the user started from. Null once they typed next to the text of the agent, because the draft is then a
+   * change even when it equals the text from the start.
+   */
+  before: string | null
+  /** The hash of the text that the user started from. */
+  base: string
   crlf: boolean
-  /** The user typed it next to the text of the agent, so it counts as a change even when it equals `before`. */
-  isMerge?: boolean
 }
 
 /** Everything about one file that is not on disk yet. */
@@ -30,8 +31,33 @@ function keyOf(runId: string | null, path: string): string {
   return JSON.stringify([runId, path])
 }
 
-export function isDraftChanged({ text, before, isMerge }: FileDraft): boolean {
-  return isMerge === true || text !== before
+export function isDraftChanged({ text, before }: FileDraft): boolean {
+  return text !== before
+}
+
+/** Sends a request, and also gives an answer when the host is gone. */
+async function answerOf(work: () => Promise<Answer>): Promise<Answer> {
+  try {
+    return await work()
+  } catch {
+    return { ok: false, error: 'The host did not answer.' }
+  }
+}
+
+/** Sends which text of a conflict to keep. */
+export function sendChoice(
+  workspace: WorkspaceApi,
+  runId: string,
+  { path, mine, hash }: EditConflict,
+  keep: 'mine' | 'agent'
+): Promise<Answer> {
+  return answerOf(async () => {
+    const answer = await workspace.resolve({ runId, path, keep, text: mine, hash })
+    // The panel stays open with the new text of the agent, so it must say why the choice did not count.
+    return !answer.ok && 'conflict' in answer
+      ? { ok: false, error: 'The file changed again before your choice arrived. Compare both versions and choose again.' }
+      : answer
+  })
 }
 
 /**
@@ -93,11 +119,8 @@ export function createFileDrafts() {
       changed()
     },
 
-    /**
-     * Sends a save or a choice for one file. `ofDraft` says that the request is about the draft, which then ends after a
-     * success. Any other draft stays.
-     */
-    send: async (runId: string, path: string, ofDraft: boolean, work: () => Promise<Answer>): Promise<void> => {
+    /** Sends a save or a choice for the draft of one file. The draft ends after a success. */
+    send: async (runId: string, path: string, work: () => Promise<Answer>): Promise<void> => {
       const key = keyOf(runId, path)
       const { draft, isPending } = entryOf(key)
       if (isPending) {
@@ -105,16 +128,11 @@ export function createFileDrafts() {
       }
       entries.set(key, { draft, isPending: true, error: null })
       changed()
-      let answer: Answer
-      try {
-        answer = await work()
-      } catch {
-        answer = { ok: false, error: 'The host did not answer.' }
-      }
-      if (answer.ok && (ofDraft || !draft)) {
+      const answer = await answerOf(work)
+      if (answer.ok) {
         entries.delete(key)
       } else {
-        entries.set(key, { draft, isPending: false, error: answer.ok ? null : (answer.error ?? null) })
+        entries.set(key, { draft, isPending: false, error: answer.error ?? null })
       }
       // Also after a failure, because the agent can have changed the file. The next read then shows both texts.
       version += 1
@@ -124,22 +142,6 @@ export function createFileDrafts() {
 }
 
 export type FileDrafts = ReturnType<typeof createFileDrafts>
-
-/** Sends which text of a conflict to keep. */
-export function sendChoice(
-  { drafts, workspace, runId }: { drafts: FileDrafts; workspace: WorkspaceApi; runId: string },
-  { path, mine, hash }: EditConflict,
-  keep: 'mine' | 'agent',
-  ofDraft: boolean
-): void {
-  void drafts.send(runId, path, ofDraft, async () => {
-    const answer = await workspace.resolve({ runId, path, keep, text: mine, hash })
-    // The panel stays open with the new text of the agent, so it must say why the choice did not count.
-    return !answer.ok && 'conflict' in answer
-      ? { ok: false, error: 'The file changed again before your choice arrived. Compare both versions and choose again.' }
-      : answer
-  })
-}
 
 /** Reads from the drafts, and again after each change. `read` must give the same value while nothing changed. */
 export function useFileDrafts<Value>(drafts: FileDrafts, read: (drafts: FileDrafts) => Value): Value {
