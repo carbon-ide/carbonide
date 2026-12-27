@@ -459,7 +459,7 @@ export function createCheckpoints(): Checkpoints {
             ...lost.map(({ path, kept }) => `${path} could not be put back and is kept at ${kept}.`),
             ...left.map((path) => `${path} could not be deleted again.`)
           ]
-          return { ok: false, error: `${reason} ${problems.join(' ')} ${refusal(lost.length > 0)}` }
+          return { ok: false, error: `${reason} ${problems.join(' ')} ${refusal(run.runDir)}` }
         }
         changes.forget()
         return { ok: false, error: reason }
@@ -498,7 +498,8 @@ const TAKEN = 'taken'
  */
 const MARK = 'unfinished'
 
-function refusal(hasKept: boolean): string {
+function refusal(runDir: string): string {
+  const hasKept = keptFolders(runDir).length > 0
   const discard = hasKept ? 'Discard also ends this, but deletes the kept files.' : 'Discard also ends this.'
   return `Accept and new messages are refused until you go back to a message again with its files and that works. ${discard}`
 }
@@ -526,6 +527,18 @@ function hasFile(folder: string): boolean {
   )
 }
 
+/** The folders of the restores that did not finish. */
+function markedFolders(runDir: string): string[] {
+  return restoreFolders(runDir).filter((folder) => existsSync(join(folder, MARK)))
+}
+
+/** Where files are kept that no restore put back. An earlier restore can have some that the last one never saw. */
+function keptFolders(runDir: string): string[] {
+  return markedFolders(runDir)
+    .map((folder) => join(folder, TAKEN))
+    .filter(hasFile)
+}
+
 /** The files that a restore wrote and its undo could not delete. */
 function leftFiles(folder: string): string[] {
   try {
@@ -541,15 +554,15 @@ function leftFiles(folder: string): string[] {
  * unfinished restore.
  */
 export function unfinishedRestore(runDir: string): string | null {
-  const folders = restoreFolders(runDir).filter((folder) => existsSync(join(folder, MARK)))
+  const folders = markedFolders(runDir)
   if (folders.length === 0) {
     return null
   }
-  const kept = folders.map((folder) => join(folder, TAKEN)).filter(hasFile)
+  const kept = keptFolders(runDir)
   const left = folders.filter((folder) => !hasFile(join(folder, TAKEN))).flatMap(leftFiles)
   const place = kept.length > 0 ? ` The files that it took out of the copy are kept in ${kept.join(' and ')}.` : ''
   const extra = left.length > 0 ? ` It could not delete these files again: ${[...new Set(left)].join(', ')}.` : ''
-  return `Going back to a message did not finish, so files in the isolated copy can be missing or too old.${place}${extra} ${refusal(kept.length > 0)}`
+  return `Going back to a message did not finish, so files in the isolated copy can be missing or too old.${place}${extra} ${refusal(runDir)}`
 }
 
 /** Nothing is deleted before all files of a restore are in place, so a restore that fails can be undone. */

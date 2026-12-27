@@ -179,6 +179,23 @@ it('accepts again after a later restore that worked, and keeps the files of the 
   expect(accept()).toMatchObject({ ok: true, changed: [] })
 })
 
+it('still warns about the files of the first failed restore when a second one fails and takes nothing', () => {
+  const { cwd, keptAt, restoreAgain, accept } = failRestore(refuseMoves)
+  refuseMoves(cwd)
+  disk.keeps = (path) => path === join(cwd, 'a.txt')
+  const second = restoreAgain()
+  freeDisk()
+  const answer = accept()
+  for (const result of [second, answer]) {
+    expect(result).toMatchObject(refused)
+    expect(result).toMatchObject({ error: expect.stringContaining('Discard also ends this, but deletes the kept files.') })
+  }
+  const error = second.ok ? '' : second.error
+  expect(error).toContain('a.txt could not be deleted again.')
+  expect(error).not.toContain('could not be put back')
+  expect(readFileSync(keptAt('a.txt'), 'utf8')).toBe('newer a.txt\n')
+})
+
 it('refuses a new message like Accept until a restore works, and saves no checkpoint for it', async () => {
   const project = initTwoFiles()
   const agent = scripted((context) => {
