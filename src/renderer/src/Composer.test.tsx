@@ -318,8 +318,10 @@ describe('attachments', () => {
 
   it.each([
     ['another place was selected', 'one two', [7, 7], 'new two', 7],
-    ['text was added behind it', 'one two three', [13, 13], 'new two three', 13]
-  ] as const)('pastes with the shortcut where it was pressed when %s', async (_name, value, [start, end], result, caret) => {
+    ['text was added behind it', 'one two three', [13, 13], 'new two three', 13],
+    // The place is gone, so the text goes to the caret and does not replace what the user typed.
+    ['the selection was typed over', 'x two', [1, 1], 'xnew two', 4]
+  ] as const)('puts a paste with the shortcut in the right place when %s', async (_name, value, [start, end], result, caret) => {
     await setup()
     let answer: (text: string) => void = () => undefined
     vi.spyOn(navigator.clipboard, 'readText').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
