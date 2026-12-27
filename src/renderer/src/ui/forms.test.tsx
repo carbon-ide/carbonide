@@ -260,6 +260,29 @@ describe('Select', () => {
     expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
   })
 
+  it('scrolls to the chosen option when it opens and to each one that the keys reach', async () => {
+    const user = userEvent.setup()
+    const scrolled: Array<string | null> = []
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.textContent)
+    }
+    try {
+      render(<Select label="Theme" options={options} value="docs" />)
+      screen.getByRole('combobox', { name: 'Theme' }).focus()
+      expect(scrolled).toEqual([])
+      await user.keyboard('{ArrowDown}')
+      expect(scrolled).toEqual(['Docs'])
+      await user.keyboard('{ArrowDown}')
+      expect(scrolled).toEqual(['Docs', 'Graphite'])
+      // The list must not move under the mouse.
+      await user.hover(screen.getByRole('option', { name: 'Docs' }))
+      expect(scrolled).toHaveLength(2)
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
+  })
+
   it('does not point at a missing option when none are enabled', async () => {
     const user = userEvent.setup()
     const empty = render(<Select label="Theme" options={[]} value="" />)

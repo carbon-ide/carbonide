@@ -66,6 +66,13 @@ export function Select({
     return () => document.removeEventListener('mousedown', handlePointer)
   }, [open])
 
+  // The list opens at the chosen option. Pointing at an option does not scroll, or the list would move under the mouse.
+  useEffect(() => {
+    if (open) {
+      showOption(rootRef.current?.querySelector('.ui-select__option--active'))
+    }
+  }, [open])
+
   function firstEnabledIndex(): number | null {
     return firstEnabled(options, value)
   }
@@ -79,6 +86,7 @@ export function Select({
     const nextIndex = enabledIndexes[next]
     if (nextIndex !== undefined) {
       setActiveIndex(nextIndex)
+      showOption(document.getElementById(`${listId}-${nextIndex}`))
     }
   }
 
@@ -202,6 +210,11 @@ export function Select({
       </ul>
     </div>
   )
+}
+
+/** The focus stays on the button, so the browser does not scroll the list by itself. */
+function showOption(option: Element | null | undefined): void {
+  option?.scrollIntoView?.({ block: 'nearest' })
 }
 
 function firstEnabled(options: SelectOption[], value: string): number | null {
