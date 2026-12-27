@@ -149,11 +149,16 @@ describe('resolveTheme', () => {
   it('refuses a missing base and a circle', () => {
     expect(resolve({ kelp: { ...KELP, extends: 'gone' } }, 'kelp')).toEqual({
       ok: false,
-      reason: '"extends" names "gone", but there is no working theme with that name.'
+      reason: '"extends" names "gone", but there is no working theme with that name.',
+      culprit: 'kelp'
     })
     const circle = { a: { ...KELP, extends: 'b' }, b: { ...KELP, extends: 'a' } }
     expect(resolve(circle, 'a')).toMatchObject({ ok: false, reason: expect.stringContaining('leads back to "a"') })
     expect(resolve({ a: { ...KELP, extends: 'a' } }, 'a').ok).toBe(false)
+    // The file that is wrong can be a base of the one that is asked for.
+    const deep = { deep: { ...KELP, extends: 'kelp' }, kelp: { ...KELP, extends: 'gone' } }
+    expect(resolve(deep, 'deep')).toMatchObject({ ok: false, culprit: 'kelp' })
+    expect(resolve({ ...circle, c: { ...KELP, extends: 'a' } }, 'c')).toMatchObject({ ok: false, culprit: 'a' })
   })
 })
 

@@ -94,23 +94,37 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
       problems.push(last ? `${error} The last working colors stay.` : error)
     }
 
-    const working = new Map<string, ThemeFile>()
+    const working = new Map(nextFiles)
     const nextResolved = new Map<string, Theme>()
-    for (const [id, file] of nextFiles) {
-      const result = resolveTheme(id, (name) => nextFiles.get(name))
-      if (result.ok) {
-        working.set(id, file)
-        nextResolved.set(id, result.theme)
-        continue
+    // A file with a wrong `extends` is replaced by its last working colors, so the themes that extend it still work.
+    // Every failure has a culprit, so each round settles at least one file.
+    for (;;) {
+      nextResolved.clear()
+      const wrong = new Map<string, string>()
+      for (const id of nextFiles.keys()) {
+        const result = resolveTheme(id, (name) => nextFiles.get(name))
+        if (result.ok) {
+          nextResolved.set(id, result.theme)
+        } else if (result.culprit === id) {
+          wrong.set(id, result.reason)
+        }
       }
-      const [lastFile, last] = [files.get(id), resolved.get(id)]
-      if (lastFile && last) {
-        working.set(id, lastFile)
-        nextResolved.set(id, last)
+      if (wrong.size === 0) {
+        break
       }
-      // One problem per file is enough: the text of a broken file is an older one here.
-      if (!broken.has(id)) {
-        problems.push(`${fileNames.get(id)}: ${result.reason}${last ? ' The last working colors stay.' : ''}`)
+      for (const [id, reason] of wrong) {
+        const [lastFile, last] = [files.get(id), resolved.get(id)]
+        if (lastFile && last) {
+          working.set(id, lastFile)
+          nextFiles.set(id, { name: last.name, type: last.type, extends: defaultTheme(last.type).id, colors: last.colors })
+        } else {
+          working.delete(id)
+          nextFiles.delete(id)
+        }
+        // One problem per file is enough: the text of a broken file is an older one here.
+        if (!broken.has(id)) {
+          problems.push(`${fileNames.get(id)}: ${reason}${last ? ' The last working colors stay.' : ''}`)
+        }
       }
     }
     files = working

@@ -92,6 +92,67 @@ describe('createThemeReader', () => {
     expect(read().themes).toEqual(BUILT_IN_THEMES)
   })
 
+  describe('with a theme that extends another file', () => {
+    const DEEP = { name: 'Deep', type: 'dark', extends: 'kelp', colors: { border: '#111111' } }
+
+    it.each([
+      ['a wrong "extends"', { ...KELP, extends: 'carbonide-drak' }, 'kelp.json: "extends" names "carbonide-drak"'],
+      ['a circle', { ...KELP, extends: 'kelp' }, 'kelp.json: "extends" leads back to "kelp"'],
+      ['a wrong color', { ...KELP, colors: { text: 'red' } }, 'kelp.json: "text" must be a hex color']
+    ])('keeps it up to date while its base has %s, and names only the base', (_what, broken, words) => {
+      const { dir, save } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
+      const read = createThemeReader(themesFolder(dir))
+      const colors = (id: string): unknown => read().themes.find((theme) => theme.id === id)?.colors
+      read()
+      save('kelp.json', broken)
+      expect(read().problems).toEqual([expect.stringContaining(words)])
+      save('deep.json', { ...DEEP, colors: { border: '#222222' } })
+      expect(colors('deep')).toMatchObject({ border: '#222222', text: '#e2efea' })
+      expect(colors('kelp')).toMatchObject({ text: '#e2efea' })
+      save('kelp.json', { ...KELP, colors: { text: '#333333' } })
+      expect(read().problems).toEqual([])
+      expect(colors('deep')).toMatchObject({ border: '#222222', text: '#333333' })
+    })
+
+    it('keeps its last colors when the base is deleted, and names it', () => {
+      const { dir } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
+      const read = createThemeReader(themesFolder(dir))
+      const working = read().themes.filter(({ id }) => id !== 'kelp')
+      rmSync(join(themesFolder(dir), 'kelp.json'))
+      expect(read()).toEqual({
+        themes: working,
+        problems: [
+          'deep.json: "extends" names "kelp", but there is no working theme with that name. The last working colors stay.'
+        ]
+      })
+    })
+
+    it('names every file of a circle, but not one that only leads into it', () => {
+      const top = { ...DEEP, extends: 'deep' }
+      const { dir, save } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP, 'top.json': top })
+      const read = createThemeReader(themesFolder(dir))
+      const working = read().themes
+      save('kelp.json', { ...KELP, extends: 'deep' })
+      const { themes, problems } = read()
+      expect(themes).toEqual(working)
+      expect(problems).toEqual([
+        expect.stringMatching(/^deep\.json: "extends" leads back to "deep"/),
+        expect.stringMatching(/^kelp\.json: "extends" leads back to "kelp"/)
+      ])
+    })
+
+    it('names both files when the base never worked', () => {
+      const { dir } = userFolder({ 'kelp.json': { ...KELP, extends: 'gone' }, 'deep.json': DEEP })
+      expect(createThemeReader(themesFolder(dir))()).toEqual({
+        themes: BUILT_IN_THEMES,
+        problems: [
+          'kelp.json: "extends" names "gone", but there is no working theme with that name.',
+          'deep.json: "extends" names "kelp", but there is no working theme with that name.'
+        ]
+      })
+    })
+  })
+
   it('leaves out a file that never worked, and one with the name of a built-in theme', () => {
     const { dir } = userFolder({ 'bad.json': '[]', 'Graphite.json': KELP })
     const { themes, problems } = createThemeReader(themesFolder(dir))()

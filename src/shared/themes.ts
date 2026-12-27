@@ -297,17 +297,21 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
   }
 }
 
-/** Fills in what a file leaves out from the theme that it extends. `find` gives another file by its id. */
+/**
+ * Fills in what a file leaves out from the theme that it extends. `find` gives another file by its id.
+ * On failure `culprit` is the id of the file whose own `extends` is wrong, which can be a base of this one.
+ */
 export function resolveTheme(
   id: string,
   find: (id: string) => ThemeFile | undefined
-): { ok: true; theme: Theme } | { ok: false; reason: string } {
+): { ok: true; theme: Theme } | { ok: false; reason: string; culprit: string } {
   const file = find(id)
   if (!file) {
-    return { ok: false, reason: 'the theme was not found.' }
+    return { ok: false, reason: 'the theme was not found.', culprit: id }
   }
   const layers = [file.colors]
   const seen = new Set([id])
+  let child = id
   let parent = file.extends
   for (;;) {
     const builtIn = BUILT_IN_THEMES.find((theme) => theme.id === parent)
@@ -316,14 +320,24 @@ export function resolveTheme(
       break
     }
     if (seen.has(parent)) {
-      return { ok: false, reason: `"extends" leads back to ${shown(parent)}, so the theme has no base.` }
+      // `parent` is in the circle, while `id` may only lead into it.
+      return {
+        ok: false,
+        reason: `"extends" leads back to ${shown(parent)}, so the theme has no base.`,
+        culprit: parent
+      }
     }
     seen.add(parent)
     const next = find(parent)
     if (!next) {
-      return { ok: false, reason: `"extends" names ${shown(parent)}, but there is no working theme with that name.` }
+      return {
+        ok: false,
+        reason: `"extends" names ${shown(parent)}, but there is no working theme with that name.`,
+        culprit: child
+      }
     }
     layers.push(next.colors)
+    child = parent
     parent = next.extends
   }
   const colors = Object.assign({}, ...layers.reverse()) as ThemeColors
