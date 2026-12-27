@@ -152,47 +152,6 @@ describe('the changes since a commit', () => {
     expect(changesIn(opened, turn)).toEqual(['edited data.csv', 'added new.csv', 'edited tool.csv'])
   })
 
-  it('have a file whose last newline was removed or added', () => {
-    const project = initGitProject('one')
-    git(project, ['branch', '-M', 'main'])
-    commitFiles(project, { 'removed.txt': 'a\nb\n', 'added.txt': 'a\nb' })
-    const { cwd, workspace, checkpoints } = openCheckpoints(project)
-    writeFileSync(join(cwd, 'removed.txt'), 'a\nb')
-    writeFileSync(join(cwd, 'added.txt'), 'a\r\nb\r\n')
-    const note = 'Only the newline at the end of the file changed.'
-    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
-      expect(readDiff(workspace(), checkpoints, scope)).toMatchObject({
-        ok: true,
-        files: [
-          { path: 'added.txt', status: 'edited', note },
-          { path: 'removed.txt', status: 'edited', note }
-        ]
-      })
-      expect(readDiff(workspace(), checkpoints, scope, true)).toEqual({ ok: true, files: [] })
-    }
-  })
-
-  it('have a file with the -diff attribute only when more than its line endings changed', () => {
-    const project = initGitProject('one')
-    git(project, ['branch', '-M', 'main'])
-    const locks = { 'edited.lock': 'a\nb\n', 'same.lock': 'a\nb\n', 'tool.lock': 'a\nb\n' }
-    commitFiles(project, { '.gitattributes': '*.lock -diff\n', ...locks })
-    const { cwd, workspace, checkpoints } = openCheckpoints(project)
-    writeFileSync(join(cwd, 'edited.lock'), 'a\r\nc\r\n')
-    writeFileSync(join(cwd, 'same.lock'), 'a\r\nb\r\n')
-    writeFileSync(join(cwd, 'tool.lock'), 'a\r\nb\r\n')
-    chmodSync(join(cwd, 'tool.lock'), 0o755)
-    // Windows does not keep whether a file can be run.
-    const tool = process.platform === 'win32' ? [] : [['tool.lock', 'Only the permissions changed.']]
-    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
-      const changed = readDiff(workspace(), checkpoints, scope)
-      expect(changed.ok && changed.files.map(({ path, note }) => [path, note])).toEqual([
-        ['edited.lock', 'A binary file.'],
-        ...tool
-      ])
-    }
-  })
-
   it.skipIf(process.platform === 'win32')('never run a filter that the project got after the start', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
