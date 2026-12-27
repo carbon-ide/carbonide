@@ -220,6 +220,38 @@ describe('an agent process that outlives every wait', () => {
     expect(next.accept(run.runId, run.root)).toMatchObject({ ok: true, changed: ['edit.txt'] })
   })
 
+  it('asks to restart the host for a Cursor turn that ran, and whose agent never closes', async () => {
+    const closing = vi.fn(() => new Promise<void>(() => undefined))
+    const adapter = createCursorAdapter({
+      env: { CURSOR_API_KEY: 'unused' },
+      load: async () => ({
+        createAgent: async () => ({
+          agentId: 'agent',
+          send: async () => ({
+            async *stream() {},
+            wait: async () => ({ id: 'run', status: 'finished' as const }),
+            cancel: async () => undefined
+          }),
+          [Symbol.asyncDispose]: closing
+        }),
+        resumeAgent: () => new Promise<never>(() => undefined),
+        listModels: async () => [{ id: 'default', displayName: 'Auto' }],
+        isLoggedIn: async () => true
+      })
+    })
+    const run = await openRun(adapter, 100)
+    expect(await run.work('cursor', 'Work')).not.toHaveProperty('error')
+    await vi.waitFor(() => expect(closing).toHaveBeenCalledOnce())
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      expect(await run.respond({ id: type, type, runId: run.runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksToRestart: true
+      })
+    }
+    // The session is still open, unlike the one of a start that failed.
+    expect(run.ended()).toBe(0)
+  })
+
   it('keeps the run of a Codex that left a process Carbonide cannot kill, until it is gone', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shutdown-codex-')))
     const log = join(home, 'messages.jsonl')
