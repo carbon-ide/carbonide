@@ -2545,6 +2545,19 @@ body,
     border-top: 1px solid var(--color-border);
     border-left: 0;
   }
+
+  /* Half of the height is too little for a transcript above a message field, so both keep their room and the chat scrolls. */
+  .product-shell__chat:has(> .chat-pane + .chat-pane) {
+    overflow-y: auto;
+  }
+
+  .product-shell__chat:has(> .chat-pane + .chat-pane) > .chat-pane {
+    flex: 1 0 auto;
+  }
+
+  .product-shell__chat:has(> .chat-pane + .chat-pane) .product-shell__chat-body {
+    flex: 1 0 200px;
+  }
 }
 
 .chat-pane__top {
