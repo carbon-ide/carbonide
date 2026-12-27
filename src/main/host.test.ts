@@ -699,17 +699,43 @@ describe('createHostRuntime', () => {
         expect(endProcesses).toHaveBeenCalledTimes(3)
       })
 
-      it('let a stop take back a message that waits for the look', async () => {
+      it.each([
+        ['the look', 'run-1', true],
+        ['the next host', 'run-1', false],
+        ['the next host, in a new thread', undefined, false]
+      ])('let a stop take back a message at once that waits for %s', async (_name, runId, hostRuns) => {
+        const { runtime, ports, finish } = crash()
+        if (hostRuns) {
+          finish('running')
+          await vi.waitFor(() => expect(ports).toHaveLength(2))
+        }
+        const message = { chatId: 'chat-1', root: '/tmp/project', folder: { ino: '1', birthtime: '1' }, prompt: 'Go on' }
+        const sent = runtime.sendChat({ ...message, runId })
+        await vi.advanceTimersByTimeAsync(0)
+        // Neither the look nor the restart ends before both are answered.
+        await expect(runtime.stopChat('chat-1')).resolves.toEqual({ ok: true })
+        await expect(sent).resolves.toEqual({ ok: false, error: expect.stringContaining('stopped before') })
+        finish('gone')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(sentTypes(ports[1])).toEqual([])
+      })
+
+      it('let a stop succeed for a waiting message when the host has no turn to stop', async () => {
         const { runtime, ports, finish } = crash()
         finish('running')
         await vi.waitFor(() => expect(ports).toHaveLength(2))
-        const folder = { ino: '1', birthtime: '1' }
-        const sent = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/project', folder, prompt: 'Go on', runId: 'run-1' })
-        await vi.advanceTimersByTimeAsync(0)
-        runtime.stopAllChats()
-        finish('gone')
-        await expect(sent).resolves.toEqual({ ok: false, error: expect.stringContaining('stopped before') })
-        expect(sentTypes(ports[1])).toEqual(['chat.stop'])
+        const message = { chatId: 'chat-1', root: '/tmp/project', folder: { ino: '1', birthtime: '1' }, prompt: 'Go on' }
+        void runtime.sendChat(message)
+        const waiting = runtime.sendChat({ ...message, runId: 'run-1' })
+        const stopping = runtime.stopChat('chat-1')
+        await expect(waiting).resolves.toMatchObject({ ok: false })
+        // The host is asked too, because it has the other message.
+        expect(sentTypes(ports[1])).toEqual(['chat.send', 'chat.stop'])
+        const { request } = ports[1]?.sent[1] as { request: { id: string } }
+        const result = { ok: false, error: 'No turn is running.' }
+        ports[1]?.emit('message', { data: { id: request.id, type: 'chat.done', result } })
+        await expect(stopping).resolves.toEqual({ ok: true })
       })
 
       it('hold back a message whose setup was read during the crash, and send it with that setup', async () => {

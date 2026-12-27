@@ -269,7 +269,7 @@ export function createHostRuntime(options: {
   /** The sends among them that still wait for their setup, so the host does not know them yet. */
   const settingUp = new Set<{ chatId: string; stopped: boolean }>()
   /** The messages that wait for the look for old agents. A stop takes them out, because no host has them yet. */
-  const heldMessages = new Set<{ chatId: string }>()
+  const heldMessages = new Set<{ chatId: string; stop: () => void }>()
   /** The runs of the last list that a host sent. */
   let lastRuns: AgentRunList['runs'] = []
   /** The last host that went away, until the next one has sent its first list. */
@@ -741,12 +741,18 @@ export function createHostRuntime(options: {
     }
   }
 
-  /** A message that goes on in an existing run must not put a second agent next to an old one. */
+  /**
+   * A message that goes on in an existing run must not put a second agent next to an old one. During a restart every
+   * message waits here, so that a stop can take it back at once.
+   */
   async function sendMessage(chat: ChatSendRequest): Promise<ChatSendResult> {
     if (restarting || writersBefore(chat).length > 0) {
-      const held = { chatId: chat.chatId }
+      const held = { chatId: chat.chatId, stop: (): void => undefined }
+      const stop = new Promise<HostProcesses[]>((resolve) => {
+        held.stop = () => resolve([])
+      })
       heldMessages.add(held)
-      const writers = await writersLeft(() => writersBefore(chat))
+      const writers = await Promise.race([stop, writersLeft(() => writersBefore(chat))])
       if (!heldMessages.delete(held)) {
         return { ok: false, error: STOPPED }
       }
@@ -802,9 +808,13 @@ export function createHostRuntime(options: {
       send.stopped = true
     }
     const held = [...heldMessages].filter((message) => message.chatId === chatId)
-    held.forEach((message) => heldMessages.delete(message))
+    for (const message of held) {
+      heldMessages.delete(message)
+      message.stop()
+    }
     // The host knows nothing about these, so it would say that no turn is running.
-    if (waiting.length > 0 && waiting.length === startingChats.get(chatId) && !chatTurns.has(chatId)) {
+    const unsent = waiting.length + held.length
+    if (unsent > 0 && unsent === startingChats.get(chatId) && !chatTurns.has(chatId)) {
       return { ok: true }
     }
     const result = await requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
