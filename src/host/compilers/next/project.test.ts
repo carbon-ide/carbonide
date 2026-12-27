@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { DETECT_CODE } from '../types'
+import { loadProject } from './load'
 import { inspectNextProject, isNextProject } from './project'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
@@ -41,6 +42,20 @@ describe('isNextProject', () => {
   it('rejects a package.json that is a link to a file outside the folder', () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-manifest-link-'))
     symlinkSync(join(fixturesDir, 'mini-next/package.json'), join(root, 'package.json'))
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+  })
+
+  it('accepts a new git repository without code, and nothing else without a package.json', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-new-'))
+    mkdirSync(join(root, '.git'))
+    expect(isNextProject(root)).toBe(true)
+    expect(await loadProject(root)).toMatchObject({ ok: true, graph: { nodes: [], edges: [] }, unreadable: [] })
+    // The brief skills can be added before the agent has written any code.
+    mkdirSync(join(root, '.carbon'))
+    writeFileSync(join(root, 'AGENTS.md'), '')
+    expect(isNextProject(root)).toBe(true)
+
+    writeFileSync(join(root, 'main.py'), '')
     expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
   })
 

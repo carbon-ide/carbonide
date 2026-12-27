@@ -1,3 +1,4 @@
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { readContainedFile } from '../../contained-file'
 import { DETECT_CODE, type DetectResult } from '../types'
@@ -23,8 +24,27 @@ function hasNextDependency(json: unknown): boolean {
 
 const MAX_MANIFEST_BYTES = 1_000_000
 
+/** What Git and Carbonide's brief skills put into a project that has no code yet. */
+const NOT_CODE = new Set(['.git', '.carbon', '.claude', 'AGENTS.md', '.DS_Store'])
+
+/** A git repository without any code yet, which an agent can fill. */
+function isNewRepository(root: string): boolean {
+  try {
+    const entries = readdirSync(root, { withFileTypes: true })
+    return (
+      entries.some((entry) => entry.name === '.git' && entry.isDirectory()) &&
+      entries.every(({ name }) => NOT_CODE.has(name))
+    )
+  } catch {
+    return false
+  }
+}
+
 export function inspectNextProject(root: string): NextProjectCheck {
   const read = readContainedFile(root, join(root, 'package.json'), { maxBytes: MAX_MANIFEST_BYTES })
+  if (read.status === 'missing' && isNewRepository(root)) {
+    return { ok: true }
+  }
   if (read.status !== 'ok') {
     return {
       ok: false,
