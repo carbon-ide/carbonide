@@ -4414,9 +4414,62 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--color-border);
+  padding: 11px;
+  border: 1px solid var(--color-needs-you);
   border-radius: var(--radius-control);
+  background: var(--color-card-background);
+}
+
+.chat-rail__ask-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Always whole, because the person approves all of it. */
+.chat-rail__subject {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-button);
+  background: var(--color-raised-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat-rail__subject--command {
+  padding-left: 24px;
+  text-indent: -14px;
+}
+
+.chat-rail__subject--command::before {
+  display: inline-block;
+  width: 14px;
+  color: var(--color-text-muted);
+  content: '>' / '';
+  text-indent: 0;
+}
+
+.chat-rail__effect {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.chat-rail__ask .chat-rail__actions .ui-button {
+  min-height: 26px;
+}
+
+.chat-rail__allow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .chat-rail__detail {
@@ -4428,6 +4481,10 @@ body,
   font-size: 12px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.chat-rail__detail--whole {
+  max-height: none;
 }
 
 .chat-rail__actions {

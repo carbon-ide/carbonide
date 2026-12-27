@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { PERMISSION_MODES, PERMISSION_MODE_LABELS } from '../../shared/adapters'
@@ -57,7 +59,7 @@ describe('the chat rail', () => {
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
     const permission = screen.getByRole('region', { name: 'Permission request' })
     expect(permission).toHaveTextContent('npm test')
-    await user.click(within(permission).getByRole('button', { name: 'Allow' }))
+    await user.click(within(permission).getByRole('button', { name: 'Allow once' }))
     expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'allow' })
     expect(permission).not.toBeInTheDocument()
 
@@ -72,6 +74,60 @@ describe('the chat rail', () => {
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
   })
 
+  it('shows a long command in full, with everything else that is approved', async () => {
+    const { send, emit } = await setup()
+    const chatId = await send('Work')
+    const text = `cat <<'END' > notes.md\n${'A line of the file. '.repeat(400)}\nEND\nrm -rf build`
+    emit(chatId, {
+      type: 'permission',
+      requestId: 'p1',
+      tool: 'Bash',
+      detail: `${text}\nrun_in_background: true`,
+      subject: { kind: 'command', text, rest: 'run_in_background: true' }
+    })
+    const card = screen.getByRole('region', { name: 'Permission request' })
+    expect(within(card).getByRole('heading')).toHaveTextContent('Allow this command?')
+    const command = card.querySelector('.chat-rail__subject--command')!
+    expect(command.textContent).toBe(text)
+    // Nothing cuts it, or puts a part of it out of sight.
+    expect(command.closest('details, [hidden]')).toBeNull()
+    const css = readFileSync(join(import.meta.dirname, 'styles.css'), 'utf8')
+    const rules = [...css.matchAll(/\n\.chat-rail__subject[^{]*\{([^}]*)\}/g)].map(([, rule]) => rule).join('')
+    expect(rules).toContain('white-space: pre-wrap')
+    expect(rules).not.toMatch(/max-height|overflow:|ellipsis|line-clamp/)
+    expect(within(card).getByText('run_in_background: true')).toBeInTheDocument()
+    expect(within(card).getByText('Carbonide cannot tell what this command changes')).toBeInTheDocument()
+    expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Deny',
+      'Always allow',
+      'Allow once'
+    ])
+  })
+
+  it('does not ask again about a request with Always allow, but about every other one', async () => {
+    const { api, user, send, emit } = await setup()
+    const chatId = await send('Work')
+    const ask = (requestId: string, text: string): void =>
+      emit(chatId, {
+        type: 'permission',
+        requestId,
+        tool: 'Bash',
+        detail: text,
+        subject: { kind: 'command', text, rest: '' }
+      })
+    ask('p1', 'npm install date-fns')
+    expect(screen.getByText('Changes package.json')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Always allow' }))
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'allow' })
+    ask('p2', 'npm install date-fns')
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p2', decision: 'allow' })
+    expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()
+
+    ask('p3', 'npm install date-fns-tz')
+    expect(screen.getByRole('region', { name: 'Permission request' })).toBeInTheDocument()
+    expect(api.answer).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps a request until its answer is accepted, and sends one answer at a time', async () => {
     const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
@@ -82,7 +138,7 @@ describe('the chat rail', () => {
       })
     )
     emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
-    const allow = screen.getByRole('button', { name: 'Allow' })
+    const allow = screen.getByRole('button', { name: 'Allow once' })
     await user.click(allow)
     await user.click(allow)
     expect(api.answer).toHaveBeenCalledOnce()
@@ -108,14 +164,14 @@ describe('the chat rail', () => {
     const first = within(screen.getByRole('region', { name: 'Permission request' }))
     emit(chatId, { type: 'question', requestId: 'q1', prompt: 'Which file?', optional: true })
     const second = within(screen.getByRole('region', { name: 'Question from the agent' }))
-    await user.click(first.getByRole('button', { name: 'Allow' }))
-    expect(first.getByRole('button', { name: 'Allow' })).toBeDisabled()
+    await user.click(first.getByRole('button', { name: 'Allow once' }))
+    expect(first.getByRole('button', { name: 'Allow once' })).toBeDisabled()
     expect(first.getByRole('button', { name: 'Deny' })).toBeDisabled()
     expect(second.getByRole('button', { name: 'Answer' })).toBeEnabled()
     expect(screen.getByRole('button', { name: 'Stop turn' })).toBeEnabled()
 
     await act(async () => settle?.({ ok: false, error: 'The agent is still starting.' }))
-    expect(first.getByRole('button', { name: 'Allow' })).toBeEnabled()
+    expect(first.getByRole('button', { name: 'Allow once' })).toBeEnabled()
     await user.click(first.getByRole('button', { name: 'Deny' }))
     expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'deny' })
     expect(screen.queryByRole('region', { name: 'Permission request' })).not.toBeInTheDocument()

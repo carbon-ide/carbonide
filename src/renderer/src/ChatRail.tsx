@@ -40,6 +40,7 @@ import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
 import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
+import { permissionEffect, permissionKey, permissionTitle, type PermissionAsk } from './permission'
 import type { ReviewTarget } from './review/ReviewPane'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
@@ -67,25 +68,29 @@ function PermissionCard({
   onAnswer,
   onAlwaysAllow
 }: {
-  ask: Extract<ChatAsk, { type: 'permission' }>
+  ask: PermissionAsk
   answering: boolean
   onAnswer: (ask: ChatAsk, reply: ChatReply) => void
   /** Null when the answer cannot be remembered. */
   onAlwaysAllow: (() => void) | null
 }): ReactElement {
+  const { subject } = ask
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
-      <p className="chat-rail__item">{permissionText(ask)}</p>
-      <pre className="chat-rail__detail">{ask.detail}</pre>
+      <h3 className="chat-rail__ask-title">{permissionTitle(ask)}</h3>
+      {/* The title is enough for a command or a file of the agent itself. */}
+      {subject && !ask.subagent ? null : <p className="chat-rail__item">{permissionText(ask)}</p>}
+      <pre className={`chat-rail__subject${subject?.kind === 'command' ? ' chat-rail__subject--command' : ''}`}>
+        {subject ? subject.text : ask.detail}
+      </pre>
+      {subject?.rest ? (
+        // The options of a command can matter as much as the command. The text of an edit can be a whole file.
+        <pre className={`chat-rail__detail${subject.kind === 'command' ? ' chat-rail__detail--whole' : ''}`}>
+          {subject.rest}
+        </pre>
+      ) : null}
+      <p className="chat-rail__effect">{permissionEffect(ask)}</p>
       <div className="chat-rail__actions">
-        <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
-          Allow
-        </Button>
-        {onAlwaysAllow ? (
-          <Button size="small" kind="secondary" disabled={answering} onClick={onAlwaysAllow}>
-            Always allow in this project
-          </Button>
-        ) : null}
         <Button
           size="small"
           kind="secondary"
@@ -94,6 +99,26 @@ function PermissionCard({
         >
           Deny
         </Button>
+        <span className="chat-rail__allow">
+          {onAlwaysAllow ? (
+            <Button
+              size="small"
+              kind="secondary"
+              disabled={answering}
+              title={
+                ask.delegate
+                  ? undefined
+                  : 'Allows exactly this request in this thread, until you change the permission mode or close Carbonide'
+              }
+              onClick={onAlwaysAllow}
+            >
+              {ask.delegate ? 'Always allow in this project' : 'Always allow'}
+            </Button>
+          ) : null}
+          <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
+            Allow once
+          </Button>
+        </span>
       </div>
     </section>
   )
@@ -619,7 +644,9 @@ export function ChatTranscript({
               ask={ask}
               answering={answering.includes(ask.requestId)}
               onAnswer={chat.answer}
-              onAlwaysAllow={ask.delegate ? chat.allowDelegates : null}
+              onAlwaysAllow={
+                ask.delegate ? chat.allowDelegates : permissionKey(ask) === null ? null : () => chat.alwaysAllow(ask)
+              }
             />
           ) : (
             <QuestionCard

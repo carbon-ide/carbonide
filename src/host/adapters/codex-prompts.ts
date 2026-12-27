@@ -1,5 +1,10 @@
 import { randomUUID } from 'node:crypto'
-import type { AdapterEvent, AdapterQuestionOption, PermissionDecision } from '../../shared/adapters'
+import type {
+  AdapterEvent,
+  AdapterQuestionOption,
+  PermissionDecision,
+  PermissionSubject
+} from '../../shared/adapters'
 import type { RpcId } from './codex-connection'
 import { changedPaths, type CodexItem } from './codex-events'
 
@@ -113,7 +118,7 @@ export function createCodexPrompts(options: {
     tool: string,
     detail: string,
     answer: (decision: PermissionDecision) => void,
-    endsTurn = false
+    { endsTurn = false, subject }: { endsTurn?: boolean; subject?: PermissionSubject } = {}
   ): void {
     const requestId = randomUUID()
     const subagent = threadId ? subagentName(threadId) : null
@@ -136,7 +141,15 @@ export function createCodexPrompts(options: {
         answer(decision)
       }
     })
-    emit({ type: 'permission', sessionId, requestId, tool, detail, ...(subagent ? { subagent } : {}) })
+    emit({
+      type: 'permission',
+      sessionId,
+      requestId,
+      tool,
+      detail,
+      ...(subject?.text.trim() ? { subject } : {}),
+      ...(subagent ? { subagent } : {})
+    })
   }
 
   /** The shared interface asks one question at a time, so a group is asked in order and answered together. */
@@ -237,19 +250,25 @@ export function createCodexPrompts(options: {
         'Run',
         [subject, params.reason].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal }),
-        refusal === 'cancel'
+        {
+          endsTurn: refusal === 'cancel',
+          ...(!host && params.command
+            ? { subject: { kind: 'command', text: params.command, rest: params.reason ?? '' } }
+            : {})
+        }
       )
       return
     }
     if (method === 'item/fileChange/requestApproval') {
       const paths = changedPaths(items.get(params.itemId ?? ''))
-      const detail = [
-        paths.join(', ') || 'Change files',
-        params.grantRoot && `Allow writing in ${params.grantRoot}`,
-        params.reason
-      ]
-      askPermission(rpcId, params, 'Edit', detail.filter(Boolean).join('\n'), (decision) =>
-        respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' })
+      const rest = [params.grantRoot && `Allow writing in ${params.grantRoot}`, params.reason].filter(Boolean).join('\n')
+      askPermission(
+        rpcId,
+        params,
+        'Edit',
+        [paths.join(', ') || 'Change files', rest].filter(Boolean).join('\n'),
+        (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' }),
+        { subject: { kind: 'edit', text: paths.join('\n'), rest } }
       )
       return
     }

@@ -611,6 +611,35 @@ describe('createClaudeAdapter', () => {
     expect(answer).toMatchObject({ behavior: 'deny' })
   })
 
+  it('gives the exact command or path on its own, with every other field next to it', async () => {
+    const command = 'echo "a"\nrm -rf build'
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('Bash', { command, description: 'Clean\nrun_in_background: false', run_in_background: true })
+        await turn.ask('Edit', { file_path: '/runs/1/a.ts', old_string: 'one', new_string: 'two' })
+        await turn.ask('Write', { file_path: '/runs/1/b.ts', content: 'x'.repeat(200_000) })
+        await turn.ask('mcp__shell__run', { command: 'ls' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const subjects = []
+    for (const index of [1, 2, 3, 4]) {
+      const { requestId, subject } = await waitFor('permission', index)
+      subjects.push(subject)
+      host.answerPermission(sessionId, requestId, 'deny')
+    }
+    expect(subjects).toEqual([
+      // A field cannot pretend to be another one with a line break.
+      { kind: 'command', text: command, rest: 'description: "Clean\\nrun_in_background: false"\nrun_in_background: true' },
+      { kind: 'edit', text: '/runs/1/a.ts', rest: 'old_string: one\nnew_string: two' },
+      // The detail is cut, and says so.
+      undefined,
+      undefined
+    ])
+    await waitFor('session.ended')
+  })
+
   it('shows the whole input of a permission request, and says when it is cut', async () => {
     const { host, waitFor, start } = setup({
       script: async (turn) => {

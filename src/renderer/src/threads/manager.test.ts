@@ -2532,6 +2532,35 @@ describe('child threads', () => {
     expect(api.answer).toHaveBeenCalledTimes(3)
   })
 
+  it('allows the same request again only in its thread, until the permission mode changes', async () => {
+    const { manager, api, emit, status, talk } = await setup()
+    const subject = { kind: 'command' as const, text: 'npm test', rest: '' }
+    const request = { type: 'permission' as const, sessionId: 's', tool: 'Bash', detail: 'npm test', subject }
+    const first = await talk('First', null)
+    emit(first, { ...request, requestId: 'a' })
+    emit(first, { ...request, requestId: 'b' })
+    emit(first, { ...request, requestId: 'c', detail: 'npm test\nin /other' })
+    // The same request that already waits is answered too.
+    manager.alwaysAllow(first, { ...request, requestId: 'a' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.answer.mock.calls.map(([{ requestId }]) => requestId)).toEqual(['a', 'b'])
+    expect(status(first)).toBe('approval')
+    emit(first, { type: 'request.resolved', requestId: 'c' })
+
+    emit(first, { ...request, requestId: 'd' })
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId: first, requestId: 'd', decision: 'allow' })
+    expect(status(first)).toBe('working')
+
+    const second = await talk('Second', null)
+    emit(second, { ...request, requestId: 'e' })
+    expect(status(second)).toBe('approval')
+
+    manager.setMode(first, 'supervised')
+    emit(first, { ...request, requestId: 'f' })
+    expect(status(first)).toBe('approval')
+    expect(api.answer).toHaveBeenCalledTimes(3)
+  })
+
   it('asks the user when the remembered answer does not arrive', async () => {
     const { api, delegates, emit, status, talk } = await setup()
     delegates.allowed = true

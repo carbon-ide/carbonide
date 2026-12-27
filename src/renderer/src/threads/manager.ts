@@ -122,6 +122,7 @@ import {
   type Draft
 } from '../draft'
 import { readyAgents } from '../modelChoice'
+import { permissionKey, type PermissionAsk } from '../permission'
 import {
   SECTIONS,
   awaitsResend,
@@ -537,6 +538,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const resumedAtReset = new Set<string>()
   /** The last turn of each thread. */
   const turns = new Map<string, Turn>()
+  /** The requests that need no new answer in a thread, by their key. They are not saved. */
+  const alwaysAllowed = new Map<string, Set<string>>()
   /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
   const rewinding = new Set<string>()
   /**
@@ -1626,7 +1629,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         advance(chatId)
       }
-      if (event.type !== 'permission' || !event.delegate || !options.delegatesAllowed()) {
+      if (event.type !== 'permission' || !isAllowed(chatId, event)) {
         apply()
         return
       }
@@ -1638,6 +1641,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
       })
     }
+  }
+
+  /** The user chose Always allow for this request before. */
+  function isAllowed(id: string, ask: PermissionAsk): boolean {
+    if (ask.delegate) {
+      return options.delegatesAllowed()
+    }
+    const key = permissionKey(ask)
+    return key !== null && alwaysAllowed.get(id)?.has(key) === true
   }
 
   /** The host picked the provider of a turn for which nobody chose one. */
@@ -2354,8 +2366,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const thread = find(id)
       return thread && modeLimit(thread)
     },
-    setMode: (id: string, value: PermissionMode) =>
-      update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } })),
+    setMode: (id: string, value: PermissionMode) => {
+      // The user decides anew what the agent may do.
+      alwaysAllowed.delete(id)
+      update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } }))
+    },
     /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
     follow: (target: ChatTarget): void => {
       set({ target })
@@ -2486,6 +2501,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
           if (ask.type === 'permission' && ask.delegate) {
             manager.answer(id, ask, { decision: 'allow' })
           }
+        }
+      }
+    },
+
+    /** Allows this request and the very same one later in the thread, also when that already waits. */
+    alwaysAllow: (id: string, ask: PermissionAsk): void => {
+      const key = permissionKey(ask)
+      if (key === null) {
+        return
+      }
+      alwaysAllowed.set(id, new Set(alwaysAllowed.get(id)).add(key))
+      for (const waiting of state.live[id]?.asks ?? []) {
+        if (waiting.type === 'permission' && permissionKey(waiting) === key) {
+          manager.answer(id, waiting, { decision: 'allow' })
         }
       }
     },

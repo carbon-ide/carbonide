@@ -165,6 +165,28 @@ describe('createCodexPrompts', () => {
     ])
   })
 
+  it('gives the exact command or path on its own only when Codex named it', () => {
+    const { events, prompts } = setup()
+    const subject = () => {
+      const event = events.at(-1)
+      return event?.type === 'permission' ? event.subject : null
+    }
+    const command = 'npm test\nrm a.ts'
+    prompts.receive(1, 'item/commandExecution/requestApproval', { command, reason: 'Run the tests' })
+    expect(subject()).toEqual({ kind: 'command', text: command, rest: 'Run the tests' })
+    expect(events.at(-1)).toMatchObject({ detail: `${command}\nRun the tests` })
+    prompts.receive(2, 'item/commandExecution/requestApproval', { reason: 'Run the tests' })
+    expect(subject()).toBeUndefined()
+    prompts.receive(3, 'item/commandExecution/requestApproval', { command, networkApprovalContext: { host: 'a.com' } })
+    expect(subject()).toBeUndefined()
+
+    prompts.noteItem({ type: 'fileChange', id: 'i', changes: [{ path: 'a.ts' }, { path: 'b.ts' }] } as never)
+    prompts.receive(4, 'item/fileChange/requestApproval', { itemId: 'i', grantRoot: '/lib' })
+    expect(subject()).toEqual({ kind: 'edit', text: 'a.ts\nb.ts', rest: 'Allow writing in /lib' })
+    prompts.receive(5, 'item/fileChange/requestApproval', { itemId: 'unknown' })
+    expect(subject()).toBeUndefined()
+  })
+
   it('names the subagent and sends it the feedback before the refusal', () => {
     const { events, responses, prompts } = setup()
     prompts.receive(1, 'item/fileChange/requestApproval', { threadId: 'child', turnId: 't1' })

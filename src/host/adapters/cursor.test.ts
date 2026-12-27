@@ -166,7 +166,11 @@ describe('createCursorAdapter', () => {
     const sessionId = await start({ cwd })
 
     const permission = await next('permission')
-    expect(permission).toMatchObject({ tool: 'Shell', detail: 'npm test\nin /worktree' })
+    expect(permission).toMatchObject({
+      tool: 'Shell',
+      detail: 'npm test\nin /worktree',
+      subject: { kind: 'command', text: 'npm test', rest: 'in /worktree' }
+    })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(executed).toEqual([])
     expect(events.some((event) => event.type === 'session.ended')).toBe(false)

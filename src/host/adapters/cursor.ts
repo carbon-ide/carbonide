@@ -24,7 +24,8 @@ import {
   type AdapterUsagePause,
   type InstructionFile,
   type PermissionDecision,
-  type PermissionMode
+  type PermissionMode,
+  type PermissionSubject
 } from '../../shared/adapters'
 import { cursorToolResult, cursorUsagePause } from './cursor-results'
 import {
@@ -146,19 +147,36 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): P
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }
 
-function describeApproval(request: ToolApprovalRequest): { tool: string; detail: string } | null {
+function describeApproval(
+  request: ToolApprovalRequest
+): { tool: string; detail: string; subject?: PermissionSubject } | null {
   switch (request.kind) {
-    case 'shell':
-      return { tool: 'Shell', detail: `${request.command}\nin ${request.workingDirectory}` }
+    case 'shell': {
+      const place = `in ${request.workingDirectory}`
+      return {
+        tool: 'Shell',
+        detail: `${request.command}\n${place}`,
+        subject: { kind: 'command', text: request.command, rest: place }
+      }
+    }
     case 'write':
       return {
         tool: 'Write',
-        detail: `${request.isNewFile ? 'Create' : 'Edit'} ${request.path}\n${request.diff}`
+        detail: `${request.isNewFile ? 'Create' : 'Edit'} ${request.path}\n${request.diff}`,
+        subject: { kind: 'edit', text: request.path, rest: request.diff }
       }
     case 'delete':
-      return { tool: 'Delete', detail: `Delete ${request.path}` }
+      return {
+        tool: 'Delete',
+        detail: `Delete ${request.path}`,
+        subject: { kind: 'delete', text: request.path, rest: '' }
+      }
     case 'read':
-      return { tool: 'Read', detail: `Read ${request.path} outside the run worktree` }
+      return {
+        tool: 'Read',
+        detail: `Read ${request.path} outside the run worktree`,
+        subject: { kind: 'read', text: request.path, rest: 'This is outside the run worktree.' }
+      }
     case 'mcp':
       return {
         tool: 'MCP',

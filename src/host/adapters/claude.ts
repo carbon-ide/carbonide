@@ -23,6 +23,7 @@ import {
   type AdapterUsagePause,
   type AdapterUsageWindow,
   type PermissionMode,
+  type PermissionSubject,
   type SubagentStatus
 } from '../../shared/adapters'
 import { isRecord, type McpCall } from '../../shared/mcp-apps'
@@ -227,16 +228,43 @@ function cutFields(input: Record<string, unknown>): string[] {
   return names
 }
 
-function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
+function permissionDetail(input: string, options: Parameters<CanUseTool>[2]): string {
   const lines = [
     options.title,
     options.description,
-    inputDetail(input),
+    input,
     options.blockedPath,
     options.decisionReason,
     options.autoModeUnchecked ? 'The automatic safety check did not run for this call.' : undefined
   ]
   return [...new Set(lines.filter((line): line is string => !!line))].join('\n')
+}
+
+/** The field of a tool that says what it works on. */
+const SUBJECTS: Record<string, { kind: PermissionSubject['kind']; field: string } | undefined> = {
+  Bash: { kind: 'command', field: 'command' },
+  Edit: { kind: 'edit', field: 'file_path' },
+  MultiEdit: { kind: 'edit', field: 'file_path' },
+  Write: { kind: 'edit', field: 'file_path' },
+  NotebookEdit: { kind: 'edit', field: 'notebook_path' },
+  Read: { kind: 'read', field: 'file_path' }
+}
+
+function permissionSubject(
+  tool: string,
+  input: Record<string, unknown>,
+  options: Parameters<CanUseTool>[2]
+): PermissionSubject | null {
+  const { kind, field } = (Object.hasOwn(SUBJECTS, tool) && SUBJECTS[tool]) || {}
+  const text = field === undefined ? undefined : input[field]
+  if (!kind || typeof text !== 'string' || !text.trim() || JSON.stringify(input, null, 2).length > MAX_DETAIL) {
+    return null
+  }
+  const others = Object.entries(input)
+    .filter(([name]) => name !== field)
+    // A text with more than one line stays in quotes, so it cannot look like a field of its own.
+    .map(([name, value]) => `${name}: ${typeof value === 'string' && !/[\r\n]/.test(value) ? value : JSON.stringify(value)}`)
+  return { kind, text, rest: permissionDetail(others.join('\n'), options) }
 }
 
 type ClaudeQuestion = { question: string; options: AdapterQuestionOption[]; multiSelect: boolean }
@@ -653,6 +681,7 @@ export function createClaudeAdapter(
         return { behavior: 'allow', updatedInput: toolInput }
       }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
+      const subject = permissionSubject(tool, toolInput, request)
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
           emit({ type: 'plan', sessionId, explanation: plan, steps: [] })
@@ -662,7 +691,8 @@ export function createClaudeAdapter(
           sessionId,
           requestId,
           tool,
-          detail: plan ?? permissionDetail(toolInput, request),
+          detail: plan ?? permissionDetail(inputDetail(toolInput), request),
+          ...(subject ? { subject } : {}),
           ...(request.agentID ? { subagent: subagents.get(request.agentID) ?? 'Subagent' } : {})
         })
       })

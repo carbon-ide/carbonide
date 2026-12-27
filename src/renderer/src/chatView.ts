@@ -1,7 +1,7 @@
-import type { AdapterEvent } from '../../shared/adapters'
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
 import type { ThreadVisual } from '../../shared/threads'
 import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
+import type { PermissionAsk } from './permission'
 import { stepText } from './steps'
 
 type Activity = ChatTool | ChatSubagent
@@ -130,7 +130,7 @@ function finishedMessages(state: ChatState): string[] {
 }
 
 /** Who asks for what, without the details. */
-export function permissionText(ask: Extract<AdapterEvent, { type: 'permission' }>): string {
+export function permissionText(ask: PermissionAsk): string {
   if (ask.app) {
     return `An app of the MCP server ${ask.tool} asks to ${ask.app}.`
   }
