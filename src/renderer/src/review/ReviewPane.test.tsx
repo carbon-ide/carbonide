@@ -418,6 +418,13 @@ describe('the files of a run', () => {
 
     await show('csv', { text: 'name,note\nAda,"a, ""b"""\n' })
     expect(pane().getAllByRole('cell').map((cell) => cell.textContent)).toEqual(['Ada', 'a, "b"'])
+    expect(pane().queryByText(/columns are shown/)).not.toBeInTheDocument()
+
+    const wide = Array.from({ length: 101 }, (_, index) => `c${index + 1}`).join(',')
+    await show('csv', { text: `${wide}\n${wide}\n` })
+    expect(pane().getAllByRole('columnheader')).toHaveLength(100)
+    expect(pane().getAllByRole('cell')).toHaveLength(100)
+    expect(pane().getByText(/Only the first 100 columns are shown/)).toBeInTheDocument()
 
     await show('pdf', { text: undefined, data: btoa('%PDF') })
     expect(await pane().findByTitle('Preview of app/page.tsx')).toHaveAttribute('src', 'blob:preview')

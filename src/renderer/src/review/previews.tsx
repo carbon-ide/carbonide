@@ -1,7 +1,9 @@
 import { useEffect, useState, type ReactElement, type ReactNode } from 'react'
 import type { WorkspaceFile } from '../../../shared/workspace'
 
+/** Together these allow about 50,000 cells, because each one is an element of the page. */
 const MAX_TABLE_ROWS = 500
+const MAX_TABLE_COLUMNS = 100
 
 const INLINE = /(`+)([^`]|[^`][\s\S]*?[^`])\1(?!`)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\s][^*\n]*)\*|!?\[([^\]\n]*)\]\(([^)\n]*)\)/g
 
@@ -143,12 +145,13 @@ export function parseCsv(text: string, maxRows = Infinity): string[][] {
 function CsvTable({ text }: { text: string }): ReactElement {
   const rows = parseCsv(text, MAX_TABLE_ROWS + 2)
   const [head = [], ...body] = rows
+  const isWide = rows.some((row) => row.length > MAX_TABLE_COLUMNS)
   return (
     <>
       <table className="preview__table">
         <thead>
           <tr>
-            {head.map((field, index) => (
+            {head.slice(0, MAX_TABLE_COLUMNS).map((field, index) => (
               <th key={index}>{field}</th>
             ))}
           </tr>
@@ -156,7 +159,7 @@ function CsvTable({ text }: { text: string }): ReactElement {
         <tbody>
           {body.slice(0, MAX_TABLE_ROWS).map((row, index) => (
             <tr key={index}>
-              {row.map((field, column) => (
+              {row.slice(0, MAX_TABLE_COLUMNS).map((field, column) => (
                 <td key={column}>{field}</td>
               ))}
             </tr>
@@ -165,6 +168,9 @@ function CsvTable({ text }: { text: string }): ReactElement {
       </table>
       {body.length > MAX_TABLE_ROWS ? (
         <p className="chat-rail__weak">Only the first {MAX_TABLE_ROWS} rows are shown. The source has all of them.</p>
+      ) : null}
+      {isWide ? (
+        <p className="chat-rail__weak">Only the first {MAX_TABLE_COLUMNS} columns are shown. The source has all of them.</p>
       ) : null}
     </>
   )
