@@ -18,10 +18,11 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SkillsResult } from '../../shared/skills'
 import { loadProjectInstructions } from '../adapters/instructions'
+import { createAgentRunHost } from '../agent-runs'
 import { canCreateSymlink } from '../agent-runs.fixtures'
 import { commitAll, git, interruptGit, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
@@ -710,6 +711,45 @@ describe('why an agent cannot write briefs', () => {
     expect((await checkSkills(root)).askRefusal).toBeUndefined()
     git(top, 'rm', '-q', '--cached', 'packages/web/.carbon/skills')
     expect((await checkSkills(root)).askRefusal).toContain('Git ignores .carbon/skills, so')
+  })
+
+  it.skipIf(!LINKS)('is that the skills are behind another link that the copy does not have', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shared-')))
+    folders.push(top, outside)
+    const root = join(top, 'packages/web')
+    const link = join(root, '.carbon/skills')
+    const askRefusal = async (target: string): Promise<string | undefined> => {
+      symlinkSync(target, link)
+      commitAll(top)
+      // A run copies the committed links, so this is what the agent gets.
+      const runs = createAgentRunHost({ runsDir: mkdtempSync(join(outside, 'runs-')) })
+      const started = runs.start(root)
+      if (!started.ok) {
+        throw new Error(started.error)
+      }
+      const inCopy = existsSync(join(started.run.cwd, INITIALIZE))
+      runs.discard(started.run.id)
+      const refusal = (await checkSkills(root)).askRefusal
+      unlinkSync(link)
+      expect(refusal === undefined).toBe(inCopy)
+      return refusal
+    }
+    put(root, 'package.json', '{}')
+    await add(root)
+    put(top, '.gitignore', 'node_modules\n')
+    renameSync(link, join(top, 'packages/skills'))
+    // Workspaces make such links.
+    mkdirSync(join(top, 'node_modules/@acme'), { recursive: true })
+    symlinkSync('../../packages/skills', join(top, 'node_modules/@acme/skills'))
+    symlinkSync('packages/skills', join(top, 'shared'))
+    symlinkSync(join(top, 'packages/skills'), join(outside, 'skills'))
+
+    expect(await askRefusal('../../../node_modules/@acme/skills')).toContain('Git ignores ../../node_modules/@acme/skills, so')
+    expect(await askRefusal('../../../shared')).toBeUndefined()
+    expect(await askRefusal(join(top, 'node_modules/@acme/skills'))).toBeUndefined()
+    const around = relative(join(root, '.carbon'), join(outside, 'skills'))
+    expect(await askRefusal(around)).toContain('but a link leads from there out of the project')
   })
 })
 

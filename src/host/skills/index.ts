@@ -15,7 +15,7 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   GIT_UNREADABLE,
   NEEDED_SKILL_FILES,
@@ -159,32 +159,40 @@ function leadsOutside(top: string, full: string): boolean {
 }
 
 /**
- * The full paths of the links on the way to the needed files, and of the files that those lead to. No path has a link
- * above it, so git can answer for each of them. Empty when there are no links.
+ * The full paths of the links on the way to the file, also of links that other links lead to, and of the file that they
+ * lead to. No path has a link above it, so git can answer for each of them. Empty when there are no links.
  */
-function linkedEntries(folder: string): string[] {
-  const entries = new Set<string>()
-  for (const path of NEEDED_SKILL_FILES) {
-    let full = folder
-    let linked = false
-    try {
-      for (const name of path.split('/')) {
-        full = join(full, name)
-        if (lstatSync(full).isSymbolicLink()) {
-          entries.add(full)
-          full = realpathSync(full)
-          linked = true
-        }
+function linkedEntries(folder: string, path: string): string[] {
+  const entries: string[] = []
+  const names = path.split('/')
+  let full = folder
+  try {
+    for (let name = names.shift(); name !== undefined; name = names.shift()) {
+      const next = resolve(full, name)
+      if (!lstatSync(next).isSymbolicLink()) {
+        full = next
+        continue
       }
-    } catch {
-      // There is no such file.
-      continue
+      entries.push(next)
+      const target = readlinkSync(next)
+      if (isAbsolute(target) || entries.length > MAX_LINKS) {
+        // A run makes an absolute link lead right to the real place, so the links after it do not count.
+        full = realpathSync(next)
+      } else {
+        names.unshift(...target.split(sep === '/' ? '/' : /[\\/]/))
+      }
     }
-    if (linked) {
-      entries.add(full)
-    }
+  } catch {
+    // There is no such file.
+    return []
   }
-  return [...entries]
+  return entries.length === 0 ? [] : [...entries, full]
+}
+
+/** Whether the path is not below `top`. Does not follow links. */
+function isOutside(top: string, full: string): boolean {
+  const path = relative(top, full)
+  return path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)
 }
 
 /**
@@ -196,9 +204,9 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
   const lost = ignored
     .filter((path) => path === BRIEF_PROBE || NEEDED_SKILL_FILES.includes(path))
     .map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
-  const outside = (top: string): string[] => NEEDED_SKILL_FILES.filter((path) => leadsOutside(top, join(folder, path)))
-  let left = outside(folder)
-  const linked = linkedEntries(folder)
+  let left = NEEDED_SKILL_FILES.filter((path) => leadsOutside(folder, join(folder, path)))
+  const links = new Map(NEEDED_SKILL_FILES.map((path) => [path, linkedEntries(folder, path)]))
+  const linked = [...new Set([...links.values()].flat())]
   if (lost.length === 0 && linked.length === 0 && !failed) {
     return null
   }
@@ -214,7 +222,8 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
     }
     const top = canonicalRoot(found)
     // A worktree has the whole repository, so a link to another folder of it still works there.
-    left = outside(top)
+    // It does not work when it leads out of the repository, also when another link leads back in from there.
+    left = NEEDED_SKILL_FILES.filter((path) => links.get(path)?.some((full) => isOutside(top, full)))
     if (left.length === 0) {
       // Git does not look below a link, so it is asked about the link itself and about where the files really are.
       const answer = await gitIgnoredPaths(top, linked.map((full) => relative(top, full).replaceAll(sep, '/')))
