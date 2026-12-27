@@ -56,6 +56,19 @@ afterEach(() => {
 })
 
 describe('the thread list', () => {
+  it('keeps a result unread when a project with an open chat takes the place of one with a closed chat', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { hidden: true })
+    await finished(rail, 'Work')
+    expect(list().getByText(/Unread result/)).toBeInTheDocument()
+
+    await rail.open('/tmp/two', { hidden: false })
+    expect(list().queryByText(/Unread result/)).not.toBeInTheDocument()
+    await rail.open('/tmp/one', { hidden: true })
+    expect(list().getByText(/Unread result/)).toBeInTheDocument()
+    await rail.open('/tmp/one', { hidden: false })
+    expect(list().queryByText(/Unread result/)).not.toBeInTheDocument()
+  })
+
   it('pins, settles, snoozes, archives and finds threads, also after a restart', async () => {
     const store = memoryStore()
     const rail = await setupRail('/tmp/one', store)

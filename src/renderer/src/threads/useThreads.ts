@@ -106,7 +106,12 @@ export function useThreads(
   }, [api, root, released, replaced])
 
   // Also while the saved threads are read, because the chat can be closed or opened before they are there.
-  useLayoutEffect(() => manager?.setHidden(hidden), [manager, hidden])
+  // Panels are saved for each project, so `hidden` can already be that of the next one while this manager is still here.
+  useLayoutEffect(() => {
+    if (manager?.root === root) {
+      manager?.setHidden(hidden)
+    }
+  }, [manager, root, hidden])
 
   const retry = useCallback(() => {
     if (!reopen || !left || reopening.current) {

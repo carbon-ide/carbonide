@@ -191,14 +191,14 @@ export async function setupRail(
   const files = stubFilesApi()
   files.pathFor.mockImplementation((file) => `/files/${file.name}`)
   const api: RailApi = { chat: chat.api, threads: store, files }
-  const rail = (shown: string | null) => (
+  const rail = (shown: string | null, changed: ThreadsOptions = {}) => (
     <Rail
       api={api}
       root={shown}
       notice={notice}
       initial={initial}
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
-      options={threadsOptions}
+      options={{ ...threadsOptions, ...changed }}
       runs={runs}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
@@ -219,7 +219,7 @@ export async function setupRail(
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
     preferences: () => saved,
-    open: (next: string | null) => act(async () => view.rerender(rail(next))),
+    open: (next: string | null, changed?: ThreadsOptions) => act(async () => view.rerender(rail(next, changed))),
     publish: (event: ChatEvent) => act(() => chat.publish(event)),
     emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
     send: async (text: string): Promise<string> => {
