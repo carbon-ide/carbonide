@@ -7,11 +7,15 @@ import type { OpenThreads } from './useThreads'
 /** The threads of the open project, in the left sidebar. */
 export function ThreadsPanel({
   api,
+  root,
   open,
   notice,
   onOpen
 }: {
   api: Pick<CarbonideApi, 'files'> | undefined
+  /** The open project. */
+  root: string | null
+  /** Null also while the saved threads of the project are read. */
   open: OpenThreads | null
   notice: (text: string) => void
   /** The user chose a thread, started one or dropped files on one, so the chat should be on screen. */
@@ -20,7 +24,7 @@ export function ThreadsPanel({
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
   const manager = open?.manager
   if (!manager) {
-    return <p className="sidebar__empty">Open a project to see its threads.</p>
+    return <p className="sidebar__empty">{root ? 'Reading the threads' : 'Open a project to see its threads.'}</p>
   }
   return (
     <ThreadList

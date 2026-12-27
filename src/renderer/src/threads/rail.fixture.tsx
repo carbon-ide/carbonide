@@ -138,7 +138,7 @@ function Rail({
   return (
     <>
       {/* The parts of the window that belong to the threads. */}
-      <ThreadsPanel api={api} open={open} notice={notice} />
+      <ThreadsPanel api={api} root={root} open={open} notice={notice} />
       <ChatAnnouncer state={open?.state ?? null} preferences={view} />
       <ThreadUndo open={open} />
       <ThreadRail

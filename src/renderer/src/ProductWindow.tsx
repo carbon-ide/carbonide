@@ -879,7 +879,7 @@ export function ProductWindow(): ReactElement {
                 label: 'Threads',
                 icon: <ChatIcon size={16} />,
                 iconOnly: true,
-                panel: <ThreadsPanel api={api} open={threads} notice={pushLine} onOpen={showChat} />
+                panel: <ThreadsPanel api={api} root={projectRoot} open={threads} notice={pushLine} onOpen={showChat} />
               }
             ]}
           />

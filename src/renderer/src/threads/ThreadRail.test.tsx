@@ -56,6 +56,23 @@ afterEach(() => {
 })
 
 describe('the thread list', () => {
+  it('asks for a project only when none is open, not while the saved threads are read', async () => {
+    const store = memoryStore()
+    const rail = await setupRail(null, store)
+    expect(screen.getByText('Open a project to see its threads.')).toBeInTheDocument()
+
+    const saved = await store.load('/tmp/one')
+    let finish: () => void = () => undefined
+    store.load.mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve(saved))))
+    await rail.open('/tmp/one')
+    expect(screen.getByText('Reading the threads')).toBeInTheDocument()
+    expect(screen.queryByText('Open a project to see its threads.')).not.toBeInTheDocument()
+
+    await settle(async () => finish())
+    expect(screen.queryByText('Reading the threads')).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
+  })
+
   it('keeps a result unread when a project with an open chat takes the place of one with a closed chat', async () => {
     const rail = await setupRail('/tmp/one', memoryStore(), { hidden: true })
     await finished(rail, 'Work')
