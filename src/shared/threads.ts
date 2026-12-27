@@ -198,6 +198,8 @@ export type Thread = {
   branch: string | null
   /** The run whose worktree holds the edits of this thread. */
   runId: string | null
+  /** What the user did with the edits of that run, and when. */
+  review?: { result: 'accepted' | 'discarded'; at: number }
   items: ThreadItem[]
   /** Messages from before this thread, which its agent gets but the transcript does not show. Side chats use it. */
   context: ChatMessage[]
@@ -512,6 +514,10 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
+function isThreadReview(value: unknown): value is NonNullable<Thread['review']> {
+  return isRecord(value) && (value.result === 'accepted' || value.result === 'discarded') && isTime(value.at)
+}
+
 function isLeftOut(value: unknown): value is ThreadLeftOut[] {
   return (
     Array.isArray(value) &&
@@ -533,6 +539,7 @@ export function isThread(value: unknown): value is Thread {
     (value.mode === undefined || isThreadMode(value.mode)) &&
     isTextOrNull(value.branch) &&
     isTextOrNull(value.runId) &&
+    (value.review === undefined || isThreadReview(value.review)) &&
     Array.isArray(value.items) &&
     value.items.every(isThreadItem) &&
     isChatMessages(value.context) &&

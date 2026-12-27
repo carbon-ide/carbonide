@@ -715,6 +715,10 @@ export function ProductWindow(): ReactElement {
     void work
       ?.then((result) => {
         if (result.ok) {
+          // A finished run only loses its copy or its message now.
+          if (action !== 'stop' && !run.settled) {
+            manager?.noteReview(runId, action === 'accept' ? 'accepted' : 'discarded')
+          }
           return
         }
         const listed = listedRuns.current.find(({ id }) => id === runId)
@@ -1174,7 +1178,16 @@ export function ProductWindow(): ReactElement {
                 label: 'Threads',
                 icon: <ChatIcon size={16} />,
                 iconOnly: true,
-                panel: <ThreadsPanel api={api} root={projectRoot} open={threads} notice={pushLine} onOpen={showChat} />
+                panel: (
+                  <ThreadsPanel
+                    api={api}
+                    root={projectRoot}
+                    open={threads}
+                    runs={agentRuns}
+                    notice={pushLine}
+                    onOpen={showChat}
+                  />
+                )
               }
             ]}
           />

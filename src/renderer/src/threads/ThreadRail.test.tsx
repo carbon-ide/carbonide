@@ -101,7 +101,7 @@ describe('the thread list', () => {
 
     const check = async ({ user }: Rail): Promise<void> => {
       expect(section('Pinned').getByText('Alpha')).toBeInTheDocument()
-      expect(section('Settled').getByText('Beta')).toBeInTheDocument()
+      expect(section('Done').getByText('Beta')).toBeInTheDocument()
       expect(section('Snoozed').getByText('Gamma')).toBeInTheDocument()
       await user.type(screen.getByLabelText('Search threads'), 'delta reply')
       expect(section('Archived').getByText('The Delta reply')).toBeInTheDocument()
@@ -114,7 +114,7 @@ describe('the thread list', () => {
     expect(lines()).toEqual(['Delta', 'The Delta reply'])
     await check(again)
     await act(again, 'Delta', 'Reopen')
-    expect(section('Active').getByText('Delta')).toBeInTheDocument()
+    expect(section('Done').getByText('Delta')).toBeInTheDocument()
   })
 
   it('switches threads and undoes an action', async () => {
@@ -125,7 +125,7 @@ describe('the thread list', () => {
     expect(lines()).toEqual(['Alpha', 'Done.'])
     await act(rail, 'Beta', 'Settle')
     await rail.user.click(screen.getByRole('button', { name: 'Undo' }))
-    expect(section('Active').getByText('Beta')).toBeInTheDocument()
+    expect(section('Done').getByText('Beta')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
   })
 
@@ -205,14 +205,14 @@ describe('the thread list', () => {
     await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
     let read: (result: FilesResult) => void = () => undefined
     rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
-    drop(section('Active').getByText('New thread').closest('li')!, {
+    drop(section('Working').getByText('New thread').closest('li')!, {
       files: [new File([''], 'a.txt')],
       types: ['Files'],
       getData: () => ''
     })
     await rail.user.click(openRow('Alpha'))
     await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
-    await rail.user.click(section('Active').getByText('New thread'))
+    await rail.user.click(section('Working').getByText('New thread'))
     expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
   })
 })
@@ -459,9 +459,11 @@ describe('the open thread', () => {
     await finished(rail, 'Alpha')
     const side = await rail.send('/side Run the tests')
     await rail.user.click(screen.getByRole('button', { name: 'Close side chat' }))
-    expect(section('Active').getByText('Side chat: Working')).toBeInTheDocument()
+    expect(section('Working').getByText('Side chat is working')).toBeInTheDocument()
+    expect(section('Working').getByText('Side chat: Working')).toBeInTheDocument()
     rail.emit(side, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'npm test' })
-    expect(section('Active').getByText('Side chat: Needs approval')).toBeInTheDocument()
+    expect(section('Working').getByText('Side chat needs your answer')).toBeInTheDocument()
+    expect(section('Working').getByText('Side chat: Needs your answer')).toBeInTheDocument()
     await rail.user.click(screen.getByRole('button', { name: 'Side chat: Run the tests (Needs approval)' }))
     expect(screen.getByRole('region', { name: 'Permission request' })).toBeInTheDocument()
   })
@@ -472,13 +474,13 @@ describe('the open thread', () => {
     const side = await rail.send('/side Run the tests')
     await rail.user.click(screen.getByRole('button', { name: 'Close side chat' }))
     await rail.user.click(list().getByRole('button', { name: 'Actions for Alpha' }))
-    const archive = list().getByRole('button', { name: 'Archive' })
-    expect(archive).toBeDisabled()
+    const archive = () => list().getByRole('button', { name: 'Archive' })
+    expect(archive()).toBeDisabled()
     rail.emit(side, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'npm test' })
-    expect(archive).toBeDisabled()
+    expect(archive()).toBeDisabled()
     rail.emit(side, { type: 'session.ended', reason: 'completed' })
-    expect(archive).toBeEnabled()
-    await rail.user.click(archive)
+    expect(archive()).toBeEnabled()
+    await rail.user.click(archive())
     expect(section('Archived')).toBeDefined()
   })
 
@@ -490,7 +492,7 @@ describe('the open thread', () => {
     rail.emit(id, { type: 'session.ended', reason: 'completed' })
     await rail.user.click(screen.getAllByRole('button', { name: 'Fork from here' })[0]!)
     expect(lines()).toEqual(['One', 'First'])
-    expect(section('Active').getByText('One (fork)')).toBeInTheDocument()
+    expect(section('Done').getByText('One (fork)')).toBeInTheDocument()
   })
 
   it('pastes a copied thread reference as a chip', async () => {
@@ -647,7 +649,7 @@ describe('the open thread', () => {
     rail.publish({ chatId: 'child', event: { type: 'chat.started', provider: 'codex', runId: 'run-child', branch: null } })
     rail.emit(parent, { type: 'session.ended', reason: 'completed' })
     expect(section('Working').getByText('Build it')).toBeInTheDocument()
-    expect(section('Working').getByText('Child thread: Working')).toBeInTheDocument()
+    expect(section('Working').getByText('Child thread is working')).toBeInTheDocument()
     expect(screen.getAllByText('Accept')).toHaveLength(1)
 
     await rail.user.click(screen.getByRole('button', { name: 'Thread: Tests' }))
@@ -659,7 +661,7 @@ describe('the open thread', () => {
     await rail.user.click(screen.getByRole('button', { name: 'Stop child threads' }))
     expect(rail.api.stop).toHaveBeenLastCalledWith('child')
     rail.emit('child', { type: 'session.ended', reason: 'cancelled' })
-    expect(section('Active').getByText('Build it')).toBeInTheDocument()
+    expect(section('Done').getByText('Build it')).toBeInTheDocument()
 
     // The parent is Supervised, so the child cannot be anything wider.
     await rail.user.click(child.getByRole('combobox', { name: 'Child permissions for Codex' }))

@@ -1,5 +1,5 @@
 import { useCallback, type ReactElement } from 'react'
-import type { CarbonideApi } from '../../../shared/ipc'
+import type { AgentRunSnapshot, CarbonideApi } from '../../../shared/ipc'
 import { Button } from '../ui'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
@@ -9,6 +9,7 @@ export function ThreadsPanel({
   api,
   root,
   open,
+  runs,
   notice,
   onOpen
 }: {
@@ -17,6 +18,7 @@ export function ThreadsPanel({
   root: string | null
   /** Null also while the saved threads of the project are read. */
   open: OpenThreads | null
+  runs: AgentRunSnapshot[]
   notice: (text: string) => void
   /** The user chose a thread, started one or dropped files on one, so the chat should be on screen. */
   onOpen?: () => void
@@ -30,6 +32,7 @@ export function ThreadsPanel({
     <ThreadList
       manager={manager}
       state={open.state}
+      runs={runs}
       pathOf={pathOf}
       onOpen={onOpen}
       onAttach={(id, paths) => {

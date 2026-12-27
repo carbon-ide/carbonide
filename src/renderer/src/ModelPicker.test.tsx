@@ -301,7 +301,7 @@ describe('the model picker', () => {
     expect(listed('Working')).toEqual(
       expect.arrayContaining([expect.stringContaining('Claude · opus'), expect.stringContaining('Claude · haiku')])
     )
-    expect(listed('Active')).toEqual([expect.stringContaining('Codex · gpt')])
+    expect(listed('Done')).toEqual([expect.stringContaining('Codex · gpt')])
     await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
     expect(lines()).toEqual(['Compare', 'From GPT'])
     // The other models were for that one message.

@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
-import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
+import { RUN_NOT_AVAILABLE, type AgentRunActionResult, type AgentRunList } from '../../shared/agent-runs'
 import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
@@ -23,6 +23,7 @@ import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { startTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
+import { newThread } from './threads/model'
 import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
@@ -1550,7 +1551,7 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Chat panel' }))
       await user.click(screen.getByRole('tab', { name: 'Threads' }))
       const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
-      await user.click(threads.getByRole('button', { name: /^Work.*First agent/ }))
+      await user.click(threads.getByRole('button', { name: /^Work(?!ing$)/ }))
       expect(panel('chat-panel')).toBeVisible()
 
       await choose(user, 'Run', 'Stop turn')
@@ -1609,13 +1610,66 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Chat panel' }))
       await user.click(screen.getByRole('tab', { name: 'Threads' }))
       const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
-      const row = threads.getByRole('button', { name: /^Work.*First agent/ })
+      const row = threads.getByRole('button', { name: /^Work(?!ing$)/ })
       const dataTransfer = { files: [new File([''], 'a.txt')], types: ['Files'], getData: () => '' }
       await act(async () => {
         fireEvent.drop(row, { dataTransfer })
       })
       expect(panel('chat-panel')).toBeVisible()
       expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['Accept', true, 'Accepted today'],
+      ['Discard', true, 'Discarded today'],
+      ['Accept', false, '1 file to review']
+    ] as const)('says in the list what became of the edits of a thread: %s (%s)', async (action, ok, line) => {
+      const { user } = await openWindow(() => {
+        const thread = newThread({
+          now: Date.now(),
+          title: 'Greeting',
+          runId: 'run-1',
+          items: [{ kind: 'user', text: 'Greeting' }]
+        })
+        const { agentRun } = window.carbonide
+        const root = '/tmp/mini-next'
+        window.carbonide.threads = memoryStore({ [root]: { version: 1, openThreadId: thread.id, threads: [thread] } })
+        const run = {
+          id: 'run-1',
+          projectRoot: root,
+          canonicalRoot: root,
+          settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
+          cwd: '/runs/run-1',
+          isolation: 'worktree' as const,
+          warning: null,
+          status: 'review' as const,
+          changed: ['lib/greet.ts'],
+          changes: [{ path: 'lib/greet.ts', kind: 'edited' as const }]
+        }
+        let update: (list: AgentRunList) => void = () => undefined
+        agentRun.list = vi.fn().mockResolvedValue({ runs: [run] })
+        agentRun.onUpdated = (listener) => {
+          update = listener
+          return () => undefined
+        }
+        const answer = async (): Promise<AgentRunActionResult> => {
+          if (ok) {
+            update({ runs: [] })
+            return { ok: true, run: null }
+          }
+          return { ok: false, error: 'The disk is full.' }
+        }
+        agentRun.accept = vi.fn(answer)
+        agentRun.discard = vi.fn(answer)
+      })
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      expect(threads.getByText('1 file to review')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: action }))
+      expect(await threads.findByText(line)).toBeInTheDocument()
     })
 
     it.each(['completed', 'error'] as const)('keeps a turn unread that ends while the chat is closed: %s', async (reason) => {

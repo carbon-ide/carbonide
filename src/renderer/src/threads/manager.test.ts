@@ -92,8 +92,11 @@ async function setup({
       return chatId
     },
     openId: () => manager.getState().openId ?? '',
-    section: (id: string) =>
-      threadSections(manager.getState()).find(({ threads }) => threads.some((thread) => thread.id === id))?.section,
+    /** The group of the thread in the list. The settled ones are Done too, but they do not go on by themselves. */
+    section: (id: string) => {
+      const found = threadSections(manager.getState()).find(({ threads }) => threads.some((thread) => thread.id === id))
+      return found?.section === 'Done' && get(id).settledAt !== null ? 'Done, settled' : found?.section
+    },
     status: (id: string) => statusOf(manager.getState(), get(id)),
     /** Sends a message in a new thread, and ends its turn with a reply. */
     talk: async (text: string, reply: string | null = 'Done.'): Promise<string> => {
@@ -130,7 +133,7 @@ describe('the thread list', () => {
     expect([section(first), status(first)]).toEqual(['Working', 'working'])
 
     emit(first, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
-    expect([section(first), status(first)]).toEqual(['Active', 'approval'])
+    expect([section(first), status(first)]).toEqual(['Working', 'approval'])
     emit(first, { type: 'request.resolved', requestId: 'p' })
     emit(first, { type: 'question', requestId: 'q', prompt: 'Which?' })
     expect(status(first)).toBe('input')
@@ -169,13 +172,13 @@ describe('the thread list', () => {
     emit(id, { type: 'text', text: 'Working on it.' })
     expect(section(id)).toBe('Snoozed')
     emit(id, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'ls' })
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Working')
     snooze()
     emit(id, { type: 'question', requestId: 'q', prompt: 'Which?' })
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Working')
     snooze()
     emit(id, { type: 'session.ended', reason: 'error', error: 'Overloaded' })
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Done')
     snooze()
     manager.setDraft(id, { text: 'Again' })
     manager.send(id)
@@ -183,7 +186,7 @@ describe('the thread list', () => {
     emit(id, { type: 'session.ended', reason: 'completed' })
     snooze()
     await vi.advanceTimersByTimeAsync(HOUR + 20_000)
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Done')
   })
 
   it('settles after a week without use, and a new message brings the thread back', async () => {
@@ -192,7 +195,7 @@ describe('the thread list', () => {
     manager.setNeverSettle(never, true)
     vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
     manager.sweep()
-    expect([section(id), section(never)]).toEqual(['Settled', 'Active'])
+    expect([section(id), section(never)]).toEqual(['Done, settled', 'Done'])
     manager.setDraft(id, { text: 'More' })
     manager.send(id)
     expect(section(id)).toBe('Working')
@@ -203,7 +206,7 @@ describe('the thread list', () => {
     const id = await talk('Work')
     const actions = {
       Pinned: () => manager.pin(id),
-      Settled: () => manager.settle(id),
+      'Done, settled': () => manager.settle(id),
       Snoozed: () => manager.snooze(id, Date.now() + HOUR),
       Archived: () => manager.archive(id)
     }
@@ -212,7 +215,7 @@ describe('the thread list', () => {
       expect(section(id)).toBe(name)
       await vi.advanceTimersByTimeAsync(UNDO_MS - 1)
       manager.undo()
-      expect(section(id)).toBe('Active')
+      expect(section(id)).toBe('Done')
     }
     manager.newThread()
     const draft = openId()
@@ -313,7 +316,8 @@ describe('the queue of a thread that is settled, archived or snoozed', () => {
   })
 
   it.each(['snooze', 'settle', 'archive'] as const)('brings the thread back after %s when a message is queued', async (action) => {
-    const { manager, section, id, write, end, sent } = await withSide()
+    const { manager, section, id, side, write, end, sent } = await withSide()
+    await end(side)
     write(id, 'Go on')
     await vi.advanceTimersByTimeAsync(0)
     manager[action](id, Date.now() + HOUR)
@@ -322,7 +326,7 @@ describe('the queue of a thread that is settled, archived or snoozed', () => {
     await end(id)
     expect(sent().at(-1)).toBe('Next')
     await end(id)
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Done')
   })
 
   it('is paused too when the thread settles by itself', async () => {
@@ -334,7 +338,7 @@ describe('the queue of a thread that is settled, archived or snoozed', () => {
     expect(queue(side).paused).toBe(false)
     vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
     manager.sweep()
-    expect(section(id)).toBe('Settled')
+    expect(section(id)).toBe('Done, settled')
     expect(queue(side)).toEqual({ texts: ['And then?'], paused: true })
   })
 })
@@ -359,7 +363,7 @@ describe('a restart', () => {
     manager.flush()
 
     const after = await setup({ store: memoryStore(before.store.saved) })
-    expect([pinned, settled, snoozed, archived].map(after.section)).toEqual(['Pinned', 'Settled', 'Snoozed', 'Archived'])
+    expect([pinned, settled, snoozed, archived].map(after.section)).toEqual(['Pinned', 'Done, settled', 'Snoozed', 'Archived'])
     expect(after.openId()).toBe(open)
     expect(after.get(open).items.map((item) => item.kind)).toEqual(['user', 'note'])
     after.manager.setDraft(open, { text: 'Go on' })
@@ -740,7 +744,7 @@ describe('sending', () => {
   })
 
   it.each([
-    ['ends the snooze of a thread whose turn is refused', false, 'Active'],
+    ['ends the snooze of a thread whose turn is refused', false, 'Done'],
     ['keeps the snooze when the user stopped the turn', true, 'Snoozed']
   ])('%s', async (_name, stops, place) => {
     const { manager, api, section, openId } = await setup()
@@ -1764,7 +1768,7 @@ describe('side chats and forks', () => {
     manager.send(draft)
     const side = manager.getState().sideId ?? ''
     manager.open(other)
-    expect(section(draft)).toBe('Active')
+    expect(section(draft)).toBe('Working')
     manager.newThread()
     expect(openId()).not.toBe(draft)
 
@@ -1773,7 +1777,7 @@ describe('side chats and forks', () => {
     expect(section(side)).toBe('Working')
     manager.undo()
     expect(get(side).parentId).toBe(draft)
-    expect(section(draft)).toBe('Active')
+    expect(section(draft)).toBe('Working')
   })
 
   it('starts a new run in a new thread after another one went back to before its first message', async () => {
@@ -1827,7 +1831,7 @@ describe('side chats and forks', () => {
     expect(context).toHaveLength(2)
 
     manager.open(from)
-    expect(section(fork)).toBe('Active')
+    expect(section(fork)).toBe('Working')
     manager.newThread()
     expect(openId()).not.toBe(fork)
     expect(get(fork)).toMatchObject({ context, items })
@@ -2091,7 +2095,7 @@ describe('child threads', () => {
     expect(notice).toHaveBeenCalledWith(expect.stringContaining('can be archived when'))
 
     emit(child, { type: 'session.ended', reason: 'completed' })
-    expect(section(parent)).toBe('Active')
+    expect(section(parent)).toBe('Done')
     manager.archive(parent)
     expect(section(parent)).toBe('Archived')
   })
@@ -2240,7 +2244,7 @@ describe('child threads', () => {
 
     const { manager, get, section } = await setup({ store: memoryStore(before.store.saved) })
     expect(get(child)).toMatchObject({ title: 'Tests', delegated: true, running: false, parentId: parent })
-    expect(section(parent)).toBe('Active')
+    expect(section(parent)).toBe('Done')
     manager.addSideResult(child)
     expect(get(parent).items.at(-1)).toMatchObject({ kind: 'side', text: 'All pass.', delegated: true })
     expect(get(parent).undelivered[0]?.text).toContain('result of a child thread')
@@ -2698,7 +2702,7 @@ describe('usage limits', () => {
     manager.sweep()
     expect(api.send).toHaveBeenCalledTimes(3)
     expect(status(side)).toBe('working')
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Working')
     emit(side, limitAt(Date.now() + HOUR))
     expect(get(side).limit?.resume).toBe(true)
   })
@@ -2712,7 +2716,7 @@ describe('usage limits', () => {
     await vi.advanceTimersByTimeAsync(0)
     vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
     manager.sweep()
-    expect(section(id)).toBe('Active')
+    expect(section(id)).toBe('Working')
     emit(side, limitAt(Date.now() + HOUR))
     expect(get(side).limit?.resume).toBe(true)
     manager.resume(side)
@@ -2720,7 +2724,7 @@ describe('usage limits', () => {
     await vi.advanceTimersByTimeAsync(0)
     emit(side, { type: 'session.ended', reason: 'completed' })
     manager.sweep()
-    expect(section(id)).toBe('Settled')
+    expect(section(id)).toBe('Done, settled')
   })
 
   /** A thread in Full access that waits for a reset, and that Carbonide reads again only after it. */
@@ -3078,7 +3082,7 @@ describe('usage limits', () => {
   })
 
   it.each([
-    ['resume', 'Active', true],
+    ['resume', 'Working', true],
     ['snooze', 'Snoozed', false]
   ] as const)('can %s by default', async (onLimit, place, resume) => {
     const { emit, get, section, talk } = await setup({ onLimit })

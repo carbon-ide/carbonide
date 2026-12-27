@@ -3905,6 +3905,10 @@ body,
   background: var(--color-needs-you);
 }
 
+.thread-dot--new {
+  background: var(--color-string);
+}
+
 .thread-tabs__history {
   position: absolute;
   z-index: 5;
@@ -4081,13 +4085,17 @@ body,
   gap: 4px;
   align-items: center;
   width: 100%;
-  padding: 8px 4px 4px;
+  padding: 12px 9px 6px;
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
+}
+
+.thread-list__section[aria-expanded='true']:not(:hover, :focus-visible) > svg {
+  opacity: 0;
 }
 
 .thread-list__empty {
@@ -4110,13 +4118,31 @@ body,
   align-items: flex-start;
 }
 
+.thread-list__line:hover,
+.thread-list__line:has(> [aria-current]),
+.thread-list__sides .thread-list__open:hover,
+.thread-list__sides .thread-list__open[aria-current] {
+  border-radius: var(--radius-control);
+  background: var(--color-raised-background);
+}
+
+.thread-list__line > .ui-icon-button {
+  align-self: center;
+}
+
+/* Only for the row in use, so the list stays calm. It is always there without a mouse. */
+@media (hover: hover) {
+  .thread-list__line:not(:hover, :focus-within, :has(> [aria-expanded='true'])) > .ui-icon-button {
+    opacity: 0;
+  }
+}
+
 .thread-list__open {
   display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
   min-width: 0;
-  padding: 6px;
+  padding: 5px 6px 6px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -4126,12 +4152,35 @@ body,
   cursor: pointer;
 }
 
-.thread-list__open:hover,
-.thread-list__open[aria-current] {
-  background: var(--color-raised-background);
+.thread-list__sides .thread-list__open {
+  box-sizing: border-box;
+  width: 100%;
+  padding-left: 22px;
+}
+
+.thread-list__sign {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 17px;
+  height: 18px;
+  color: var(--color-text-muted);
+}
+
+.thread-list__sign > .thread-dot {
+  margin-left: 2px;
+}
+
+.thread-list__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .thread-list__title,
+.thread-list__state,
 .thread-list__excerpt {
   overflow: hidden;
   font-size: 13px;
@@ -4139,31 +4188,10 @@ body,
   white-space: nowrap;
 }
 
+.thread-list__state,
 .thread-list__excerpt {
   color: var(--color-text-muted);
   font-size: 11px;
-}
-
-.thread-list__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.thread-list__status--approval,
-.thread-list__status--input,
-.thread-list__status--limited {
-  color: var(--color-needs-you);
-}
-
-.thread-list__status--unread {
-  color: var(--color-string);
-}
-
-.thread-list__status--working {
-  color: var(--color-text);
 }
 
 .thread-list__actions,

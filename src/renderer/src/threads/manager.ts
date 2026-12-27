@@ -445,12 +445,11 @@ export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
 
 const SIDE_STATUSES: ThreadStatus[] = ['approval', 'input', 'limited', 'unread', 'working']
 
-/** The side chat or child thread with the most urgent status, or null when none needs a look. */
-export function urgentSideOf(state: ThreadsState, thread: Thread): { side: Thread; status: ThreadStatus } | null {
-  const sides = state.threads
-    .filter((entry) => entry.parentId === thread.id)
-    .map((side) => ({ side, status: statusOf(state, side) }))
-  return SIDE_STATUSES.flatMap((status) => sides.find((entry) => entry.status === status) ?? [])[0] ?? null
+/** The child threads, and the side chats that need a look. The list has them under their parent. */
+export function listedSides(state: ThreadsState, thread: Thread): Thread[] {
+  return state.threads
+    .filter((entry) => entry.parentId === thread.id && (entry.delegated || SIDE_STATUSES.includes(statusOf(state, entry))))
+    .sort((left, right) => left.createdAt - right.createdAt)
 }
 
 const BUSY: ThreadStatus[] = ['approval', 'input', 'working']
@@ -494,6 +493,12 @@ function isUnused(threads: Thread[], thread: Thread): boolean {
   return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))
 }
 
+/** The work of the thread goes on, or a message of it was not sent yet. */
+function isUnfinished(state: ThreadsState, thread: Thread): boolean {
+  const status = statusOf(state, thread)
+  return BUSY.includes(status) || status === 'limited' || isDraft(thread) || hasBusySide(state, thread)
+}
+
 /** The threads of the list by section. Side chats belong to their parent, and an unused draft shows only while open. */
 export function threadSections(state: ThreadsState): Array<{ section: ThreadSection; threads: Thread[] }> {
   const listed = state.threads.filter(
@@ -502,7 +507,7 @@ export function threadSections(state: ThreadsState): Array<{ section: ThreadSect
   return SECTIONS.map((section) => ({
     section,
     threads: listed
-      .filter((thread) => threadSection(thread, listStatusOf(state, thread)) === section)
+      .filter((thread) => threadSection(thread, isUnfinished(state, thread)) === section)
       .sort(compareThreads)
   }))
 }
@@ -1599,7 +1604,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         turn.provider = provider
       }
       nameProvider(thread, provider)
-      update(chatId, (current) => ({ ...current, runId, branch }))
+      update(chatId, (current) => ({ ...current, runId, branch, review: undefined }))
       if (turn && checkpointId) {
         turn.checkpoint = { id: checkpointId, runId }
         markCheckpoint(chatId)
@@ -1935,9 +1940,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return
     }
     const message = messageOf(draft)
-    const order = threadSections(state).flatMap(({ section, threads }) =>
-      section === 'Pinned' || section === 'Active' ? threads : []
-    )
+    // A thread at work has nothing for the user yet, and with one that is put away the user is done.
+    const order = threadSections(state)
+      .flatMap(({ threads }) => threads)
+      .filter(
+        (entry) =>
+          entry.archivedAt === null &&
+          entry.snoozedUntil === null &&
+          entry.settledAt === null &&
+          (entry.pinned !== null || listStatusOf(state, entry) !== 'working')
+      )
     // A fork that has not sent anything yet is the start of each of the threads.
     const start: Partial<Thread> =
       isDraft(thread) && thread.context.length > 0
@@ -2675,7 +2687,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       place(id, 'Archived', { archivedAt: now(), snoozedUntil: null, pinned: null })
     },
-    /** Back to the active threads. The week of inactivity starts again. */
+    /** Remembers for the list what the user did with the edits of a run. */
+    noteReview: (runId: string, result: 'accepted' | 'discarded'): void => {
+      if (state.threads.some((thread) => thread.runId === runId)) {
+        set({
+          threads: state.threads.map((thread) =>
+            thread.runId === runId ? { ...thread, review: { result, at: now() } } : thread
+          )
+        })
+      }
+    },
+    /** Takes the thread out of the archive, the snoozed and the settled ones. The week of inactivity starts again. */
     reopen: (id: string) =>
       update(id, (thread) => ({ ...thread, settledAt: null, snoozedUntil: null, archivedAt: null, activeAt: now() })),
     setNeverSettle: (id: string, neverSettle: boolean) => update(id, (thread) => ({ ...thread, neverSettle })),
