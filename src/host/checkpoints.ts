@@ -33,6 +33,8 @@ const RESTORE_BATCH = 100
 /** How much of them is in memory at once. Git writes a larger file straight to the disk. */
 const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
 const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
+/** Git does not say whether the read or the write failed, and a full disk is what the user can do something about. */
+const UNWRITTEN_FILE = 'A large file of the checkpoint could not be copied. Check that the disk has enough free space.'
 /** What decides how git converts a file, apart from the settings in its config. */
 const CONVERSION_ATTRIBUTES = ['text', 'crlf', 'eol', 'ident', 'filter', 'working-tree-encoding']
 /** Only the runs that were used last keep their list of known files. */
@@ -452,7 +454,7 @@ export function createCheckpoints(): Checkpoints {
         const file = join(folder, oid)
         const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
         if (!written || lstatSync(file).size !== size) {
-          throw new Error(UNREADABLE_FILE)
+          throw new Error(UNWRITTEN_FILE)
         }
         continue
       }

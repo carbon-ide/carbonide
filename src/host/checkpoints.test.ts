@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto'
 import {
   appendFileSync,
   chmodSync,
@@ -8,6 +9,7 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  truncateSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -143,6 +145,21 @@ describe('a restore', () => {
     expect(restore('before')).toEqual({ ok: true })
     expect([read('a.txt'), read('locked/b.txt'), read('old/c.txt')]).toEqual(['a\n', 'b\n', 'c\n'])
     expect([has('report'), has('new')]).toEqual([false, false])
+  })
+
+  it('mentions the free disk space when a large file cannot be copied', () => {
+    const { cwd, project, workspace, save, restore, write, read, leftovers } = openWith()
+    writeFileSync(join(cwd, 'large.bin'), randomBytes(17 * 1024 * 1024))
+    save('before')
+    write('large.bin', 'newer\n')
+    // A test cannot fill the disk, but git also stops halfway when the end of the object is missing.
+    const oid = git(cwd, ['rev-parse', `refs/carbonide/checkpoints/${workspace().id}/before:large.bin`])
+    const object = join(project, '.git/objects', oid.slice(0, 2), oid.slice(2))
+    chmodSync(object, 0o644)
+    truncateSync(object, 1024 * 1024)
+    expect(restore('before')).toEqual({ ok: false, error: expect.stringContaining('enough free space') })
+    expect(read('large.bin')).toBe('newer\n')
+    expect(leftovers()).toEqual([])
   })
 
   it('is refused when a file became a folder with an ignored file in it', () => {
