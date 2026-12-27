@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { containedPath, readContainedFile } from '../host/contained-file'
-import { setJsonText } from '../shared/json-text'
+import { jsonValue, parseJsonText, setJsonText } from '../shared/json-text'
 import {
   BUILT_IN_THEMES,
   defaultTheme,
@@ -64,6 +64,15 @@ function firstFree(wanted: string, separator: string, isTaken: (name: string) =>
   return name
 }
 
+/** What a text says for `extends`, also when it is no working theme. */
+function extendsOf(text: string): unknown {
+  try {
+    return (jsonValue(parseJsonText(text)) as { extends?: unknown } | null)?.extends
+  } catch {
+    return undefined
+  }
+}
+
 const failure = (error: string): ThemeFailure => ({ ok: false, error })
 
 /** Changes the files of the themes folder. `themes` gives the working themes, and `changed` runs after each write. */
@@ -109,8 +118,8 @@ export function createThemeFiles(options: {
     )
   }
 
-  /** Replaces a file in one step, so nobody ever reads half of it. */
-  const write = (id: string, text: string): ThemeText => {
+  /** Replaces a file that says `current` in one step, so nobody ever reads half of it. */
+  const write = (id: string, text: string, current: string): ThemeText => {
     const found = find(id)
     if (!found.ok) {
       return found
@@ -120,16 +129,19 @@ export function createThemeFiles(options: {
       return failure(parsed.error)
     }
     // The reader would refuse a theme without a base after the next start, when it has no last colors.
-    const resolved = resolveTheme(id, (name) => {
-      if (name === id) {
-        return parsed.theme
+    // Only a new base is checked, because refusing another edit would not repair a base that is broken on disk.
+    if (parsed.theme.extends !== extendsOf(current)) {
+      const resolved = resolveTheme(id, (name) => {
+        if (name === id) {
+          return parsed.theme
+        }
+        const base = read(name)
+        const file = base.ok ? parseThemeFile(base.text, `${name}.json`) : undefined
+        return file?.ok ? file.theme : undefined
+      })
+      if (!resolved.ok) {
+        return failure(`${resolved.culprit}.json: ${resolved.reason}`)
       }
-      const base = read(name)
-      const file = base.ok ? parseThemeFile(base.text, `${name}.json`) : undefined
-      return file?.ok ? file.theme : undefined
-    })
-    if (!resolved.ok) {
-      return failure(`${resolved.culprit}.json: ${resolved.reason}`)
     }
     if (Buffer.byteLength(text) > MAX_THEME_BYTES) {
       return failure(`${found.fileName} would be larger than ${MAX_THEME_BYTES / 1024} KB.`)
@@ -198,7 +210,7 @@ export function createThemeFiles(options: {
       if (file.text !== base && file.text !== text) {
         return { ...failure(`${id}.json was changed by another app.`), current: file.text }
       }
-      return file.text === text ? file : write(id, text)
+      return file.text === text ? file : write(id, text, file.text)
     },
     shared: (id) => {
       const file = read(id)

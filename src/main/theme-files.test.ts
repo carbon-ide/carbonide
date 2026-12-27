@@ -125,6 +125,21 @@ describe('changes of a theme file', () => {
     expect(files.save('kelp', extending('own'), KELP)).toMatchObject({ ok: true })
   })
 
+  it.each([
+    ['a wrong color', KELP.replace('#E2EFEA', 'red')],
+    ['no valid JSON', '{']
+  ])('checks a base with %s only when the theme starts to extend it', (_, broken) => {
+    const deep = KELP.replace('"type"', '"extends": "kelp",\n  "type"')
+    const { files, text } = setup({ 'kelp.json': broken, 'deep.json': deep, 'own.json': KELP })
+    const recolored = deep.replace('#E2EFEA', '#ABCDEF')
+    expect(files.save('deep', recolored, deep)).toMatchObject({ ok: true })
+    expect(text('deep.json')).toBe(recolored)
+    expect(files.save('own', deep, KELP)).toMatchObject({
+      error: 'own.json: "extends" names "kelp", but there is no working theme with that name.'
+    })
+    expect(text('own.json')).toBe(KELP)
+  })
+
   it('refuses built-in themes, other paths and files that are gone', () => {
     const { files, folder } = setup({ 'kelp.json': KELP })
     writeFileSync(join(folder, '..', 'outside.json'), KELP)
