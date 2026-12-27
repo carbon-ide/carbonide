@@ -37,11 +37,11 @@ export function StatusBar({
         ? counted(changes, 'change to review', 'changes to review')
         : null
   const connection =
-    heartbeat === null ? 'Host starting' : project === null ? null : agent ? `${agent} connected` : 'No agent connected'
+    heartbeat === null ? 'Host starting' : agent ? `${agent} connected` : project === null ? null : 'No agent connected'
   return (
     <footer className="status-bar">
       <div className="status-bar__side">
-        {project === null ? <span>No project</span> : null}
+        {project === null ? <span>No project open</span> : null}
         {branch ? (
           <span className="status-bar__branch" title={`Branch ${branch}`}>
             <BranchIcon size={16} />
