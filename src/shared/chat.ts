@@ -2,6 +2,7 @@ import {
   isAbsoluteAttachmentPath,
   isAdapterCapabilities,
   isAdapterEvent,
+  isAdapterMcpServers,
   isAdapterProvider,
   isPermissionDecision,
   isPermissionMode,
@@ -9,12 +10,14 @@ import {
   type AdapterCapabilities,
   type AdapterDescriptor,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type AdapterUsageWindow,
   type PermissionDecision,
   type PermissionMode
 } from './adapters'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import type { ChatAppRequest, ChatAppResult } from './mcp-apps'
 
 /** The longest message a user can type, in characters. */
 export const MESSAGE_LIMIT = 120_000
@@ -180,7 +183,23 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
+  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next four. */
+  visuals?: true
+  /** The MCP servers of the user, with their secrets. */
+  mcpServers?: AdapterMcpServers
+  /** The names of the servers whose `Authorization` header is a login. Carbonide renews it, so its value changes. */
+  mcpLogins?: string[]
+  /** The names of the skills that the agent must not get. */
+  hiddenSkills?: string[]
+  /** Why some servers are missing. The user is told when the turn starts. */
+  setupProblems?: string[]
 }
+
+/** What the settings of Carbonide give a session. */
+export type ChatSetup = Pick<
+  ChatSendRequest,
+  'visuals' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
+>
 
 export type ChatSteerRequest = ChatPrompt & {
   chatId: string
@@ -290,8 +309,11 @@ export type ChatSkill = {
 /** A skill that no message can use. The reason names its path and is safe to show. */
 export type LeftOutSkill = { name: string; reason: string }
 
-/** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
-export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[] }
+/**
+ * What the composer can mention. Paths are relative to the project, and a folder ends with a slash. The user hid the
+ * skills in `hidden`, so no message can use them.
+ */
+export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[]; hidden?: ChatSkill[] }
 
 export type ChatApi = {
   /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
@@ -310,6 +332,8 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  /** Does what the page of an MCP server asks for. It can wait for the user, who gets a permission request. */
+  app: (request: ChatAppRequest) => Promise<ChatAppResult>
   catalog: (root: string) => Promise<ChatCatalog>
   /** The agents on this computer and their models. This asks each vendor, so it can take a few seconds. */
   agents: () => Promise<AdapterDescriptor[]>
@@ -358,6 +382,8 @@ export type FilesApi = {
   /** Saves contents that have no file yet, so the agent can open them by path. */
   save: (name: string, data: Uint8Array) => Promise<FilesResult>
   pick: (what: 'files' | 'folder') => Promise<FilesResult>
+  /** Asks the user where to save a file from the page of an MCP server. `data` is Base64. */
+  export: (name: string, data: string) => Promise<ChatResult>
   preview: (request: PreviewRequest) => Promise<PreviewResult>
   /**
    * Removes old saved files that nothing names any more. `stashed` is the text of every stash, which only the window can
@@ -509,6 +535,10 @@ export function isModelChoice(value: unknown): value is ModelChoice {
   )
 }
 
+function isOptionalTexts(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isNonEmptyString))
+}
+
 function isOptionalChoices(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every(isModelChoice))
 }
@@ -529,6 +559,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
     (request.delegates === undefined || request.delegates === true) &&
     isOptionalChoices(request.delegateTo) &&
+    isChatSetup(request) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
@@ -550,6 +581,20 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     (request.messageId === undefined || (typeof request.messageId === 'string' && UUID.test(request.messageId))) &&
     isOptionalChoices(request.delegateTo) &&
     isChatPrompt(request)
+  )
+}
+
+export function isChatSetup(value: unknown): value is ChatSetup {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const { visuals, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
+  return (
+    (visuals === undefined || visuals === true) &&
+    (mcpServers === undefined || isAdapterMcpServers(mcpServers)) &&
+    isOptionalTexts(mcpLogins) &&
+    isOptionalTexts(hiddenSkills) &&
+    isOptionalTexts(setupProblems)
   )
 }
 

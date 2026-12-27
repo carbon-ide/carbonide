@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -30,15 +30,21 @@ import {
   type ChatResult,
   type ChatSendRequest,
   type ChatSendResult,
+  type ChatSetup,
   type ChatSteerRequest,
   type LeftOutContext,
   type ModelChoice
 } from '../shared/chat'
+import { OWN_MCP_SERVER } from '../shared/mcp'
+import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
+import { visualMessage } from '../shared/visual'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { agentSetup, loadsProjectServers, projectSetup, type ProjectSetup } from './agent-setup'
 import { gitHead } from './briefs/git'
+import { hiddenSkillFiles } from './chat-catalog'
 import { prepareMessage, type PreparedMessage } from './chat-message'
+import type { ToolReply } from './delegate-server'
 import { createDelegation } from './delegation'
 import {
   buildHandoff,
@@ -51,8 +57,11 @@ import {
   windowRoom,
   type HistoryMessage
 } from './handoff'
+import { createMcpApps } from './mcp-apps'
+import { connectMcp, type ConnectMcp } from './mcp-client'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
+import { buildVisual, type VisualInput } from './visuals'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -61,6 +70,8 @@ export type ChatHost = {
   control: (request: ChatControlRequest) => Promise<ChatResult>
   stop: (chatId: string) => ChatResult
   answer: (request: ChatAnswerRequest) => ChatResult
+  /** Does what the page of an MCP server asks for. Resolves when it is done, which can wait for the user. */
+  app: (request: ChatAppRequest) => Promise<ChatAppResult>
   /** The agent of the chat, or the one its first turn would use. */
   agent: (chatId: string) => Promise<ChatAgentResult>
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
@@ -83,6 +94,9 @@ export type ChatHostOptions = {
   home?: string
   /** How long a delegate tool waits for its task before the agent has to ask again. */
   delegateWaitMs?: number
+  connectMcp?: ConnectMcp
+  /** The settings as they are now, with renewed logins. Null when they cannot be read. */
+  readSetup: (root: string) => Promise<ChatSetup | null>
 }
 
 type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
@@ -94,7 +108,12 @@ type Agent = ReadyAgent & ModelChoice
  * What the skills, plugins, and MCP servers looked like for the last turn that the agent took: the ones that the agent
  * loads, and the ones in the project, which can differ from its copy.
  */
-type Setup = { agent: string; project: ProjectSetup }
+type Setup = {
+  agent: string
+  project: ProjectSetup
+  /** The MCP servers and the hidden skills from the settings of Carbonide. */
+  settings: string
+}
 
 type Question = Extract<AdapterEvent, { type: 'question' }>
 
@@ -167,6 +186,8 @@ type Turn = {
    * of a steered message is empty until the agent took it.
    */
   delegateTo: ModelChoice[][]
+  /** The servers from the settings whose pages the thread can show. */
+  appServers: AdapterMcpServers
 }
 
 type Started = {
@@ -218,9 +239,13 @@ const TURN_RUNNING = 'Wait for the current turn to finish, or stop it first.'
 const HISTORY_NOTE =
   'These are the earlier messages of this conversation. You are in a new session, so the files can differ from what they say.'
 
-/** Says what the agent loads again. Cursor gets no plugins or MCP servers from the setup of the user or the project. */
-function reloadedNote(provider: AdapterProvider): string {
-  const changed = provider === 'cursor' ? 'Skills' : 'Skills, plugins, or MCP servers'
+/**
+ * Says what the agent loads again. Cursor gets no plugins or MCP servers from the setup of the user or the project, only
+ * from the settings of Carbonide.
+ */
+function reloadedNote(provider: AdapterProvider, settingsChanged: boolean): string {
+  const changed =
+    provider !== 'cursor' ? 'Skills, plugins, or MCP servers' : settingsChanged ? 'Skills or MCP servers' : 'Skills'
   return `${changed} changed, so the agent restarts with them. It keeps the conversation.`
 }
 
@@ -306,6 +331,52 @@ function toHistory(messages: ChatMessage[]): HistoryMessage[] {
   }))
 }
 
+/**
+ * Changes with every change to what the user set up for the sessions, also to a secret value. The token of a login does
+ * not count, because Carbonide renews it by itself.
+ */
+function settingsKey({ mcpServers = {}, mcpLogins = [], hiddenSkills = [] }: ChatSendRequest): string {
+  const servers = Object.entries(mcpServers)
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .map(([name, server]) =>
+      server.type !== 'stdio' && mcpLogins.includes(name)
+        ? [name, { ...server, headers: { ...server.headers, Authorization: null } }]
+        : [name, server]
+    )
+  return createHash('sha256').update(JSON.stringify([servers, [...hiddenSkills].sort()])).digest('hex')
+}
+
+/** The servers of the user that the vendor takes, and why it does not get the others. */
+function offeredServers(
+  { mcpServers = {} }: ChatSendRequest,
+  { provider, label }: Agent,
+  takesServers: boolean
+): { servers: AdapterMcpServers; problems: string[] } {
+  const entries = Object.entries(mcpServers)
+  if (!takesServers) {
+    const problem = `${label} takes no MCP servers here, so it works without the ones from Settings.`
+    return { servers: {}, problems: entries.length > 0 ? [problem] : [] }
+  }
+  const refused = entries.filter(([, { type }]) => provider === 'codex' && type === 'sse').map(([name]) => name)
+  return {
+    servers: Object.fromEntries(entries.filter(([name]) => !refused.includes(name))),
+    problems: refused.map((name) => `Codex does not support SSE, so it works without the MCP server "${name}".`)
+  }
+}
+
+/** The window gets the input and the result of an MCP call only together with a page that shows them. */
+function withoutMcpData(event: AdapterEvent): AdapterEvent {
+  if (event.type === 'tool') {
+    const { mcp: _mcp, ...rest } = event
+    return rest
+  }
+  if (event.type === 'tool.ended') {
+    const { result: _result, ...rest } = event
+    return rest
+  }
+  return event
+}
+
 /** Null for a detached HEAD, and without git. */
 async function projectBranch(root: string): Promise<string | null> {
   return /^refs\/heads\/(\S+)/.exec((await gitHead(root)) ?? '')?.[1] ?? null
@@ -343,7 +414,7 @@ function modelKey({ provider, model = '' }: ModelChoice): string {
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
-  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns, home } = options
+  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns, home, readSetup } = options
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
@@ -351,6 +422,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const owners = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
+  /** What the settings gave the last message. A child thread gets the same when they cannot be read again. */
+  let lastSetup: ChatSetup = {}
 
   function publishTurn({ chat, id }: Turn): void {
     if (!chat.released) {
@@ -378,14 +451,48 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     describe: (provider) => sessions.describe(provider),
     publish,
     start: async (request) => {
-      const starting = send(request)
+      // The logins of the parent can end while it works.
+      const starting = send(request, async () => (await readSetup(request.root)) ?? lastSetup)
       // A turn that does not start is gone from its chat when `send` resolves.
       const turn = chats.get(request.chatId)?.turn
       return { result: await starting, stopped: turn?.cancelled === true }
     },
     stop: (chatId) => stopTurn(chatId),
-    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null
+    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null,
+    show: showVisual
   })
+
+  const apps = createMcpApps({
+    connect: options.connectMcp ?? connectMcp,
+    turnOf: (chatId) => {
+      const turn = chats.get(chatId)?.turn
+      const cwd = turn?.runId ? agentRuns.folder(turn.runId) : null
+      return turn?.sessionId && !turn.cancelled && cwd
+        ? { key: turn.key, sessionId: turn.sessionId, cwd, servers: turn.appServers }
+        : null
+    },
+    publish: (event) => {
+      // A page can arrive after its turn, and then the project may be closed.
+      if (chats.has(event.chatId)) {
+        publish(event)
+      }
+    }
+  })
+
+  /** The agent waits for the reply, so it hears at once which images are missing. */
+  function showVisual(chatId: string, input: VisualInput): ToolReply {
+    const turn = chats.get(chatId)?.turn
+    const folder = turn?.runId ? agentRuns.folder(turn.runId) : null
+    if (!turn?.sessionId || turn.cancelled || !folder) {
+      return { text: 'The turn that shows the visual is over.', isError: true }
+    }
+    const built = buildVisual(input, folder)
+    if (!built.ok) {
+      return { text: built.error, isError: true }
+    }
+    host.take({ type: 'visual', sessionId: turn.sessionId, ...built.visual })
+    return { text: ['The user sees the visual now.', ...built.problems].join('\n') }
+  }
 
   function stopTurn(chatId: string): boolean {
     const turn = chats.get(chatId)?.turn
@@ -549,7 +656,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     branch: string | null,
     permissionMode: PermissionMode,
     turn: Turn,
-    mcpServers: AdapterMcpServers | undefined
+    mcpServers: AdapterMcpServers | undefined,
+    problems: string[]
   ): ({ ok: true } & Started) | { ok: false; error: string } {
     const { chat } = turn
     if (turn.cancelled) {
@@ -636,9 +744,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const setup: Setup = {
       agent: agentSetup(provider, run.cwd, home, chat.root),
       // A new session in the same copy still lacks what changed in the project, so the next turn has to say so.
-      project: handingOff && run.reused && previous ? previous.setup.project : offered
+      project: handingOff && run.reused && previous ? previous.setup.project : offered,
+      settings: settingsKey(request)
     }
-    const reloaded = resuming && previous.setup.agent !== setup.agent
+    const settingsChanged = resuming && previous.setup.settings !== setup.settings
+    const reloaded = resuming && (settingsChanged || previous.setup.agent !== setup.agent)
+    const hiddenSkills = request.hiddenSkills && hiddenSkillFiles(request.hiddenSkills, run.cwd, home)
     // Also when it is the same one, because a window that was loaded again does not know it.
     publish({ chatId: chat.id, event: agentEvent(agent) })
     chat.agent = agent
@@ -673,7 +784,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     } else if (resuming) {
       // Both can change before the same turn, and each has its own effect.
       if (reloaded) {
-        note(reloadedNote(provider))
+        note(reloadedNote(provider, settingsChanged))
       }
       const { skills, servers } = previous.setup.project
       const changed = [
@@ -689,14 +800,27 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (leftOut.length > 0) {
       note(describeLeftOut(leftOut))
     }
-    if (turn.delegateTo.flat().length > 0 && !mcpServers) {
+    problems.forEach(note)
+    if (turn.delegateTo.flat().length > 0 && !(request.delegates && mcpServers?.[OWN_MCP_SERVER])) {
       note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed. The agent can also support
     // the delegate tool only since the session started, for example after an update.
     const starting = resuming
-      ? sessions.resume({ sessionId, prompt: text, permissionMode, ...options, mcpServers, replaceModel: true, reloaded })
-      : sessions.start({ provider, permissionMode, ...options, mcpServers, cwd: run.cwd, prompt: text }, sessionId)
+      ? sessions.resume({
+          sessionId,
+          prompt: text,
+          permissionMode,
+          ...options,
+          mcpServers,
+          hiddenSkills,
+          replaceModel: true,
+          reloaded
+        })
+      : sessions.start(
+          { provider, permissionMode, ...options, mcpServers, hiddenSkills, cwd: run.cwd, prompt: text },
+          sessionId
+        )
     return {
       ok: true,
       sessionId,
@@ -758,15 +882,25 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!prepared.ok) {
       return prepared
     }
-    const [branch, mcpServers] = await Promise.all([
+    const takesServers = sessions.takesMcpServers(next.provider)
+    const offered = offeredServers(request, next, takesServers)
+    // Only these two say which server a call went to and what it got back.
+    turn.appServers = next.provider === 'claude' || next.provider === 'codex' ? offered.servers : {}
+    const [branch, ownServers] = await Promise.all([
       projectBranch(chat.root),
-      request.delegates && sessions.takesMcpServers(next.provider)
-        ? // The turn goes on without the tool when its server cannot start.
-          delegation.serversFor(chat.id).catch(() => undefined)
+      (request.delegates || request.visuals) && takesServers
+        ? // The turn goes on without the tools when their server cannot start.
+          delegation
+            .serversFor(chat.id, { delegates: request.delegates === true, visuals: request.visuals === true })
+            .catch(() => undefined)
         : undefined
     ])
+    // An empty object takes the servers of the last turn away, and undefined keeps them.
+    const mcpServers =
+      ownServers || (request.mcpServers && takesServers) ? { ...offered.servers, ...ownServers } : undefined
+    const problems = [...(request.setupProblems ?? []), ...offered.problems]
     const started = await inProjectQueue(() =>
-      startTurn(request, prepared, next, branch, permissionMode, turn, mcpServers)
+      startTurn(request, prepared, next, branch, permissionMode, turn, mcpServers, problems)
     )
     if (!started.ok) {
       return started
@@ -828,7 +962,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       files: new Map(),
       answers: new Map(),
       permissionMode: request?.permissionMode ?? DEFAULT_MODE,
-      delegateTo: [request?.delegateTo ?? []]
+      delegateTo: [request?.delegateTo ?? []],
+      appServers: {}
     }
     chat.turn = turn
     return turn
@@ -841,7 +976,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     publishTurn(turn)
     let result: ChatResult
     try {
-      result = await sessions.control(sessionId, control)
+      // Claude connects to its servers again to compact, also a long time after the last message.
+      const setup = control.type === 'compact' ? await readSetup(chat.root) : null
+      const logins = Object.entries(setup?.mcpServers ?? {}).filter(([name]) => setup?.mcpLogins?.includes(name))
+      result =
+        turn.cancelled || chat.released
+          ? failed(STOPPED)
+          : await sessions.control(sessionId, control, Object.fromEntries(logins))
     } catch (error) {
       result = failed(error instanceof Error ? error.message : 'The session could not be changed.')
     }
@@ -895,17 +1036,26 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
-  async function send(request: ChatSendRequest): Promise<ChatSendResult> {
-    const chat = chatFor(request)
+  /** The turn exists while `setup` is read, so Stop can end it by then. */
+  async function send(message: ChatSendRequest, setup?: () => Promise<ChatSetup>): Promise<ChatSendResult> {
+    const chat = chatFor(message)
     if (!chat) {
       return failed(OTHER_PROJECT)
     }
     if (chat.turn) {
       return failed(TURN_RUNNING)
     }
-    const turn = newTurn(chat, null, request)
+    const turn = newTurn(chat, null, message)
     let result: ChatSendResult
     try {
+      const request = setup ? { ...message, ...(await setup()) } : message
+      const { mcpServers, mcpLogins, hiddenSkills, visuals } = request
+      lastSetup = {
+        ...(mcpServers ? { mcpServers } : {}),
+        ...(mcpLogins ? { mcpLogins } : {}),
+        ...(hiddenSkills ? { hiddenSkills } : {}),
+        ...(visuals ? { visuals } : {})
+      }
       result = await runTurn(request, turn)
     } catch (error) {
       result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
@@ -916,6 +1066,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (chat.turn === turn) {
         chat.turn = null
       }
+      apps.ended(chat.id, turn.key)
     }
     if (!result.ok && !chat.session && !chat.turn) {
       // Nothing started, so the next turn can go to another vendor.
@@ -924,7 +1075,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
-  return {
+  const host: ChatHost = {
     steer: async (request) => {
       const chat = chats.get(request.chatId)
       const turn = chat?.turn
@@ -985,13 +1136,18 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return failed(error instanceof Error ? error.message : 'The agents could not be checked.')
       }
     },
-    send,
+    send: (request) => send(request),
     stop: (chatId) => {
       // The child work can go on after the turn that started it, and Stop ends that too.
       const stopped = [stopTurn(chatId), delegation.stopTasks(chatId)]
       return stopped.includes(true) ? { ok: true } : failed(NO_TURN)
     },
+    app: apps.run,
     answer: (request) => {
+      const forApp = apps.answer(request)
+      if (forApp) {
+        return forApp
+      }
       const asking = chats.get(request.chatId)
       const delegated = delegation.answer(request)
       if (delegated) {
@@ -1093,6 +1249,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           chat.history.push(message)
           turn.reply = event.type === 'text' ? message : null
         }
+      } else if (event.type === 'visual') {
+        // A later session cannot see the page, but it can know what the page said.
+        chat.history.push({ role: 'agent', text: visualMessage(event.text) })
+        turn.reply = null
       } else if (!SILENT_EVENTS.has(event.type)) {
         turn.reply = null
       }
@@ -1115,12 +1275,16 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (chat.turn === turn) {
           chat.turn = null
         }
+        apps.ended(chat.id, turn.key)
         if (turn.runId) {
           void reviewRun(turn.runId, turn)
         }
       }
+      if (event.type === 'tool' || event.type === 'tool.ended') {
+        apps.follow(chat.id, event)
+      }
       if (!chat.released) {
-        publish({ chatId: chat.id, event })
+        publish({ chatId: chat.id, event: withoutMcpData(event) })
       }
       if (event.type === 'session.ended') {
         delegation.ended(chat.id, event)
@@ -1148,9 +1312,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     },
     close: () => {
       delegation.close()
+      apps.close()
       for (const chat of chats.values()) {
         forgetHistory(chat)
       }
     }
   }
+  return host
 }

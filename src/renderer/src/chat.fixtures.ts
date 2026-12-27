@@ -23,6 +23,7 @@ export function stubChatApi() {
     control: vi.fn<ChatApi['control']>(async () => ({ ok: true })),
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+    app: vi.fn<ChatApi['app']>(async () => ({ ok: true })),
     catalog: vi.fn<ChatApi['catalog']>(async () => ({ files: [], skills: [] })),
     agents: vi.fn<ChatApi['agents']>(async () => []),
     agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
@@ -50,6 +51,7 @@ export function stubFilesApi() {
       errors: []
     })),
     pick: vi.fn<FilesApi['pick']>(async () => ({ files: [], errors: [] })),
+    export: vi.fn<FilesApi['export']>(async () => ({ ok: true })),
     preview: vi.fn<FilesApi['preview']>(async () => ({ ok: false, error: 'No preview.' })),
     removeOld: vi.fn<FilesApi['removeOld']>(async () => undefined)
   }

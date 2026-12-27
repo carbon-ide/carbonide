@@ -2470,6 +2470,37 @@ video.chat-media {
   border-radius: var(--radius-control);
 }
 
+.chat-visual {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin: 0;
+}
+
+.chat-visual__title {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.chat-frame {
+  /* The page says how high it is without this border. */
+  box-sizing: content-box;
+  width: calc(100% - 2 * var(--stroke-width));
+  border: var(--stroke-width) solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel-background);
+}
+
+.chat-math {
+  white-space: normal;
+}
+
+.chat-math--display {
+  display: block;
+  overflow: auto hidden;
+}
+
 ::highlight(chat-find) {
   background: var(--color-needs-you);
   color: var(--on-needs-you);
@@ -3034,6 +3065,47 @@ video.chat-media {
   gap: 12px;
 }
 
+.session-settings,
+.session-settings__form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.session-settings__form {
+  align-self: stretch;
+}
+
+.session-settings h3,
+.session-settings p,
+.session-settings__list {
+  margin: 0;
+  padding: 0;
+}
+
+.session-settings__list {
+  align-self: stretch;
+  list-style: none;
+}
+
+.session-settings__list li,
+.session-settings__secret,
+.session-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-settings__list .chat-rail__weak {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-rail__form .ui-field {
   flex: 1;
   width: auto;
@@ -3097,6 +3169,49 @@ video.chat-media {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.ui-dialog.usage-dialog {
+  width: min(880px, 100%);
+}
+
+.usage-dialog__thread {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 16px;
+  margin: 0 0 16px;
+}
+
+.usage-dialog__thread dt,
+.usage-dialog__history caption {
+  color: var(--color-text-muted);
+}
+
+.usage-dialog__thread dd {
+  margin: 0;
+}
+
+.usage-dialog__history {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.usage-dialog__history caption {
+  padding-bottom: 4px;
+  text-align: left;
+}
+
+.usage-dialog__history th,
+.usage-dialog__history td {
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.usage-dialog__history tbody th {
+  font-weight: normal;
+  overflow-wrap: anywhere;
 }
 
 .chat-rail__more summary {

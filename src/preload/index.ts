@@ -60,6 +60,12 @@ export function createCarbonideApi(): CarbonideApi {
         ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root, folder, changes),
       notNow: (folder: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, folder, version)
     },
+    mcp: {
+      save: (input) => ipcRenderer.invoke(IPC_CHANNELS.mcpSave, input),
+      enable: (name, enabled) => ipcRenderer.invoke(IPC_CHANNELS.mcpEnable, name, enabled),
+      remove: (name) => ipcRenderer.invoke(IPC_CHANNELS.mcpRemove, name),
+      signIn: (name) => ipcRenderer.invoke(IPC_CHANNELS.mcpSignIn, name)
+    },
     layout: {
       get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),
       set: (root: string, canvas: string, positions: LayoutPositions) =>
@@ -90,6 +96,7 @@ export function createCarbonideApi(): CarbonideApi {
       control: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatControl, request),
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      app: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatApp, request),
       catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
@@ -102,6 +109,7 @@ export function createCarbonideApi(): CarbonideApi {
       describe: (paths: string[]) => ipcRenderer.invoke(IPC_CHANNELS.filesDescribe, paths),
       save: (name: string, data: Uint8Array) => ipcRenderer.invoke(IPC_CHANNELS.filesSave, name, data),
       pick: (what) => ipcRenderer.invoke(IPC_CHANNELS.filesPick, what),
+      export: (name: string, data: string) => ipcRenderer.invoke(IPC_CHANNELS.filesExport, name, data),
       preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request),
       removeOld: (stashed) => ipcRenderer.invoke(IPC_CHANNELS.filesRemoveOld, stashed)
     },

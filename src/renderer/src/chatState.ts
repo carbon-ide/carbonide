@@ -529,6 +529,14 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
   if (event.type === 'context-usage') {
     return { ...current, context: event }
   }
+  if (event.type === 'app') {
+    // The page comes after the end of its call, and sometimes after the end of the turn.
+    const index = current.items.findLastIndex((item) => item.kind === 'tool' && item.callId === event.callId)
+    const call = current.items[index]
+    return call?.kind === 'tool'
+      ? { ...current, items: current.items.with(index, { ...call, app: event.app }) }
+      : current
+  }
   if (event.type === 'instructions') {
     return { ...current, instructions: event.files }
   }
@@ -579,6 +587,10 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
     return last?.kind === 'media' && last.text === event.path
       ? state
       : withItem(state, { kind: 'media', text: event.path })
+  }
+  if (event.type === 'visual') {
+    const { title, html, text } = event
+    return withItem(state, { kind: 'visual', title, html, text })
   }
   if (event.type === 'plan') {
     // A plan with steps is a progress update that comes again and again. Without steps, it is for the user to read.

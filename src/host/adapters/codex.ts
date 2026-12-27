@@ -268,7 +268,17 @@ function userInput(prompt: string, attachments: AdapterAttachment[] = []): unkno
 }
 
 /** Session overrides only. Codex merges them over the user's own config without writing it. */
-function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown> | undefined {
+/** What this session gets on top of the user's own configuration file, which stays as it is. */
+function sessionConfig({
+  mcpServers,
+  hiddenSkills
+}: Pick<AdapterSessionContext, 'mcpServers' | 'hiddenSkills'>): Record<string, unknown> | undefined {
+  const skills = hiddenSkills?.map(({ path }) => ({ path, enabled: false }))
+  const config = { ...serverConfig(mcpServers), ...(skills ? { skills: { config: skills } } : {}) }
+  return Object.keys(config).length > 0 ? config : undefined
+}
+
+function serverConfig(servers: AdapterMcpServers = {}): Record<string, unknown> | undefined {
   const entries = Object.entries(servers)
   if (entries.length === 0) {
     return undefined
@@ -773,7 +783,7 @@ export function createCodexAdapter(
       context.signal?.throwIfAborted()
       // These throw for anything Codex cannot take, so they run before the process starts.
       const input = userInput(context.prompt, context.attachments)
-      const config = sessionConfig(context.mcpServers)
+      const config = sessionConfig(context)
       connection = await connectCodex(
         launch,
         {
