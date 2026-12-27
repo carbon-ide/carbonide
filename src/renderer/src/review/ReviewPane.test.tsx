@@ -2,7 +2,7 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiffFile } from '../../../shared/diff'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
-import type { FileKind, WorkspaceFile } from '../../../shared/workspace'
+import type { FileKind, WorkspaceFile, WorkspaceResult } from '../../../shared/workspace'
 import { lines, log, memoryStore, setupRail } from '../threads/rail.fixture'
 
 const FIRST = '11111111-1111-4111-8111-111111111111'
@@ -276,13 +276,16 @@ describe('the files of a run', () => {
     expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
   })
 
-  it('keeps what the user typed after opening the file again while a save is on its way', async () => {
+  it.each([
+    ['more text', ' second', 'one\nfirst second'],
+    ['the original text again', '{Backspace>5/}', 'one\n']
+  ])('keeps what the user typed after opening the file again while a save is on its way: %s', async (_name, keys, text) => {
     const { user, workspace, click, editor, pane, runAction } = await setupEditor()
-    let finish = (): void => undefined
+    let finish: (result: WorkspaceResult<'save'>) => void = () => undefined
     workspace.save.mockImplementation(
       () =>
         new Promise((resolve) => {
-          finish = () => resolve({ ok: true, hash: 'h2' })
+          finish = resolve
         })
     )
     workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
@@ -290,12 +293,23 @@ describe('the files of a run', () => {
     await click('Save')
     await click('All files')
     await click('app/page.tsx', pane())
-    await user.type(editor(), ' second')
-    await act(async () => finish())
-    expect(editor()).toHaveValue('one\nfirst second')
+    await user.type(editor(), keys)
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nfirst', 'h2') })
+    await act(async () => finish({ ok: true, hash: 'h2' }))
+    expect(editor()).toHaveValue(text)
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
     await click('Accept')
     expect(screen.getByText(/not saved in app\/page\.tsx/)).toBeInTheDocument()
     expect(runAction).not.toHaveBeenCalled()
+
+    await click('Save')
+    expect(workspace.save).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx', text, base: 'h2' })
+
+    // The agent put back the text from before the first save, which is no older read this time.
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('zero\n', 'h1') })
+    const conflict = { path: 'app/page.tsx', mine: text, agent: 'zero\n', hash: 'h1' }
+    await act(async () => finish({ ok: false, conflict }))
+    expect(screen.getByRole('region', { name: /^Two versions/ })).toBeInTheDocument()
   })
 
   it('keeps a text that is not saved while another thread is open', async () => {

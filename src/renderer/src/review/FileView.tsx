@@ -17,6 +17,8 @@ export type FileDraft = {
   before: string
   /** The hash of that text. */
   base: string
+  /** The hash that a save of the user replaced. The view can still have the file from before that save. */
+  replaced?: string
   crlf: boolean
 }
 
@@ -124,7 +126,9 @@ export function FileView({
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
   const key = draftKey(runId, path)
-  const [draft, setDraft] = useState(() => drafts.get(key) ?? null)
+  // Always the one in the map, because a save that an earlier view of this file sent can change it.
+  const draft = drafts.get(key) ?? null
+  const [, redraw] = useState({})
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -139,10 +143,8 @@ export function FileView({
     } else {
       drafts.delete(key)
     }
-    setDraft(next)
+    redraw({})
   }
-
-  useLayoutEffect(() => setDraft(drafts.get(key) ?? null), [drafts, key])
 
   useEffect(() => {
     if (file && file.path !== path) {
@@ -153,7 +155,7 @@ export function FileView({
   const current = file?.text === undefined ? null : toEditor(file.text)
   const isChanged = draft !== null && draft.text !== draft.before
   // Also without a text, because the agent can write content that is not text.
-  const isStale = draft !== null && file !== null && file.hash !== draft.base
+  const isStale = draft !== null && file !== null && file.hash !== draft.base && file.hash !== draft.replaced
   /** Nothing of the user would be lost, so the new text can take the place of the old one. */
   const canFollow = isStale && (!isChanged || current === draft.text)
   // Before the browser paints, so the old editor is never on screen together with the new file.
@@ -174,7 +176,7 @@ export function FileView({
       : null
 
   /** Runs one change. A file that changed in the meantime is read again, which then shows both texts. */
-  const change = (work: Promise<{ ok: true } | { ok: false; error?: string }>): void => {
+  const change = (work: Promise<{ ok: true; hash?: string } | { ok: false; error?: string }>): void => {
     const sent = draft
     setBusy(true)
     setError(null)
@@ -184,12 +186,21 @@ export function FileView({
           if (done.ok) {
             // The file can have been closed and opened again, and the user can have typed more there since then.
             const latest = drafts.get(key)
-            if (!latest || latest === sent || latest.text === latest.before) {
-              changeDraft(null)
-            }
+            // A later text started from the one that is saved now, also when it is the original text again.
+            const later =
+              latest && sent && done.hash !== undefined && latest.base === sent.base
+                ? { ...latest, before: sent.text, base: done.hash, replaced: sent.base }
+                : latest
+            changeDraft(!later || latest === sent || later.text === later.before ? null : later)
             onSaved()
           } else if (done.error) {
             setError(done.error)
+          } else {
+            // The agent changed the file, and that can also be back to the text from before an earlier save.
+            const latest = drafts.get(key)
+            if (latest?.replaced !== undefined) {
+              changeDraft({ ...latest, replaced: undefined })
+            }
           }
         },
         () => setError('The host did not answer.')
@@ -278,7 +289,7 @@ export function FileView({
           spellCheck={false}
           readOnly={busy || locked}
           value={draft.text}
-          onChange={(event) => changeDraft({ ...draft, text: event.target.value })}
+          onChange={(event) => changeDraft({ ...(drafts.get(key) ?? draft), text: event.target.value })}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
               event.preventDefault()
