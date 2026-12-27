@@ -304,6 +304,21 @@ describe('a server with a sign-in page', () => {
     expect(readFileSync(secretsPath(dir), 'utf8').trim()).toBe('{}')
   })
 
+  it.each(['file:///etc/passwd', 'ms-settings:privacy', 'http://example.com/authorize'])(
+    'does not open %s as the sign-in page of a server',
+    async (page) => {
+      const { url } = await startServer(3600, { page })
+      const open = vi.fn(async () => undefined)
+      const store = testStore(newDir(), { signIn: createMcpSignIn(open) })
+      store.save(site({ url }))
+      await expect(store.signIn('web')).resolves.toEqual({
+        ok: false,
+        error: expect.stringContaining('does not use https, so it was not opened')
+      })
+      expect(open).not.toHaveBeenCalled()
+    }
+  )
+
   it('signs in to no server on another computer without https, because no session would take it then', async () => {
     const open = vi.fn(async () => ({ tokens: { access_token: 'x', token_type: 'Bearer' } }) as McpLogin)
     const store = testStore(newDir(), { signIn: { open, renew: async (_url, login) => login } })
