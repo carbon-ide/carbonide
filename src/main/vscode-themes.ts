@@ -277,9 +277,11 @@ export function convertVsCodeTheme(source: VsCodeSource): Converted {
   const { layers, notes } = read
   const type = typeOf(source, layers)
   const base = defaultTheme(type)
-  const named = (name: string): Rgba | null => readColor(layers.colors.get(name))
-  const editor = named('editor.background')
+  const editor = readColor(layers.colors.get('editor.background'))
   const background = editor ? solid(editor, base.colors['panel.background']) : base.colors['panel.background']
+  // The background is solid already, so it is not laid over itself again.
+  const named = (name: string): Rgba | null =>
+    editor && name === 'editor.background' ? { hex: background, alpha: 1 } : readColor(layers.colors.get(name))
   const plainText = layers.rules.filter(({ scopes }) => scopes.length === 0).at(-1)?.color
 
   const colors: Partial<ThemeColors> = {}

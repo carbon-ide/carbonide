@@ -163,6 +163,15 @@ describe('convertVsCodeTheme', () => {
     expect(theme.name).toBe('theme')
   })
 
+  it('mixes a see-through editor background only once', () => {
+    const { theme } = converted({ 'theme.json': { type: 'dark', colors: { 'editor.background': '#00000080' } } })
+    expect(theme.colors).toEqual({
+      'panel.background': '#0c0f14',
+      'map.background': '#0c0f14',
+      'card.background': '#0c0f14'
+    })
+  })
+
   it.each([
     ['broken JSON', '{ "colors": ', 'this is not valid JSON'],
     ['a list', '[]', 'is not a VS Code theme'],
