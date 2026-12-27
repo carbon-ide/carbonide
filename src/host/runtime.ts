@@ -197,6 +197,20 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       })
     }
   })
+  /** The runs for which the window was asked to offer a restart, until their agent has ended. */
+  const stuckRuns = new Set<string>()
+  sessions.onWorkChanged(() => {
+    const freed = [...stuckRuns].filter((runId) => {
+      const folder = agentRuns.folder(runId)
+      return !folder || !sessions.needsRestart(folder)
+    })
+    if (freed.length === 0) {
+      return
+    }
+    freed.forEach((runId) => stuckRuns.delete(runId))
+    // Nothing else about the run has to change, so only this tells the window that no restart is needed any more.
+    void inProjectQueue(publishRuns).catch(() => undefined)
+  })
   const heartbeatTimer = setInterval(() => {
     count += 1
     send({
@@ -215,7 +229,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   function runsForOpenProject(): AgentRunList['runs'] {
-    return agentRuns.list().map((run) => {
+    return agentRuns.list().map((listed) => {
+      const run = stuckRuns.has(listed.id) ? { ...listed, needsRestart: true } : listed
       const relation = currentRoot ? agentRuns.relation(run.id, currentRoot) : null
       if (currentRoot && (relation === 'own' || relation === 'moved')) {
         return { ...run, projectRoot: currentRoot }
@@ -240,10 +255,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (!folder || (await sessions.stopSessionsIn([folder], { timeoutMs: sessionEndTimeoutMs }))) {
       return null
     }
-    return {
-      error: 'The agent did not stop in time, so nothing was changed. Try again in a moment.',
-      ...(sessions.needsRestart(folder) ? { asksToRestart: true } : {})
+    const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    if (!sessions.needsRestart(folder)) {
+      return { error }
     }
+    // The window compares later lists with this one, so it has to arrive before the answer.
+    stuckRuns.add(runId)
+    publishRuns()
+    return { error, asksToRestart: true }
   }
 
   /**

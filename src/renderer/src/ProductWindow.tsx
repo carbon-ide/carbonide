@@ -83,9 +83,17 @@ type RunError = RunMessage & {
   discardToken?: string
 }
 
-/** Compares what an error can be about: if the run is listed, its status, if it is settled, and if its copy is left. */
+/**
+ * Compares what an error can be about: if the run is listed, its status, if it is settled, if its copy is left, and if
+ * its agent needs a restart to end.
+ */
 function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | undefined): boolean {
-  return a?.status === b?.status && a?.settled === b?.settled && a?.copyLeft === b?.copyLeft
+  return (
+    a?.status === b?.status &&
+    a?.settled === b?.settled &&
+    a?.copyLeft === b?.copyLeft &&
+    a?.needsRestart === b?.needsRestart
+  )
 }
 
 export function ProductWindow(): ReactElement {

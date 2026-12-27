@@ -102,6 +102,8 @@ export type SessionHost = {
   worksIn: (root: string) => boolean
   /** A session in the folder works inside this process, so nothing but the end of this process is sure to end it. */
   needsRestart: (root: string) => boolean
+  /** Runs after a session is added, and after a session, a rewind, or an agent that outlived its session has ended. */
+  onWorkChanged: (listener: () => void) => void
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -791,6 +793,9 @@ export function createSessionHost(
       [...sessions.values(), ...lingering].some(
         ({ provider, canonicalCwd }) => adapters.get(provider)?.runsInHost && cwdBelongsTo(root, canonicalCwd)
       ),
+    onWorkChanged: (listener) => {
+      watchers.add(listener)
+    },
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

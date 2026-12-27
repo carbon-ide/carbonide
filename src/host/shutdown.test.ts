@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterProvider } from '../shared/adapters'
-import { HOST_MESSAGE, type HostRequest, type HostResponse } from '../shared/ipc'
+import { HOST_MESSAGE, type AgentRunList, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter, type ClaudeSdk } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
@@ -75,13 +75,16 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   cleanUp.push(() => host.stop())
   const answers: HostResponse[] = []
   let ended = 0
+  let runs: AgentRunList['runs'] = []
   host.attachPort({
     on: () => undefined,
     start: () => undefined,
     postMessage: (message) => {
-      const envelope = message as { type?: string; event?: { payload?: { type?: string } } }
+      const envelope = message as { type?: string; event?: { type?: string; payload?: { type?: string } } }
       if (envelope.type !== HOST_MESSAGE.event) {
         answers.push(message as HostResponse)
+      } else if (envelope.event?.type === 'agent-run.updated') {
+        runs = (envelope.event.payload as AgentRunList).runs
       } else if (envelope.event?.payload?.type === 'session.ended') {
         ended += 1
       }
@@ -100,7 +103,7 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   const work = (provider: AdapterProvider, prompt: string) =>
     respond({ id: 'work', type: 'adapter.start', provider, cwd, prompt, permissionMode: 'supervised' })
   const answer = (id: string): HostResponse | undefined => answers.find((entry) => entry.id === id)
-  return { host, root, runsDir, runId, cwd, respond, answer, work, ended: () => ended }
+  return { host, root, runsDir, runId, cwd, respond, answer, work, ended: () => ended, runs: () => runs }
 }
 
 describe('closing the host', () => {
@@ -161,9 +164,9 @@ describe('an agent process that outlives every wait', () => {
     })
   }
 
-  it('asks to restart the host for a Cursor session that never closes, and keeps its run until then', async () => {
-    const never = new Promise<never>(() => undefined)
-    const adapter = createCursorAdapter({
+  /** Refuses every message, and its agent closes only when `closed` resolves. */
+  function cursorThatRefuses(closed: Promise<void>): AgentAdapter {
+    return createCursorAdapter({
       env: { CURSOR_API_KEY: 'unused' },
       load: async () => ({
         createAgent: async () => ({
@@ -171,14 +174,34 @@ describe('an agent process that outlives every wait', () => {
           send: async () => {
             throw new Error('The run failed.')
           },
-          [Symbol.asyncDispose]: () => never
+          [Symbol.asyncDispose]: () => closed
         }),
-        resumeAgent: () => never,
+        resumeAgent: () => new Promise<never>(() => undefined),
         listModels: async () => [{ id: 'default', displayName: 'Auto' }],
         isLoggedIn: async () => true
       })
     })
-    const run = await openRun(adapter, 100)
+  }
+
+  it('tells the window when the agent of a refused start has closed, so it stops asking for a restart', async () => {
+    let close = (): void => undefined
+    const run = await openRun(cursorThatRefuses(new Promise((resolve) => (close = resolve))), 100)
+    await run.work('cursor', 'Work')
+    expect(await run.respond({ id: 'early', type: 'agent-run.accept', runId: run.runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      asksToRestart: true
+    })
+    expect(run.runs()).toMatchObject([{ id: run.runId, needsRestart: true }])
+
+    close()
+    await vi.waitFor(() => expect(run.runs()[0]).not.toHaveProperty('needsRestart'))
+    expect(await run.respond({ id: 'late', type: 'agent-run.stop', runId: run.runId })).toMatchObject({
+      type: 'agent-run.updated'
+    })
+  })
+
+  it('asks to restart the host for a Cursor session that never closes, and keeps its run until then', async () => {
+    const run = await openRun(cursorThatRefuses(new Promise(() => undefined)), 100)
     writeFileSync(join(run.cwd, 'edit.txt'), 'edit\n')
     // The failure shows although the session stays open.
     expect(await run.work('cursor', 'Work')).toMatchObject({ error: expect.stringContaining('The run failed.') })

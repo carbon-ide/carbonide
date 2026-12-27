@@ -2519,6 +2519,26 @@ describe('ProductWindow', () => {
       expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
     })
 
+    it('drops the restart question of a reviewed run once its agent has closed', async () => {
+      const publish = await showRuns([run])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+      const question = { name: 'Restart the background process?' }
+      const stuck = { ...run, needsRestart: true }
+      window.carbonide.agentRun.accept = vi.fn(async () => {
+        publish([stuck])
+        return { ok: false as const, error, restartToken: 'host-1' }
+      })
+      await userEvent.click(within(review).getByRole('button', { name: 'Accept' }))
+      await screen.findByRole('dialog', question)
+      publish([stuck])
+      expect(screen.getByRole('dialog', question)).toBeInTheDocument()
+
+      publish([run])
+      expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
     it('drops an error about a copy once the host removed that copy', async () => {
       const left = { ...run, settled: 'accepted' as const, copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }
       const publish = await showRuns([run])
