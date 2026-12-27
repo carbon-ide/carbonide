@@ -4,7 +4,8 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactElement
+  type ReactElement,
+  type ReactNode
 } from 'react'
 import { TreeItem, type TreeItemKind } from './TreeItem'
 
@@ -14,6 +15,10 @@ export type TreeNode = {
   kind?: TreeItemKind
   children?: TreeNode[]
   disabled?: boolean
+  /** Shown at the end of the row. */
+  meta?: ReactNode
+  /** Marks a row that needs the user, such as a changed file. */
+  changed?: boolean
 }
 
 export type TreeProps = {
@@ -24,6 +29,8 @@ export type TreeProps = {
   expandedIds?: string[]
   defaultExpandedIds?: string[]
   onExpandedChange?: (ids: string[]) => void
+  /** A file was clicked, or Enter was pressed on it. Moving to it with the arrow keys only selects it. */
+  onActivate?: (id: string) => void
   label?: string
   className?: string
 }
@@ -70,6 +77,7 @@ export function Tree({
   expandedIds,
   defaultExpandedIds = [],
   onExpandedChange,
+  onActivate,
   label = 'Tree',
   className
 }: TreeProps): ReactElement {
@@ -114,9 +122,11 @@ export function Tree({
       setSelected(item.node.id)
       if (item.kind === 'folder') {
         setExpanded(toggleId(currentExpanded, item.node.id))
+      } else {
+        onActivate?.(item.node.id)
       }
     },
-    [currentExpanded, setExpanded, setSelected]
+    [currentExpanded, onActivate, setExpanded, setSelected]
   )
 
   const move = useCallback(
@@ -225,6 +235,8 @@ export function Tree({
                 else itemRefs.current.delete(item.node.id)
               }}
               label={item.node.label}
+              meta={item.node.meta}
+              changed={item.node.changed}
               kind={item.kind}
               expanded={item.expanded}
               selected={selected}

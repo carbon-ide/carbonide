@@ -1,0 +1,59 @@
+import { useCallback, type ReactElement } from 'react'
+import type { CarbonideApi } from '../../../shared/ipc'
+import { Button } from '../ui'
+import { ThreadList } from './ThreadList'
+import type { OpenThreads } from './useThreads'
+
+/** The threads of the open project, in the left sidebar. */
+export function ThreadsPanel({
+  api,
+  open,
+  notice,
+  onOpen
+}: {
+  api: Pick<CarbonideApi, 'files'> | undefined
+  open: OpenThreads | null
+  notice: (text: string) => void
+  /** The user chose a thread or started one, so the chat should be on screen. */
+  onOpen?: () => void
+}): ReactElement {
+  const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
+  const manager = open?.manager
+  if (!manager) {
+    return <p className="sidebar__empty">Open a project to see its threads.</p>
+  }
+  return (
+    <ThreadList
+      manager={manager}
+      state={open.state}
+      pathOf={pathOf}
+      onOpen={onOpen}
+      onAttach={(id, paths) => {
+        if (api) {
+          void manager.attach(id, () => api.files.describe(paths))
+        }
+      }}
+      onCopy={(text) => {
+        void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
+      }}
+    />
+  )
+}
+
+/** Takes back the last action on a thread. It does not depend on which panels are open. */
+export function ThreadUndo({ open }: { open: OpenThreads | null }): ReactElement {
+  const label = open?.state.undo
+  return (
+    // Always there, so a screen reader announces the text when it appears.
+    <div className="thread-undo" aria-live="polite">
+      {label ? (
+        <>
+          <span>{label}</span>
+          <Button size="small" kind="secondary" onClick={() => open.manager?.undo()}>
+            Undo
+          </Button>
+        </>
+      ) : null}
+    </div>
+  )
+}

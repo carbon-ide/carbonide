@@ -11,6 +11,9 @@ export type TreeItemKind = 'folder' | 'file'
 
 export type TreeItemProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & {
   label: ReactNode
+  /** Shown at the end of the row. */
+  meta?: ReactNode
+  changed?: boolean
   kind?: TreeItemKind
   expanded?: boolean
   selected?: boolean
@@ -20,6 +23,8 @@ export type TreeItemProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'child
 export const TreeItem = forwardRef<HTMLButtonElement, TreeItemProps>(function TreeItem(
   {
     label,
+    meta,
+    changed = false,
     kind = 'folder',
     expanded = false,
     selected = false,
@@ -37,6 +42,7 @@ export const TreeItem = forwardRef<HTMLButtonElement, TreeItemProps>(function Tr
     expanded ? 'ui-tree-item--expanded' : '',
     selected ? 'ui-tree-item--selected' : '',
     hovered ? 'ui-tree-item--hovered' : '',
+    changed ? 'ui-tree-item--changed' : '',
     className
   ]
     .filter(Boolean)
@@ -63,6 +69,7 @@ export const TreeItem = forwardRef<HTMLButtonElement, TreeItemProps>(function Tr
         )}
       </span>
       <span className="ui-tree-item__label">{label}</span>
+      {meta ? <span className="ui-tree-item__meta">{meta}</span> : null}
     </button>
   )
 })

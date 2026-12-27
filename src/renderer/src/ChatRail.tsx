@@ -530,7 +530,6 @@ export function SubagentPane({
   waitsFor,
   manager,
   wide,
-  lead,
   children
 }: {
   subagent: ChatSubagent
@@ -539,14 +538,12 @@ export function SubagentPane({
   waitsFor: 'approval' | 'input' | null
   manager: ThreadManager | null
   wide: boolean
-  lead?: ReactNode
   children?: ReactNode
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   return (
     <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
       <div className="chat-pane__top">
-        {lead}
         <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
         {manager ? (
           <>
@@ -815,8 +812,6 @@ export type ThreadPaneProps = {
   /** `bases` are the folders that a relative path can belong to. */
   onPreview: (path: string, bases: string[]) => void
   onCopy: (text: string) => void
-  /** Shown before the title, for the button that shows or hides the list. */
-  lead?: ReactNode
   /** The side chat takes the place of its parent. */
   wide?: boolean
   /** The run reviews of this thread. */
@@ -839,7 +834,6 @@ export function ThreadPane({
   folder,
   onPreview,
   onCopy,
-  lead,
   wide = false,
   children
 }: ThreadPaneProps): ReactElement {
@@ -889,7 +883,6 @@ export function ThreadPane({
       }}
     >
       <div className="chat-pane__top">
-        {lead}
         <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
           {thread ? `${isSide ? `${name}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
         </div>

@@ -7,9 +7,11 @@ import {
   isChatId,
   isChatSendRequest,
   isChatSteerRequest,
+  isEditAction,
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
+  isWindowAction,
   parseChatPreferences,
   parseChatSettings,
   readChatView,
@@ -27,6 +29,7 @@ import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
+import { parsePanelLayout } from '../shared/panels'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -269,6 +272,10 @@ export function registerIpc(context: IpcContext): void {
       if (folder === null || isFolderIdentity(folder)) {
         nextPatch.delegateApproval = { root, folder }
       }
+    }
+    const layout = parsePanelLayout(raw.panels?.layout)
+    if (raw.panels && layout && isAbsoluteAdapterCwd(raw.panels.root)) {
+      nextPatch.panels = { root: raw.panels.root, layout }
     }
     const saved = updateSettings(context.userDataDir, nextPatch)
     context.themes.settingsChanged()
@@ -543,6 +550,30 @@ export function registerIpc(context: IpcContext): void {
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     return result.canceled ? [] : result.filePaths
   })
+
+  ipcMain.handle(IPC_CHANNELS.frameControl, (_event, action: unknown): void => {
+    const window = context.getWindow()
+    if (!window || !isWindowAction(action)) {
+      return
+    }
+    if (action === 'minimize') {
+      window.minimize()
+    } else if (action === 'close') {
+      window.close()
+    } else if (window.isMaximized()) {
+      window.unmaximize()
+    } else {
+      window.maximize()
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.frameEdit, (_event, action: unknown): void => {
+    if (isEditAction(action)) {
+      context.getWindow()?.webContents[action]()
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.frameMaximized, (): boolean => context.getWindow()?.isMaximized() ?? false)
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()

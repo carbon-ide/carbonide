@@ -35,6 +35,7 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { parsePanels, type PanelLayout } from './panels'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -127,6 +128,10 @@ export const IPC_CHANNELS = {
   themeCurrent: 'carbonide:theme:current',
   themeUpdated: 'carbonide:theme:updated',
   appAbout: 'carbonide:app:about',
+  frameControl: 'carbonide:frame:control',
+  frameEdit: 'carbonide:frame:edit',
+  frameMaximized: 'carbonide:frame:maximized',
+  frameMaximizedEvent: 'carbonide:frame:maximized-event',
   agentRunStart: 'carbonide:agent-run:start',
   agentRunStop: 'carbonide:agent-run:stop',
   agentRunList: 'carbonide:agent-run:list',
@@ -242,6 +247,8 @@ export type CarbonideSettings = {
   permissionModes: Record<string, SavedPermissionMode>
   /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
   delegateApprovals: Record<string, FolderIdentity>
+  /** The sizes of the panels and which ones are open, by project path. */
+  panels: Record<string, PanelLayout>
 }
 
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
@@ -261,10 +268,36 @@ export type SettingsPatch = {
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
+  /** Replaces the saved panels of one project. */
+  panels?: { root: string; layout: PanelLayout }
+}
+
+/** What the custom title bar can do with its window. */
+export const WINDOW_ACTIONS = ['minimize', 'toggle-maximize', 'close'] as const
+export type WindowAction = (typeof WINDOW_ACTIONS)[number]
+
+/** What the Edit menu does in the field that has the focus. Only these methods of the page can be called. */
+export const EDIT_ACTIONS = ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'] as const
+export type EditAction = (typeof EDIT_ACTIONS)[number]
+
+export function isWindowAction(value: unknown): value is WindowAction {
+  return (WINDOW_ACTIONS as readonly unknown[]).includes(value)
+}
+
+export function isEditAction(value: unknown): value is EditAction {
+  return (EDIT_ACTIONS as readonly unknown[]).includes(value)
 }
 
 export type CarbonideApi = {
   appName: typeof APP_NAME
+  /** The name that Node gives the system, such as `darwin`. */
+  platform: string
+  frame: {
+    control: (action: WindowAction) => Promise<void>
+    edit: (action: EditAction) => Promise<void>
+    isMaximized: () => Promise<boolean>
+    onMaximized: (listener: (maximized: boolean) => void) => () => void
+  }
   host: {
     heartbeat: () => Promise<HeartbeatPayload>
     onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => () => void
@@ -455,7 +488,8 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
   permissionModes: {},
-  delegateApprovals: {}
+  delegateApprovals: {},
+  panels: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -684,6 +718,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     permissionModes: readPermissionModes(raw.permissionModes),
-    delegateApprovals: readDelegateApprovals(raw.delegateApprovals)
+    delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
+    panels: parsePanels(raw.panels)
   }
 }

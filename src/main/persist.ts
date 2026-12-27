@@ -60,7 +60,8 @@ export function updateSettings(
           ...Object.entries(current.delegateApprovals).filter(([root]) => root !== delegateApproval.root),
           ...(delegateApproval.folder ? [[delegateApproval.root, delegateApproval.folder] as const] : [])
         ])
-      : current.delegateApprovals
+      : current.delegateApprovals,
+    panels: patch.panels ? { ...current.panels, [patch.panels.root]: patch.panels.layout } : current.panels
   }
   writeSettings(userDataDir, next)
   return next

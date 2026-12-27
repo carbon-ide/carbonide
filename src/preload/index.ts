@@ -32,6 +32,13 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 export function createCarbonideApi(): CarbonideApi {
   return {
     appName: APP_NAME,
+    platform: process.platform,
+    frame: {
+      control: (action) => ipcRenderer.invoke(IPC_CHANNELS.frameControl, action),
+      edit: (action) => ipcRenderer.invoke(IPC_CHANNELS.frameEdit, action),
+      isMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.frameMaximized),
+      onMaximized: (listener) => subscribe<boolean>(IPC_CHANNELS.frameMaximizedEvent, listener)
+    },
     host: {
       heartbeat: () => ipcRenderer.invoke(IPC_CHANNELS.hostHeartbeat) as Promise<HeartbeatPayload>,
       onHeartbeat: (listener) => subscribe(IPC_CHANNELS.hostHeartbeatEvent, listener)

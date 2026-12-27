@@ -185,19 +185,6 @@ describe('the thread list', () => {
     await rail.user.click(section('Active').getByText('New thread'))
     expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
   })
-
-  it('can be resized and hidden', async () => {
-    const { user } = await setupRail()
-    const separator = screen.getByRole('separator', { name: 'Resize thread list' })
-    separator.focus()
-    await user.keyboard('{ArrowRight}')
-    expect(separator).toHaveAttribute('aria-valuenow', '240')
-    expect(screen.getByRole('navigation', { name: 'Threads' })).toHaveStyle({ width: '240px' })
-    await user.click(screen.getByRole('button', { name: 'Hide thread list' }))
-    expect(screen.queryByRole('navigation', { name: 'Threads' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Show thread list' }))
-    expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
-  })
 })
 
 describe('the runs to review', () => {

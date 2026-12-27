@@ -20,9 +20,11 @@ import {
   type ThreadsChange
 } from '../../../shared/threads'
 import { stubFilesApi } from '../chat.fixtures'
+import { ChatAnnouncer } from '../ChatRail'
 import { EffortKeyFields } from '../ModelPicker'
 import type { RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
+import { ThreadsPanel, ThreadUndo } from './ThreadsPanel'
 import { useThreads, type ThreadsOptions } from './useThreads'
 
 export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
@@ -127,6 +129,10 @@ function Rail({
   onSave(preferences)
   return (
     <>
+      {/* The parts of the window that belong to the threads. */}
+      <ThreadsPanel api={api} open={open} notice={notice} />
+      <ChatAnnouncer state={open?.state ?? null} preferences={view} />
+      <ThreadUndo open={open} />
       <ThreadRail
         api={api as CarbonideApi}
         root={root}

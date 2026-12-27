@@ -1832,100 +1832,523 @@ body,
   font-family: var(--font-ui);
 }
 
-.product-shell__top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-sizing: border-box;
-  height: 48px;
-  padding: 0 12px;
-  background: var(--color-panel-background);
+/* While an edge is dragged, nothing else reacts to the pointer and no text gets selected. */
+.product-shell--dragged {
+  user-select: none;
 }
 
-.product-shell__wordmark {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  color: var(--color-text);
-  font-family: var(--font-ui);
-  font-size: 15px;
-  font-weight: 400;
-}
-
-.product-shell__wordmark svg {
-  width: 18px;
-  height: 18px;
-}
-
-.product-shell__top-end {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.product-shell__search {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-
-.product-shell__search .ui-search {
-  width: 240px;
-  padding-right: 52px;
-}
-
-.product-shell__search .ui-kbd {
-  position: absolute;
-  right: 8px;
+.product-shell--dragged .shell-panel {
   pointer-events: none;
 }
 
-.product-shell__console,
-.product-shell__console .ui-console,
-.product-shell__console .ui-console__line {
-  font-family: var(--font-ui);
-}
-
-.product-shell__top .ui-toolbar {
-  padding: 0;
-  background: transparent;
-}
-
-.product-shell__sash {
+/* The page draws the title bar, so the empty parts of it move the window. */
+.title-bar {
+  display: flex;
   flex-shrink: 0;
+  gap: 12px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 40px;
+  padding: 0 14px;
+  -webkit-app-region: drag;
+}
+
+.title-bar button,
+.title-bar .ui-menu {
+  -webkit-app-region: no-drag;
+}
+
+/* A part that moves the window gets no clicks, so a click there could not close an open menu. */
+.title-bar:has(.ui-menu) {
+  -webkit-app-region: no-drag;
+}
+
+/* macOS draws its window buttons here. */
+.title-bar--mac {
+  padding-left: 78px;
+}
+
+/* Both sides grow alike, which keeps the field in the middle for as long as there is room. */
+.title-bar__start,
+.title-bar__end {
+  display: flex;
+  flex: 1 0 0;
+  align-items: center;
+  min-width: max-content;
+}
+
+.title-bar__end {
+  gap: 24px;
+  justify-content: flex-end;
+}
+
+.title-bar__mark {
+  display: flex;
+  flex-shrink: 0;
+  margin: 0 8px 0 0;
+}
+
+.title-bar__panels,
+.title-bar__window {
+  display: flex;
+}
+
+.title-bar__window .ui-icon-button {
+  width: 38px;
+}
+
+.title-bar .ui-icon-button {
+  color: var(--color-text-muted);
+}
+
+.title-bar .ui-icon-button:hover {
+  color: var(--color-text);
+}
+
+.title-bar .title-bar__close:hover {
+  background: var(--color-danger);
+  color: var(--on-danger);
+}
+
+.title-bar__field {
+  display: flex;
+  flex: 0 1 440px;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 28px;
+  padding: 0 10px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel-background);
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.title-bar__field:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 1px;
+}
+
+.title-bar__field svg {
+  flex-shrink: 0;
+}
+
+.title-bar__project {
+  overflow: hidden;
+  color: var(--color-text);
+  text-overflow: ellipsis;
+}
+
+.title-bar__hint {
+  flex: 1 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.title-bar__keys {
+  flex-shrink: 0;
+}
+
+.ui-menu-bar {
+  display: flex;
+}
+
+.ui-menu-bar__menu {
+  position: relative;
+}
+
+.ui-menu-bar__button {
+  height: 28px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: default;
+}
+
+.ui-menu-bar__button:hover,
+.ui-menu-bar__button[aria-expanded='true'] {
+  background: var(--color-raised-background);
+  color: var(--color-text);
+}
+
+.ui-menu-bar__button:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -1px;
+}
+
+.ui-menu {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 40;
+  box-sizing: border-box;
+  min-width: 240px;
+  max-width: 420px;
+  max-height: calc(100vh - 60px);
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
+  outline: none;
+}
+
+.ui-menu__item {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+}
+
+.ui-menu__item:focus {
+  background: var(--color-raised-background);
+  outline: none;
+}
+
+.ui-menu__item:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -1px;
+}
+
+.ui-menu__item:disabled {
+  opacity: 0.45;
+}
+
+.ui-menu__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ui-menu__shortcut {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.ui-menu__line {
+  height: 1px;
+  margin: 4px 8px;
   background: var(--color-border);
 }
 
-.product-shell__sash--horizontal {
-  width: 100%;
-  height: 1px;
-}
-
-.product-shell__sash--vertical {
-  width: 1px;
-  align-self: stretch;
-}
-
-.product-shell__mid {
+/* shell/panels.ts has the same sizes for the bars, the margin and the gaps. */
+.product-shell__body {
   display: flex;
   flex: 1;
   min-height: 0;
+  padding: 0 8px;
 }
 
-.product-shell__center {
+.product-shell__middle {
   display: flex;
   flex: 1;
   flex-direction: column;
-  align-items: stretch;
-  justify-content: stretch;
   min-width: 0;
   min-height: 0;
-  background: var(--color-map-background);
+}
+
+.shell-panel {
+  display: flex;
+  flex-shrink: 0;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-panel-background);
+}
+
+.shell-panel[hidden],
+.ui-tabs__panel[hidden] {
+  display: none;
+}
+
+.shell-panel--closing {
+  opacity: 0.45;
+}
+
+.product-shell__center {
+  flex: 1;
 }
 
 .product-shell__center > .ui-empty-state {
   margin: auto;
+}
+
+/* It fills the gap between two panels. */
+.panel-edge {
+  position: relative;
+  z-index: 20;
+  flex-shrink: 0;
+  outline: none;
+  touch-action: none;
+}
+
+.panel-edge--vertical {
+  width: 6px;
+  cursor: col-resize;
+}
+
+.panel-edge--horizontal {
+  height: 6px;
+  cursor: row-resize;
+}
+
+.panel-edge::before {
+  position: absolute;
+  background: transparent;
+  content: '';
+}
+
+.panel-edge--vertical::before {
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+}
+
+.panel-edge--horizontal::before {
+  top: 2px;
+  right: 0;
+  left: 0;
+  height: 2px;
+}
+
+.panel-edge:hover::before,
+.panel-edge:focus-visible::before,
+.panel-edge--dragged::before {
+  background: var(--color-function);
+}
+
+.panel-edge__size {
+  position: absolute;
+  padding: 2px 8px;
+  border-radius: var(--radius-button);
+  background: var(--color-button);
+  color: var(--color-button-text);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.panel-edge--vertical .panel-edge__size {
+  left: 50%;
+  transform: translate(-50%, 12px);
+}
+
+.panel-edge--horizontal .panel-edge__size {
+  top: 50%;
+  transform: translate(12px, -50%);
+}
+
+/* The tabs of the panels are 38px high with a line below. */
+.product-shell .ui-tabs {
+  width: auto;
+  max-width: none;
+}
+
+.product-shell .ui-tabs__list {
+  box-sizing: border-box;
+  height: 37px;
+  padding: 4px 5px;
+}
+
+.product-shell .ui-tab {
+  flex-direction: row;
+  gap: 8px;
+  height: 28px;
+  min-height: 0;
+  padding: 0 12px;
+  border-radius: var(--radius-button);
+  font-size: 12px;
+}
+
+.product-shell .ui-tab:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+.product-shell .ui-tab__underline {
+  display: none;
+}
+
+.ui-tab__icon {
+  display: inline-flex;
+}
+
+.product-shell__tabs {
+  flex-shrink: 0;
+}
+
+.product-shell__tabs .ui-tab {
+  min-width: 84px;
+  justify-content: flex-start;
+  padding: 0 10px;
+}
+
+.product-shell .sidebar {
+  flex: 1;
+  min-height: 0;
+}
+
+.sidebar .ui-tabs__list {
+  gap: 6px;
+  padding-left: 7px;
+}
+
+.sidebar .ui-tab {
+  width: 30px;
+  padding: 0;
+}
+
+.sidebar > .ui-tabs__rule {
+  flex-shrink: 0;
+}
+
+.sidebar > .ui-tabs__panel {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+  overflow: auto;
+}
+
+.sidebar__empty {
+  margin: 12px 13px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.files-panel {
+  padding: 8px 5px;
+}
+
+.files-panel__project {
+  margin: 0;
+  padding: 2px 8px 4px;
+  overflow: hidden;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-panel .ui-tree {
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.files-panel .ui-tree-item {
+  flex: 1;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: var(--radius-button);
+  font-size: 12px;
+}
+
+.files-panel .ui-tree-item__icon {
+  display: none;
+}
+
+.files-panel .ui-tree-item--file .ui-tree-item__label {
+  color: var(--color-text-muted);
+}
+
+.ui-tree-item__meta {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.ui-tree-item--changed .ui-tree-item__meta,
+.files-panel .ui-tree-item--file.ui-tree-item--changed .ui-tree-item__label {
+  color: var(--color-needs-you);
+}
+
+.files-panel__dot,
+.status-bar__attention:not(:empty)::before {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-needs-you);
+}
+
+.status-bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: 28px;
+  padding: 0 16px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.status-bar__side {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  min-width: 0;
+}
+
+.status-bar__branch {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+
+.status-bar__branch svg {
+  flex-shrink: 0;
+}
+
+.status-bar__name {
+  max-width: 320px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.status-bar__attention {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--color-text);
+}
+
+.status-bar__attention::before {
+  content: '';
 }
 
 .graph-canvas {
@@ -1939,16 +2362,19 @@ body,
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 4px;
+  box-sizing: border-box;
   min-width: 0;
-  padding: 8px 12px;
+  height: 36px;
+  padding: 0 6px 0 13px;
   border-bottom: 1px solid var(--color-border);
 }
 
 .graph-canvas__crumbs > .ui-breadcrumbs {
+  flex: 1;
   min-width: 0;
   overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .graph-canvas__crumbs .ui-breadcrumbs__list,
@@ -1963,6 +2389,7 @@ body,
 .graph-canvas__flow {
   flex: 1;
   min-height: 0;
+  background: var(--color-map-background);
 }
 
 /* React Flow brings colors of its own. Each one that the map can show is replaced here. */
@@ -2079,30 +2506,45 @@ body,
 }
 
 .product-shell__error {
-  margin: 12px 0 0;
+  margin: 12px 13px;
   color: var(--color-danger);
   font-size: 13px;
 }
 
+.shell-panel:has(> .product-shell__chat) {
+  container-type: inline-size;
+}
+
 .product-shell__chat {
-  position: relative;
   display: flex;
+  flex: 1;
   box-sizing: border-box;
-  min-width: 280px;
-  background: var(--color-panel-background);
+  min-height: 0;
 }
 
 .chat-pane {
   display: flex;
+  flex: 1 1 0;
   flex-direction: column;
   box-sizing: border-box;
-  width: 420px;
-  min-width: 260px;
+  min-width: 0;
+  min-height: 0;
 }
 
 .chat-pane--side {
-  width: 340px;
   border-left: 1px solid var(--color-border);
+}
+
+/* Two panes next to each other need more room than the chat has at first, so the side chat goes below the thread. */
+@container (max-width: 559px) {
+  .product-shell__chat {
+    flex-direction: column;
+  }
+
+  .chat-pane + .chat-pane--side {
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+  }
 }
 
 .chat-pane__top {
@@ -2140,9 +2582,8 @@ body,
 .thread-list {
   display: flex;
   flex-direction: column;
-  flex-shrink: 0;
   box-sizing: border-box;
-  min-height: 0;
+  height: 100%;
 }
 
 .thread-list__top {
@@ -2285,23 +2726,11 @@ body,
   font-size: 12px;
 }
 
-.thread-list__resizer {
-  flex-shrink: 0;
-  width: 5px;
-  border-right: 1px solid var(--color-border);
-  cursor: col-resize;
-  touch-action: none;
-}
-
-.thread-list__resizer:hover,
-.thread-list__resizer:focus-visible {
-  background: var(--color-border);
-}
-
 .thread-undo {
-  position: absolute;
-  right: 12px;
-  bottom: 120px;
+  position: fixed;
+  bottom: 40px;
+  left: 20px;
+  z-index: 30;
   display: flex;
   gap: 8px;
   align-items: center;
@@ -3132,38 +3561,15 @@ video.chat-media {
   font-size: 12px;
 }
 
-.product-shell__console {
-  height: 164px;
-  background: var(--color-panel-background);
-}
-
-.product-shell__console .ui-console {
-  height: 164px;
+.shell-panel > .ui-console {
+  flex: 1;
+  height: auto;
+  min-height: 0;
   border-radius: 0;
 }
 
-.product-shell__status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  box-sizing: border-box;
-  height: 24px;
-  padding: 0 10px;
-  background: var(--color-panel-background);
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.product-shell__status-left,
-.product-shell__status-right {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  min-width: 0;
-}
-
-.product-shell__status-left span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.shell-panel .ui-console__header {
+  flex-shrink: 0;
+  height: 37px;
+  padding: 0 7px 0 0;
 }

@@ -418,6 +418,12 @@ export function hasBusyChild(state: ThreadsState, thread: Thread): boolean {
   )
 }
 
+/** The thread whose turn Stop ends. The side chat was opened last, so it goes first. Null when nothing on screen runs. */
+export function threadToStop(state: ThreadsState): Thread | null {
+  const { main, side } = visiblePanes(state)
+  return [side, main].find((thread) => thread?.running && !state.live[thread.id]?.stopping) ?? null
+}
+
 /** Stop has something to end: the turn of the thread, or that of a child thread. */
 export function canStop(state: ThreadsState, thread: Thread): boolean {
   return state.threads.some(

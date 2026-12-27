@@ -27,6 +27,9 @@ export function createMainWindowOptions(
     title: APP_NAME,
     backgroundColor,
     autoHideMenuBar: true,
+    // The page draws the title bar. macOS keeps its own window buttons, which stand in the middle of it on the left.
+    titleBarStyle: 'hidden',
+    trafficLightPosition: { x: 14, y: 13 },
     webPreferences: {
       preload: resolvePreloadPath(preloadPath),
       contextIsolation: true,

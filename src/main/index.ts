@@ -147,6 +147,10 @@ function createWindow(): void {
     mainWindow?.show()
   })
 
+  const { webContents } = mainWindow
+  mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
+  mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
+
   mainWindow.on('close', () => {
     if (mainWindow) {
       persistBounds(mainWindow)

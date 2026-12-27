@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { IconButton } from './IconButton'
-import { CopyIcon, PlayIcon, TerminalIcon, TrashIcon } from './icons/Icon'
+import { CloseIcon, CopyIcon, PlayIcon, TerminalIcon, TrashIcon } from './icons/Icon'
 import { Tabs } from './Tabs'
 
 export type ConsoleLine = {
@@ -20,6 +20,8 @@ export type ConsoleProps = {
   onPlay?: () => void
   onCopy?: (text: string) => void
   onClear?: () => void
+  /** Shows a button that closes the panel around the console. */
+  onClose?: () => void
   emptyLabel?: string
   className?: string
   label?: string
@@ -45,6 +47,7 @@ export function Console({
   onPlay,
   onCopy,
   onClear,
+  onClose,
   emptyLabel = 'No output yet.',
   className,
   label = 'Console',
@@ -123,6 +126,11 @@ export function Console({
           <IconButton label="Clear" onClick={onClear}>
             <TrashIcon size={16} />
           </IconButton>
+          {onClose ? (
+            <IconButton label="Close bottom panel" onClick={onClose}>
+              <CloseIcon size={16} />
+            </IconButton>
+          ) : null}
         </div>
       </div>
       <div className="ui-console__sash" role="separator" />

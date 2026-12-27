@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_CHAT_SETTINGS, type CarbonideSettings } from '../shared/ipc'
-import { DEFAULT_CHAT_PREFERENCES, MAX_LIST_WIDTH } from '../shared/threads'
+import { DEFAULT_PANELS } from '../shared/panels'
+import { DEFAULT_CHAT_PREFERENCES } from '../shared/threads'
 import { readSettings, rememberOpenedProject, updateSettings, writeSettings } from './persist'
 
 describe('persist', () => {
@@ -18,7 +19,8 @@ describe('persist', () => {
       chat: DEFAULT_CHAT_PREFERENCES,
       chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: {},
-      delegateApprovals: {}
+      delegateApprovals: {},
+      panels: {}
     })
   })
 
@@ -30,10 +32,11 @@ describe('persist', () => {
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
-      chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
+      chat: { ...DEFAULT_CHAT_PREFERENCES, onLimit: 'snooze' },
       chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
       permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, bottom: { size: 300, open: false } } }
     }
     writeSettings(dir, settings)
 
@@ -45,11 +48,11 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     writeFileSync(
       join(dir, 'carbonide-state.json'),
-      JSON.stringify({ chat: { listWidth: 9000, onLimit: 'later', titles: { model: 'small', endpoint: 3 } } })
+      // Older versions saved the width of the thread list here. It is a panel now.
+      JSON.stringify({ chat: { listWidth: 300, onLimit: 'later', titles: { model: 'small', endpoint: 3 } } })
     )
     expect(readSettings(dir).chat).toEqual({
       ...DEFAULT_CHAT_PREFERENCES,
-      listWidth: MAX_LIST_WIDTH,
       titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'small' }
     })
   })
