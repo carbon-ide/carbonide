@@ -188,6 +188,16 @@ export function quoteChip(from: 'reply' | 'plan', text: string, comment: string)
   }
 }
 
+/** A part of the terminal that the person selected. Agents get nothing else of it. */
+export function terminalChip(text: string): ContextChip {
+  return {
+    id: crypto.randomUUID(),
+    kind: 'quote',
+    label: `Terminal: ${shorten(text)}`,
+    text: `Output from my terminal:\n${quote(text)}`
+  }
+}
+
 export function reviewChip(path: string, comment: string): ContextChip {
   return {
     id: crypto.randomUUID(),

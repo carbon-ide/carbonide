@@ -5,7 +5,7 @@ export const MENUS = ['File', 'Edit', 'View', 'Run', 'Help'] as const
 /**
  * One thing that the user can do. The menus, the palette and the shortcuts all come from the same list, so they cannot
  * differ. Only the Edit commands are not in the palette. `shortcut` is written as `Mod+Shift+B`, where Mod is Cmd on
- * macOS and Ctrl elsewhere.
+ * macOS and Ctrl elsewhere. Ctrl is that key on every system.
  */
 export type Command = CommandItem & {
   menu?: (typeof MENUS)[number]
@@ -16,15 +16,17 @@ export type Command = CommandItem & {
   run: () => void
 }
 
-type Keys = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'>
+type Keys = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { code?: string }
 
 export function matchesShortcut(event: Keys, shortcut: string, mac: boolean): boolean {
   const parts = shortcut.split('+')
+  const key = parts.at(-1)?.toLowerCase()
   const mod = parts.includes('Mod')
   return (
-    event.key.toLowerCase() === parts.at(-1)?.toLowerCase() &&
-    (mac ? event.metaKey : event.ctrlKey) === mod &&
-    !(mac ? event.ctrlKey : event.metaKey) &&
+    // On many keyboards the key under Escape types an accent, but it is the same key.
+    (event.key.toLowerCase() === key || (key === '`' && event.code === 'Backquote')) &&
+    event.ctrlKey === (parts.includes('Ctrl') || (mod && !mac)) &&
+    event.metaKey === (mod && mac) &&
     event.shiftKey === parts.includes('Shift') &&
     event.altKey === parts.includes('Alt')
   )

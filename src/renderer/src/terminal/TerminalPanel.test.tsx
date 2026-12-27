@@ -1,0 +1,235 @@
+import type { ReactElement } from 'react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { CarbonideApi } from '../../../shared/ipc'
+import { CARBONIDE_DARK } from '../../../shared/themes'
+import { stubFrameApi } from '../shell/frame.fixtures'
+import { stubDisplay, stubTerminalApi } from './terminal.fixtures'
+import { TerminalPanel } from './TerminalPanel'
+import { useTerminals } from './useTerminals'
+
+const onAddToChat = vi.fn()
+const notice = vi.fn()
+let stub: ReturnType<typeof stubTerminalApi>
+let api: CarbonideApi
+let user: UserEvent
+
+function Panel({ root = '/tmp/shop' }: { root?: string | null }): ReactElement {
+  const terminals = useTerminals(api, root, CARBONIDE_DARK, notice)
+  return (
+    <>
+      <button type="button" onClick={() => terminals.start()}>
+        New terminal
+      </button>
+      <TerminalPanel terminals={terminals} visible onAddToChat={onAddToChat} />
+    </>
+  )
+}
+
+const list = (): HTMLElement => screen.getByRole('list', { name: 'Terminals' })
+const names = (): string[] =>
+  within(list())
+    .getAllByRole('listitem')
+    .map((row) => within(row).getAllByRole('button')[0]?.textContent ?? '')
+const current = (): string | null | undefined =>
+  within(list())
+    .getAllByRole('button')
+    .find((button) => button.getAttribute('aria-current') === 'true')?.textContent
+const add = (): Promise<void> => user.click(screen.getByRole('button', { name: 'New terminal' }))
+/** Where the keys of a terminal go. */
+const field = (name: string): HTMLElement =>
+  within(screen.getByRole('group', { name: `Terminal ${name}` })).getByRole('textbox')
+
+beforeEach(() => {
+  stubDisplay()
+  stub = stubTerminalApi()
+  api = { platform: 'linux', frame: stubFrameApi(), terminal: stub.api } as unknown as CarbonideApi
+  user = userEvent.setup()
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.clearAllMocks()
+})
+
+describe('terminal panel', () => {
+  it('starts nothing by itself, and starts a terminal in the project that has the keyboard', async () => {
+    render(<Panel />)
+    expect(stub.api.open).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Start a terminal' }))
+    expect(stub.api.open).toHaveBeenCalledExactlyOnceWith('/tmp/shop', { cols: 80, rows: 24 })
+    expect(names()).toEqual(['shell'])
+    expect(field('shell')).toHaveFocus()
+    await user.keyboard('l')
+    expect(stub.api.write).toHaveBeenLastCalledWith('t1', 'l')
+  })
+
+  it('has no terminal without a project', () => {
+    render(<Panel root={null} />)
+    expect(screen.getByText('Open a project to run commands in its folder.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Start a terminal' })).not.toBeInTheDocument()
+  })
+
+  it('lists several terminals, and names them after what runs until they have a name', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    expect(names()).toEqual(['shell', 'shell 2'])
+    expect(current()).toBe('shell 2')
+
+    stub.emit({ type: 'program', id: 't1', program: 'vim' })
+    expect(names()).toEqual(['vim, running a program', 'shell 2'])
+    stub.emit({ type: 'program', id: 't1', program: null })
+    expect(names()).toEqual(['shell', 'shell 2'])
+
+    await user.click(screen.getByRole('button', { name: 'Rename shell' }))
+    await user.keyboard('dev server{Enter}')
+    stub.emit({ type: 'program', id: 't1', program: 'npm' })
+    expect(names()).toEqual(['dev server, running a program', 'shell 2'])
+
+    await user.click(within(list()).getByRole('button', { name: /^dev server/ }))
+    expect(field('dev server')).toHaveFocus()
+    expect(screen.queryByRole('group', { name: 'Terminal shell 2' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the old name after Escape, and follows the program again after an empty name', async () => {
+    render(<Panel />)
+    await add()
+    await user.dblClick(within(list()).getByRole('button', { name: 'shell' }))
+    await user.keyboard('tests{Escape}')
+    expect(names()).toEqual(['shell'])
+    const row = within(list()).getByRole('button', { name: 'shell' })
+    await waitFor(() => expect(row.isConnected ? row : within(list()).getByRole('button', { name: 'shell' })).toHaveFocus())
+    await user.keyboard('{F2}tests{Enter}')
+    expect(names()).toEqual(['tests'])
+    await user.click(screen.getByRole('button', { name: 'Rename tests' }))
+    await user.keyboard('{Backspace}{Enter}')
+    expect(names()).toEqual(['shell'])
+  })
+
+  it('shows output in its own terminal, and says how much of it is on screen', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'output', id: 't1', text: 'hello' })
+    stub.emit({ type: 'output', id: 'other', text: 'not mine' })
+    await waitFor(() => expect(stub.api.shown).toHaveBeenCalledExactlyOnceWith('t1', 5))
+  })
+
+  it('keeps what arrives before the terminal is in the list', async () => {
+    stub.api.open.mockImplementationOnce(async () => {
+      stub.emit({ type: 'output', id: 't9', text: 'early' })
+      return { ok: true, id: 't9' }
+    })
+    render(<Panel />)
+    await add()
+    await waitFor(() => expect(stub.api.shown).toHaveBeenCalledExactlyOnceWith('t9', 5))
+  })
+
+  it('closes a quiet terminal at once, and asks before it stops a program', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    await user.click(screen.getByRole('button', { name: 'Close shell 2' }))
+    expect(stub.api.close).toHaveBeenLastCalledWith('t2', false)
+    expect(names()).toEqual(['shell'])
+
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm', 'node'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const dialog = screen.getByRole('dialog', { name: 'Close shell?' })
+    expect(dialog).toHaveTextContent('Still running: npm, node.')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(names()).toEqual(['shell'])
+    expect(stub.api.close).toHaveBeenLastCalledWith('t1', false)
+
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    stub.api.close.mockResolvedValueOnce({ closed: true, left: ['sudo'] })
+    await user.click(screen.getByRole('button', { name: 'Stop and close' }))
+    expect(stub.api.close).toHaveBeenLastCalledWith('t1', true)
+    expect(screen.getByText('No terminal is open')).toBeInTheDocument()
+    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('sudo'))
+  })
+
+  it('removes a shell that ended, and keeps one that failed with its output', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    stub.emit({ type: 'exit', id: 't2', code: 0 })
+    expect(names()).toEqual(['shell'])
+    stub.emit({ type: 'exit', id: 't1', code: 3 })
+    expect(names()).toEqual(['shell, ended'])
+    expect(screen.getByRole('alert')).toHaveTextContent('The shell ended with code 3.')
+    await user.click(screen.getByRole('button', { name: 'Start again' }))
+    expect(names()).toEqual(['shell'])
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(stub.api.open).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not take the keyboard when a terminal in the back ends', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    screen.getByRole('button', { name: 'New terminal' }).focus()
+    stub.emit({ type: 'exit', id: 't2', code: 0 })
+    expect(screen.getByRole('button', { name: 'New terminal' })).toHaveFocus()
+  })
+
+  it('says why the shell did not start, and tries again', async () => {
+    const error = 'The shell /bin/nope was not found.'
+    stub.api.open.mockResolvedValueOnce({ ok: false, error })
+    render(<Panel />)
+    await add()
+    expect(screen.getByRole('alert')).toHaveTextContent(error)
+    await user.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(names()).toEqual(['shell'])
+  })
+
+  it('pastes several lines only after a yes', async () => {
+    render(<Panel />)
+    await add()
+    const paste = (): boolean =>
+      fireEvent.paste(field('shell'), { clipboardData: { getData: () => 'make\nrm -r build\n' } })
+    paste()
+    const dialog = screen.getByRole('dialog', { name: 'Paste 2 lines?' })
+    expect(dialog).toHaveTextContent('rm -r build')
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(stub.api.write).not.toHaveBeenCalled()
+    paste()
+    await user.click(screen.getByRole('button', { name: 'Paste' }))
+    expect(stub.api.write).toHaveBeenCalledExactlyOnceWith('t1', 'make\rrm -r build\r')
+  })
+
+  it('finds text in the output, and adds a selection to the chat only when asked', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'output', id: 't1', text: 'build failed\r\n' })
+    await waitFor(() => expect(stub.api.shown).toHaveBeenCalled())
+    fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
+    const find = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    expect(find).toHaveFocus()
+    await user.type(find, 'failed')
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('1 of 1'))
+    expect(onAddToChat).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Add to chat' }))
+    expect(onAddToChat).toHaveBeenCalledExactlyOnceWith('failed')
+    await user.click(find)
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('search')).not.toBeInTheDocument()
+    expect(field('shell')).toHaveFocus()
+  })
+
+  it('has no terminals of another project, also not one that was still starting', async () => {
+    const { rerender } = render(<Panel />)
+    await add()
+    let answer: (start: { ok: true; id: string }) => void = () => undefined
+    stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await add()
+    rerender(<Panel root="/tmp/other" />)
+    expect(screen.queryByRole('list', { name: 'Terminals' })).not.toBeInTheDocument()
+    answer({ ok: true, id: 'late' })
+    await waitFor(() => expect(stub.api.close).toHaveBeenLastCalledWith('late', true))
+    expect(screen.queryByRole('list', { name: 'Terminals' })).not.toBeInTheDocument()
+  })
+})

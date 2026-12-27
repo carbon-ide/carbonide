@@ -80,6 +80,29 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.frameEdit, 'paste')
   })
 
+  it('gives the window only named actions for terminals, and the output without the event', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { terminal } = createCarbonideApi()
+
+    await terminal.open('/tmp/shop', { cols: 80, rows: 24 })
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalOpen, '/tmp/shop', { cols: 80, rows: 24 })
+    await terminal.write('t1', 'ls')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalWrite, 't1', 'ls')
+    await terminal.close('t1', false)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalClose, 't1', false)
+
+    const listener = vi.fn()
+    const stop = terminal.onEvent(listener)
+    const [channel, handler] = vi.mocked(ipcRenderer.on).mock.calls.at(-1) ?? []
+    expect(channel).toBe(IPC_CHANNELS.terminalEvent)
+    const output = { type: 'output', id: 't1', text: 'hello' }
+    handler?.({} as Electron.IpcRendererEvent, output)
+    expect(listener).toHaveBeenCalledExactlyOnceWith(output)
+    stop()
+    expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalEvent, handler)
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

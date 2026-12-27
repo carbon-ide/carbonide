@@ -72,6 +72,7 @@ export const CopyIcon = lineIcon('M5.5 5.5V2.5H13.5V10.5H10.5M2.5 5.5H10.5V13.5H
 export const TrashIcon = lineIcon(
   'M2.5 4H13.5M5.5 4V2.5A1 1 0 0 1 6.5 1.5H9.5A1 1 0 0 1 10.5 2.5V4M3.8 4V13A1 1 0 0 0 4.8 14H11.2A1 1 0 0 0 12.2 13V4M6.5 6.8V11.2M9.5 6.8V11.2'
 )
+export const PencilIcon = lineIcon('M2.8 13.2L3.4 10.4L10.8 3L13 5.2L5.6 12.6ZM9.3 4.5L11.5 6.7')
 export const TerminalIcon = lineIcon('M2.5 4L7 8L2.5 12M7.5 12H13.5')
 
 export const SidebarIcon = lineIcon(
