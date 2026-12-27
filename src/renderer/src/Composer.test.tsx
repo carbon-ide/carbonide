@@ -333,6 +333,25 @@ describe('attachments', () => {
     expect(message().selectionStart).toBe(caret)
   })
 
+  it.each([
+    ['the same character was added before it', [['aaaa', 1]], 'aaXa'],
+    ['the same character was added behind it', [['aaaa', 4]], 'aXaa'],
+    ['the same character was removed before it', [['aa', 0]], 'Xa'],
+    ['text was added before and behind it', [['baaa', 1], ['baaab', 5]], 'baXab']
+  ] as const)('replaces the selected one of equal characters when %s', async (_name, edits, result) => {
+    await setup()
+    let answer: (text: string) => void = () => undefined
+    vi.spyOn(navigator.clipboard, 'readText').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'aaa' } })
+    message().setSelectionRange(1, 2)
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    for (const [value, caret] of edits) {
+      fireEvent.change(message(), { target: { value, selectionStart: caret, selectionEnd: caret } })
+    }
+    await act(async () => answer('X'))
+    expect(message()).toHaveValue(result)
+  })
+
   it('takes no attachment to another project that opens, also none that is still read', async () => {
     const { api, files, user, openProject } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/one/secret.txt')], errors: [] })
