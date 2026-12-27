@@ -36,11 +36,15 @@ export type FileNode = {
 /** A top folder with more entries than this starts closed. */
 const MAX_OPEN_CHILDREN = 30
 
+function isRunOf(run: AgentRunSnapshot, root: string | null): boolean {
+  return run.projectRoot === root || run.canonicalRoot === root
+}
+
 /** The files that wait for a review in the project. */
 export function changesToReview(runs: AgentRunSnapshot[], root: string | null): FileChanges {
   const changed = new Map<string, ChangedFile[]>()
   for (const run of runs) {
-    if (run.status !== 'review' || run.settled || (run.projectRoot !== root && run.canonicalRoot !== root)) {
+    if (run.status !== 'review' || run.settled || !isRunOf(run, root)) {
       continue
     }
     for (const { path, kind, lines } of run.changes) {
@@ -51,10 +55,23 @@ export function changesToReview(runs: AgentRunSnapshot[], root: string | null): 
   return changed
 }
 
-/** The brief files that agents wrote and that wait for a review. */
-export function briefsToReview(changes: FileChanges): ReadonlySet<string> {
-  const written = [...changes].filter(([path, made]) => path.startsWith(`${BRIEFS_DIR}/`) && made.some((change) => !change.deleted))
-  return new Set(written.map(([path]) => path))
+/** The brief files that each run wrote, by its id. */
+export type WrittenBriefs = ReadonlyMap<string, string[]>
+
+/** A run lists no changes while its chat runs another turn, so then it keeps the brief files of its last review. */
+export function writtenBriefs(known: WrittenBriefs, runs: AgentRunSnapshot[]): WrittenBriefs {
+  const open = runs.filter((run) => !run.settled)
+  return new Map(
+    open.map(({ id, status, changes }) => {
+      const written = changes.filter(({ path, kind }) => path.startsWith(`${BRIEFS_DIR}/`) && kind !== 'deleted')
+      return [id, status === 'review' ? written.map(({ path }) => path) : (known.get(id) ?? [])]
+    })
+  )
+}
+
+/** The brief files that wait for Accept in the project. */
+export function briefsToReview(written: WrittenBriefs, runs: AgentRunSnapshot[], root: string | null): ReadonlySet<string> {
+  return new Set(runs.filter((run) => isRunOf(run, root)).flatMap(({ id }) => written.get(id) ?? []))
 }
 
 const { compare } = new Intl.Collator('en', { numeric: true })

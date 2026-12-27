@@ -1053,15 +1053,24 @@ describe('ProductWindow', () => {
         backups: [],
         projectMissing: false
       }
-      const wrote = (files: string[]): void =>
+      const listRuns = (...runs: AgentRunSnapshot[]): void =>
         act(() => {
-          const changes = files.map((path) => ({ path: `.carbon/briefs/files/${path}.json`, kind: 'added' as const }))
           for (const [listener] of vi.mocked(window.carbonide.agentRun.onUpdated).mock.calls) {
-            listener({ runs: files.length > 0 ? [{ ...run, changes }] : [] })
+            listener({ runs })
           }
         })
+      const wrote = (files: string[], deleted: string[] = []): void => {
+        const changes = [...files, ...deleted].map((path) => ({
+          path: `.carbon/briefs/files/${path}.json`,
+          kind: deleted.includes(path) ? ('deleted' as const) : ('added' as const)
+        }))
+        listRuns(...(files.length > 0 ? [{ ...run, changes }] : []))
+      }
       endTurn()
-      wrote(paths.slice(0, 20))
+      // A deleted brief file does not wait.
+      wrote(paths.slice(0, 20), paths.slice(24))
+      // The chat works on another turn, and the run lists no changes then.
+      listRuns({ ...run, status: 'running' })
       await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
       await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
       expect(asked(1)).toEqual(paths.slice(20))

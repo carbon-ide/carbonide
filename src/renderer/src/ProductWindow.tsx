@@ -33,7 +33,7 @@ import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
-import { briefsToReview, changesToReview, folderName } from './shell/fileTree'
+import { briefsToReview, changesToReview, folderName, writtenBriefs, type WrittenBriefs } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
 import { usePanels } from './shell/panels'
 import { StatusBar } from './shell/StatusBar'
@@ -134,6 +134,8 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   /** The runs of the last list, for the state of a run when an error arrives. */
   const listedRuns = useRef<AgentRunSnapshot[]>([])
+  /** Changes only together with `agentRuns`. */
+  const runBriefs = useRef<WrittenBriefs>(new Map())
   /** Why the last action on a run failed, by run. */
   const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
@@ -250,6 +252,12 @@ export function ProductWindow(): ReactElement {
     },
     [pushLine]
   )
+
+  const takeRuns = useCallback((runs: AgentRunSnapshot[]) => {
+    listedRuns.current = runs
+    runBriefs.current = writtenBriefs(runBriefs.current, runs)
+    setAgentRuns(runs)
+  }, [])
 
   const loadGraph = useCallback(
     async (quiet = false) => {
@@ -407,10 +415,7 @@ export function ProductWindow(): ReactElement {
       })
       .catch(() => undefined)
     void refreshProject()
-    void api.agentRun.list().then((list) => {
-      listedRuns.current = list.runs
-      setAgentRuns(list.runs)
-    })
+    void api.agentRun.list().then((list) => takeRuns(list.runs))
 
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
@@ -433,8 +438,7 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
-      listedRuns.current = list.runs
-      setAgentRuns(list.runs)
+      takeRuns(list.runs)
       // An error can say what the next click deletes, so it stays until Hide error, an action on the same run, or a
       // change of that run since the error arrived, for example when the host finished it after a restart.
       setRunErrors((current) =>
@@ -460,7 +464,7 @@ export function ProductWindow(): ReactElement {
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, pushLine, refreshProject, takeBriefs])
+  }, [api, pushLine, refreshProject, takeBriefs, takeRuns])
 
   // Read them all when the window or a project opens. Updates bring the rest.
   useEffect(() => {
@@ -566,7 +570,7 @@ export function ProductWindow(): ReactElement {
       pushLine('The briefs are being read again. Ask again in a moment.')
       return
     }
-    const waiting = briefsToReview(changesToReview(listedRuns.current, manager.root))
+    const waiting = briefsToReview(runBriefs.current, listedRuns.current, manager.root)
     const request = briefRequest(map.graph, known.briefs, ids, waiting)
     if (!request) {
       pushLine(
@@ -894,7 +898,7 @@ export function ProductWindow(): ReactElement {
       ? ({ kind: 'error', text: 'Needs attention' } as const)
       : null
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
-  const waitingBriefs = useMemo(() => briefsToReview(changes), [changes])
+  const waitingBriefs = useMemo(() => briefsToReview(runBriefs.current, agentRuns, projectRoot), [agentRuns, projectRoot])
   const waitingThreads =
     threads && manager
       ? threads.state.threads.filter((thread) => ['approval', 'input'].includes(statusOf(threads.state, thread))).length
