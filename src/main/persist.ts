@@ -87,13 +87,6 @@ export function rememberOpenedProject(userDataDir: string, path: string): Carbon
   })
 }
 
-/** Lists a project that was made but not opened. The last project stays the same. */
-export function rememberUnopenedProject(userDataDir: string, path: string): void {
-  const current = readSettings(userDataDir)
-  const recentProjects = rememberRecentProject(current.recentProjects, path)
-  updateSettings(userDataDir, { recentProjects, projectsOpenedAt: timesOf(recentProjects, current.projectsOpenedAt) })
-}
-
 function timesOf(paths: string[], times: Record<string, number>): Record<string, number> {
   return Object.fromEntries(Object.entries(times).filter(([path]) => paths.includes(path)))
 }

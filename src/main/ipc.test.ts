@@ -290,8 +290,8 @@ describe('start screen IPC', () => {
     ['clone', IPC_CHANNELS.startClone, ['https://example.com/owner/shop']],
     ['create', IPC_CHANNELS.startCreate, []]
   ] as const)('while a %s runs and another project is chosen', (kind, channel, args) => {
-    /** Starts to make a folder, then to open another one. The test finishes both. */
-    async function start() {
+    /** Starts to make a folder and to open another one, in either order. The test finishes both. */
+    async function start(first: 'made' | 'other' = 'made') {
       const { dir, context, openProject, call } = setup()
       const path = join(dir, 'projects', 'shop')
       const made = { resolve: (_result: { ok: true; path: string }): void => undefined }
@@ -307,9 +307,11 @@ describe('start screen IPC', () => {
         })
       )
       const answers: string[] = []
-      const making = Promise.resolve(call(channel, ...args, path)).finally(() => answers.push('made'))
+      const make = () => Promise.resolve(call(channel, ...args, path)).finally(() => answers.push('made'))
+      const madeFirst = first === 'made' ? make() : null
       const opening = Promise.resolve(call(IPC_CHANNELS.startOpenDropped, dir)).finally(() => answers.push('other'))
       await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce())
+      const making = madeFirst ?? make()
       return { dir, path, openProject, made, other, making, opening, answers }
     }
 
@@ -331,7 +333,19 @@ describe('start screen IPC', () => {
       expect(readSettings(dir).lastProjectPath).toBe(path)
     })
 
-    it('keeps the other project, lists the new folder, and answers last', async () => {
+    it('opens the new folder after another project that was chosen first', async () => {
+      const { dir, path, openProject, made, other, making, opening } = await start('other')
+      made.resolve({ ok: true, path })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(openProject).toHaveBeenCalledOnce()
+      other.resolve({ ok: true, root: dir })
+
+      expect(await opening).toEqual({ ok: true, root: dir })
+      expect(await making).toEqual({ ok: true, root: path })
+      expect(readSettings(dir)).toMatchObject({ lastProjectPath: path, recentProjects: [path, dir] })
+    })
+
+    it('keeps another project that was chosen later, and answers last', async () => {
       const { dir, path, openProject, made, other, making, opening, answers } = await start()
       made.resolve({ ok: true, path })
       await new Promise((resolve) => setImmediate(resolve))
@@ -346,10 +360,7 @@ describe('start screen IPC', () => {
       expect(await opening).toEqual({ ok: true, root: dir })
       expect(answers).toEqual(['other', 'made'])
       expect(openProject).toHaveBeenCalledOnce()
-      const { lastProjectPath, recentProjects, projectsOpenedAt } = readSettings(dir)
-      expect(lastProjectPath).toBe(dir)
-      expect(recentProjects).toEqual([path, dir])
-      expect(Object.keys(projectsOpenedAt)).toEqual([dir])
+      expect(readSettings(dir)).toMatchObject({ lastProjectPath: dir, recentProjects: [dir] })
     })
   })
 

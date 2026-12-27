@@ -13,6 +13,7 @@ import {
   type BriefSnapshot,
   type CarbonideSettings,
   type GraphSnapshot,
+  type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
 import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
@@ -292,9 +293,10 @@ describe('ProductWindow', () => {
   })
 
   it.each([
-    ['sends the first message of a new project in a thread', ['supervised' as const], true],
-    ['leaves the first message in the composer when a mode has to be chosen', ['accept-edits' as const], false]
-  ])('%s', async (_name, permissionModes, sent) => {
+    ['sends the first message of a new project in a thread', ['supervised' as const], true, false],
+    ['sends the first message after another project that was chosen first', ['supervised' as const], true, true],
+    ['leaves the first message in the composer when a mode has to be chosen', ['accept-edits' as const], false, false]
+  ])('%s', async (_name, permissionModes, sent, otherFirst) => {
     stubApi()
     const { chat, project, start } = window.carbonide
     chat.options = vi.fn().mockResolvedValue([
@@ -313,9 +315,23 @@ describe('ProductWindow', () => {
     await user.type(screen.getByRole('textbox', { name: 'What do you want to build?' }), 'Shop')
     const root = '/home/me/projects/shop'
     await screen.findByText(root)
-    project.get = vi.fn().mockResolvedValue({ root, folder: FOLDER })
+    let finishOther = (_result: ProjectOpenResult): void => undefined
+    let finishCreate = (_result: ProjectOpenResult): void => undefined
+    if (otherFirst) {
+      project.open = vi.fn(() => new Promise<ProjectOpenResult>((resolve) => (finishOther = resolve)))
+      start.create = vi.fn(() => new Promise<ProjectOpenResult>((resolve) => (finishCreate = resolve)))
+      await openFolder(user)
+    } else {
+      project.get = vi.fn().mockResolvedValue({ root, folder: FOLDER })
+    }
     await user.keyboard('{Enter}')
     expect(start.create).toHaveBeenCalledExactlyOnceWith(root)
+    if (otherFirst) {
+      finishOther({ ok: true, root: '/tmp/mini-next', folder: FOLDER })
+      await waitFor(() => expect(projectAt('/tmp/mini-next')).toBeInTheDocument())
+      project.get = vi.fn().mockResolvedValue({ root, folder: FOLDER })
+      finishCreate({ ok: true, root, folder: FOLDER })
+    }
     expect(await screen.findByRole('complementary', { name: 'Chat' })).toBeInTheDocument()
     if (sent) {
       await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())

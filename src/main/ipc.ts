@@ -56,7 +56,7 @@ import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import type { McpStore } from './mcp-servers'
 import { recentProjects, type NewFolderResult, type NewProjects } from './new-projects'
-import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, rememberUnopenedProject, updateSettings } from './persist'
+import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
 import type { Themes } from './themes'
@@ -95,8 +95,10 @@ function rememberProject(context: IpcContext, root: string): void {
   }
 }
 
-/** Counts the projects that were opened, so a new folder that took a while does not replace a later choice. */
-let projectsOpened = 0
+/** Each open gets a number when it is requested, so a new folder that took a while does not replace a later choice. */
+let lastRequested = 0
+/** The highest number of an open that succeeded. */
+let lastOpened = 0
 /** The opens that still run. None of them rejects. */
 const runningOpens = new Set<Promise<ProjectOpenResult>>()
 
@@ -115,16 +117,18 @@ export async function openProjectPath(
 }
 
 async function askHostToOpen(context: IpcContext, path: string): Promise<ProjectOpenResult> {
+  lastRequested += 1
+  const request = lastRequested
+  const remember = (root: string): void => {
+    lastOpened = Math.max(lastOpened, request)
+    rememberProject(context, root)
+  }
   try {
-    const result = await context.host.openProject(path, (root) => {
-      projectsOpened += 1
-      rememberProject(context, root)
-    })
+    const result = await context.host.openProject(path, remember)
     if (!result.ok) {
       return fail(result.error)
     }
-    projectsOpened += 1
-    rememberProject(context, result.root)
+    remember(result.root)
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
@@ -197,7 +201,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.startPlan, (_event, name: unknown) => newProjects.plan(name))
 
   const openCreated = async (make: () => Promise<NewFolderResult>): Promise<ProjectOpenResult> => {
-    const openedBefore = projectsOpened
+    const requestedBefore = lastRequested
     const made = await make()
     if (!made.ok) {
       return made
@@ -205,12 +209,7 @@ export function registerIpc(context: IpcContext): void {
     while (runningOpens.size > 0) {
       await Promise.all(runningOpens)
     }
-    if (projectsOpened !== openedBefore) {
-      try {
-        rememberUnopenedProject(context.userDataDir, made.path)
-      } catch {
-        // The notice still says where the folder is.
-      }
+    if (lastOpened > requestedBefore) {
       // The window clears its notice when a project opens, so the answer of that open has to go out first.
       await new Promise((resolve) => setImmediate(resolve))
       return fail(`${made.path} was created, but not opened, because you chose another project in the meantime.`)
