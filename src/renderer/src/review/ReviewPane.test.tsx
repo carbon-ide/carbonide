@@ -472,9 +472,12 @@ describe('a file that the user and the agent both changed', () => {
     expect(workspace.save).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx', text, base: 'h3' })
   })
 
-  it('shows both texts again when the later one did not start from the text that was kept', async () => {
-    const { workspace } = await typeDuringChoice('!', ' second')
-    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine second')
+  it.each([
+    ['more text', ' second', 'one\nmine second'],
+    ['the original text again', '{Backspace>4/}', 'one\n']
+  ])('shows both texts again when the later one did not start from the text that was kept: %s', async (_name, keys, text) => {
+    const { workspace } = await typeDuringChoice('!', keys)
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue(text)
     expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('one\nmine!')
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect(workspace.save).not.toHaveBeenCalled()

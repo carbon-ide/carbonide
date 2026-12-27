@@ -195,9 +195,12 @@ export function FileView({
             const latest = drafts.get(key)
             // A later text started from the one that is saved now, also when it is the original text again. But the choice
             // between two texts can send another text than the draft. The old base then stays, so the user is asked again.
+            // The draft from then is the text before, so that going back to the original text also counts as an edit.
             const later =
-              latest && sent && done.hash !== undefined && latest.base === sent.base && text === sent.text
-                ? { ...latest, before: text, base: done.hash, replaced }
+              latest && sent && done.hash !== undefined && latest.base === sent.base
+                ? text === sent.text
+                  ? { ...latest, before: text, base: done.hash, replaced }
+                  : { ...latest, before: sent.text }
                 : latest
             changeDraft(!later || latest === sent || later.text === later.before ? null : later)
             onSaved()
