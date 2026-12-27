@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -15,11 +15,12 @@ import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { FRAME_SCHEME } from '../shared/visual'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
-import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
+import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
+import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
@@ -34,6 +35,21 @@ for (const [name, value] of networkSwitches(getDevRendererUrl() !== undefined)) 
   app.commandLine.appendSwitch(name, value)
 }
 protocol.registerSchemesAsPrivileged([{ scheme: FRAME_SCHEME, privileges: { standard: true, secure: true } }])
+
+let openThemes: Themes | null = null
+
+function themes(): Themes {
+  openThemes ??= createThemes({
+    userDataDir: app.getPath('userData'),
+    system: nativeTheme,
+    onChange: (state) => {
+      // A reload and a resize show this color before the page paints.
+      mainWindow?.setBackgroundColor(state.active.colors['app.background'])
+      broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
+    }
+  })
+  return openThemes
+}
 
 let quitting = false
 let relaunching = false
@@ -140,6 +156,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
+      themes().state().active.colors['app.background'],
       settings.windowBounds,
       iconPath()
     )
@@ -221,9 +238,10 @@ app.whenReady().then(() => {
   })
 
   const userDataDir = app.getPath('userData')
-  const context = {
+  const context: IpcContext = {
     userDataDir,
     host,
+    themes: themes(),
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }
@@ -254,6 +272,7 @@ app.on('before-quit', (event) => {
   }
   // Wait for the host, so an agent does not keep editing after the app is gone.
   event.preventDefault()
+  void openThemes?.close()
   void host.stop().finally(() => {
     hostStopped = true
     app.quit()

@@ -41,6 +41,8 @@ export function Select({
   const triggerId = id ?? generatedId
   const listId = `${triggerId}-list`
   const rootRef = useRef<HTMLDivElement>(null)
+  // True while the last thing to move the list was the keys or its opening, not the pointer.
+  const ignorePointerEnter = useRef(false)
   const [open, setOpen] = useState(false)
   const selectedIndex = options.findIndex((option) => option.value === value)
   const enabledIndexes = useMemo(
@@ -66,6 +68,15 @@ export function Select({
     return () => document.removeEventListener('mousedown', handlePointer)
   }, [open])
 
+  // The list opens at the chosen option. Pointing at an option does not scroll, or the list would move under the mouse.
+  useEffect(() => {
+    if (open) {
+      ignorePointerEnter.current = true
+      revealInDialog(rootRef.current?.querySelector('.ui-select__list'))
+      showOption(rootRef.current?.querySelector('.ui-select__option--active'))
+    }
+  }, [open])
+
   function firstEnabledIndex(): number | null {
     return firstEnabled(options, value)
   }
@@ -78,7 +89,15 @@ export function Select({
     const next = current === -1 ? 0 : (current + delta + enabledIndexes.length) % enabledIndexes.length
     const nextIndex = enabledIndexes[next]
     if (nextIndex !== undefined) {
+      ignorePointerEnter.current = true
       setActiveIndex(nextIndex)
+      showOption(document.getElementById(`${listId}-${nextIndex}`))
+    }
+  }
+
+  function pointAt(index: number): void {
+    if (!options[index]?.disabled) {
+      setActiveIndex(index)
     }
   }
 
@@ -173,6 +192,9 @@ export function Select({
         role="listbox"
         aria-labelledby={triggerId}
         hidden={!open}
+        onWheel={() => {
+          ignorePointerEnter.current = false
+        }}
       >
         {options.map((option, index) => (
           <li
@@ -188,13 +210,23 @@ export function Select({
             ]
               .filter(Boolean)
               .join(' ')}
+            // This also fires when the list scrolls under a resting pointer. The wheel may do that, the keys may not.
             onMouseEnter={() => {
-              if (!option.disabled) {
-                setActiveIndex(index)
+              if (!ignorePointerEnter.current) {
+                pointAt(index)
               }
             }}
+            onMouseMove={() => {
+              ignorePointerEnter.current = false
+              pointAt(index)
+            }}
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => choose(index)}
+            // Opening can scroll the list under the pointer, so the second click of a double-click must not choose.
+            onClick={(event) => {
+              if (event.detail <= 1) {
+                choose(index)
+              }
+            }}
           >
             {option.label}
           </li>
@@ -202,6 +234,39 @@ export function Select({
       </ul>
     </div>
   )
+}
+
+/**
+ * The focus stays on the button, so the browser does not scroll the list by itself. `scrollIntoView` would also scroll
+ * the panels around the list, and from a sticky toolbar it can send the chat back to its start.
+ */
+function showOption(option: Element | null | undefined): void {
+  const list = option?.closest('.ui-select__list')
+  if (option && list) {
+    scrollInside(list, option)
+    // The list can be taller than the dialog, or the dialog can have been scrolled since the list opened.
+    revealInDialog(option)
+  }
+}
+
+/** A dialog body that scrolls cuts off the lists inside it, so it scrolls to show them. */
+function revealInDialog(target: Element | null | undefined): void {
+  const body = target?.closest('.ui-dialog__body')
+  if (target && body) {
+    scrollInside(body, target)
+  }
+}
+
+/** Scrolls only the box, and only as far as the target needs. */
+function scrollInside(box: Element, target: Element): void {
+  const top = box.getBoundingClientRect().top + box.clientTop
+  const bottom = top + box.clientHeight
+  const rect = target.getBoundingClientRect()
+  if (rect.top < top) {
+    box.scrollTop -= top - rect.top
+  } else if (rect.bottom > bottom) {
+    box.scrollTop += rect.bottom - bottom
+  }
 }
 
 function firstEnabled(options: SelectOption[], value: string): number | null {

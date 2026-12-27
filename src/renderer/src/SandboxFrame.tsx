@@ -1,26 +1,9 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { colorVariable, THEME_COLORS } from '../../shared/themes'
 import { FRAME_URL } from '../../shared/visual'
 
-/** The colors and fonts of the app that a page in the thread can use. */
-const TOKENS = [
-  '--color-bg',
-  '--color-panel',
-  '--color-raised',
-  '--color-sunken',
-  '--color-stroke',
-  '--color-stroke-strong',
-  '--color-text',
-  '--color-text-weak',
-  '--color-primary',
-  '--color-on-primary',
-  '--color-secondary',
-  '--color-on-secondary',
-  '--color-danger',
-  '--color-warning',
-  '--color-success',
-  '--font-ui',
-  '--font-code'
-]
+/** The colors and the font of the app that a page in the thread can use. */
+const TOKENS = [...THEME_COLORS.map(colorVariable), '--font-ui']
 
 const MIN_HEIGHT = 40
 const MAX_HEIGHT = 720
@@ -31,7 +14,7 @@ export function readTheme(): FrameTheme {
   const root = document.documentElement
   const style = getComputedStyle(root)
   return {
-    dark: root.dataset.theme !== 'docs',
+    dark: root.dataset.theme !== 'light',
     tokens: Object.fromEntries(TOKENS.map((name) => [name, style.getPropertyValue(name).trim()]))
   }
 }
@@ -57,7 +40,7 @@ export function framePage(html: string, { dark, tokens }: FrameTheme): string {
   return [
     '<!doctype html><meta charset="utf-8">',
     `<style>:root { color-scheme: ${dark ? 'dark' : 'light'}; ${variables.join(' ')} }`,
-    'body { margin: 0; padding: 12px; background: var(--color-panel); color: var(--color-text); font: 13px/1.5 var(--font-ui); }',
+    'body { margin: 0; padding: 12px; background: var(--color-panel-background); color: var(--color-text); font: 13px/1.5 var(--font-ui); }',
     `img, svg, video { max-width: 100%; }</style><script>${HELPER}</script>`,
     html
   ].join('\n')

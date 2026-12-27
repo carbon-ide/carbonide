@@ -45,6 +45,21 @@ describe('exposeCarbonideApi', () => {
     expect(expose).not.toHaveBeenCalled()
   })
 
+  it('reads the theme before the first paint and listens for later ones', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { theme } = createCarbonideApi()
+
+    vi.mocked(ipcRenderer.sendSync).mockReturnValueOnce('state')
+    expect(theme.current()).toBe('state')
+    expect(ipcRenderer.sendSync).toHaveBeenLastCalledWith(IPC_CHANNELS.themeCurrent)
+
+    const stop = theme.onUpdated(vi.fn())
+    expect(ipcRenderer.on).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
+    stop()
+    expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
@@ -107,6 +122,15 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', change)
     expect(api.files.pathFor({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
     expect(api.files.pathFor({ name: 'pasted.png' } as File)).toBe('')
+  })
+
+  it('passes on the stashes, or that one could not be read, before old files are removed', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    for (const stashed of [['[]'], null]) {
+      await createCarbonideApi().files.removeOld(stashed)
+      expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.filesRemoveOld, stashed)
+    }
   })
 
   it('does not expose APIs outside an Electron preload process', async () => {

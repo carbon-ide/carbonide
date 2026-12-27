@@ -178,8 +178,11 @@ type Turn = {
   /** What the answers of the user added to the history, by request id. */
   answers: Map<string, HistoryMessage[]>
   permissionMode: PermissionMode
-  /** The models that the user named for child threads. */
-  delegateTo: ModelChoice[]
+  /**
+   * The models that the user named for child threads, in one list for each message. The newest message is first. The list
+   * of a steered message is empty until the agent took it.
+   */
+  delegateTo: ModelChoice[][]
   /** The servers from the settings whose pages the thread can show. */
   appServers: AdapterMcpServers
 }
@@ -437,7 +440,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
             sessionId: turn.sessionId,
             root: chat.root,
             folder: chat.folder,
-            agent: choiceOf(agent)
+            agent: choiceOf(agent),
+            delegateTo: turn.delegateTo.flat()
           }
         : null
     },
@@ -793,7 +797,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       note(describeLeftOut(leftOut))
     }
     problems.forEach(note)
-    if (turn.delegateTo.length > 0 && !(request.delegates && mcpServers?.[OWN_MCP_SERVER])) {
+    if (turn.delegateTo.flat().length > 0 && !(request.delegates && mcpServers?.[OWN_MCP_SERVER])) {
       note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed. The agent can also support
@@ -954,7 +958,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       files: new Map(),
       answers: new Map(),
       permissionMode: request?.permissionMode ?? DEFAULT_MODE,
-      delegateTo: request?.delegateTo ?? [],
+      delegateTo: [request?.delegateTo ?? []],
       appServers: {}
     }
     chat.turn = turn
@@ -1081,10 +1085,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const visible = visibleMessage(request)
       const { reply } = turn
       chat.history.push(visible)
+      // The answers can come in another order than the messages, so this message gets its place now.
+      const named: ModelChoice[] = []
+      turn.delegateTo.unshift(named)
       const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments, request.messageId)
       if (result.ok && request.delegateTo) {
-        // The first one is preferred, so the newest message goes first.
-        turn.delegateTo = [...request.delegateTo, ...turn.delegateTo]
+        named.push(...request.delegateTo)
       }
       // The agent may have a message without an answer, so a later session hears of it.
       if (result.ok || result.unknown) {

@@ -228,7 +228,7 @@ export function answerText({ secret }: { secret?: boolean }, answer: string): st
   return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
 }
 
-/** `unknown` means that a steered message went out but no answer came, so the agent may have it. */
+/** `unknown` means that a message went out but no answer came, so the agent may have it. */
 export type ChatResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 /** `leftOut` is there only when some of the added context did not fit. */
@@ -379,6 +379,11 @@ export type FilesApi = {
   /** Asks the user where to save a file from the page of an MCP server. `data` is Base64. */
   export: (name: string, data: string) => Promise<ChatResult>
   preview: (request: PreviewRequest) => Promise<PreviewResult>
+  /**
+   * Removes old saved files that nothing names any more. `stashed` is the text of every stash, which only the window can
+   * read. Null when one could not be read, and then nothing is removed.
+   */
+  removeOld: (stashed: string[] | null) => Promise<void>
 }
 
 export function maxBytes(kind: AttachmentKind): number {

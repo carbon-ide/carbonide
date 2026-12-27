@@ -2,6 +2,8 @@ import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import type { McpApp } from '../../shared/mcp-apps'
+import { CARBONIDE_LIGHT } from '../../shared/themes'
+import { applyTheme } from './theme'
 import { log, setupRail } from './threads/rail.fixture'
 
 const APP: McpApp = {
@@ -48,6 +50,7 @@ async function withApp(view?: { toolDisplay: 'hide-all' }) {
 
 describe('the app of an MCP server', () => {
   it('gets the theme, the input, and the result of its call', async () => {
+    applyTheme(CARBONIDE_LIGHT)
     const { show } = await withApp()
     show()
     expect(frame().getAttribute('sandbox')).toBe('allow-scripts')
@@ -56,7 +59,17 @@ describe('the app of an MCP server', () => {
       result: {
         protocolVersion: '2026-01-26',
         hostCapabilities: { serverTools: {}, message: { text: {} } },
-        hostContext: { displayMode: 'inline', styles: { variables: expect.any(Object) } }
+        hostContext: {
+          theme: 'light',
+          displayMode: 'inline',
+          styles: {
+            variables: {
+              '--color-background-primary': CARBONIDE_LIGHT.colors['panel.background'],
+              '--color-text-secondary': CARBONIDE_LIGHT.colors['text.muted'],
+              '--color-text-success': CARBONIDE_LIGHT.colors.string
+            }
+          }
+        }
       }
     })
     say({ jsonrpc: '2.0', method: 'ui/notifications/initialized' })

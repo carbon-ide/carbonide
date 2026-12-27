@@ -6,7 +6,6 @@ import {
   rememberRecentProject,
   type CarbonideSettings,
   type SettingsPatch,
-  type ThemeName,
   type WindowBounds
 } from '../shared/ipc'
 import type { SavedMcpServer } from '../shared/mcp'
@@ -38,14 +37,13 @@ export function updateSettings(
     lastProjectPath?: string | null
     recentProjects?: string[]
     windowBounds?: WindowBounds | null
-    theme?: ThemeName
     mcpServers?: SavedMcpServer[]
   }
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
   const { permissionMode, delegateApproval, hiddenSkills } = patch
   const next: CarbonideSettings = {
-    theme: patch.theme ?? current.theme,
+    theme: { ...current.theme, ...patch.theme },
     composer: { ...current.composer, ...patch.composer },
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,

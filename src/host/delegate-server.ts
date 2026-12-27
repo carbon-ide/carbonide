@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { VENDOR_PROVIDERS, type AdapterMcpServers } from '../shared/adapters'
 import { OWN_MCP_SERVER as SERVER_NAME } from '../shared/mcp'
+import { colorVariable, THEME_COLORS } from '../shared/themes'
 import type { VisualInput } from './visuals'
 
 const PROTOCOL_VERSION = '2025-06-18'
@@ -80,8 +81,8 @@ const VISUAL_TOOL = {
     'Use it when seeing something helps the user more than text. ' +
     'The page runs in a sandbox without any network, so put all styles and scripts in the HTML itself. ' +
     'An image in your working folder can be named by its path, and Carbonide puts it into the page. ' +
-    'Use the CSS variables --color-bg, --color-panel, --color-text, --color-text-weak, --color-stroke, --color-primary, ' +
-    '--color-success, --color-warning, --color-danger, --font-ui, and --font-code, so the page fits the theme of the app.',
+    `Use the CSS variables ${THEME_COLORS.map(colorVariable).join(', ')}, and --font-ui, so the page fits the theme of the app. ` +
+    'The page stands on --color-panel-background. Use --color-string for success and --color-needs-you for warnings.',
   inputSchema: {
     type: 'object',
     properties: {

@@ -1,13 +1,16 @@
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CARBONIDE_DARK, CARBONIDE_LIGHT } from '../../shared/themes'
 import { FRAME_URL } from '../../shared/visual'
 import { framePage, readTheme, SandboxFrame } from './SandboxFrame'
+import { applyTheme } from './theme'
 import { log, setupRail } from './threads/rail.fixture'
 
 const HTML = '<p>Up by 4%</p><script>parent.carbonide.chat.send({})</script>'
 
 afterEach(() => {
   delete document.documentElement.dataset.theme
+  document.documentElement.removeAttribute('style')
 })
 
 /** What the window sends to the page, and a way to send as the page. */
@@ -101,11 +104,11 @@ describe('SandboxFrame', () => {
   })
 
   it('follows the theme of the app', async () => {
-    document.documentElement.dataset.theme = 'graphite'
+    applyTheme(CARBONIDE_DARK)
     render(<SandboxFrame title="App" html="x" />)
     const { post } = connect(frameOf('App'))
     expect(framePage('x', readTheme())).toContain('color-scheme: dark')
-    document.documentElement.dataset.theme = 'docs'
+    applyTheme(CARBONIDE_LIGHT)
     await waitFor(() =>
       expect(post).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ type: 'carbonide.theme', dark: false }),
@@ -113,5 +116,26 @@ describe('SandboxFrame', () => {
       )
     )
     expect(framePage('x', readTheme())).toContain('color-scheme: light')
+  })
+
+  it('gets the new colors when one dark theme replaces another', async () => {
+    applyTheme(CARBONIDE_DARK)
+    render(<SandboxFrame title="App" html="x" />)
+    const { post } = connect(frameOf('App'))
+    const colors = { ...CARBONIDE_DARK.colors, 'panel.background': '#123456' }
+    applyTheme({ ...CARBONIDE_DARK, colors })
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledExactlyOnceWith(
+        {
+          type: 'carbonide.theme',
+          dark: true,
+          tokens: expect.objectContaining({
+            '--color-panel-background': '#123456',
+            '--color-text': CARBONIDE_DARK.colors.text
+          })
+        },
+        '*'
+      )
+    )
   })
 })

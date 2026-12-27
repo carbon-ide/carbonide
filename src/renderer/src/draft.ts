@@ -224,8 +224,21 @@ export function modelChip(model: ChosenModel): ContextChip {
 
 export type StashedDraft = { id: string; draft: Draft }
 
+const STASH_PREFIX = 'carbonide.chat.stash:'
+
 function stashKey(root: string): string {
-  return `carbonide.chat.stash:${root}`
+  return STASH_PREFIX + root
+}
+
+/** The saved text of the stashes of all projects. Null when one of them cannot be read. */
+export function stashedTexts(): string[] | null {
+  try {
+    const keys = Array.from({ length: localStorage.length }, (_, index) => localStorage.key(index) ?? '')
+    const texts = keys.filter((key) => key.startsWith(STASH_PREFIX)).map((key) => localStorage.getItem(key) ?? '')
+    return texts.every((text) => Array.isArray(JSON.parse(text))) ? texts : null
+  } catch {
+    return null
+  }
 }
 
 function isDraft(value: Partial<Draft> | null | undefined): value is Draft {

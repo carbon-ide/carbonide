@@ -41,6 +41,7 @@ import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
+  awaitsResend,
   canResumeAtReset,
   fileName,
   hasWork,
@@ -55,7 +56,7 @@ import { ReplyText, selectedSource } from './ReplyText'
 import { shownMedia } from './transcriptText'
 import { UsageDialog } from './UsageDialog'
 import { Button, Checkbox, Field, IconButton, Select, dialogJustClosed } from './ui'
-import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
+import { CaretDownIcon, CloseIcon, CopyIcon } from './ui/icons/Icon'
 
 function PermissionCard({
   ask,
@@ -582,7 +583,7 @@ export function SubagentPane({
           <>
             <PlaceButton wide={wide} manager={manager} />
             <IconButton label="Close subagent" onClick={() => manager.closeSubagent()}>
-              <XCircleIcon size={16} />
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}
@@ -636,11 +637,14 @@ function ChatRecovery({
   models?: ModelChoices
 }): ReactElement | null {
   const { limit, id, items } = thread
-  if (thread.running || !(limit || chat.recovery)) {
+  // A message that the agent may have got has its own Send again in the transcript.
+  if (thread.running || !(limit || (chat.recovery && !chat.recovery.lost))) {
     return null
   }
   // The prompt of a turn that never began can always be sent again. To go on, the agent must resume the conversation.
-  const possible = !hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false
+  const possible =
+    !awaitsResend(thread) &&
+    (!hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false)
   const blocked = manager.modeOf(id) === null || models?.blocked === true
   const goOn = (label: string): ReactElement | null =>
     possible ? (
@@ -953,7 +957,7 @@ export function ThreadPane({
           <>
             <PlaceButton wide={wide} manager={manager} />
             <IconButton label={`Close ${name.toLowerCase()}`} onClick={() => manager.closeSide()}>
-              <XCircleIcon size={16} />
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}

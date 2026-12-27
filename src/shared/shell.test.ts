@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   APP_NAME,
-  GRAPHITE_BACKGROUND,
   isAllowedRendererUrl,
   launchTokenMatches,
   rendererLaunchProbeUrl,
@@ -11,9 +10,8 @@ import {
 } from './shell'
 
 describe('shell constants', () => {
-  it('exposes the Carbonide app name and graphite background', () => {
+  it('exposes the Carbonide app name', () => {
     expect(APP_NAME).toBe('Carbonide')
-    expect(GRAPHITE_BACKGROUND).toBe('#101114')
   })
 })
 

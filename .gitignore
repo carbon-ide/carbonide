@@ -40,7 +40,7 @@ Thumbs.db
 # Carbonide layout written into opened projects
 .carbonide/
 
-# Switzer and Supreme are fetched from Fontshare; do not commit the font files
+# Font files that earlier versions downloaded. Their license does not allow committing them
 src/renderer/src/fonts/switzer/*.woff2
 src/renderer/src/fonts/switzer/*.tmp
 src/renderer/src/fonts/supreme/*.woff2

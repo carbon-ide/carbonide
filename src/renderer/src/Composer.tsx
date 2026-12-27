@@ -52,7 +52,7 @@ import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
 import { draftPrompt, sideCommand, takeReferences } from './threads/model'
 import { Button, IconButton, Select } from './ui'
-import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
+import { CloseIcon, FileIcon, FolderIcon, PlusIcon } from './ui/icons/Icon'
 
 /**
  * A single full path. A network path is left out, because only looking at it can send a login to that server. Windows
@@ -65,13 +65,41 @@ const MAX_SUGGESTED = 8
 
 type Selection = { start: number; end: number }
 
-/** Where a selection is after the text was edited, or null when the edit touched it. */
-function movedSelection(before: string, after: string, { start, end }: Selection): Selection | null {
-  if (after.startsWith(before.slice(0, end))) {
+/** A place in the message for text that comes later. The place is null once an edit touched it. */
+type PastePlace = { at: Selection | null }
+
+function sharedStart(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length)
+  let length = 0
+  while (length < limit && a[length] === b[length]) {
+    length += 1
+  }
+  return length
+}
+
+function sharedEnd(a: string, b: string): number {
+  const limit = Math.min(a.length, b.length)
+  let length = 0
+  while (length < limit && a.at(-1 - length) === b.at(-1 - length)) {
+    length += 1
+  }
+  return length
+}
+
+/**
+ * Where a selection is after one edit of the text, or null when the edit touched it. Between equal characters, only the
+ * caret after the edit tells where the edit was.
+ */
+function movedSelection(before: string, after: string, caret: number, { start, end }: Selection): Selection | null {
+  const moved = after.length - before.length
+  const last = sharedStart(before, after)
+  const first = Math.min(before.length, after.length) - sharedEnd(before, after)
+  const editStart = first <= last ? Math.min(Math.max(caret - Math.max(moved, 0), first), last) : last
+  const editEnd = first <= last ? editStart + Math.max(-moved, 0) : before.length - sharedEnd(before, after)
+  if (editStart >= end) {
     return { start, end }
   }
-  const moved = after.length - before.length
-  return start + moved >= 0 && after.endsWith(before.slice(start)) ? { start: start + moved, end: end + moved } : null
+  return editEnd <= start ? { start: start + moved, end: end + moved } : null
 }
 
 /** A part of the message that is not its text. */
@@ -101,7 +129,7 @@ function Chip({
         </span>
       )}
       <IconButton label={`Remove ${label}`} onClick={onRemove}>
-        <XCircleIcon size={12} />
+        <CloseIcon size={12} />
       </IconButton>
     </li>
   )
@@ -179,6 +207,18 @@ export function Composer({
     }
   }, [draft])
 
+  /** The places of the pastes that are still read. */
+  const pastePlaces = useRef(new Set<PastePlace>())
+  const placedText = useRef(draft.text)
+  useLayoutEffect(() => {
+    const before = placedText.current
+    placedText.current = draft.text
+    const caret = input.current?.selectionStart ?? draft.text.length
+    for (const place of pastePlaces.current) {
+      place.at = place.at && movedSelection(before, draft.text, caret, place.at)
+    }
+  }, [draft.text])
+
   const found = enabled ? triggerAt(draft.text, caret) : null
   const trigger = found && found.start !== dismissed ? found : null
   const kind = trigger?.kind ?? null
@@ -221,16 +261,14 @@ export function Composer({
     setProblem(null)
   }
 
-  /** `pasted` is the message and its selection at the time of the paste, when the text comes later than that. */
-  const insertText = (inserted: string, pasted?: Selection & { value: string }): void => {
+  /** `place` is where the text was pasted, when it comes later than that. */
+  const insertText = (inserted: string, place?: PastePlace): void => {
     // The text field has only this kind of line break, and the cursor is counted in its text.
     const text = inserted.replace(/\r\n?/g, '\n')
     const caret = input.current?.selectionStart ?? latest.current.text.length
     const selected = { start: caret, end: input.current?.selectionEnd ?? caret }
     // When the user edited that very place, nothing is replaced and the text goes to the caret.
-    const { start, end } = pasted
-      ? (movedSelection(pasted.value, latest.current.text, pasted) ?? { start: caret, end: caret })
-      : selected
+    const { start, end } = place ? (place.at ?? { start: caret, end: caret }) : selected
     // A caret that the user moved away stays where it is in the message.
     nextCaret.current =
       caret < start ? caret : caret > end ? caret + text.length - (end - start) : start + text.length
@@ -263,6 +301,14 @@ export function Composer({
     } finally {
       chat.countReading(-1)
     }
+  }
+
+  /** Reads something for the place in the message where it was pasted, which moves with the text until then. */
+  const readsFor = async (at: Selection, read: (place: PastePlace) => Promise<() => void>): Promise<void> => {
+    const place: PastePlace = { at }
+    pastePlaces.current.add(place)
+    await reads(() => read(place))
+    pastePlaces.current.delete(place)
   }
 
   const attach = (dropped: File[]): void => {
@@ -330,21 +376,22 @@ export function Composer({
     const path = text.trim()
     if (ONE_PATH.test(path)) {
       event.preventDefault()
-      void reads(async () => {
+      void readsFor(at, async (place) => {
         const result = await filesApi.describe([path]).catch((): FilesResult => ({ files: [], errors: [] }))
         const folder = result.files.filter((file) => file.kind === 'folder')
         return () =>
           folder.length > 0
             ? addFiles({ files: folder, errors: [] })
-            : insertText(text, at)
+            : insertText(text, place)
       })
     }
   }
 
-  const pasteInline = (): void => {
-    void reads(async () => {
+  const pasteInline = ({ selectionStart, selectionEnd }: HTMLTextAreaElement): void => {
+    // The user can select something else while the clipboard is read.
+    void readsFor({ start: selectionStart, end: selectionEnd }, async (place) => {
       const text = await navigator.clipboard.readText().catch(() => null)
-      return () => (text === null ? setProblem('The clipboard could not be read.') : insertText(text))
+      return () => (text === null ? setProblem('The clipboard could not be read.') : insertText(text, place))
     })
   }
 
@@ -548,7 +595,7 @@ export function Composer({
     }
     if (mod && shiftKey && key.toLowerCase() === 'v') {
       event.preventDefault()
-      pasteInline()
+      pasteInline(event.currentTarget)
       return
     }
     const { send: ownSend, 'follow-up': ownFollowUp } = settings.keys ?? {}

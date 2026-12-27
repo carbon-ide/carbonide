@@ -35,7 +35,7 @@ describe('the page that shows HTML of an agent', () => {
   })
 
   it('gets no preload script, so it has no way to call the main process', () => {
-    expect(createMainWindowOptions('/preload/index.js').webPreferences).toMatchObject({
+    expect(createMainWindowOptions('/preload/index.js', '#e4e9f4').webPreferences).toMatchObject({
       nodeIntegrationInSubFrames: false,
       nodeIntegration: false,
       contextIsolation: true,

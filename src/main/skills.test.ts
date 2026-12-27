@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type { SkillsState } from '../shared/skills'
+import { CARBONIDE_DARK } from '../shared/themes'
 import type { HostRuntime } from './host'
 import { registerIpc } from './ipc'
 import { testStore } from './mcp.fixtures'
@@ -100,7 +101,8 @@ describe('skills IPC', () => {
       userDataDir: person,
       host: host as unknown as HostRuntime,
       getWindow: () => null,
-      mcp: testStore(person)
+      mcp: testStore(person),
+      themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
     })
   })
 

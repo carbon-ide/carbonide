@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { ChatResult, FilesApi } from '../../shared/chat'
 import { isRecord, type ChatAppResult, type McpApp, type McpAppAction } from '../../shared/mcp-apps'
+import { colorVariable, type ThemeColor } from '../../shared/themes'
 import { SandboxFrame, readTheme } from './SandboxFrame'
 
 const PROTOCOL_VERSION = '2026-01-26'
@@ -14,25 +15,30 @@ const REFUSED = -32000
 type Id = string | number
 type Post = (data: unknown) => void
 
-/** The names that MCP Apps define for the colors and fonts of the app around a page. */
-const STANDARD_TOKENS: Record<string, string> = {
-  '--color-background-primary': '--color-panel',
-  '--color-background-secondary': '--color-raised',
-  '--color-background-tertiary': '--color-sunken',
-  '--color-text-primary': '--color-text',
-  '--color-text-secondary': '--color-text-weak',
-  '--color-text-danger': '--color-danger',
-  '--color-text-warning': '--color-warning',
-  '--color-text-success': '--color-success',
-  '--color-border-primary': '--color-stroke',
-  '--color-border-secondary': '--color-stroke-strong',
-  '--font-sans': '--font-ui',
-  '--font-mono': '--font-code'
+/** The names that MCP Apps define for colors, without `--color-`, and the color of the theme for each. */
+const STANDARD_COLORS: Record<string, ThemeColor> = {
+  'background-primary': 'panel.background',
+  'background-secondary': 'raised.background',
+  'background-tertiary': 'app.background',
+  'text-primary': 'text',
+  'text-secondary': 'text.muted',
+  'text-danger': 'danger',
+  'text-warning': 'needsYou',
+  'text-success': 'string',
+  'border-primary': 'border',
+  'border-secondary': 'border'
 }
 
 function hostContext(): Record<string, unknown> {
   const { dark, tokens } = readTheme()
-  const variables = Object.fromEntries(Object.entries(STANDARD_TOKENS).map(([name, own]) => [name, tokens[own] ?? '']))
+  const font = tokens['--font-ui'] ?? ''
+  const variables = {
+    ...Object.fromEntries(
+      Object.entries(STANDARD_COLORS).map(([name, own]) => [`--color-${name}`, tokens[colorVariable(own)] ?? ''])
+    ),
+    '--font-sans': font,
+    '--font-mono': font
+  }
   return {
     theme: dark ? 'dark' : 'light',
     styles: { variables },

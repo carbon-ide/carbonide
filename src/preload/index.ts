@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
@@ -74,6 +75,10 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
       set: (patch: SettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.settingsSet, patch)
     },
+    theme: {
+      current: () => ipcRenderer.sendSync(IPC_CHANNELS.themeCurrent) as ThemeState,
+      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener)
+    },
     agentRun: {
       start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),
       stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
@@ -105,7 +110,8 @@ export function createCarbonideApi(): CarbonideApi {
       save: (name: string, data: Uint8Array) => ipcRenderer.invoke(IPC_CHANNELS.filesSave, name, data),
       pick: (what) => ipcRenderer.invoke(IPC_CHANNELS.filesPick, what),
       export: (name: string, data: string) => ipcRenderer.invoke(IPC_CHANNELS.filesExport, name, data),
-      preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request)
+      preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request),
+      removeOld: (stashed) => ipcRenderer.invoke(IPC_CHANNELS.filesRemoveOld, stashed)
     },
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
