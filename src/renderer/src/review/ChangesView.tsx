@@ -324,7 +324,7 @@ export function ChangesView({
     () => (result?.ok ? result.files.map((file) => ({ file, hunks: parsePatch(file.patch ?? '') })) : []),
     [result]
   )
-  const comparison = JSON.stringify([runId, scope])
+  const comparison = JSON.stringify([runId, scope, hideWhitespace])
   const decisions = useRef({ comparison, open: new Map<string, boolean>() })
   const startsOpen = useMemo(() => {
     if (decisions.current.comparison !== comparison) {

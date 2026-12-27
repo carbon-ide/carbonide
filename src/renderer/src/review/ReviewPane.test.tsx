@@ -169,6 +169,22 @@ describe('the changes of a run', () => {
     expect(openFiles()).toEqual(['0.txt', ...firstFive.slice(0, 4)])
   })
 
+  it('decides again which files start open when the user shows or hides whitespace', async () => {
+    const { workspace, user, click } = await setup()
+    const patch = `@@ -0,0 +1,1200 @@\n${'+x\n'.repeat(1200)}`
+    const files = ['a', 'b', 'c', 'd', 'e', 'f'].map((name) => ({ ...NOTES, path: `${name}.txt` }))
+    workspace.diff.mockImplementation(async ({ hideWhitespace }) => ({
+      ok: true,
+      files: hideWhitespace ? files.map((file) => ({ ...file, patch })) : files
+    }))
+    await click('Open changes')
+    // By attribute, because a search by role takes many seconds among thousands of line buttons.
+    const open = () => document.querySelectorAll('.diff__file-head [aria-expanded="true"]')
+    expect(open()).toHaveLength(6)
+    await user.click(screen.getByLabelText('Hide whitespace'))
+    expect(open()).toHaveLength(5)
+  })
+
   it('says why the changes cannot be shown', async () => {
     const { workspace, click } = await setup()
     workspace.diff.mockResolvedValue({ ok: false, error: 'That checkpoint no longer exists.' })
