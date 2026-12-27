@@ -214,11 +214,15 @@ function diffTrees(
   })
 }
 
-function listBases(run: RunWorkspace): string[] {
+/** The full names of the branches, sorted, so a local branch comes before one of a remote. */
+function baseRefs(run: RunWorkspace): string[] {
   return read(run, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], 'The branches could not be read.')
     .split('\n')
     .filter((ref) => ref && !ref.endsWith('/HEAD'))
-    .map((ref) => ref.replace(/^refs\/(heads|remotes)\//, ''))
+}
+
+function shortName(ref: string): string {
+  return ref.replace(/^refs\/(heads|remotes)\//, '')
 }
 
 function defaultBase(run: RunWorkspace, bases: string[]): string | null {
@@ -229,13 +233,13 @@ function defaultBase(run: RunWorkspace, bases: string[]): string | null {
 
 /** The commit where the worktree left the base branch, so later commits on the base do not count as changes here. */
 function branchPoint(run: RunWorkspace, wanted: string | undefined): string {
-  const bases = listBases(run)
-  const base = wanted ?? defaultBase(run, bases)
-  if (base === null || !bases.includes(base)) {
+  const refs = baseRefs(run)
+  const base = wanted ?? defaultBase(run, refs.map(shortName))
+  // Git would take a tag before a branch with the same short name.
+  const ref = refs.find((name) => shortName(name) === base)
+  if (base === null || ref === undefined) {
     throw new Error(base === null ? 'Choose a branch to compare with.' : `The branch ${base} no longer exists.`)
   }
-  const found = git(run.folder, ['rev-parse', '--symbolic-full-name', base])
-  const ref = found.ok && found.stdout ? found.stdout : base
   const point = git(run.folder, ['merge-base', ref, 'HEAD'])
   if (!point.ok || !point.stdout) {
     throw new Error(`${base} and this worktree have no commit in common.`)
@@ -301,7 +305,7 @@ export function readHistory(run: RunWorkspace): WorkspaceResult<'history'> {
         const [id = '', seconds = '', ...title] = line.split('\u001f')
         return { id, title: title.join('\u001f').trim(), at: Number(seconds) * 1000 }
       })
-    const bases = listBases(run)
+    const bases = baseRefs(run).map(shortName)
     return { ok: true, git: true, commits, bases, base: defaultBase(run, bases) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'The commits could not be read.' }

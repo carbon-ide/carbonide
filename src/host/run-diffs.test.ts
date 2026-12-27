@@ -129,6 +129,16 @@ describe('the changes since a commit', () => {
     })
   })
 
+  it('start at the branch and not at a tag with the same name', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    git(project, ['tag', 'main'])
+    commitFiles(project, { 'on-main.txt': 'x\n' })
+    const opened = openCheckpoints(project)
+    writeFileSync(join(opened.cwd, 'new.txt'), 'x\n')
+    expect(changesIn(opened, { type: 'branch', base: 'main' })).toEqual(['added new.txt'])
+  })
+
   it('do not have a change of only line endings, and the changes of the turn do', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
