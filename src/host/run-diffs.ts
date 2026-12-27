@@ -3,7 +3,7 @@ import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
-import { endOf, quotedPath, repositoryArgs, type Checkpoints } from './checkpoints'
+import { endOf, quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
 import { git, gitUntrimmed } from './run-git'
 
@@ -279,6 +279,7 @@ export function readDiff(
   hideWhitespace = false
 ): WorkspaceResult<'diff'> {
   try {
+    refuseHooks(run)
     const againstCommit = scope.type === 'uncommitted' || scope.type === 'branch'
     return { ok: true, files: diffTrees(run, treesFor(run, checkpoints, scope), hideWhitespace, againstCommit) }
   } catch (error) {

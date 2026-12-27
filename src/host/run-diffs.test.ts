@@ -233,6 +233,30 @@ it.runIf(canLinkToDevice)('does not read what a link in the place of a git-lfs f
   expect(hashRegularFile('/dev/zero')).toBeNull()
 })
 
+it('neither compares nor saves or restores while the project has a hook that was added after the start', () => {
+  const project = initGitProject('one')
+  git(project, ['branch', '-M', 'main'])
+  const opened = openCheckpoints(project)
+  const { cwd, workspace, checkpoints } = opened
+  expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+  writeFileSync(join(cwd, 'new.txt'), 'x\n')
+  git(project, ['config', 'hook.demo.event', 'post-index-change'])
+  git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
+  const refused = expect.stringContaining('now defines a hook')
+  const turn = { type: 'turn', checkpointId: 'first' } as const
+  for (const scope of [turn, { type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+    expect(changesIn(opened, scope)).toEqual([refused])
+  }
+  expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: false, error: refused })
+  expect(checkpoints.restore(workspace(), 'first')).toEqual({ ok: false, error: refused })
+  expect(existsSync(join(cwd, 'new.txt'))).toBe(true)
+
+  git(project, ['config', '--remove-section', 'hook.demo'])
+  expect(changesIn(opened, turn)).toEqual(['added new.txt'])
+  expect(checkpoints.restore(workspace(), 'first')).toEqual({ ok: true })
+  expect(existsSync(join(cwd, 'new.txt'))).toBe(false)
+})
+
 it('keeps the spaces at the end of the last patch', () => {
   const project = initGitProject('one')
   commitFiles(project, { 'last.txt': 'old\n\n' })

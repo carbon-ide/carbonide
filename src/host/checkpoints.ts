@@ -24,7 +24,7 @@ import {
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, gitToFile, type GitResult } from './run-git'
+import { git, gitBytes, gitToFile, localGitFilters, type GitResult } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
@@ -83,6 +83,17 @@ export function endOf(checkpointId: string): string {
 /** Arguments that lead git to the repository that holds the checkpoints of a run. */
 export function repositoryArgs(run: RunWorkspace): string[] {
   return run.isolation === 'worktree' ? [] : [`--git-dir=${privateRepository(run)}`]
+}
+
+/**
+ * Throws when the project's own git config names a hook, because git would run its command in the host. A run starts only
+ * without one, but it can be added later, and `core.hooksPath` turns off only the hooks in a folder.
+ */
+export function refuseHooks(run: RunWorkspace): void {
+  // The repository of a plain copy is Carbonide's own.
+  if (run.isolation === 'worktree' && localGitFilters(run.folder).some((entry) => /^\w+\thook\./.test(entry))) {
+    throw new Error("The project's own git config now defines a hook. Remove its hook entries, then try again.")
+  }
 }
 
 /** A project without git gets a repository of its own inside the run folder, which is deleted with the run. */
@@ -331,6 +342,7 @@ export function createCheckpoints(): Checkpoints {
   }
 
   function saveFiles(run: RunWorkspace, id: string): void {
+    refuseHooks(run)
     const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
     const { tree, entries } = currentTree(run, since)
     const commit = check(
@@ -457,6 +469,7 @@ export function createCheckpoints(): Checkpoints {
   }
 
   function applyCheckpoint(run: RunWorkspace, id: string, commit: string, changes: FileChanges): void {
+    refuseHooks(run)
     const target = readCheckpoint(run, id, commit)
     const { entries: current } = currentTree(run)
     const same = (left: FileEntry | undefined, right: FileEntry | undefined): boolean =>
