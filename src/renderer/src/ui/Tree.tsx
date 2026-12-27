@@ -19,6 +19,8 @@ export type TreeNode = {
   meta?: ReactNode
   /** Marks a row that needs the user, such as a changed file. */
   changed?: boolean
+  /** Added to the row. */
+  className?: string
 }
 
 export type TreeProps = {
@@ -237,6 +239,7 @@ export function Tree({
               label={item.node.label}
               meta={item.node.meta}
               changed={item.node.changed}
+              className={item.node.className}
               kind={item.kind}
               expanded={item.expanded}
               selected={selected}

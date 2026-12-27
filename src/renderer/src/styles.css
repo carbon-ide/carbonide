@@ -2301,6 +2301,21 @@ body,
   font-size: 11px;
 }
 
+.files-panel .files-panel__shared {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0 6px;
+  height: auto;
+  padding-block: 4px;
+}
+
+.files-panel__shared .ui-tree-item__meta {
+  grid-column: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ui-tree-item--changed .ui-tree-item__meta,
 .files-panel .ui-tree-item--file.ui-tree-item--changed .ui-tree-item__label {
   color: var(--color-needs-you);

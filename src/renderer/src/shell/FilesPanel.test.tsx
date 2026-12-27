@@ -71,6 +71,10 @@ it('has a row for each run that changed a file, and says which version it shows'
     }
   )
   expect(rows()).toEqual(['a.tsRun 11111111 +2 -1', 'a.tsRun 22222222 changed', 'a.tsRun 33333333 deleted'])
+  // The styles put the run on its own line, so the name of the file stays readable.
+  for (const row of screen.getAllByRole('treeitem')) {
+    expect(row).toHaveClass('files-panel__shared')
+  }
   for (const [name, text] of [
     [/11111111/, 'The version of Run 11111111. /copies/1/a.ts'],
     [/33333333/, `Run 33333333 deleted this file. This is the version in the project. ${ROOT}/a.ts`]

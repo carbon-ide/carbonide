@@ -121,6 +121,8 @@ function treeNodes(
     label: name,
     children: children && [...treeNodes(children, open, rest), ...rest(path)],
     changed: hasChanges,
+    // The name of the run has its own line, because it leaves no room for the name of the file.
+    className: shared ? 'files-panel__shared' : undefined,
     meta: change ? (
       `${shared ? `${runName(change.runId)} ` : ''}${changeText(change)}`
     ) : hasChanges && !open.has(path) ? (
