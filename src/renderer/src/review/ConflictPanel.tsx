@@ -13,15 +13,18 @@ export function ConflictPanel({
   busy: boolean
   onKeep: (keep: 'mine' | 'agent', text: string) => void
 }): ReactElement {
-  const { path, mine, agent } = conflict
+  const { path, mine, agent, hash } = conflict
+  const isDeleted = agent === null && hash === null
   const [edited, setEdited] = useState<string | null>(null)
   const text = edited === null ? mine : fromEditor(edited, hasCrlf(mine))
   return (
     <section className="chat-rail__ask" aria-label={`Two versions of ${path}`}>
       <p className="chat-rail__item" role="alert">
-        {agent === null
+        {isDeleted
           ? `You changed ${path}, and the agent deleted it. Choose what to keep.`
-          : `You and the agent both changed ${path}. Choose which text to keep. You can edit yours first.`}
+          : agent === null
+            ? `You and the agent both changed ${path}. The new content of the agent is not text, so it cannot be shown. Choose what to keep.`
+            : `You and the agent both changed ${path}. Choose which text to keep. You can edit yours first.`}
       </p>
       <div className="review__versions">
         <label className="review__version">
@@ -46,7 +49,7 @@ export function ConflictPanel({
           Keep my text
         </Button>
         <Button size="small" kind="secondary" disabled={busy} onClick={() => onKeep('agent', text)}>
-          {agent === null ? 'Leave it deleted' : 'Keep the text of the agent'}
+          {isDeleted ? 'Leave it deleted' : 'Keep the text of the agent'}
         </Button>
       </div>
     </section>

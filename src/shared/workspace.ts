@@ -32,7 +32,10 @@ export type WorkspaceFile = {
   note: string | null
 }
 
-/** The user and the agent both changed a file. A null text means that the agent deleted the file. */
+/**
+ * The user and the agent both changed a file. A null text means that the agent deleted the file, or, with a hash, that
+ * its new content is not text.
+ */
 export type EditConflict = { path: string; mine: string; agent: string | null; /** Names the agent's text. */ hash: string | null }
 
 export type WorkspaceFailure = { ok: false; error: string }

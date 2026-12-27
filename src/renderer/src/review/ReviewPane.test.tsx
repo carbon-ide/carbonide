@@ -420,6 +420,44 @@ describe('a file that the user and the agent both changed', () => {
     expect(editors).not.toContain(true)
   })
 
+  const BINARY = textFile('', 'h2', { kind: 'binary', text: undefined, editable: false, note: 'This is a binary file.' })
+
+  it('stops the edit when the new content of the agent is not text', async () => {
+    const { workspace, id, emit, send } = await setupEditor()
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: BINARY })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(await screen.findByText('This is a binary file.')).toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['Keep my text', 'mine', textFile('one\nmine', 'h3')],
+    ['Keep the text of the agent', 'agent', BINARY]
+  ])('asks when the new content of the agent is not text: %s', async (choice, keep, after) => {
+    const { user, workspace, id, emit, send, click, editor } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: BINARY })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(await screen.findByText(/The new content of the agent is not text/)).toBeInTheDocument()
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine')
+    expect(versions().queryByRole('textbox', { name: 'Text of the agent' })).not.toBeInTheDocument()
+
+    workspace.read.mockResolvedValue({ ok: true, file: after })
+    await click(choice, versions())
+    expect(workspace.resolve).toHaveBeenCalledExactlyOnceWith({
+      runId: 'run',
+      path: 'app/page.tsx',
+      keep,
+      text: 'one\nmine',
+      hash: 'h2'
+    })
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+  })
+
   it('asks about a saved text that the agent wrote over', async () => {
     const { workspace, user, click } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }

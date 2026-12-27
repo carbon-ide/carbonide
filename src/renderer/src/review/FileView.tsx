@@ -149,15 +149,18 @@ export function FileView({
 
   const current = file?.text === undefined ? null : toEditor(file.text)
   const isChanged = draft !== null && draft.text !== draft.before
-  const isStale = draft !== null && file !== null && current !== null && file.hash !== draft.base
+  // Also without a text, because the agent can write content that is not text.
+  const isStale = draft !== null && file !== null && file.hash !== draft.base
   /** Nothing of the user would be lost, so the new text can take the place of the old one. */
   const canFollow = isStale && (!isChanged || current === draft.text)
   // Before the browser paints, so the old editor is never on screen together with the new file.
   useLayoutEffect(() => {
-    if (canFollow && file?.text !== undefined && current !== null) {
-      // The new text can be one that is only to be read, for example with mixed line ends.
+    if (canFollow && file) {
+      // The new content can be one that is only to be read, for example with mixed line ends, or not text at all.
       changeDraft(
-        file.editable ? { text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) } : null
+        file.editable && file.text !== undefined && current !== null
+          ? { text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) }
+          : null
       )
     }
   })
