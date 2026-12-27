@@ -41,6 +41,7 @@ import {
   type SaveBriefsRequest,
   type SaveBriefsResult
 } from './briefs'
+import { checkedOutBranch, findGitDir } from './briefs/git'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
 import { readChatCatalog } from './chat-catalog'
@@ -131,6 +132,27 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let canonicalCurrentRoot: string | null = null
   /** The folder that was at the path when the project was opened. The path can lead to another one later. */
   let currentFolder: FolderIdentity | null = null
+  /** Where git keeps the open project, once git has said so. The window asks for the branch every second. */
+  let gitFolder: { root: string; path: string | null } | null = null
+
+  function currentBranch(): string | null {
+    const root = canonicalCurrentRoot
+    if (root === null) {
+      return null
+    }
+    if (gitFolder?.root !== root) {
+      const found = { root, path: null as string | null }
+      gitFolder = found
+      void findGitDir(root).then(
+        (path) => {
+          found.path = path
+        },
+        () => undefined
+      )
+    }
+    return gitFolder.path === null ? null : checkedOutBranch(gitFolder.path)
+  }
+
   let pendingOpenRoot: string | null = null
   let deferredWatchFault: string | null = null
   let watcher: ProjectWatcher | null = null
@@ -611,7 +633,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: 'project.state',
         root: currentRoot,
         canonicalRoot: canonicalCurrentRoot,
-        folder: currentFolder
+        folder: currentFolder,
+        branch: currentBranch()
       })
       return
     }

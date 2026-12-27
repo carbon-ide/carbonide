@@ -169,6 +169,8 @@ export type ProjectSnapshot = {
   root: string | null
   /** The folder that was at the path when the project was opened. */
   folder?: FolderIdentity | null
+  /** The branch that is checked out. Null without git, for a detached HEAD, and until git has answered. */
+  branch?: string | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
@@ -389,6 +391,7 @@ export type HostResponse =
       root: string | null
       canonicalRoot: string | null
       folder: FolderIdentity | null
+      branch: string | null
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }

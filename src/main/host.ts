@@ -451,7 +451,9 @@ export function createHostRuntime(options: {
 
   async function readProject(): Promise<ProjectSnapshot> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
-    return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
+    return response.type === 'project.state'
+      ? { root: response.root, folder: response.folder, branch: response.branch }
+      : { root: null }
   }
 
   async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatSendResult> {

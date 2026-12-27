@@ -1061,6 +1061,26 @@ describe('host graph loads', () => {
     expect(recorder.responses.at(-1)).toEqual({ id: 'graph', type: 'graph.state', snapshot: null })
   })
 
+  it('says which branch is checked out, also after a checkout', async () => {
+    const root = writeNextApp('one')
+    const git = (...args: string[]): unknown => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    git('init', '-b', 'main')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const branch = async (): Promise<unknown> => {
+      await host.handleRequest({ id: 'project', type: 'project.get' })
+      const state = recorder.responses.at(-1)
+      return state?.type === 'project.state' ? state.branch : undefined
+    }
+    expect(await branch()).toBeNull()
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await vi.waitFor(async () => expect(await branch()).toBe('main'), { timeout: 5000 })
+    git('checkout', '-b', 'feat/shell')
+    expect(await branch()).toBe('feat/shell')
+  })
+
   it('rejects an open that does not finish compiling in time', async () => {
     const first = writeNextApp('first')
     const second = writeNextApp('second')

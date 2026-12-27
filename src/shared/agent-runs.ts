@@ -38,6 +38,15 @@ export type AgentRunChangeKind = 'added' | 'edited' | 'deleted'
 export type AgentRunChange = {
   path: string
   kind: AgentRunChangeKind
+  /** How many lines the run added and removed. Absent for a file that cannot be counted, such as an image. */
+  lines?: ChangedLines
+}
+
+export type ChangedLines = { added: number; removed: number }
+
+function isChangedLines(value: unknown): value is ChangedLines {
+  const { added, removed } = (value && typeof value === 'object' ? value : {}) as Partial<ChangedLines>
+  return [added, removed].every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0)
 }
 
 export type AgentRunSnapshot = {
@@ -111,7 +120,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
       (change) =>
         change &&
         typeof change.path === 'string' &&
-        (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted')
+        (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted') &&
+        (change.lines === undefined || isChangedLines(change.lines))
     ) &&
     typeof run.canonicalRoot === 'string' &&
     run.canonicalRoot.length > 0 &&

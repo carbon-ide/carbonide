@@ -27,7 +27,8 @@ import {
   type AgentRunChange,
   type AgentRunIsolation,
   type AgentRunSnapshot,
-  type AgentRunStatus
+  type AgentRunStatus,
+  type ChangedLines
 } from '../shared/agent-runs'
 import {
   ACCEPT_PROGRESS_NAME,
@@ -44,6 +45,7 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
+import { canMergeLines, countChangedLines } from './merge'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -1572,7 +1574,54 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
   rmSync(runDir, { recursive: true, force: true })
 }
 
-function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
+/** Larger files are listed without their line counts. */
+const MAX_COUNT_BYTES = 1024 * 1024
+/** Comparing files takes time, and the list is sent often, so a change is counted once and only so many are. */
+const MAX_COUNTED_CHANGES = 1000
+const countedLines = new WeakMap<RunRecord, Map<string, ChangedLines | null>>()
+
+function countLines(startPath: string | null, agentPath: string | null): ChangedLines | null {
+  try {
+    const [start, agent] = [startPath, agentPath].map((path) => {
+      if (path === null) {
+        return Buffer.alloc(0)
+      }
+      const stat = lstatSync(path)
+      return stat.isFile() && stat.size <= MAX_COUNT_BYTES ? readFileSync(path) : null
+    })
+    if (!start || !agent || !canMergeLines(start) || !canMergeLines(agent)) {
+      return null
+    }
+    const count = countChangedLines(start, agent)
+    return count && { added: count.added, removed: count.total - count.added }
+  } catch {
+    // A run saved by an older version has no starting files.
+    return null
+  }
+}
+
+/** The changes with their line counts, for as far as they can be counted. */
+function withLines(
+  record: RunRecord,
+  runDir: string,
+  reviewed: Record<string, string>,
+  changes: AgentRunChange[]
+): AgentRunChange[] {
+  const counted = countedLines.get(record) ?? new Map<string, ChangedLines | null>()
+  countedLines.set(record, counted)
+  return changes.map((change) => {
+    const { path, kind } = change
+    const key = JSON.stringify([path, record.snapshot[path], reviewed[path]])
+    if (!counted.has(key) && counted.size < MAX_COUNTED_CHANGES) {
+      const startPath = kind === 'added' ? null : join(startCopyRoot(runDir), path)
+      counted.set(key, countLines(startPath, kind === 'deleted' ? null : join(record.cwd, path)))
+    }
+    const lines = counted.get(key)
+    return lines ? { ...change, lines } : change
+  })
+}
+
+function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
   let changes: AgentRunChange[] = []
   let ignored: string[] = []
   let warning = record.settled ? null : record.warning
@@ -1582,12 +1631,17 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
       const reviewed = record.reviewSnapshot ?? snapshotRecordTree(record, record.cwd, 'cwd', true)
       const raw = changedPathsFromSnapshots(record.snapshot, reviewed)
       const ignoredSet = new Set(ignoredChanges(record, raw, 'cwd'))
-      changes = raw
-        .filter((path) => !ignoredSet.has(path))
-        .map((path) => ({
-          path,
-          kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
-        }))
+      changes = withLines(
+        record,
+        runDir,
+        reviewed,
+        raw
+          .filter((path) => !ignoredSet.has(path))
+          .map((path) => ({
+            path,
+            kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
+          }))
+      )
       ignored = ignoredFilesInCopy(record).filter((path) => !pathSkipped(path))
     } catch {
       changes = []
@@ -1836,7 +1890,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function snapshotOf(record: RunRecord): AgentRunSnapshot {
-    return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
+    return toSnapshot(record, runDirFor(runsDir, record), backupRootFor(record), copiesLeft.has(record.id))
   }
 
   /**

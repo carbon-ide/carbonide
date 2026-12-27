@@ -878,9 +878,25 @@ describe('the review list', () => {
       expect(JSON.parse(readFileSync(path, 'utf8')).reviewSnapshot).toBeNull()
     }
     expect(run.host.list()[0]?.changes).toEqual([
-      { path: 'added.txt', kind: 'added' },
-      { path: 'deleted.txt', kind: 'deleted' },
-      { path: 'edited.txt', kind: 'edited' }
+      { path: 'added.txt', kind: 'added', lines: { added: 1, removed: 0 } },
+      { path: 'deleted.txt', kind: 'deleted', lines: { added: 0, removed: 5 } },
+      { path: 'edited.txt', kind: 'edited', lines: { added: 1, removed: 5 } }
+    ])
+  })
+
+  it('counts the changed lines of text files, and lists other files without a count', () => {
+    const project = newProject({ 'a.txt': START, 'logo.png': PNG('old'), 'large.txt': 'x' })
+    const run = startRun(project)
+    change(run.cwd, {
+      'a.txt': START.replace('two', 'agent').replace('four\n', 'four\nmore\n'),
+      'logo.png': PNG('new'),
+      'large.txt': 'line\n'.repeat(300_000)
+    })
+    stopRun(run)
+    expect(run.host.list()[0]?.changes).toEqual([
+      { path: 'a.txt', kind: 'edited', lines: { added: 2, removed: 1 } },
+      { path: 'large.txt', kind: 'edited' },
+      { path: 'logo.png', kind: 'edited' }
     ])
   })
 
