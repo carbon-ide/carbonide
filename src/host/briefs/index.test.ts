@@ -474,6 +474,28 @@ describe('marking briefs', () => {
     expect(ignoredIds(index)).not.toContain('cap:pages')
   })
 
+  it('names files and groups whose brief files git ignores, although it has the source', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    const root = join(top, 'frontend')
+    // Python templates ignore every `lib` folder.
+    put(top, '.gitignore', 'lib/\n!frontend/lib/\ncap/\n')
+    put(root, 'package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(root, 'app/page.tsx', 'import { greet } from "../lib/greet"\nexport default function Page() { return greet() }\n')
+    put(root, GREET_PATH, GREET)
+    commitAll(top)
+    expect(git(root, 'ls-files', GREET_PATH)).toContain(GREET_PATH)
+    const index = await open(root)
+    expect(ignoredIds(index)).toEqual(expect.arrayContaining([FILE, HI, BYE, 'cap:pages']))
+    expect(ignoredIds(index)).not.toContain('file:app/page.tsx')
+
+    // A brief that is committed anyway is in the copy, and Accept takes its changes.
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    git(root, 'add', '-f', briefFile(GREET_PATH))
+    commitAll(top)
+    await index.reload()
+    expect(ignoredIds(index)).not.toContain(FILE)
+  })
+
   it('names ignored files in a project with a submodule, which has its own rules', async () => {
     const library = makeProject({ '.gitignore': 'gen.ts\n', 'index.ts': 'export const ui = 1\n' })
     commitAll(library)

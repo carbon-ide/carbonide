@@ -294,7 +294,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
     const graph = indexGraph(shown.graph, shown.unreadable)
-    const leftOut = gitDir ? await leftOutOfRuns([...graph.files.keys()]) : new Set<string>()
+    const files = [...graph.files.keys()]
+    const targets: BriefTarget[] = [
+      ...files.map((path) => ({ kind: 'file' as const, path })),
+      ...[...graph.groups.keys()].map((id) => ({ kind: 'group' as const, id }))
+    ]
+    // When git ignores all briefs, the skills check already says so.
+    const briefFiles = ignored ? [] : targets.map(briefFileOf)
+    const leftOut = gitDir ? await leftOutOfRuns([...files, ...briefFiles]) : new Set<string>()
     const readSource = sourceReader(root)
     let stored = readAllBriefs(root)
     const old = await loadOldVersions(stored, readSource)
@@ -405,7 +412,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     options.publish(latest)
   }
 
-  /** The files that an agent's copy of the project does not have, because git ignores them. */
+  /**
+   * The files that git ignores, when agent runs use a worktree. The copy does not have such a source file, and Accept
+   * would leave out such a brief file.
+   */
   async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
     const { ignored, failed } = await gitIgnoredPaths(root, paths)
     const useWorktree = ignored.length > 0 && (await gitRunsUseWorktree(root))
@@ -505,7 +515,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         markStatus = 'unreadable'
       }
       const blocked = markStatus === 'unknown' || markStatus === 'unreadable'
-      briefs.push([node.id, nodeBrief(brief, status, blocked, leftOut.has(path))])
+      const ignored = leftOut.has(path) || leftOut.has(briefFileOf(target))
+      briefs.push([node.id, nodeBrief(brief, status, blocked, ignored)])
       places.set(node.id, {
         key: placeKey(path, node.symbol),
         status: markStatus,
@@ -519,7 +530,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const status = briefStatus(brief, inputHash)
       const blocked = !brief && isBlocked(stored, target)
       // The script refuses a group when one of its members is not there.
-      const ignored = (members.get(id) ?? []).some((path) => leftOut.has(path))
+      const ignored =
+        leftOut.has(briefFileOf(target)) || (members.get(id) ?? []).some((path) => leftOut.has(path))
       briefs.push([id, nodeBrief(brief, status, blocked, ignored)])
       places.set(id, {
         key: id,
@@ -962,6 +974,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       clearTimeout(markTimer)
     }
   }
+}
+
+/** The brief file below the project root. */
+function briefFileOf(target: BriefTarget): string {
+  return `${BRIEFS_DIR}/${briefPath(target)}`
 }
 
 function nodeBrief(brief: Brief | null, status: NodeBrief['status'], blocked: boolean, ignored: boolean): NodeBrief {
