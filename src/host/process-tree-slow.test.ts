@@ -278,9 +278,13 @@ describe('ending processes where the list is made by a program', () => {
     expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
   })
 
-  it('ends what a root started when the root ends while the list is made, but sends nothing to its number', async () => {
-    Object.defineProperty(process, 'platform', { value: 'win32' })
-    listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')
+  // Only the list on Windows has start times, so each platform tells in its own way that the root is still in the list.
+  it.each([
+    ['win32', ['4 0 500', '501 4 1000', '502 501 2000']],
+    ['darwin', [OTHER, SERVER, WORKER]]
+  ])('ends what a root started when it ends during the list, but sends nothing to its number, on %s', async (name, lines) => {
+    Object.defineProperty(process, 'platform', { value: name })
+    listed = lines.join('\n')
     listTimes = [1000]
     taskkillFailsAfter = 10
     const root = { pid: 501, startedAt: 1000, ended: false, held: true }
