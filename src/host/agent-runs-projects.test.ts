@@ -855,6 +855,26 @@ describe('agent runs in unusual projects', () => {
     expect(git(moved, ['worktree', 'list', '--porcelain'])).not.toContain(id)
   })
 
+  it.each(['discard', 'accept'] as const)(
+    'leaves no checkpoint in a repository that was moved, looked at and moved back before %s',
+    (action) => {
+      const project = initGitProject(`moved-back-${action}`)
+      const { host, id, workspace, checkpoints } = openCheckpoints(project)
+      expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+      expect(host.stop(id).ok).toBe(true)
+      const moved = `${project}-moved`
+      renameSync(project, moved)
+      expect(host.workspace(id, moved)).not.toBeNull()
+      renameSync(moved, project)
+      const refs = (): string => git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
+      expect(refs()).toContain(id)
+      const result = action === 'discard' ? host.discard(id, false, undefined, project) : host.accept(id, project)
+      expect(result).toMatchObject({ ok: true, run: null })
+      expect(refs()).toBe('')
+      expect(git(project, ['worktree', 'list', '--porcelain'])).not.toContain(id)
+    }
+  )
+
   it('discards a run without deleting its checkpoints while the project has a hook in its git config', () => {
     const project = initGitProject('hooked-discard')
     const { host, id, cwd, workspace, checkpoints } = openCheckpoints(project)

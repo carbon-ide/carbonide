@@ -1960,6 +1960,21 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     return existsSync(record.canonicalRoot) ? 'other' : 'missing'
   }
 
+  /**
+   * Repairs the link of the isolated copy when the project was moved, or is back at its first path after the link was
+   * repaired for the other one. The look at the link runs no git. Accept still asks before it writes to a new path.
+   */
+  function repairLink(record: RunRecord, openRoot: string | null | undefined): void {
+    if (!openRoot) {
+      return
+    }
+    const relation = relationTo(record, openRoot)
+    const isBroken = relation === 'own' && record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+    if (relation === 'moved' || isBroken) {
+      repairWorktree(record, canonicalPath(openRoot))
+    }
+  }
+
   /** Returns what keeps this Accept from writing to the open folder. A new folder needs a second Accept to confirm it. */
   function checkProject(record: RunRecord, openRoot: string | null): string | null {
     const relation = openRoot ? relationTo(record, openRoot) : 'other'
@@ -1998,7 +2013,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     record.projectRoot = openRoot
     record.canonicalRoot = path
     record.rootIdentity = identity
-    repairWorktree(record, path)
     persist(record)
     return null
   }
@@ -2196,10 +2210,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (record.settled || isAccepting(record)) {
         return { ok: true, run: snapshotOf(record) }
       }
-      if (openRoot && relationTo(record, openRoot) === 'moved') {
-        // Accept still asks before it writes to the new path.
-        repairWorktree(record, canonicalPath(openRoot))
-      }
+      repairLink(record, openRoot)
       try {
         takeReview(record)
       } catch (error) {
@@ -2283,12 +2294,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record || !existsSync(record.cwd)) {
         return null
       }
-      const relation = openRoot ? relationTo(record, openRoot) : 'other'
-      // The link of a project that is back at its first path can still name the other one. This look runs no git.
-      const isBroken = relation === 'own' && record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
-      if (openRoot && (relation === 'moved' || isBroken)) {
-        repairWorktree(record, canonicalPath(openRoot))
-      }
+      repairLink(record, openRoot)
       const prefix = worktreePrefix(record)
       const folder = copyFolder(record)
       return {
@@ -2341,6 +2347,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: missingRunText(runId) }
       }
+      repairLink(record, openRoot)
       if (record.settled === 'accepted') {
         try {
           removeSettled(record)
@@ -2471,10 +2478,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // When the copy cannot be removed now either, the next launch keeps it and asks again.
         }
       }
-      if (openRoot && relationTo(record, openRoot) === 'moved') {
-        // The checkpoints and the entry of the worktree are in the repository at the new path.
-        repairWorktree(record, canonicalPath(openRoot))
-      }
+      // The checkpoints and the entry of the worktree are in the repository at the open path.
+      repairLink(record, openRoot)
       try {
         removeSettled(record, true)
         return { ok: true, run: null }
