@@ -24,12 +24,12 @@ export const FRAME_POLICY = [
  * no proxy of the system can find one instead. The exceptions are for the renderer server of `npm run dev`. The main
  * process, the host, and the agents use the network of Node, which this does not change.
  */
-export const NETWORK_SWITCHES: ReadonlyArray<readonly [name: string, value?: string]> = [
+export const NETWORK_SWITCHES: ReadonlyArray<readonly [name: string, value: string | undefined]> = [
   [
     'host-resolver-rules',
     ['MAP * ~NOTFOUND', ...['localhost', '127.0.0.1', '::1', '[::1]'].map((host) => `EXCLUDE ${host}`)].join(', ')
   ],
-  ['no-proxy-server']
+  ['no-proxy-server', undefined]
 ]
 
 /**
