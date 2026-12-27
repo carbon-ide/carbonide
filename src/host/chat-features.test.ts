@@ -9,7 +9,14 @@ import {
   type AdapterEvent,
   type AdapterProvider
 } from '../shared/adapters'
-import { isChatEvent, type ChatControl, type ChatEvent, type ChatResult, type ChatSendRequest } from '../shared/chat'
+import {
+  isChatEvent,
+  type ChatControl,
+  type ChatEvent,
+  type ChatResult,
+  type ChatSendRequest,
+  type ChatSetup
+} from '../shared/chat'
 import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
@@ -78,6 +85,8 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
   const events: Array<ChatEvent['event']> = []
+  /** What the main process answers when the host asks for the settings. */
+  const settings: { now: ChatSetup | null } = { now: null }
   let post: ((event: { data: unknown }) => void) | undefined
   host.attachPort({
     on: (_event, listener) => {
@@ -90,6 +99,9 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
         responses.set(envelope.id, envelope)
       } else if (envelope.event.type === 'chat.event') {
         events.push(envelope.event.payload.event)
+      } else if (envelope.event.type === 'chat.setup-wanted') {
+        const { id } = envelope.event.payload
+        post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup: settings.now } } })
       }
     }
   })
@@ -113,6 +125,7 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
   return {
     root,
     home,
+    settings,
     request,
     chat,
     events,
@@ -474,6 +487,24 @@ describe('the MCP servers and hidden skills from the settings', () => {
     await send('Four', web('Bearer three'))
     await ended(4)
     expect(contexts[3]?.reloaded).toBe(true)
+  })
+
+  it('have their renewed logins while the agent compacts, and are otherwise the ones of the last turn', async () => {
+    const { adapter } = agent({ mcpServers: true, compact: true }, 'claude')
+    const compact = vi.fn(adapter.resume)
+    adapter.compact = compact
+    const { send, control, ended, settings } = await open(adapter)
+    const web = (token: string) => ({
+      type: 'http' as const,
+      url: 'https://example.com/mcp',
+      headers: { Authorization: `Bearer ${token}` }
+    })
+    await send('One', { mcpServers: { docs, web: web('one') }, mcpLogins: ['web'] })
+    await ended(1)
+    settings.now = { mcpServers: { old, web: web('two') }, mcpLogins: ['web'] }
+    await expect(control({ type: 'compact' })).resolves.toEqual({ ok: true })
+    expect(compact.mock.calls[0]?.[0].mcpServers).toEqual({ docs, web: web('two') })
+    await ended(2)
   })
 
   it.each([

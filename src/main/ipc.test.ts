@@ -93,7 +93,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       answerChat: async () => ({ ok: true }),
       useChatApp: async () => ({ ok: true }),
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
-      onChatEvent: () => undefined
+      onChatEvent: () => undefined,
+      provideChatSetup: () => undefined
     }
   }
 }

@@ -195,6 +195,12 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   setupProblems?: string[]
 }
 
+/** What the settings of Carbonide give a session. */
+export type ChatSetup = Pick<
+  ChatSendRequest,
+  'visuals' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
+>
+
 export type ChatSteerRequest = ChatPrompt & {
   chatId: string
   /** The turn that the message was written for, from `chat.turn`. The host refuses it when another one runs by then. */
@@ -553,11 +559,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
     (request.delegates === undefined || request.delegates === true) &&
     isOptionalChoices(request.delegateTo) &&
-    (request.visuals === undefined || request.visuals === true) &&
-    (request.mcpServers=== undefined || isAdapterMcpServers(request.mcpServers)) &&
-    isOptionalTexts(request.mcpLogins) &&
-    isOptionalTexts(request.hiddenSkills) &&
-    isOptionalTexts(request.setupProblems) &&
+    isChatSetup(request) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
@@ -579,6 +581,20 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     (request.messageId === undefined || (typeof request.messageId === 'string' && UUID.test(request.messageId))) &&
     isOptionalChoices(request.delegateTo) &&
     isChatPrompt(request)
+  )
+}
+
+export function isChatSetup(value: unknown): value is ChatSetup {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const { visuals, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
+  return (
+    (visuals === undefined || visuals === true) &&
+    (mcpServers === undefined || isAdapterMcpServers(mcpServers)) &&
+    isOptionalTexts(mcpLogins) &&
+    isOptionalTexts(hiddenSkills) &&
+    isOptionalTexts(setupProblems)
   )
 }
 

@@ -50,6 +50,7 @@ import type {
   ChatResult,
   ChatSendRequest,
   ChatSendResult,
+  ChatSetup,
   ChatSteerRequest,
   FilesApi
 } from './chat'
@@ -59,6 +60,7 @@ import {
   isChatEvent,
   isChatId,
   isChatSendRequest,
+  isChatSetup,
   isChatSteerRequest,
   isModelChoice
 } from './chat'
@@ -78,6 +80,7 @@ export type {
   ChatResult,
   ChatSendRequest,
   ChatSendResult,
+  ChatSetup,
   ChatSteerRequest,
   FilesApi
 }
@@ -374,6 +377,8 @@ export type HostRequest =
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | ({ id: string; type: 'chat.app' } & ChatAppRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
+  /** Answers `chat.setup-wanted` and has its id. Null when the settings could not be read. */
+  | { id: string; type: 'chat.setup'; setup: ChatSetup | null }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -451,6 +456,8 @@ export type HostEvent =
   | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'agent-run.updated'; payload: AgentRunList }
   | { type: 'chat.event'; payload: ChatEvent }
+  /** The host starts work without a message of the user, and only the main process can renew a login for it. */
+  | { type: 'chat.setup-wanted'; payload: { id: string; root: string } }
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
@@ -570,7 +577,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
-    (request.type === 'chat.app' && isChatAppRequest(request))
+    (request.type === 'chat.app' && isChatAppRequest(request)) ||
+    (request.type === 'chat.setup' && (request.setup === null || isChatSetup(request.setup)))
   )
 }
 

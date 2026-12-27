@@ -20,6 +20,7 @@ import {
   type SkillsState
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import type { ChatSetup } from '../shared/chat'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -157,6 +158,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const resolveWatchFailure = new WeakMap<ProjectWatcher, () => void>()
   const publishListeners = new Set<() => void>()
   const hostId = randomUUID()
+  /** What waits for the settings, by the id of its question to the main process. */
+  const wantedSetups = new Map<string, (setup: ChatSetup | null) => void>()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
     blocked: (cwd) => agentRuns.blocksAgents(cwd),
@@ -190,7 +193,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     publishRuns,
     home: options.home,
     delegateWaitMs: options.delegateWaitMs,
-    connectMcp: options.connectMcp
+    connectMcp: options.connectMcp,
+    readSetup: (root) =>
+      new Promise((resolve) => {
+        const id = randomUUID()
+        wantedSetups.set(id, resolve)
+        send({ type: HOST_MESSAGE.event, event: { type: 'chat.setup-wanted', payload: { id, root } } })
+      })
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -600,6 +609,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'chat.answer') {
       send({ id: request.id, type: 'chat.done', result: chat.answer(request) })
+      return
+    }
+
+    if (request.type === 'chat.setup') {
+      wantedSetups.get(request.id)?.(request.setup)
+      wantedSetups.delete(request.id)
+      send({ id: request.id, type: 'chat.done', result: { ok: true } })
       return
     }
 

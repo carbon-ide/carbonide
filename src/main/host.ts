@@ -25,6 +25,7 @@ import {
   type ChatResult,
   type ChatSendRequest,
   type ChatSendResult,
+  type ChatSetup,
   type ChatSteerRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
@@ -114,6 +115,8 @@ export type HostRuntime = {
   useChatApp: (request: ChatAppRequest) => Promise<ChatAppResult>
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
+  /** `read` gives the settings to work that the host starts without a message, such as a child thread. */
+  provideChatSetup: (read: (root: string) => Promise<ChatSetup>) => void
 }
 
 type Pending = {
@@ -170,6 +173,7 @@ export function createHostRuntime(options: {
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
   const chatListeners = new Set<(event: ChatEvent) => void>()
+  let readChatSetup: ((root: string) => Promise<ChatSetup>) | null = null
   /** The session of each chat turn that is running, by chat id. */
   const chatTurns = new Map<string, string>()
   /** The last session of each chat that the running host knows, by chat id. */
@@ -280,6 +284,9 @@ export function createHostRuntime(options: {
       }
       if (event?.type === 'chat.event' && isChatEvent(event.payload)) {
         publishChat(event.payload)
+      }
+      if (event?.type === 'chat.setup-wanted') {
+        void answerSetup(event.payload)
       }
       return
     }
@@ -517,6 +524,19 @@ export function createHostRuntime(options: {
       settingUp.delete(waiting)
     }
     return waiting.stopped ? { ok: false, error: STOPPED } : deliver({ ...chat, ...added })
+  }
+
+  /** Always answers, because a chat in the host waits for it. */
+  async function answerSetup({ id, root }: { id: string; root: string }): Promise<void> {
+    let setup: ChatSetup | null = null
+    try {
+      setup = (await readChatSetup?.(root)) ?? null
+    } catch {
+      // The host goes on with the settings of the last message.
+    }
+    await request({ id, type: 'chat.setup', setup }).catch(() => {
+      // The host is gone, and its chats with it.
+    })
   }
 
   async function stopChat(chatId: string): Promise<ChatResult> {
@@ -820,6 +840,9 @@ export function createHostRuntime(options: {
     },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
+    },
+    provideChatSetup: (read) => {
+      readChatSetup = read
     }
   }
 }

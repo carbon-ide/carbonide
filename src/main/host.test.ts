@@ -267,6 +267,31 @@ describe('createHostRuntime', () => {
     expect(types()).toEqual(['chat.send', 'chat.stop'])
   })
 
+  it('gives the host the settings that it asks for, and answers also when they cannot be read', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const read = vi.fn(async (_root: string) => ({ hiddenSkills: ['deploy'] }))
+    runtime.provideChatSetup(read)
+    runtime.start()
+    const ask = (id: string): void => {
+      const event = { type: 'chat.setup-wanted', payload: { id, root: '/tmp/mini-next' } }
+      port2.emit('message', { data: { type: HOST_MESSAGE.event, event } })
+    }
+    ask('a')
+    await vi.waitFor(() => expect(port2.sent).toHaveLength(1))
+    read.mockRejectedValueOnce(new Error('The settings file is gone.'))
+    ask('b')
+    await vi.waitFor(() => expect(port2.sent).toHaveLength(2))
+    expect(read).toHaveBeenCalledWith('/tmp/mini-next')
+    expect(port2.sent).toEqual([
+      { type: HOST_MESSAGE.request, request: { id: 'a', type: 'chat.setup', setup: { hiddenSkills: ['deploy'] } } },
+      { type: HOST_MESSAGE.request, request: { id: 'b', type: 'chat.setup', setup: null } }
+    ])
+  })
+
   it('stops a turn that is still starting after an earlier send of the same chat was answered', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

@@ -26,7 +26,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
+import { isPreviewRequest, type ChatSetup, type FilesResult, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
 import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
 import { isChatAppRequest, isFileData, safeFileName, type ChatAppResult } from '../shared/mcp-apps'
@@ -397,21 +397,22 @@ export function registerIpc(context: IpcContext): void {
     isModelChoice(request) ? context.host.chatLimits(request) : []
   )
 
+  const readChatSetup = async (root: string): Promise<ChatSetup> => {
+    const { servers, logins, problems } = await context.mcp.resolve()
+    return {
+      visuals: true,
+      mcpServers: servers,
+      mcpLogins: logins,
+      hiddenSkills: readSettings(context.userDataDir).hiddenSkills[root] ?? [],
+      setupProblems: problems
+    }
+  }
+  context.host.provideChatSetup(readChatSetup)
+
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)
-      ? chatRequest(() =>
-          // These replace whatever the window sent. It does not know the secrets, and it must not name servers itself.
-          context.host.sendChat(request, async () => {
-            const { servers, logins, problems } = await context.mcp.resolve()
-            return {
-              visuals: true,
-              mcpServers: servers,
-              mcpLogins: logins,
-              hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
-              setupProblems: problems
-            }
-          })
-        )
+      ? // The setup replaces whatever the window sent. It does not know the secrets, and it must not name servers itself.
+        chatRequest(() => context.host.sendChat(request, () => readChatSetup(request.root)))
       : ({ ok: false, error: 'Open a project and write a message first.' } satisfies ChatResult)
   )
 

@@ -30,6 +30,7 @@ import {
   type ChatResult,
   type ChatSendRequest,
   type ChatSendResult,
+  type ChatSetup,
   type ChatSteerRequest,
   type LeftOutContext,
   type ModelChoice
@@ -94,6 +95,8 @@ export type ChatHostOptions = {
   /** How long a delegate tool waits for its task before the agent has to ask again. */
   delegateWaitMs?: number
   connectMcp?: ConnectMcp
+  /** The settings as they are now, with renewed logins. Null when they cannot be read. */
+  readSetup: (root: string) => Promise<ChatSetup | null>
 }
 
 type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
@@ -411,7 +414,7 @@ function modelKey({ provider, model = '' }: ModelChoice): string {
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
-  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns, home } = options
+  const { sessions, agentRuns, project, inProjectQueue, publish, publishRuns, home, readSetup } = options
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
@@ -419,8 +422,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const owners = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
-  /** What the settings gave the last message of the user. A child thread gets the same. */
-  let userSetup: Pick<ChatSendRequest, 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'visuals'> = {}
+  /** What the settings gave the last message. A child thread gets the same when they cannot be read again. */
+  let lastSetup: ChatSetup = {}
 
   function publishTurn({ chat, id }: Turn): void {
     if (!chat.released) {
@@ -448,7 +451,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     describe: (provider) => sessions.describe(provider),
     publish,
     start: async (request) => {
-      const starting = send({ ...userSetup, ...request })
+      // The logins of the parent can end while it works.
+      const starting = send(request, async () => (await readSetup(request.root)) ?? lastSetup)
       // A turn that does not start is gone from its chat when `send` resolves.
       const turn = chats.get(request.chatId)?.turn
       return { result: await starting, stopped: turn?.cancelled === true }
@@ -972,7 +976,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     publishTurn(turn)
     let result: ChatResult
     try {
-      result = await sessions.control(sessionId, control)
+      // Claude connects to its servers again to compact, also a long time after the last message.
+      const setup = control.type === 'compact' ? await readSetup(chat.root) : null
+      const logins = Object.entries(setup?.mcpServers ?? {}).filter(([name]) => setup?.mcpLogins?.includes(name))
+      result =
+        turn.cancelled || chat.released
+          ? failed(STOPPED)
+          : await sessions.control(sessionId, control, Object.fromEntries(logins))
     } catch (error) {
       result = failed(error instanceof Error ? error.message : 'The session could not be changed.')
     }
@@ -1026,24 +1036,26 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
-  async function send(request: ChatSendRequest): Promise<ChatSendResult> {
-    const chat = chatFor(request)
+  /** The turn exists while `setup` is read, so Stop can end it by then. */
+  async function send(message: ChatSendRequest, setup?: () => Promise<ChatSetup>): Promise<ChatSendResult> {
+    const chat = chatFor(message)
     if (!chat) {
       return failed(OTHER_PROJECT)
     }
     if (chat.turn) {
       return failed(TURN_RUNNING)
     }
-    const turn = newTurn(chat, null, request)
-    const { mcpServers, mcpLogins, hiddenSkills, visuals } = request
-    userSetup = {
-      ...(mcpServers ? { mcpServers } : {}),
-      ...(mcpLogins ? { mcpLogins } : {}),
-      ...(hiddenSkills ? { hiddenSkills } : {}),
-      ...(visuals ? { visuals } : {})
-    }
+    const turn = newTurn(chat, null, message)
     let result: ChatSendResult
     try {
+      const request = setup ? { ...message, ...(await setup()) } : message
+      const { mcpServers, mcpLogins, hiddenSkills, visuals } = request
+      lastSetup = {
+        ...(mcpServers ? { mcpServers } : {}),
+        ...(mcpLogins ? { mcpLogins } : {}),
+        ...(hiddenSkills ? { hiddenSkills } : {}),
+        ...(visuals ? { visuals } : {})
+      }
       result = await runTurn(request, turn)
     } catch (error) {
       result = failed(error instanceof Error ? error.message : 'The turn could not be started.')
@@ -1124,7 +1136,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return failed(error instanceof Error ? error.message : 'The agents could not be checked.')
       }
     },
-    send,
+    send: (request) => send(request),
     stop: (chatId) => {
       // The child work can go on after the turn that started it, and Stop ends that too.
       const stopped = [stopTurn(chatId), delegation.stopTasks(chatId)]

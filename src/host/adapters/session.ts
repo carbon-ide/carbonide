@@ -64,7 +64,12 @@ export type SessionHost = {
       hiddenSkills?: HiddenSkill[]
     }
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
+  /** `renewed` replaces the servers of the session that have the same names. */
+  control: (
+    sessionId: string,
+    control: AdapterControl,
+    renewed?: AdapterMcpServers
+  ) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   /** Goes back to a checkpoint and restores its files. The rewind in `control` only drops turns. */
@@ -529,7 +534,8 @@ export function createSessionHost(
   }
 
   async function compact(
-    sessionId: string
+    sessionId: string,
+    renewed: AdapterMcpServers = {}
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'Wait for the session to finish before compacting it.' }
@@ -538,12 +544,16 @@ export function createSessionHost(
     if (!record) {
       return { ok: false, error: 'That session cannot be compacted.' }
     }
-    return begin(record, { prompt: '/compact', compact: true }, sessionId)
+    const mcpServers =
+      record.mcpServers &&
+      Object.fromEntries(Object.entries(record.mcpServers).map(([name, server]) => [name, renewed[name] ?? server]))
+    return begin({ ...record, mcpServers }, { prompt: '/compact', compact: true }, sessionId)
   }
 
   async function runControl(
     sessionId: string,
-    control: AdapterControl
+    control: AdapterControl,
+    renewed?: AdapterMcpServers
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     const record = records.get(sessionId)
     const adapter = record && adapters.get(record.provider)
@@ -573,7 +583,7 @@ export function createSessionHost(
       }
     }
     if (control.type === 'compact' && adapter.compact) {
-      const compacting = await compact(sessionId)
+      const compacting = await compact(sessionId, renewed)
       return compacting.ok ? { ok: true } : compacting
     }
     if (!adapter.control) {
