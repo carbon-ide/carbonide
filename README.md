@@ -15,7 +15,7 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 npm install
 ```
 
-`npm install` also downloads Switzer and Supreme Regular from Fontshare into `src/renderer/src/fonts/`. Those font files stay local and are not committed. Run `npm run fonts` to fetch them again. The window icon is the chosen atom-orbit mark.
+The one font, Spline Sans Mono, is part of the repository and of the build, with its license (SIL Open Font License 1.1) in `src/renderer/public/licenses/`. The window icon is the chosen atom-orbit mark.
 
 ## Run
 
@@ -31,9 +31,32 @@ npm run launch
 
 On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--linux` or `--windows` to skip the prompt. `./scripts/run-wsl.sh` runs the same launcher.
 
-The app opens a graphite Carbonide window. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
+The app opens a Carbonide window in the light or dark mode of the computer. The host heartbeat appears in the status bar. Use **Open project** and choose a Next.js folder such as `fixtures/mini-next`. The center canvas shows Pages, API, and Shared. Click a capability, then a feature, then a file, then a function. Breadcrumbs on the canvas jump back up. Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. When you open a subfolder of a repository, the worktree holds the whole repository, and the agent can read files outside the subfolder, because its working directory does not limit what it can read. The open project, map, and briefs stay unchanged until you accept or discard. Accept combines the agent's edits with whatever changed in the open project since the run started, line by line, with or without git. Where both changed the same block of neighbouring lines, the agent's version of the whole block wins. Where a file such as an image cannot be combined by line, the agent's version of the file wins. Carbonide then keeps a backup of the replaced file next to its run data, and names the file and the backup folder in the run list. An interrupted Accept is finished the next time Carbonide starts. If that is not possible, the run stays listed and you can accept again or discard it. The next start and another Accept both finish exactly the edits you reviewed. Until then, no agent can start, resume, or continue in that run. When the isolated copy was edited after the review, the run is accepted without those newer edits and its copy is kept. The run list says so, shows where the copy is, and offers **Remove copy**, which asks once before it deletes them. No agent can work in a finished run, even while its copy is kept. Discard does not undo edits that an unfinished Accept already applied, so Carbonide names those files before it deletes their originals. If the saved state of the Accept cannot be read, the run list says so, and you can only discard the run. When the file itself may be fine, the message says to restart Carbonide first. When a file changed after its edits were applied and Carbonide cannot tell whether they are still there, it names the file, and the next Accept keeps that file as it is. Ignored files created by the run are not applied. Discard removes the isolated copy. Stop, Accept, and Discard first end any agent that still works in the run's folder, and change nothing when it does not end in time. An agent counts as ended only once its process and the processes it started are gone, so anything it left running in the background is ended with it. Such a process is first asked to stop, and killed about a second later. There are two exceptions. A background process that a Cursor agent left can keep running and writing in the run's folder until you close Carbonide, because the Cursor SDK does not say which run started it. On Windows, a background process is not found once the shell that started it has exited, so it can even outlive Carbonide. End such a process yourself before you accept or discard. Leaving the project cancels its agents too, but waits only a short time for them. Closing Carbonide ends all of them within about 5 seconds, and kills those that do not react. After a crash of the host they are ended before the next host starts. Carbonide does not commit.
+
+### Themes
+
+**Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. Carbonide Light, Carbonide Dark, Graphite and Docs are built in.
+
+To add a theme, save a JSON file in the `themes` folder of Carbonide's user folder (Electron's `userData`, where `carbonide-state.json` is too), for example `themes/kelp.json`:
+
+```json
+{
+  "name": "Kelp",
+  "type": "dark",
+  "extends": "carbonide-dark",
+  "colors": { "app.background": "#0E1B1C", "text": "#E2EFEA" },
+  "code": { "keyword": "#F2A6C0" },
+  "changes": { "added": "#1F4A3B" }
+}
+```
+
+- `name` and `type` (`light` or `dark`) are required.
+- `extends` is the file name of another theme without `.json`, or `carbonide-light`, `carbonide-dark`, `graphite` or `docs`. Colors that you leave out come from there. Without `extends` they come from Carbonide Light or Carbonide Dark, by `type`.
+- The names of the colors are in `THEME_SECTIONS` in `src/shared/themes.ts`. A color is `#RGB` or `#RRGGBB`. Other names are ignored, and **Settings** says so.
+- Saving the file updates the open app. If the file is broken, the last working colors stay, and **Settings** and the console say which file and value is wrong.
+- A file can have 64 KB. A link that leads out of the folder is not read.
 
 ### Chat
 
@@ -131,7 +154,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the wordmark uses Supreme Regular; the console uses JetBrains Mono.
+The font and the sizes live in `src/renderer/src/tokens.css`, which `src/renderer/src/styles.css` imports. Every color comes from the theme: `src/shared/themes.ts` names the colors and holds the built-in themes, and each name is a CSS variable, for example `text.muted` is `--color-text-muted`. Do not write a fixed color into a component. A test checks that.
 
 ## Node briefs
 
