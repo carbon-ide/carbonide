@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_CHAT_SETTINGS } from '../../shared/ipc'
 import type { ChatKeyChanges } from '../../shared/keys'
 import type { ChatAgent } from '../../shared/chat'
@@ -127,5 +127,16 @@ describe('the shortcut settings', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Reset chat shortcuts' }))
     expect(document.querySelector('output')).toHaveTextContent('{}')
+  })
+
+  it('keeps an own key for Send while another action has the one that it would go back to', () => {
+    const keys = { send: 'Alt+Enter', 'follow-up': 'Ctrl+Enter' }
+    const onChange = vi.fn()
+    render(
+      <ChatKeyFields settings={{ ...DEFAULT_CHAT_SETTINGS, sendKey: 'mod-enter', keys }} effortKeys={{}} onChange={onChange} />
+    )
+    fireEvent.keyDown(field('Send'), { key: 'Backspace' })
+    expect(screen.getByRole('alert')).toHaveTextContent('Mod+Enter is already the shortcut for "Steer')
+    expect(onChange).not.toHaveBeenCalled()
   })
 })

@@ -20,7 +20,7 @@ import { chatKeys } from '../../shared/keys'
 import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
-import { ChatKeyFields, usedBy } from './ChatKeys'
+import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
 import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
 import { LogoMark } from './LogoMark'
@@ -106,6 +106,8 @@ export function ProductWindow(): ReactElement {
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Why the key that was chosen for Send was not saved. */
+  const [sendProblem, setSendProblem] = useState<string | null>(null)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
@@ -891,14 +893,23 @@ export function ProductWindow(): ReactElement {
               ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
             ]}
             onValueChange={(value) => {
-              if (value !== 'own') {
+              if (value === 'own') {
+                return
+              }
+              const sendKey = value === 'mod-enter' ? 'mod-enter' : 'enter'
+              const taken = sendKeyProblem(settings.composer, sendKey, settings.chat.effortKeys)
+              setSendProblem(taken)
+              if (!taken) {
                 const { send, ...keys } = settings.composer.keys ?? {}
-                saveSettings({
-                  composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter', ...(send ? { keys } : {}) }
-                })
+                saveSettings({ composer: { sendKey, ...(send ? { keys } : {}) } })
               }
             }}
           />
+          {sendProblem ? (
+            <p className="chat-rail__hint" role="alert">
+              {sendProblem}
+            </p>
+          ) : null}
           {projectRoot && projectFolder && agent ? (
             <Select
               label="Permissions for new chats in this project"
@@ -974,7 +985,10 @@ export function ProductWindow(): ReactElement {
           <ChatKeyFields
             settings={settings.composer}
             effortKeys={settings.chat.effortKeys}
-            onChange={(keys) => saveSettings({ composer: { keys } })}
+            onChange={(keys) => {
+              setSendProblem(null)
+              saveSettings({ composer: { keys } })
+            }}
           />
           {api ? (
             <McpServerFields

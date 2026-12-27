@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useState } from 'react'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
@@ -344,8 +344,21 @@ describe('ProductWindow', () => {
     await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
     await user.click(dialog.getByRole('option', { name: 'Steer the running turn' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { followUp: 'steer' } })
-    await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
-    await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    const chooseModEnter = async (): Promise<void> => {
+      await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
+      await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    }
+    // The same key cannot both send and steer.
+    const steer = dialog.getByLabelText(/^Steer instead of queue.* shortcut$/)
+    fireEvent.keyDown(steer, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(steer).toHaveValue('Ctrl+Enter'))
+    await chooseModEnter()
+    expect(dialog.getByRole('alert')).toHaveTextContent('Mod+Enter is already the shortcut for "Steer instead of queue')
+    expect(saved.composer.sendKey).toBe('enter')
+    fireEvent.keyDown(steer, { key: 'Backspace' })
+    await waitFor(() => expect(steer).toHaveValue(''))
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+    await chooseModEnter()
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { sendKey: 'mod-enter' } })
     await user.click(dialog.getByRole('button', { name: 'Done' }))
 

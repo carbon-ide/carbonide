@@ -100,6 +100,18 @@ export function usedBy(
   return taken.find(([, other]) => other && overlaps(shortcut, other))?.[0] ?? null
 }
 
+/** Why Send cannot go back to the key of this setting, or null. The user can have given that key to another action. */
+export function sendKeyProblem(
+  settings: ChatSettings,
+  sendKey: ChatSettings['sendKey'],
+  effortKeys: ChatPreferences['effortKeys']
+): string | null {
+  const { send: _own, ...others } = settings.keys ?? {}
+  const keys = chatKeys({ sendKey, keys: others })
+  const user = keys.send && usedBy(keys.send, keys, effortKeys, 'send')
+  return user ? `${keys.send} is already the shortcut for "${user}". Change that one first.` : null
+}
+
 /** Records the shortcuts of the chat. */
 export function ChatKeyFields({
   settings,
@@ -116,8 +128,13 @@ export function ChatKeyFields({
     setProblem(null)
     if (action === 'send' && shortcut === null) {
       // There must be a key that sends, so this goes back to the one of the setting.
+      const taken = sendKeyProblem(settings, settings.sendKey, effortKeys)
       const { send: _own, ...rest } = settings.keys ?? {}
-      onChange(rest)
+      if (taken) {
+        setProblem(taken)
+      } else {
+        onChange(rest)
+      }
     } else {
       onChange({ ...settings.keys, [action]: shortcut })
     }
