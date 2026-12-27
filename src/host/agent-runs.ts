@@ -1649,7 +1649,7 @@ function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyL
   const keptCopy = keptCopyText(record)
   const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
   const refsText = record.keptRefs
-    ? ` The checkpoints under ${record.keptRefs} stay in the repository ${record.gitRoot}, because its git config can define a hook. Carbonide does not remove them later.`
+    ? ` Git could not remove the hidden references of this run, ${record.keptRefs}, from the repository ${record.gitRoot}. Carbonide does not remove them later.`
     : ''
   if (record.settled === 'accepted') {
     warning = `The edits were applied.${copyText}${refsText}`

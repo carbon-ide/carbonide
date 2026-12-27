@@ -891,13 +891,27 @@ describe('agent runs in unusual projects', () => {
     }
   )
 
-  it.each(['discard', 'accept'] as const)('says which checkpoints stay after %s when the git config has a hook', (action) => {
-    const project = initGitProject(`hooked-${action}`)
+  it.each([
+    { action: 'discard', reason: 'a hook' },
+    { action: 'accept', reason: 'a hook' },
+    { action: 'discard', reason: 'a lock' },
+    { action: 'accept', reason: 'a lock' },
+    { action: 'discard', reason: 'an unreadable repository' }
+  ])('says which checkpoints stay after $action because of $reason', ({ action, reason }) => {
+    const project = initGitProject(`kept-refs-${action}`)
     const { host, runsDir, id, cwd, workspace, checkpoints } = openCheckpoints(project)
     expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
     expect(host.stop(id).ok).toBe(true)
-    git(project, ['config', 'hook.demo.event', 'reference-transaction'])
-    git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
+    const head = readFileSync(join(project, '.git/HEAD'))
+    if (reason === 'a hook') {
+      git(project, ['config', 'hook.demo.event', 'reference-transaction'])
+      git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
+    } else if (reason === 'a lock') {
+      // A git that was killed leaves this behind.
+      writeFileSync(join(project, '.git/packed-refs.lock'), '')
+    } else {
+      rmSync(join(project, '.git/HEAD'))
+    }
     const result = action === 'discard' ? host.discard(id, false, undefined, project) : host.accept(id, project)
     expect(result.ok).toBe(true)
     expect(existsSync(cwd)).toBe(false)
@@ -905,12 +919,24 @@ describe('agent runs in unusual projects', () => {
     const restarted = createAgentRunHost({ runsDir })
     for (const [run] of [host.list(), restarted.list()]) {
       expect(run).toMatchObject({ settled: `${action}ed`, copyLeft: false, refsKept: true, backups: [] })
-      expect(run?.warning).toContain(`refs/carbonide/checkpoints/${id} stay in the repository`)
+      expect(run?.warning).toContain(
+        `Git could not remove the hidden references of this run, refs/carbonide/checkpoints/${id}, from the repository`
+      )
     }
     expect(restarted.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
     expect(restarted.list()).toEqual([])
     expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    writeFileSync(join(project, '.git/HEAD'), head)
     expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${id}/first`)
+  })
+
+  it('names no checkpoints after discard when the repository is gone', () => {
+    const project = initGitProject('gone-repository')
+    const { host, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    rmSync(project, { recursive: true, force: true })
+    expect(host.discard(id)).toEqual({ ok: true, run: null })
+    expect(host.list()).toEqual([])
   })
 
   it('keeps separate folders that differ only in case when one of them is opened', () => {

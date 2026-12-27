@@ -106,13 +106,16 @@ function privateRepository(run: RunWorkspace): string {
 }
 
 /**
- * Deletes the checkpoints of a run from the user's repository. They stay when git would run a hook for that. Returns the
- * name that they are under then, or null.
+ * Deletes the checkpoints of a run from the user's repository. They stay when git would run a hook for that, or cannot
+ * delete them. Returns the name that they are under then, or null. A repository that is gone has none left to name.
  */
 export function removeCheckpointRefs(repository: string, runId: string): string | null {
   const refs = `${REFS}/${runId}`
   const listed = git(repository, ['for-each-ref', '--format=%(refname)', refs])
-  if (!listed.ok || !listed.stdout) {
+  if (!listed.ok) {
+    return existsSync(join(repository, '.git')) ? refs : null
+  }
+  if (!listed.stdout) {
     return null
   }
   let hooked = true
@@ -125,8 +128,7 @@ export function removeCheckpointRefs(repository: string, runId: string): string 
     return refs
   }
   const commands = listed.stdout.split('\n').map((ref) => `delete ${ref}\n`)
-  git(repository, ['update-ref', '--stdin'], TIMEOUT_MS, commands.join(''))
-  return null
+  return git(repository, ['update-ref', '--stdin'], TIMEOUT_MS, commands.join('')).ok ? null : refs
 }
 
 /** Writes a path the way git does when it has special characters. */
