@@ -1625,6 +1625,44 @@ describe('switching the model of a thread', () => {
     expect(prompt).not.toContain('Use spaces')
   })
 
+  it.each([
+    ['goes on with the same reply after a refused steer', null, /agent">\nOne two\n/],
+    ['starts a new reply when text came before the steer was refused', 'New', /agent">\nOne\n[\s\S]*agent">\nNew two\n/]
+  ])('%s', async (_name, meanwhile, expected) => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      say(context, 'One')
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      say(context, ' two')
+    })
+    const { start } = claude
+    claude.capabilities = () => ({ ...FAKE_CAPABILITIES, steer: true })
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      steer: async () => {
+        if (meanwhile) {
+          say(context, meanwhile)
+        }
+        return { ok: false, error: 'No.' }
+      }
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor, chatEvents } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    await waitFor('text')
+    const turnId = await until(() => chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.turn')?.turnId)
+    const steered = await chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt: 'Use tabs' })
+    expect(steered).toEqual({ ok: false, error: 'No.' })
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toMatch(expected)
+  })
+
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
     const claude = reporting('claude', 1000)
     let turn = 0

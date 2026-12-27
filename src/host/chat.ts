@@ -371,6 +371,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return true
   }
 
+  /** The agent refused these messages. The `reply` that it wrote before them goes on, unless new text came since then. */
+  function takeBack(turn: Turn, refused: HistoryMessage[], reply: HistoryMessage | null): void {
+    const { chat } = turn
+    chat.history = chat.history.filter((message) => !refused.includes(message))
+    if (reply && chat.history.at(-1) === reply) {
+      turn.reply = reply
+    }
+  }
+
   /** The agent did not get this reply, and the user is told to send it again. */
   function forgetReply(chat: Chat, reply: string): void {
     const lost = chat.history.filter(({ role, text }) => role === 'user' && text === reply).at(-1)
@@ -895,12 +904,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       // A later session has to know this message too. The agent can react to it before the call returns.
       const visible = visibleMessage(request)
+      const { reply } = turn
       chat.history.push(visible)
       turn.reply = null
       const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments, request.messageId)
       // The agent may have a message without an answer, so a later session hears of it.
       if (!result.ok && !result.unknown) {
-        chat.history = chat.history.filter((message) => message !== visible)
+        takeBack(turn, [visible], reply)
       }
       return result
     },
@@ -968,8 +978,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         turn.questions.delete(requestId)
       } else if (noted.length > 0) {
         // A refused answer never reached the agent.
-        chat.history = chat.history.filter((message) => !noted.includes(message))
-        turn.reply = reply
+        takeBack(turn, noted, reply)
       }
       return result
     },
