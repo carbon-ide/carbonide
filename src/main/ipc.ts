@@ -30,6 +30,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { parseAppearance } from '../shared/appearance'
 import {
   isPreviewRequest,
   type ChatSetup,
@@ -60,14 +61,18 @@ import { recentProjects, type NewFolderResult, type NewProjects } from './new-pr
 import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { registerThemeIpc } from './theme-ipc'
 import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
+import { showTextSize } from './window'
 
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
-  themes: Pick<Themes, 'state' | 'settingsChanged'>
+  themes: Pick<Themes, 'state' | 'folder' | 'files' | 'restoreFolder' | 'settingsChanged'>
+  /** Hears whether the window holds theme text that is not saved. */
+  onUnsavedTheme: (unsaved: boolean) => void
   getWindow: () => BrowserWindow | null
   mcp: McpStore
   newProjects: NewProjects
@@ -392,10 +397,11 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
-    const nextPatch: SettingsPatch = {}
+    const nextPatch: SettingsPatch & Required<Pick<SettingsPatch, 'appearance'>> = { appearance: {} }
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
     const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
     nextPatch.theme = parseThemeSettings(theme)
+    nextPatch.appearance = parseAppearance(raw.appearance)
     nextPatch.composer = parseChatSettings(raw.composer)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
@@ -426,13 +432,14 @@ export function registerIpc(context: IpcContext): void {
     }
     const saved = updateSettings(context.userDataDir, nextPatch)
     context.themes.settingsChanged()
+    const window = context.getWindow()
+    if (window && nextPatch.appearance.textSize) {
+      showTextSize(window, saved.appearance.textSize)
+    }
     return saved
   })
 
-  ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
-    // The page waits for this, so it never paints with other colors first.
-    event.returnValue = context.themes.state()
-  })
+  registerThemeIpc(context)
 
   const NOT_VALID: McpResult = { ok: false, error: 'That MCP server is not valid.' }
   const changeServers = async (work: () => McpResult | Promise<McpResult>): Promise<McpResult> => {
@@ -543,6 +550,7 @@ export function registerIpc(context: IpcContext): void {
     const { servers, logins, problems } = await context.mcp.resolve()
     return {
       visuals: true,
+      themesFolder: context.themes.folder,
       mcpServers: servers,
       mcpLogins: logins,
       hiddenSkills: readSettings(context.userDataDir).hiddenSkills[root] ?? [],

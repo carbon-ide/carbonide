@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import type { ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OnNodeDrag } from '@xyflow/react'
 import type { NodeBrief } from '../../shared/briefs'
@@ -8,11 +9,13 @@ import type { CarbonFlowNode } from './CarbonNode'
 
 let dragStop: OnNodeDrag<CarbonFlowNode> | undefined
 let flowNodes: CarbonFlowNode[] | undefined
+const { fitView } = vi.hoisted(() => ({ fitView: vi.fn(async () => true) }))
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
   return {
     ...actual,
+    useReactFlow: () => ({ ...actual.useReactFlow(), fitView }),
     ReactFlow: (props: Parameters<typeof actual.ReactFlow>[0]) => {
       dragStop = props.onNodeDragStop as OnNodeDrag<CarbonFlowNode> | undefined
       flowNodes = props.nodes as CarbonFlowNode[] | undefined
@@ -177,6 +180,30 @@ describe('GraphCanvas', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('waits until its tab is shown before it fits the view', async () => {
+    const frames = async (): Promise<void> => {
+      for (let count = 0; count < 4; count += 1) {
+        await act(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
+      }
+    }
+    const canvas = (visible: boolean): ReactElement => (
+      <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} visible={visible} onLayoutChange={vi.fn()} />
+    )
+    fitView.mockClear()
+    const { rerender } = render(canvas(false))
+    await screen.findByText('Pages')
+    await frames()
+    expect(fitView).not.toHaveBeenCalled()
+
+    rerender(canvas(true))
+    await waitFor(() => expect(fitView).toHaveBeenCalledOnce())
+    // A view that was fitted stays as the user left it.
+    rerender(canvas(false))
+    rerender(canvas(true))
+    await frames()
+    expect(fitView).toHaveBeenCalledOnce()
   })
 
   it('returns to capabilities from the App breadcrumb', async () => {

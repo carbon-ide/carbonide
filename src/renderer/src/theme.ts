@@ -1,3 +1,4 @@
+import { fontStack } from '../../shared/appearance'
 import {
   colorVariable,
   defaultTheme,
@@ -8,7 +9,8 @@ import {
   THEME_COLORS,
   type Theme,
   type ThemeApi,
-  type ThemeColor
+  type ThemeColor,
+  type ThemeState
 } from '../../shared/themes'
 
 /** Shows a theme. Each value is checked once more here, so nothing but a hex color can reach the CSS. */
@@ -30,13 +32,43 @@ export function applyTheme(theme: Theme, root: HTMLElement = document.documentEl
   root.dataset.theme = type
 }
 
+/** The themes that this window shows for a while in place of the chosen one. A preview covers the theme that is edited. */
+const worn: { preview: string | null; edited: string | null } = { preview: null, edited: null }
+let latest: ThemeState | null = null
+
+function show(): void {
+  if (!latest) {
+    return
+  }
+  const { themes, active, font } = latest
+  const find = (id: string | null): Theme | undefined => themes.find((theme) => theme.id === id)
+  // The frames look at the theme again when `applyTheme` marks the page, so the font comes first.
+  document.documentElement.style.setProperty('--font-ui', fontStack(font))
+  applyTheme(find(worn.preview) ?? find(worn.edited) ?? active)
+}
+
+/** Shows a theme in the whole window without choosing it, until it is called with null. */
+export function wearTheme(why: keyof typeof worn, id: string | null): void {
+  if (worn[why] !== id) {
+    worn[why] = id
+    show()
+  }
+}
+
 /** Shows the current theme before the first paint, and every later one. */
 export function startTheme(api: ThemeApi | undefined): () => void {
   if (!api) {
     applyTheme(defaultTheme(window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark'))
     return () => undefined
   }
-  const stop = api.onUpdated((state) => applyTheme(state.active))
-  applyTheme(api.current().active)
-  return stop
+  const take = (state: ThemeState): void => {
+    latest = state
+    show()
+  }
+  const stop = api.onUpdated(take)
+  take(api.current())
+  return () => {
+    stop()
+    latest = null
+  }
 }

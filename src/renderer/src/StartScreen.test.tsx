@@ -93,6 +93,7 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
           preferences={chatPreferences}
           savePreferences={setPreferences}
           sendKey={sendKey}
+          takesFocus
           onOpenFolder={onOpenFolder}
           onOpenRecent={onOpenRecent}
           onOpened={showOpened}

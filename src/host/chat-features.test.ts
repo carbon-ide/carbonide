@@ -593,19 +593,34 @@ describe('the app of an MCP server', () => {
   })
 })
 
-describe('a visual', () => {
-  const show = async (context: AdapterSessionContext | undefined, args: object): Promise<string> => {
-    const server = context?.mcpServers?.carbonide
-    if (server?.type !== 'http') {
-      throw new Error('The session has no tool for visuals.')
-    }
-    const response = await fetch(server.url, {
-      method: 'POST',
-      headers: server.headers,
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'show_visual', arguments: args } })
-    })
-    return ((await response.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]?.text ?? ''
+/** Calls a tool of Carbonide as the agent of the session does, and gives the text of the answer. */
+async function callOwnTool(context: AdapterSessionContext | undefined, name: string, args: object): Promise<string> {
+  const server = context?.mcpServers?.carbonide
+  if (server?.type !== 'http') {
+    throw new Error('The session has no tools of Carbonide.')
   }
+  const response = await fetch(server.url, {
+    method: 'POST',
+    headers: server.headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+  })
+  return ((await response.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]?.text ?? ''
+}
+
+describe('a theme that the user asks for', () => {
+  it('gives the agent the format and the folder, and leaves the writing to its own tools', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { send } = await open(adapter)
+    await send('wait', { themesFolder: '/data/themes' })
+    const format = await callOwnTool(contexts[0], 'theme_format', {})
+    expect(format).toContain('/data/themes')
+    expect(format).toContain('"app.background"')
+  })
+})
+
+describe('a visual', () => {
+  const show = (context: AdapterSessionContext | undefined, args: object): Promise<string> =>
+    callOwnTool(context, 'show_visual', args)
 
   it('is shown in the thread with its images, and a later session knows what it said', async () => {
     const { adapter, contexts } = agent({ mcpServers: true }, 'claude')

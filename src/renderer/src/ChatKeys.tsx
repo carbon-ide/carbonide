@@ -17,9 +17,18 @@ import type { ChatPreferences } from '../../shared/threads'
 import { Button, Field } from './ui'
 import { getFocusable } from './ui/overlay'
 
-/** A dialog has the focus, so a shortcut for what is behind it would be a surprise. */
+/** The attribute of a part of the window whose fields record shortcuts. */
+export const RECORDS_KEYS = 'data-records-keys'
+
+/**
+ * A dialog or a field that records shortcuts has the focus, so a shortcut for what is behind or beside it would be a
+ * surprise.
+ */
 export function isBehindDialog(): boolean {
-  return document.querySelector('[aria-modal="true"]') !== null
+  return (
+    document.querySelector('[aria-modal="true"]') !== null ||
+    Boolean(document.activeElement?.closest(`[${RECORDS_KEYS}] input`))
+  )
 }
 
 /** Runs the actions of the shortcuts. The composer handles the ones that send, and Stop and Find have their own rules. */

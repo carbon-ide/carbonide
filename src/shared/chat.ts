@@ -183,8 +183,10 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
-  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next four. */
+  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next five. */
   visuals?: true
+  /** The folder of the theme files. The agent gets the tool that tells it how to write one there. */
+  themesFolder?: string
   /** The MCP servers of the user, with their secrets. */
   mcpServers?: AdapterMcpServers
   /** The names of the servers whose `Authorization` header is a login. Carbonide renews it, so its value changes. */
@@ -198,7 +200,7 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
 /** What the settings of Carbonide give a session. */
 export type ChatSetup = Pick<
   ChatSendRequest,
-  'visuals' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
+  'visuals' | 'themesFolder' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
 >
 
 export type ChatSteerRequest = ChatPrompt & {
@@ -611,9 +613,10 @@ export function isChatSetup(value: unknown): value is ChatSetup {
   if (!value || typeof value !== 'object') {
     return false
   }
-  const { visuals, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
+  const { visuals, themesFolder, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
   return (
     (visuals === undefined || visuals === true) &&
+    isOptionalText(themesFolder) &&
     (mcpServers === undefined || isAdapterMcpServers(mcpServers)) &&
     isOptionalTexts(mcpLogins) &&
     isOptionalTexts(hiddenSkills) &&

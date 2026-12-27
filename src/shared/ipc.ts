@@ -34,6 +34,7 @@ import {
   isPermissionMode
 } from './adapters'
 
+import { DEFAULT_APPEARANCE, parseAppearance, type AppearanceSettings } from './appearance'
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { parseChatKeys, type ChatKeyChanges } from './keys'
 import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
@@ -149,6 +150,15 @@ export const IPC_CHANNELS = {
   settingsSet: 'carbonide:settings:set',
   themeCurrent: 'carbonide:theme:current',
   themeUpdated: 'carbonide:theme:updated',
+  themeFilesChanged: 'carbonide:theme:files-changed',
+  themeUnsaved: 'carbonide:theme:unsaved',
+  themeCreate: 'carbonide:theme:create',
+  themeRead: 'carbonide:theme:read',
+  themeSave: 'carbonide:theme:save',
+  themeShare: 'carbonide:theme:share',
+  themeOpenFolder: 'carbonide:theme:open-folder',
+  themeListVsCode: 'carbonide:theme:list-vscode',
+  themeAddVsCode: 'carbonide:theme:add-vscode',
   appAbout: 'carbonide:app:about',
   frameControl: 'carbonide:frame:control',
   frameEdit: 'carbonide:frame:edit',
@@ -264,6 +274,7 @@ export type ChatViewPreferences = {
 
 export type CarbonideSettings = {
   theme: ThemeSettings
+  appearance: AppearanceSettings
   /** How the composer behaves. The model choices are in `chat`. */
   composer: ChatSettings
   lastProjectPath: string | null
@@ -299,6 +310,8 @@ export type SavedPermissionMode = {
 export type SettingsPatch = {
   /** Changes only the fields it has. */
   theme?: Partial<ThemeSettings>
+  /** Changes only the fields it has. */
+  appearance?: Partial<AppearanceSettings>
   composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
@@ -547,6 +560,7 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: DEFAULT_THEME_SETTINGS,
+  appearance: DEFAULT_APPEARANCE,
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
@@ -798,6 +812,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
   return {
     // Older versions saved one name here, `graphite` or `docs`. It becomes the default.
     theme: { ...DEFAULT_THEME_SETTINGS, ...parseThemeSettings(raw.theme) },
+    appearance: { ...DEFAULT_APPEARANCE, ...parseAppearance(raw.appearance) },
     composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0

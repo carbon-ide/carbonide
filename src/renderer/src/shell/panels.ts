@@ -80,6 +80,8 @@ export type Panels = {
   cancelDrag: () => void
   resize: (panel: Panel, size: number) => void
   reset: (panel: Panel) => void
+  /** Gives every panel its first size. The closed ones stay closed. */
+  resetSizes: () => void
   setOpen: (panel: Panel, open: boolean) => void
   toggle: (panel: Panel) => void
 }
@@ -150,6 +152,17 @@ export function usePanels(
   }, [cancelDrag, change])
   const resize = useCallback((panel: Panel, next: number) => change(panel, { size: clampPanel(panel, next) }), [change])
   const reset = useCallback((panel: Panel) => change(panel, { size: DEFAULT_PANELS[panel].size }), [change])
+  const resetSizes = useCallback((): void => {
+    const { layout, root, save } = latest.current
+    const sized = (panel: Panel): PanelLayout[Panel] => ({ ...layout[panel], size: DEFAULT_PANELS[panel].size })
+    const changed = { left: sized('left'), right: sized('right'), bottom: sized('bottom') }
+    latest.current.layout = changed
+    if (root === null) {
+      setUnsaved(changed)
+    } else {
+      save(root, changed)
+    }
+  }, [])
   const setOpen = useCallback(
     (panel: Panel, open: boolean): void => {
       // A panel that only gave way to a small window is not on screen, so opening it takes the place of the other one.
@@ -161,5 +174,5 @@ export function usePanels(
   )
   const toggle = useCallback((panel: Panel) => setOpen(panel, !latest.current.shown[panel].open), [setOpen])
 
-  return { root, shown, drag, dragTo, drop, cancelDrag, resize, reset, setOpen, toggle }
+  return { root, shown, drag, dragTo, drop, cancelDrag, resize, reset, resetSizes, setOpen, toggle }
 }

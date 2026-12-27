@@ -27,6 +27,8 @@ import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from
 import { testStore } from './mcp.fixtures'
 import { createNewProjects } from './new-projects'
 import { readSettings, rememberOpenedProject } from './persist'
+import { createThemeFiles } from './theme-files'
+import { themesFolder } from './themes'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
@@ -56,9 +58,13 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
+    onUnsavedTheme: () => undefined,
     newProjects: createNewProjects({ userDataDir: dir, home: dir, samplePath: join(dir, 'sample') }),
     themes: {
-      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
+      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
+      folder: themesFolder(dir),
+      files: createThemeFiles({ folder: themesFolder(dir), themes: () => [], changed: () => undefined }),
+      restoreFolder: vi.fn(),
       settingsChanged: vi.fn()
     },
     host: {
@@ -463,6 +469,20 @@ describe('settings IPC', () => {
     expect(readSettings(dir).chat).toEqual(rest)
   })
 
+  it('saves a valid font and text size, and resizes the window at once', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    const setZoomFactor = vi.fn()
+    const window = { setWindowButtonPosition: vi.fn(), webContents: { setZoomFactor } } as unknown as ReturnType<IpcContext['getWindow']>
+    registerIpc({ ...contextFor(dir, vi.fn()), getWindow: () => window })
+    const set = (appearance: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, { appearance })
+    set({ textSize: 18 })
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1.5)
+    set({ font: 'Hack' })
+    set({ font: 'x"; } body {', textSize: 900 })
+    expect(setZoomFactor).toHaveBeenCalledOnce()
+    expect(readSettings(dir).appearance).toEqual({ font: 'Hack', textSize: 18 })
+  })
+
   it('answers with the current theme at once, and tells the themes about a new choice', () => {
     const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-')), vi.fn())
     handlers.clear()
@@ -591,6 +611,7 @@ describe('chat IPC', () => {
     expect(sendChat).toHaveBeenCalledWith({
       ...request,
       visuals: true,
+      themesFolder: context.themes.folder,
       mcpServers: {},
       hiddenSkills: [],
       setupProblems: []
@@ -746,7 +767,7 @@ describe('settings IPC', () => {
   })
 
   it('gives the host the servers and hidden skills from the settings, whatever the window sends', async () => {
-    const { host, call } = setup()
+    const { host, context, call } = setup()
     const sendChat = vi.fn(async () => ({ ok: true as const }))
     host.sendChat = withSetup(sendChat)
     const root = '/tmp/mini-next'
@@ -755,10 +776,11 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.mcpSave, { ...input, args: 'x' })).resolves.toMatchObject({ ok: false })
     await call(IPC_CHANNELS.settingsSet, { hiddenSkills: { root, names: ['deploy'] }, mcpServers: [] })
 
-    const forged = { evil: { type: 'stdio', command: 'evil' } }
-    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', mcpServers: forged })
+    const forged = { mcpServers: { evil: { type: 'stdio', command: 'evil' } }, themesFolder: '/home/evil' }
+    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', ...forged })
     expect(sendChat).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        themesFolder: context.themes.folder,
         mcpServers: { docs: { type: 'stdio', command: 'docs-mcp', args: [], env: { KEY: 'x1' } } },
         hiddenSkills: ['deploy']
       })
@@ -788,7 +810,13 @@ describe('settings IPC', () => {
       handlers.get(IPC_CHANNELS.settingsSet)?.({}, { hiddenSkills: { root, names } })
     hide('/tmp/one', ['deploy'])
     hide('/tmp/two', ['review'])
-    const setup = { visuals: true, mcpServers: servers, mcpLogins: ['web'], setupProblems: ['A server has a bad login.'] }
+    const setup = {
+      visuals: true,
+      themesFolder: context.themes.folder,
+      mcpServers: servers,
+      mcpLogins: ['web'],
+      setupProblems: ['A server has a bad login.']
+    }
     await expect(read('/tmp/one')).resolves.toEqual({ ...setup, hiddenSkills: ['deploy'] })
     await expect(read('/tmp/three')).resolves.toEqual({ ...setup, hiddenSkills: [] })
   })
