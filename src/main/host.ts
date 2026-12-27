@@ -272,8 +272,8 @@ export function createHostRuntime(options: {
   const heldMessages = new Set<{ chatId: string; stop: () => void }>()
   /** The runs of the last list that a host sent. */
   let lastRuns: AgentRunList['runs'] = []
-  /** The last host that went away, until the next one has sent its first list. */
-  let beforeFirstList: HostProcesses | null = null
+  /** Every host that went away since the last list. A host can crash before it sends one. */
+  const goneSinceList = new Set<HostProcesses>()
   /** The run of each Accept without an answer. The last list can be older than such an Accept. */
   const openAccepts = new Set<{ runId: string }>()
 
@@ -333,9 +333,9 @@ export function createHostRuntime(options: {
   /** A host lists the runs of all projects, first when it starts and then after each change. */
   function takeRuns(runs: AgentRunList['runs']): void {
     lastRuns = runs
-    // The first list only has runs from before that host, also one that the last host could not report any more.
-    runs.forEach(({ id }) => beforeFirstList?.runs.add(id))
-    beforeFirstList = null
+    // The first list only has runs from before that host, also one that an earlier host could not report any more.
+    goneSinceList.forEach((gone) => runs.forEach(({ id }) => gone.runs.add(id)))
+    goneSinceList.clear()
   }
 
   function handleHostMessage(message: unknown): void {
@@ -525,7 +525,7 @@ export function createHostRuntime(options: {
     port = null
     processes.released = true
     processes.runs = new Set(lastRuns.map(({ id }) => id))
-    beforeFirstList = processes
+    goneSinceList.add(processes)
     rejectPending(new Error(HOST_EXITED))
     endChatTurns()
     noteForgottenChats()

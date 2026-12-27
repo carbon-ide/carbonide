@@ -587,8 +587,8 @@ describe('createHostRuntime', () => {
         expect(endProcesses).toHaveBeenCalledTimes(2)
       })
 
-      it('get no more time for a look after a complete list, and are named when an action is refused', async () => {
-        const { runtime, ports, list, endProcesses, finish } = crash()
+      it('are named when an action is refused', async () => {
+        const { runtime, ports, list, finish } = crash()
         const entry = (pid: number, name: string): ProcessEntry => ({
           pid,
           name,
@@ -614,18 +614,29 @@ describe('createHostRuntime', () => {
             error: expect.stringContaining(`end ${named} yourself`)
           })
         }
-        expect(endProcesses.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([
-          CRASH_END_MS,
-          CRASH_END_MS,
-          CRASH_END_MS
-        ])
+      })
+
+      it('hold back a run that no host reported before two crashes in a row', async () => {
+        const { runtime, children, ports, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        // The second host sends no list, and nothing of it is left.
+        children[1]?.emit('exit', 1)
+        finish('gone')
+        await vi.waitFor(() => expect(ports).toHaveLength(3))
+        listRuns(ports[2], { 'run-1': null, 'run-3': null })
+        const accepted = runtime.acceptAgentRun('run-3')
+        await vi.advanceTimersByTimeAsync(0)
+        finish('running')
+        await expect(accepted).resolves.toMatchObject({ ok: false, error: expect.stringContaining('nothing was changed') })
+        expect(sentTypes(ports[2])).toEqual([])
       })
 
       it('hold up an action only for a short time when a look takes long, and the look goes on', async () => {
         const { runtime, ports, endProcesses, finish } = crash()
         finish('running')
         await vi.waitFor(() => expect(ports).toHaveLength(2))
-        // The first look in the background got more time, because there was no list yet.
+        // The first look in the background got more time than the one after the crash.
         await vi.advanceTimersByTimeAsync(1000)
         expect(endProcesses.mock.calls.at(-1)?.[1]).toBe(2 * CRASH_END_MS)
         const accepted = vi.fn()
