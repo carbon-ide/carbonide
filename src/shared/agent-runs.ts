@@ -72,6 +72,8 @@ export type AgentRunSnapshot = {
   acceptUnreadable?: boolean
   /** An Accept was started, finished or not. A host that starts again can finish it, so the edits can get applied. */
   acceptStarted?: boolean
+  /** An action on the run was refused with the offer of a restart, and the agent has not ended since then. */
+  needsRestart?: boolean
 }
 
 export type AgentRunList = {
@@ -86,9 +88,11 @@ export type AgentRunActionResult =
   | { ok: true; run: AgentRunSnapshot | null }
   /**
    * `asksAboutCopy` marks the question that Remove copy asks before it deletes edits that were not accepted.
+   * `restartToken` is set when only a restart of the background process is sure to end the agent of the run. It names
+   * that background process, and the window sends it back with the restart.
    * `discardToken` is set when the error warns about what Discard does. The window sends it back with Discard.
    */
-  | { ok: false; error: string; asksAboutCopy?: boolean; discardToken?: string }
+  | { ok: false; error: string; asksAboutCopy?: boolean; restartToken?: string; discardToken?: string }
 
 export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
   return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)
@@ -132,7 +136,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&
     (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean') &&
-    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean')
+    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean') &&
+    (run.needsRestart === undefined || typeof run.needsRestart === 'boolean')
   )
 }
 

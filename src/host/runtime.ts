@@ -239,6 +239,20 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       })
     }
   })
+  /** The runs for which the window was asked to offer a restart, until their agent has ended. */
+  const stuckRuns = new Set<string>()
+  sessions.onWorkChanged(() => {
+    const freed = [...stuckRuns].filter((runId) => {
+      const folder = agentRuns.folder(runId)
+      return !folder || !sessions.needsRestart(folder)
+    })
+    if (freed.length === 0) {
+      return
+    }
+    freed.forEach((runId) => stuckRuns.delete(runId))
+    // Nothing else about the run has to change, so only this tells the window that no restart is needed any more.
+    void inProjectQueue(publishRuns).catch(() => undefined)
+  })
   const heartbeatTimer = setInterval(() => {
     count += 1
     send({
@@ -257,7 +271,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   function runsForOpenProject(): AgentRunList['runs'] {
-    return agentRuns.list().map((run) => {
+    return agentRuns.list().map((listed) => {
+      const run = stuckRuns.has(listed.id) ? { ...listed, needsRestart: true } : listed
       const relation = currentRoot ? agentRuns.relation(run.id, currentRoot) : null
       if (currentRoot && (relation === 'own' || relation === 'moved')) {
         return { ...run, projectRoot: currentRoot }
@@ -277,12 +292,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   /** An agent that is still writing would change the files that Stop, Accept or Discard work with. */
-  async function endRunSessions(runId: string): Promise<string | null> {
+  async function endRunSessions(runId: string): Promise<{ error: string; asksToRestart?: true } | null> {
     const folder = agentRuns.folder(runId)
     if (!folder || (await sessions.stopSessionsIn([folder], { timeoutMs: sessionEndTimeoutMs }))) {
       return null
     }
-    return 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    if (!sessions.needsRestart(folder)) {
+      return { error }
+    }
+    // The window compares later lists with this one, so it has to arrive before the answer.
+    stuckRuns.add(runId)
+    publishRuns()
+    return { error, asksToRestart: true }
   }
 
   /**
@@ -764,7 +786,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const stopped = agentRuns.stop(request.runId, currentRoot)
@@ -790,7 +812,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const busy =
           currentRoot && !runBelongsToOtherProject(request.runId) ? await endRunSessions(request.runId) : null
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const accepted = agentRuns.accept(request.runId, currentRoot)
@@ -824,7 +846,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
