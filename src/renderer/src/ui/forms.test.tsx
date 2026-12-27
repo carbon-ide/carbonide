@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Button } from './Button'
@@ -258,6 +258,20 @@ describe('Select', () => {
     await user.tab()
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
+  })
+
+  it('keeps the active option when the list scrolls under a pointer that rests on it', async () => {
+    const user = userEvent.setup()
+    render(<Select label="Theme" options={options} value="graphite" />)
+    const trigger = screen.getByRole('combobox', { name: 'Theme' })
+    await user.click(trigger)
+    const list = screen.getByRole('listbox')
+    const docs = screen.getByRole('option', { name: 'Docs' })
+    // After a scroll the browser reports the new option under the pointer, but no movement.
+    fireEvent.mouseEnter(docs)
+    expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-0`)
+    fireEvent.mouseMove(docs)
+    expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-1`)
   })
 
   describe('with a list that is too long to show', () => {

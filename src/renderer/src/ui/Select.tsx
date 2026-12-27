@@ -196,7 +196,8 @@ export function Select({
             ]
               .filter(Boolean)
               .join(' ')}
-            onMouseEnter={() => {
+            // Not onMouseEnter: that also fires when the keys scroll another option under a resting pointer.
+            onMouseMove={() => {
               if (!option.disabled) {
                 setActiveIndex(index)
               }
