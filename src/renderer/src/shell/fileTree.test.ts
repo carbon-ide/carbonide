@@ -55,13 +55,22 @@ describe('the project tree', () => {
       '  greet.ts *',
       'package.json'
     ])
-    expect(openByDefault(tree)).toEqual(['app', 'app/new', 'empty', 'lib'])
+    expect(openByDefault(tree)).toEqual(['app/', 'app/new/', 'empty/', 'lib/'])
+  })
+
+  it.each([
+    ['a folder became a file', ['pkg/', 'pkg/child.ts'], ['pkg']],
+    ['a file became a folder', ['pkg'], ['pkg', 'pkg/child.ts']]
+  ])('tells a file from a folder with the same name when %s', (_when, listed, changed) => {
+    const tree = fileTree(listed, new Map(changed.map((path) => [path, { cwd: '/copies/1' }])))
+    expect(tree.map(({ path }) => path)).toEqual(['pkg/', 'pkg'])
+    expect(tree[0]?.children?.map(({ path }) => path)).toEqual(['pkg/child.ts'])
   })
 
   it('starts with a large folder closed, unless a change is in it', () => {
     const many = Array.from({ length: 40 }, (_, index) => `docs/${index}.md`)
     expect(openByDefault(fileTree(many, new Map()))).toEqual([])
-    expect(openByDefault(fileTree(many, new Map([['docs/3.md', { cwd: '/copies/1' }]])))).toEqual(['docs'])
+    expect(openByDefault(fileTree(many, new Map([['docs/3.md', { cwd: '/copies/1' }]])))).toEqual(['docs/'])
   })
 })
 
@@ -76,11 +85,16 @@ describe('the changes to review', () => {
         run({ status: 'running', changes: [{ ...change, path: 'b.ts' }] }),
         run({ settled: 'accepted', changes: [{ ...change, path: 'c.ts' }] }),
         run({ projectRoot: '/other', canonicalRoot: '/other', changes: [{ ...change, path: 'd.ts' }] }),
-        run({ projectRoot: '/link', changes: [{ path: 'logo.png', kind: 'edited' }] })
+        run({ projectRoot: '/link', changes: [{ path: 'logo.png', kind: 'edited' }] }),
+        run({ changes: [{ path: 'old.ts', kind: 'deleted', lines: { added: 0, removed: 5 } }] })
       ],
       '/work/app'
     )
-    expect([...changes].map(([path, entry]) => `${path} ${changeText(entry)}`)).toEqual(['a.ts +3 -1', 'logo.png changed'])
+    expect([...changes].map(([path, entry]) => `${path} ${changeText(entry)}`)).toEqual([
+      'a.ts +3 -1',
+      'logo.png changed',
+      'old.ts deleted'
+    ])
   })
 
   it('name only the side that has lines', () => {

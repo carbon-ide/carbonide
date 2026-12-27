@@ -140,8 +140,8 @@ export function FilesPanel({
           }}
           onActivate={(path) => {
             const change = changes.get(path)
-            // The version of the agent comes first, as for a file that the chat names.
-            setPreview({ path, bases: change ? [change.cwd, root] : [root] })
+            // The version of the agent comes first, as for a file that the chat names. A deleted file has none.
+            setPreview({ path, bases: change && !change.deleted ? [change.cwd, root] : [root] })
           }}
         />
       ) : null}

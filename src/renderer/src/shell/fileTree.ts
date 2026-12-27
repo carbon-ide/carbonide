@@ -6,10 +6,15 @@ export type ChangedFile = {
   lines?: ChangedLines
   /** The copy of the project that has the new version. */
   cwd: string
+  /** That copy does not have the file any more. */
+  deleted?: boolean
 }
 
 export type FileNode = {
-  /** The path in the project, with `/` between the folders and none at the end. */
+  /**
+   * The path in the project, with `/` between the folders. A folder also ends with one, because a run can put a file in
+   * the place of a folder, and the tree then has both.
+   */
   path: string
   name: string
   /** Absent for a file. */
@@ -29,10 +34,11 @@ export function changesToReview(runs: AgentRunSnapshot[], root: string | null): 
     if (run.status !== 'review' || run.settled || (run.projectRoot !== root && run.canonicalRoot !== root)) {
       continue
     }
-    for (const { path, lines } of run.changes) {
+    for (const { path, kind, lines } of run.changes) {
       const before = changed.get(path)?.lines
       changed.set(path, {
         cwd: run.cwd,
+        deleted: kind === 'deleted',
         lines:
           lines && before
             ? { added: before.added + lines.added, removed: before.removed + lines.removed }
@@ -67,7 +73,12 @@ export function fileTree(paths: string[], changes: Map<string, ChangedFile>): Fi
     const children: FileNode[] = []
     folders.set(path, children)
     const cut = path.lastIndexOf('/')
-    folderAt(path.slice(0, Math.max(0, cut))).push({ path, name: path.slice(cut + 1), children, hasChanges: false })
+    folderAt(path.slice(0, Math.max(0, cut))).push({
+      path: `${path}/`,
+      name: path.slice(cut + 1),
+      children,
+      hasChanges: false
+    })
     return children
   }
   for (const path of new Set([...paths, ...changes.keys()])) {
@@ -100,7 +111,10 @@ export function openByDefault(nodes: FileNode[], depth = 0): string[] {
 }
 
 /** The changed lines in short, such as `+2 -1`. */
-export function changeText({ lines }: ChangedFile): string {
+export function changeText({ lines, deleted }: ChangedFile): string {
+  if (deleted) {
+    return 'deleted'
+  }
   const parts = lines ? [lines.added && `+${lines.added}`, lines.removed && `-${lines.removed}`].filter(Boolean) : []
   return parts.join(' ') || 'changed'
 }
