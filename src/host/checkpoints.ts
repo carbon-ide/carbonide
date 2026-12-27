@@ -107,13 +107,13 @@ function privateRepository(run: RunWorkspace): string {
 
 /**
  * Deletes the checkpoints of a run from the user's repository. They stay when git would run a hook for that, or cannot
- * delete them. Returns the name that they are under then, or null. A repository that is gone has none left to name.
+ * delete them. Returns the name that they are under then, or null.
  */
 export function removeCheckpointRefs(repository: string, runId: string): string | null {
   const refs = `${REFS}/${runId}`
   const listed = git(repository, ['for-each-ref', '--format=%(refname)', refs])
   if (!listed.ok) {
-    return existsSync(join(repository, '.git')) ? refs : null
+    return refs
   }
   if (!listed.stdout) {
     return null
@@ -219,6 +219,17 @@ function isIgnoreRules(path: string): boolean {
 /** How many folders a path is in. */
 function depthOf(path: string): number {
   return path.split('/').length - 1
+}
+
+/** Removes the folders that a file left empty, but never the opened folder or one above it. */
+function removeEmptyFolders(run: RunWorkspace, path: string): void {
+  const opened = run.prefix.split('/')
+  const parts = path.split('/')
+  let shared = 0
+  while (shared < parts.length - 1 && parts[shared] === opened[shared]) {
+    shared += 1
+  }
+  removeEmptyParents(join(run.folder, ...parts.slice(0, shared)), parts.slice(shared).join('/'))
 }
 
 export function createCheckpoints(): Checkpoints {
@@ -513,7 +524,7 @@ export function createCheckpoints(): Checkpoints {
       for (const path of known) {
         if (part(path) && !target.has(path)) {
           changes.take(path)
-          removeEmptyParents(run.folder, path)
+          removeEmptyFolders(run, path)
         }
       }
       for (const [path, { mode, oid, access }] of written) {
@@ -739,7 +750,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
         try {
           if (kept === null) {
             removeFileOrLink(absolute)
-            removeEmptyParents(run.folder, path)
+            removeEmptyFolders(run, path)
           } else {
             ensureParent(absolute)
             renameSync(kept, absolute)

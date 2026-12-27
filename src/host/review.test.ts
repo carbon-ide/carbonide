@@ -293,6 +293,26 @@ describe('a checkpoint', () => {
     expect(readFileSync(join(root, 'one.txt'), 'utf8')).toBe('1\n')
   })
 
+  it('puts back the opened folder of a monorepo that a turn renamed, and allows nothing else before that', async () => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    writeNextFiles(join(repo, 'apps/web'), 'one')
+    commitAll(repo)
+    const agent = steps(({ cwd }) => renameSync(cwd, join(cwd, '../site')))
+    const { turn, send, call, request, rewind, runs, cwd } = await openReview(agent, join(repo, 'apps/web'))
+    const { runId, checkpointId } = await turn('Rename the folder')
+    const copy = await cwd()
+    expect(existsSync(copy)).toBe(false)
+    const scope = { type: 'turn', checkpointId: checkpointId! } as const
+    expect(await call('diff', { runId, scope, hideWhitespace: false })).toMatchObject({ ok: false })
+    expect(await send('Go on', { runId })).toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
+    expect(await request({ type: 'agent-run.accept', runId })).toMatchObject({ type: 'agent-run.rejected' })
+
+    expect(await rewind({ runId, checkpointId })).toMatchObject({ ok: true })
+    expect(readFileSync(join(copy, PAGE), 'utf8')).toBe(page('one'))
+    expect(existsSync(join(copy, '../site'))).toBe(false)
+    expect((await runs())[0]).toMatchObject({ status: 'review', changed: [] })
+  })
+
   it('is saved and restored after the project was moved', async () => {
     const agent = steps(
       ({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')),
