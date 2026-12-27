@@ -536,7 +536,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     // follows. So they are checked, and killed, while the first list is still being made.
     const checkTimer = setTimeout(
       () => {
-        checking = killChecked(recordedRoots(later),timeLeft(), () => !hasList)
+        checking = killChecked(recordedRoots(later), timeLeft(), () => !hasList)
       },
       timeoutMs - Math.min(ROOT_CHECK_MS, timeoutMs / 2)
     )
