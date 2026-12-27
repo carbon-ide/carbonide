@@ -984,6 +984,21 @@ describe('ProductWindow', () => {
       expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
     })
 
+    it('can ask in another project while the skills of the first one are still checked', async () => {
+      const { user } = await openWithAgent()
+      window.carbonide.skills.check = vi.fn(() => new Promise<never>(() => undefined))
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      const other = '/tmp/other'
+      window.carbonide.skills.check = vi.fn().mockResolvedValue({ ...SKILLS_THERE, root: other })
+      window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: other, folder: FOLDER })
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: other, folder: FOLDER })
+      window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: other })
+      await user.click(screen.getByRole('button', { name: 'Open folder' }))
+      await screen.findByText(`Opened ${other}`)
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })).toBeInTheDocument()
+    })
+
     it('sends nothing by itself when briefs go out of date', async () => {
       const { chat, update } = await openWithAgent()
       update({ revision: 2, marks: ['route:/'], briefs: { 'route:/': { status: 'stale', line: 'Old' } } })

@@ -520,7 +520,8 @@ export function ProductWindow(): ReactElement {
   currentManager.current = threads?.manager ?? null
   /** The ask that waits for the user to say yes to a new chat. */
   const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ask: BriefAsk } | null>(null)
-  const checkingBriefAsk = useRef(false)
+  /** The project whose skills are being checked for an ask. A slow check must not hold up an ask in another project. */
+  const checkingBriefAsk = useRef<ThreadManager | null>(null)
   /** What this window asked an agent for in the open project. The next ask for a canvas starts with the others. */
   const askedBriefs = useRef(new Set<string>())
 
@@ -563,10 +564,10 @@ export function ProductWindow(): ReactElement {
 
   const askForBriefs = async (ask: BriefAsk): Promise<void> => {
     const manager = currentManager.current
-    if (!manager || checkingBriefAsk.current) {
+    if (!manager || checkingBriefAsk.current === manager) {
       return
     }
-    checkingBriefAsk.current = true
+    checkingBriefAsk.current = manager
     try {
       const ready = await skills.ensure()
       // The user can have opened another project while the files were checked.
@@ -579,7 +580,9 @@ export function ProductWindow(): ReactElement {
         setBriefStart({ manager, ask })
       }
     } finally {
-      checkingBriefAsk.current = false
+      if (checkingBriefAsk.current === manager) {
+        checkingBriefAsk.current = null
+      }
     }
   }
 
