@@ -325,9 +325,18 @@ function toHistory(messages: ChatMessage[]): HistoryMessage[] {
   }))
 }
 
-/** Changes with every change to what the user set up for the sessions, also to a secret value. */
-function settingsKey({ mcpServers = {}, hiddenSkills = [] }: ChatSendRequest): string {
-  const servers = Object.entries(mcpServers).sort(([left], [right]) => (left < right ? -1 : 1))
+/**
+ * Changes with every change to what the user set up for the sessions, also to a secret value. The token of a login does
+ * not count, because Carbonide renews it by itself.
+ */
+function settingsKey({ mcpServers = {}, mcpLogins = [], hiddenSkills = [] }: ChatSendRequest): string {
+  const servers = Object.entries(mcpServers)
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .map(([name, server]) =>
+      server.type !== 'stdio' && mcpLogins.includes(name)
+        ? [name, { ...server, headers: { ...server.headers, Authorization: null } }]
+        : [name, server]
+    )
   return createHash('sha256').update(JSON.stringify([servers, [...hiddenSkills].sort()])).digest('hex')
 }
 
@@ -408,7 +417,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
   /** What the settings gave the last message of the user. A child thread gets the same. */
-  let userSetup: Pick<ChatSendRequest, 'mcpServers' | 'hiddenSkills' | 'visuals'> = {}
+  let userSetup: Pick<ChatSendRequest, 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'visuals'> = {}
 
   function publishTurn({ chat, id }: Turn): void {
     if (!chat.released) {
@@ -1022,9 +1031,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return failed(TURN_RUNNING)
     }
     const turn = newTurn(chat, null, request)
-    const { mcpServers, hiddenSkills, visuals } = request
+    const { mcpServers, mcpLogins, hiddenSkills, visuals } = request
     userSetup = {
       ...(mcpServers ? { mcpServers } : {}),
+      ...(mcpLogins ? { mcpLogins } : {}),
       ...(hiddenSkills ? { hiddenSkills } : {}),
       ...(visuals ? { visuals } : {})
     }

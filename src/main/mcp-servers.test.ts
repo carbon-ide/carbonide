@@ -206,6 +206,7 @@ describe('a server with a sign-in page', () => {
     expect(open).toHaveBeenCalledTimes(1)
     await expect(store.resolve()).resolves.toEqual({
       servers: { web: { type: 'http', url, headers: { Authorization: `Bearer ${SECRET}-1` } } },
+      logins: ['web'],
       problems: []
     })
     for (const path of [settingsPath(dir), secretsPath(dir)]) {
@@ -232,6 +233,7 @@ describe('a server with a sign-in page', () => {
     await store.signIn('web')
     const renewed = {
       servers: { web: { type: 'http', url, headers: { Authorization: `Bearer ${SECRET}-2` } } },
+      logins: ['web'],
       problems: []
     }
     await expect(Promise.all([store.resolve(), store.resolve()])).resolves.toEqual([renewed, renewed])
@@ -293,6 +295,7 @@ describe('a server with a sign-in page', () => {
     edited.finish()
     await expect(edited.resolving).resolves.toEqual({
       servers: { site: { type: 'http', url, headers: { 'X-Key': 'two', Authorization: 'Bearer new' } } },
+      logins: ['site'],
       problems: []
     })
 

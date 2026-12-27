@@ -395,10 +395,11 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() =>
           // These replace whatever the window sent. It does not know the secrets, and it must not name servers itself.
           context.host.sendChat(request, async () => {
-            const { servers, problems } = await context.mcp.resolve()
+            const { servers, logins, problems } = await context.mcp.resolve()
             return {
               visuals: true,
               mcpServers: servers,
+              mcpLogins: logins,
               hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
               setupProblems: problems
             }

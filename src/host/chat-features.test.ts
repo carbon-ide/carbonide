@@ -426,6 +426,29 @@ describe('the MCP servers and hidden skills from the settings', () => {
     expect(contexts[2]?.reloaded).toBe(false)
   })
 
+  it('restart no agent when only a login was renewed', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { send, of, ended } = await open(adapter)
+    const web = (Authorization: string) => ({
+      mcpServers: { web: { type: 'http' as const, url: 'https://example.com/mcp', headers: { Authorization } } }
+    })
+    await send('One', { ...web('Bearer one'), mcpLogins: ['web'] })
+    await ended(1)
+    await send('Two', { ...web('Bearer two'), mcpLogins: ['web'] })
+    await ended(2)
+    // The agent still gets the new one.
+    expect(contexts[1]?.mcpServers).toEqual(web('Bearer two').mcpServers)
+    expect(contexts[1]?.reloaded).toBe(false)
+    expect(of('warning')).toEqual([])
+
+    // A header that the user typed is a setting.
+    await send('Three', web('Bearer two'))
+    await ended(3)
+    await send('Four', web('Bearer three'))
+    await ended(4)
+    expect(contexts[3]?.reloaded).toBe(true)
+  })
+
   it.each([
     ['an agent that takes none', 'cursor' as const, false, undefined, ['bad login', 'takes no MCP servers']],
     ['Codex, which has no SSE', 'codex' as const, true, { docs }, ['bad login', 'without the MCP server "old"']]

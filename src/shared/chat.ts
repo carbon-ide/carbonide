@@ -183,10 +183,12 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
-  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next three. */
+  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next four. */
   visuals?: true
   /** The MCP servers of the user, with their secrets. */
   mcpServers?: AdapterMcpServers
+  /** The names of the servers whose `Authorization` header is a login. Carbonide renews it, so its value changes. */
+  mcpLogins?: string[]
   /** The names of the skills that the agent must not get. */
   hiddenSkills?: string[]
   /** Why some servers are missing. The user is told when the turn starts. */
@@ -548,6 +550,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     isOptionalChoices(request.delegateTo) &&
     (request.visuals === undefined || request.visuals === true) &&
     (request.mcpServers=== undefined || isAdapterMcpServers(request.mcpServers)) &&
+    isOptionalTexts(request.mcpLogins) &&
     isOptionalTexts(request.hiddenSkills) &&
     isOptionalTexts(request.setupProblems) &&
     // A model means nothing without its provider.

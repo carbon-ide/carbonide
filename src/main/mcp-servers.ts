@@ -198,8 +198,11 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
       return change(name, (entry) => ({ ...entry, signedIn: true }))
     },
 
-    /** The enabled servers with their secrets, for the host only. `problems` names each one that is left out. */
-    resolve: async (): Promise<{ servers: AdapterMcpServers; problems: string[] }> => {
+    /**
+     * The enabled servers with their secrets, for the host only. `logins` names the ones that get a login in a header, and
+     * `problems` each one that is left out.
+     */
+    resolve: async (): Promise<{ servers: AdapterMcpServers; logins?: string[]; problems: string[] }> => {
       /** Why a login was not renewed, by its access token. */
       const failures = new Map<string, unknown>()
       await Promise.all(
@@ -212,6 +215,7 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
       )
       // The user can change the servers during the renewals, so all of this is read after them, without another wait.
       const servers: AdapterMcpServers = {}
+      const logins: string[] = []
       const problems: string[] = []
       for (const server of saved().filter(({ enabled }) => enabled)) {
         const { name } = server
@@ -237,6 +241,9 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
           )
           continue
         }
+        if (login) {
+          logins.push(name)
+        }
         const headers = {
           ...secrets.values,
           ...(login ? { Authorization: `Bearer ${login.tokens.access_token}` } : {})
@@ -247,7 +254,7 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
           ...(Object.keys(headers).length > 0 ? { headers } : {})
         }
       }
-      return { servers, problems }
+      return { servers, ...(logins.length > 0 ? { logins } : {}), problems }
     }
   }
 }
