@@ -937,6 +937,10 @@ export function createHostRuntime(options: {
     path: string,
     onLateOpen?: (root: string) => void
   ): Promise<HostOpenResult> {
+    // A restart can take longer than an open may, so the deadline only counts from when a host can get the request.
+    while (restarting) {
+      await restarting
+    }
     const id = randomUUID()
     try {
       const response = await request({

@@ -914,16 +914,48 @@ describe('createHostRuntime', () => {
           finish('running')
         }
         await vi.advanceTimersByTimeAsync(1000)
-        const times = endProcesses.mock.calls.map(([, timeoutMs]) => timeoutMs)
-        expect(times).toEqual([LEFTOVER_END_MS, CRASH_END_MS, 8000, 16_000, LONGEST_LIST_MS, LONGEST_LIST_MS])
+        const looks = (): unknown[] => endProcesses.mock.calls.map(([, ...rest]) => rest)
+        // Only the first one may go by the numbers alone.
+        const rounds = [
+          [LEFTOVER_END_MS, false],
+          ...[CRASH_END_MS, 8000, 16_000, LONGEST_LIST_MS, LONGEST_LIST_MS].map((timeoutMs) => [timeoutMs, true])
+        ]
+        expect(looks()).toEqual(rounds)
 
         const stopped = vi.fn()
         void runtime.stop().then(stopped)
+        // The round that runs can take longer than the app has, so closing starts a look of its own.
+        expect(looks()).toEqual([...rounds, [CLOSE_LIMIT_MS, true]])
         await vi.advanceTimersByTimeAsync(CLOSE_LIMIT_MS)
         expect(stopped).toHaveBeenCalledOnce()
         finish('gone')
         await vi.advanceTimersByTimeAsync(0)
         expect(children).toHaveLength(1)
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('gives a project that is opened during a long restart its full time', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, ports, tags, finish } = setup()
+        void runtime.restart(tags[0] ?? '')
+        children[0]?.emit('exit', 1)
+        await vi.advanceTimersByTimeAsync(0)
+        runtime.openProject('/tmp/other').catch(() => undefined)
+        finish('running')
+        await vi.advanceTimersByTimeAsync(60_000)
+        finish('gone')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(ports[1]?.sent).toEqual([
+          {
+            type: HOST_MESSAGE.request,
+            request: expect.objectContaining({ type: 'project.open', path: '/tmp/other', deadline: Date.now() + 30_000 })
+          }
+        ])
       } finally {
         report.mockRestore()
         vi.useRealTimers()
