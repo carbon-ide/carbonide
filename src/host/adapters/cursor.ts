@@ -44,6 +44,8 @@ import {
 } from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
+/** How long a failed start waits for its agent to close, so a new try does not overlap with it. */
+const CLOSE_WAIT_MS = 2000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -229,6 +231,13 @@ async function toImage(
  */
 async function closeAgent(agent: CursorAgent): Promise<void> {
   await agent[Symbol.asyncDispose]().catch(() => undefined)
+}
+
+/** Closes an agent that has no run. One that does not close keeps the folder in use, but not the start open. */
+async function closeUnused(agent: CursorAgent, { hold }: AdapterSessionContext): Promise<void> {
+  const closed = closeAgent(agent)
+  hold?.(closed)
+  await withTimeout(closed, CLOSE_WAIT_MS, 'The agent did not close in time.').catch(() => undefined)
 }
 
 /**
@@ -568,7 +577,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         ? await client.resumeAgent(previous.agentId, agentOptions)
         : await client.createAgent(agentOptions)
       if (signal?.aborted) {
-        await closeAgent(agent)
+        await closeUnused(agent, context)
         signal.throwIfAborted()
       }
       const conversation = previous ?? { agentId: agent.agentId, instructions: null }
@@ -596,7 +605,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           signal?.throwIfAborted()
         }
       } catch (error) {
-        await closeAgent(agent)
+        await closeUnused(agent, context)
         const usagePause = cursorUsagePause(error)
         throw usagePause ? new UsageLimitError(errorText(error), usagePause) : new Error(errorText(error))
       } finally {

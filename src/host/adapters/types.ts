@@ -34,6 +34,8 @@ export type AdapterSessionContext = {
   /** Aborts when the session is cancelled, including while it is still starting. */
   signal?: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the session has ended, until what worked in it is gone. */
+  hold?: (gone: Promise<void>) => void
 }
 
 export type AdapterControlContext = {

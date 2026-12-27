@@ -180,14 +180,16 @@ describe('an agent process that outlives every wait', () => {
     })
     const run = await openRun(adapter, 100)
     writeFileSync(join(run.cwd, 'edit.txt'), 'edit\n')
-    await run.work('cursor', 'Work')
+    // The failure shows although the session stays open.
+    expect(await run.work('cursor', 'Work')).toMatchObject({ error: expect.stringContaining('The run failed.') })
     for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
       expect(await run.respond({ id: type, type, runId: run.runId })).toMatchObject({
         type: 'agent-run.rejected',
         asksToRestart: true
       })
     }
-    expect(run.ended()).toBe(0)
+    // Only the failed start itself was reported.
+    expect(run.ended()).toBe(1)
 
     // The host still stops, and the next one has the run with its edits.
     await run.host.stop()

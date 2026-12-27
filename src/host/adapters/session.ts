@@ -301,7 +301,7 @@ export function createSessionHost(
   const records = new Map<string, SessionRecord>()
   const rewinding = new Map<string, ActiveWork>()
   /** Processes that outlived the action that started them. They can still write in the folder. */
-  const lingering = new Set<ActiveWork>()
+  const lingering = new Set<ActiveWork & Pick<LiveSession, 'provider'>>()
   const listeners = new Set<(event: AdapterEvent) => void>()
   /** Called after a session is added, and after a session or a rewind has ended. */
   const watchers = new Set<() => void>()
@@ -316,6 +316,15 @@ export function createSessionHost(
     for (const watcher of [...watchers]) {
       watcher()
     }
+  }
+
+  function hold({ runId, provider, canonicalCwd }: LiveSession, gone: Promise<void>): void {
+    const work = { runId, provider, canonicalCwd }
+    lingering.add(work)
+    void gone.then(() => {
+      lingering.delete(work)
+      sessionsChanged()
+    })
   }
 
   function release(sessionId: string): void {
@@ -487,7 +496,8 @@ export function createSessionHost(
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       signal: live.controller.signal,
-      emit: emitRun
+      emit: emitRun,
+      hold: (gone) => hold(live, gone)
     }
 
     try {
@@ -597,14 +607,7 @@ export function createSessionHost(
           cwd: record.cwd,
           signal: live.controller.signal,
           emit: publish,
-          hold: (gone) => {
-            const work: ActiveWork = { runId: live.runId, canonicalCwd: live.canonicalCwd }
-            lingering.add(work)
-            void gone.then(() => {
-              lingering.delete(work)
-              sessionsChanged()
-            })
-          }
+          hold: (gone) => hold(live, gone)
         },
         control
       )
@@ -785,7 +788,7 @@ export function createSessionHost(
       ),
     worksIn: (root) => activeWork().some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     needsRestart: (root) =>
-      [...sessions.values()].some(
+      [...sessions.values(), ...lingering].some(
         ({ provider, canonicalCwd }) => adapters.get(provider)?.runsInHost && cwdBelongsTo(root, canonicalCwd)
       ),
     nextRunId: () => nextRunId,
