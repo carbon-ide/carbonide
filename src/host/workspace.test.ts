@@ -34,6 +34,20 @@ describe('the list of files', () => {
     expect(call('files', { runId: null })).toEqual(listed)
     expect(call('files', { runId })).toEqual(listed)
   })
+
+  it('says when it does not have all files', () => {
+    const project = initGitProject('one')
+    const { call } = openWorkspace(project)
+    // Two files are there already, and the list ends at 20,000.
+    for (let index = 0; index < 19_998; index += 1) {
+      writeFileSync(join(project, `${index}.txt`), '')
+    }
+    const full = call('files', { runId: null })
+    expect(full.ok && [full.paths.length, full.cut]).toEqual([20_000, undefined])
+    writeFileSync(join(project, 'zebra.txt'), '')
+    const cut = call('files', { runId: null })
+    expect(cut.ok && [cut.paths.length, cut.cut]).toEqual([20_000, true])
+  })
 })
 
 it('shows the changes of a run after its project was moved', () => {

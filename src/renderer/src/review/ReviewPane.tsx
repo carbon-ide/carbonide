@@ -56,6 +56,11 @@ function FilePicker({
       {found.length > MAX_LISTED ? (
         <p className="chat-rail__weak">{`${found.length - MAX_LISTED} more files. Type a part of the name.`}</p>
       ) : null}
+      {result?.ok && result.cut ? (
+        <p className="chat-rail__weak">
+          {`This folder has too many files, so only ${result.paths.length} of them can be found here.`}
+        </p>
+      ) : null}
     </div>
   )
 }

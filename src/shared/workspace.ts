@@ -45,7 +45,11 @@ type Calls = {
       | WorkspaceFailure
   }
   /** Without a run, `files` and `read` use the open project. */
-  files: { request: { runId: string | null }; result: { ok: true; paths: string[] } | WorkspaceFailure }
+  files: {
+    request: { runId: string | null }
+    /** `cut` is set when there are more files than the list has. */
+    result: { ok: true; paths: string[]; cut?: true } | WorkspaceFailure
+  }
   read: {
     request: { runId: string | null; path: string }
     result: { ok: true; file: WorkspaceFile } | (WorkspaceFailure & { missing?: true })

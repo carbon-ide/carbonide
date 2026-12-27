@@ -80,7 +80,7 @@ function isIgnoredFolder(root: string): boolean {
   return top.ok && top.stdout !== '' && folderIgnoredByGit(canonicalPath(top.stdout), canonicalPath(root))
 }
 
-/** Lists what git would add, or every file of a folder that git does not manage. */
+/** Lists what git would add, or the files of a folder that git does not manage until there are more than the limit. */
 function listFiles(root: string): string[] {
   const listed = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], LIST_TIMEOUT_MS)
   if (listed.ok && !isIgnoredFolder(root)) {
@@ -98,12 +98,10 @@ function listFiles(root: string): string[] {
       .filter((path) => !path.split('/').some((part) => RUN_SKIP_DIRS.has(part)))
       .filter((path) => isFolder(posix.dirname(path)))
       .filter((path) => lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile())
-      .sort()
-      .slice(0, MAX_LISTED)
   }
   const found: string[] = []
   const folders = [root]
-  for (let folder = folders.shift(); folder !== undefined && found.length < MAX_LISTED; folder = folders.shift()) {
+  for (let folder = folders.shift(); folder !== undefined && found.length <= MAX_LISTED; folder = folders.shift()) {
     let entries
     try {
       entries = readdirSync(folder, { withFileTypes: true })
@@ -118,7 +116,7 @@ function listFiles(root: string): string[] {
       }
     }
   }
-  return found.sort().slice(0, MAX_LISTED)
+  return found
 }
 
 export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHost {
@@ -235,9 +233,11 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       case 'files': {
         const { runId } = call.request
         const root = runId === null ? projectRoot() : (runFor(runId)?.cwd ?? null)
-        return root === null
-          ? failed(runId === null ? NO_PROJECT : RUN_GONE, RUN_GONE)
-          : { ok: true, paths: listFiles(root) }
+        if (root === null) {
+          return failed(runId === null ? NO_PROJECT : RUN_GONE, RUN_GONE)
+        }
+        const paths = listFiles(root).sort()
+        return { ok: true, paths: paths.slice(0, MAX_LISTED), ...(paths.length > MAX_LISTED ? { cut: true } : {}) }
       }
       case 'read':
         return readFile(call.request)
