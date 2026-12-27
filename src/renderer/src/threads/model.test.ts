@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import type { Thread, ThreadItem } from '../../../shared/threads'
 import {
   SETTLE_AFTER_MS,
+  linkedThread,
   matchThread,
   newThread,
   sideCommand,
@@ -8,7 +10,8 @@ import {
   sweepThread,
   takeReferences,
   threadReference,
-  titleFrom
+  titleFrom,
+  withMessageIds
 } from './model'
 
 const NOW = new Date(2026, 0, 7, 15).getTime() // A Wednesday.
@@ -46,6 +49,25 @@ describe('search', () => {
     expect(matchThread(thread, 'sign-in')).toEqual({ excerpt: 'Branch feat/sign-in' })
     expect(matchThread(thread, 'cookie')).toEqual({ excerpt: 'The cookie was missing.' })
     expect(matchThread(thread, 'database')).toBeNull()
+  })
+})
+
+describe('a reference to another thread', () => {
+  it('leaves out what the reader has, also in threads that were saved without message ids', () => {
+    const items: ThreadItem[] = [
+      { kind: 'user', text: 'Main' },
+      { kind: 'note', text: 'A note' },
+      { kind: 'agent', text: 'Same words' }
+    ]
+    const main = withMessageIds(newThread({ now: NOW, items }))
+    expect(withMessageIds(main)).toBe(main)
+    const own: ThreadItem = { kind: 'agent', text: 'Same words', id: 'own' }
+    const fork = newThread({ now: NOW, items: [...main.items, own] })
+    const said = (reader: Thread | null) => linkedThread(fork, reader).slice(1).map(({ text }) => text.split('\n').at(-1))
+    expect(said(null)).toEqual(['Main', 'Same words', 'Same words'])
+    expect(said(main)).toEqual(['Same words'])
+    // The names stay the same when the file is read again.
+    expect(said(withMessageIds({ ...main, items }))).toEqual(['Same words'])
   })
 })
 

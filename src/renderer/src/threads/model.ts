@@ -265,21 +265,38 @@ export function draftPrompt(draft: Pick<ThreadDraft, 'text' | 'quote' | 'citatio
   return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
 }
 
+const MESSAGES: ThreadItem['kind'][] = ['user', 'agent', 'plan', 'side']
+
+/**
+ * Names the messages of a thread that was saved before they had ids. The names are the same each time that the file is
+ * read, so they also fit a fork that was saved since then.
+ */
+export function withMessageIds(thread: Thread): Thread {
+  const isUnnamed = (item: ThreadItem): boolean => MESSAGES.includes(item.kind) && !('id' in item)
+  return thread.items.some(isUnnamed)
+    ? {
+        ...thread,
+        items: thread.items.map((item, index) => (isUnnamed(item) ? { ...item, id: `${thread.id}:${index}` } : item))
+      }
+    : thread
+}
+
 /** The messages of a transcript, for an agent that was not there. The rest of the items are for the user only. */
 export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   return items.flatMap((item): ChatMessage[] => {
+    const named = 'id' in item && item.id !== undefined ? { id: item.id } : {}
     if (item.kind === 'user') {
       const files = filesOf(item.files, item.attached)
         .map(({ kind, path }) => `\nAttached ${kind === 'folder' ? 'folder' : 'file'}: ${path}`)
         .join('')
       const threads = (item.threads ?? []).map(({ title }) => `\nReferred to the thread "${title}"`).join('')
       const context = (item.chips ?? []).map(({ text }) => (text ? `\n\n${text}` : '')).join('')
-      return [{ from: 'user', text: item.text + files + threads + context }]
+      return [{ from: 'user', text: item.text + files + threads + context, ...named }]
     }
     if (item.kind === 'agent' || item.kind === 'plan') {
-      return [{ from: 'agent', text: item.text }]
+      return [{ from: 'agent', text: item.text, ...named }]
     }
-    return item.kind === 'side' ? [sideResult(item.text, item.delegated)] : []
+    return item.kind === 'side' ? [{ ...sideResult(item.text, item.delegated), ...named }] : []
   })
 }
 
@@ -323,16 +340,16 @@ export function goesOnFrom(
 
 /**
  * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
- * message of this conversation. The conversation that it goes on from comes along, unless `ownOnly` says that the reader
- * has it. The threads that it refers to do not.
+ * message of this conversation. The conversation that it goes on from comes along, except the messages that `reader` has.
+ * The threads that it refers to do not.
  */
-export function linkedThread(thread: Thread, ownOnly = false): ChatMessage[] {
+export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
-  const said = ownOnly ? { ...thread, context: [], items: thread.items.slice(thread.forkOf?.copied ?? 0) } : thread
+  const known = new Set(reader ? historyOf(reader).flatMap(({ id }) => id ?? []) : [])
   return [
     { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
-    ...historyOf(said)
-      .filter(({ linked }) => !linked)
+    ...historyOf(thread)
+      .filter(({ id, linked }) => !linked && (id === undefined || !known.has(id)))
       .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

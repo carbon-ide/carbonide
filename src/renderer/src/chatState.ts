@@ -175,8 +175,8 @@ function withoutGap(text: string): string {
 function withText(state: ChatState, kind: 'agent' | 'reasoning', text: string): ChatState {
   const last = state.items.at(-1)
   return !state.split && last?.kind === kind
-    ? { ...state, items: [...state.items.slice(0, -1), { kind, text: last.text + text }] }
-    : { ...withItem(state, { kind, text: withoutGap(text) }), split: false }
+    ? { ...state, items: [...state.items.slice(0, -1), { ...last, text: last.text + text }] }
+    : { ...withItem(state, { kind, text: withoutGap(text), id: crypto.randomUUID() }), split: false }
 }
 
 /** Changes the running call with that id, also one of a subagent. Returns null when there is none. */
@@ -530,7 +530,7 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
   if (event.type === 'plan') {
     // A plan with steps is a progress update that comes again and again. Without steps, it is for the user to read.
     if (event.explanation && event.steps.length === 0) {
-      return withItem(state, { kind: 'plan', text: event.explanation })
+      return withItem(state, { kind: 'plan', text: event.explanation, id: crypto.randomUUID() })
     }
     const step = event.steps.find(({ status }) => status === 'in-progress')?.step ?? null
     return { ...state, step, split: true }

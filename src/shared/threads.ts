@@ -43,6 +43,8 @@ export type ThreadText = {
   /** `side` is a result that the user added from a side chat or a child thread. */
   kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
+  /** Names a message of the conversation. Its copy in a fork or side chat keeps it. */
+  id?: string
   /** Absolute paths of the files sent with a user message. */
   files?: string[]
   /** What the composer knew about those files. */
@@ -152,11 +154,8 @@ export type Thread = {
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
   /** Set on a side chat and on a child thread. */
   parentId: string | null
-  /**
-   * The thread whose conversation this one goes on from, when `parentId` does not name it. `copied` is how many of the
-   * first items came from there.
-   */
-  forkOf?: { id: string; copied: number }
+  /** The thread whose conversation this one goes on from, when `parentId` does not name it. */
+  forkOf?: { id: string }
   /** The agent of the parent started this child thread. Its permission mode is never wider than that of the parent. */
   delegated?: true
 }
@@ -353,6 +352,7 @@ function isThreadItem(value: unknown): value is ThreadItem {
   return (
     TEXT_KINDS.includes(value.kind) &&
     typeof value.text === 'string' &&
+    isOptionalString(value.id) &&
     (value.files === undefined || isStrings(value.files)) &&
     (value.attached === undefined || isChatFiles(value.attached)) &&
     (value.chips === undefined || isChips(value.chips)) &&
@@ -423,8 +423,7 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
     isTextOrNull(value.parentId) &&
-    (value.forkOf === undefined ||
-      (isRecord(value.forkOf) && isChatId(value.forkOf.id) && isTime(value.forkOf.copied))) &&
+    (value.forkOf === undefined || (isRecord(value.forkOf) && isChatId(value.forkOf.id))) &&
     (value.delegated === undefined || value.delegated === true)
   )
 }

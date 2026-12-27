@@ -330,6 +330,7 @@ export function sentItem(draft: Draft, refused: string | null): ChatText {
   return {
     kind: 'user',
     text: toMessage(draft).prompt,
+    id: crypto.randomUUID(),
     ...(files.length > 0 ? { files: files.map(({ path }) => path), attached: files } : {}),
     ...(chips.length > 0 ? { chips } : {}),
     ...(threads.length > 0 ? { threads } : {})

@@ -47,9 +47,10 @@ export type ChatPrompt = {
 
 /**
  * One message as text, for an agent that does not know it. `context` came from neither the user nor the agent. `linked`
- * marks a message of another thread that the user referred to. Those threads share a part of the room.
+ * marks a message of another thread that the user referred to. Those threads share a part of the room. The `id` is the one
+ * of the message in the thread that it was written in.
  */
-export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; linked?: true }
+export type ChatMessage = { from: 'user' | 'agent' | 'context'; text: string; id?: string; linked?: true }
 
 /** How the first message of a referred thread starts. The host tells the threads apart by it. */
 export const LINKED_THREAD_INTRO = 'The user refers to the thread "'
@@ -404,6 +405,7 @@ export function isChatMessages(value: unknown): value is ChatMessage[] {
         !!message &&
         (message.from === 'user' || message.from === 'agent' || message.from === 'context') &&
         typeof message.text === 'string' &&
+        (message.id === undefined || typeof message.id === 'string') &&
         (message.linked === undefined || message.linked === true)
     )
   )

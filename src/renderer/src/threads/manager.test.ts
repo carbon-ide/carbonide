@@ -759,7 +759,7 @@ describe('side chats and forks', () => {
     expect(get(parent).items).toEqual(before.items)
 
     manager.addSideResult(side)
-    expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'It is simpler.' })
+    expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'It is simpler.', id: expect.any(String) })
     const added = [{ from: 'context', text: 'The user added this result of a side chat:\nIt is simpler.' }]
     // The agent did not get the first message, and the end of the turn says why before the refusal does.
     api.send.mockImplementationOnce(async () => {
@@ -858,7 +858,8 @@ describe('side chats and forks', () => {
     expect(after.openId()).toBe(fork)
     after.manager.setDraft(fork, { text: 'Go on' })
     after.manager.send(fork)
-    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: fork, prompt: 'Go on', history: context })
+    const history = context.map(({ from, text }) => ({ from, text }))
+    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: fork, prompt: 'Go on', history })
   })
 
   it('drops an unused side chat with its discarded parent, so no thread starts with its conversation', async () => {
@@ -957,9 +958,10 @@ describe('side chats and forks', () => {
       return get(api.send.mock.lastCall?.[0].chatId ?? '')
     }
     const added = sendToBoth()
-    expect(added).toMatchObject({ provider: 'codex', context, forkOf: { id: from, copied: 0 } })
+    expect(added).toMatchObject({ provider: 'codex', context, forkOf: { id: from } })
     expect(texts(added.items)).toEqual([...texts(items), 'Try another approach'])
-    expect(api.send.mock.calls.slice(-2).map(([{ history }]) => history)).toEqual([context, context])
+    const said = context.map(({ from, text }) => ({ from, text }))
+    expect(api.send.mock.calls.slice(-2).map(([{ history }]) => history)).toEqual([said, said])
 
     manager.setDraft(fork, { text: 'And now' })
     const later = sendToBoth()
@@ -980,7 +982,7 @@ describe('side chats and forks', () => {
     expect(modes).toEqual(['supervised', 'supervised'])
   })
 
-  it('sends only the own messages of a thread that goes on from the one that refers to it', async () => {
+  it('leaves out the messages that a thread already has when it refers to one that goes on from it', async () => {
     const { manager, api, emit, store, talk, openId } = await setup()
     const ask = async (id: string, text: string): Promise<void> => {
       manager.setDraft(id, { text })
@@ -1025,7 +1027,9 @@ describe('side chats and forks', () => {
     }
     expect(referTo(side, main)).toEqual(['Side', 'Side answered'])
     expect(referTo(sideOfSide, side)).toEqual(['Deeper', 'Deeper answered'])
-    expect(referTo(fork, main)).toEqual(['Fork', 'Fork answered'])
+    // The main thread never had the messages of the threads in between.
+    expect(referTo(sideOfSide, main)).toEqual(['Side', 'Side answered', 'Deeper', 'Deeper answered'])
+    expect(referTo(fork, main)).toEqual(['Side', 'Side answered', 'Fork', 'Fork answered'])
     expect(referTo(copy, main)).toEqual(['Copy', 'Copy answered'])
     expect(referTo(orphan, main)).toEqual(['Orphan', 'Orphan answered'])
     expect(referTo(copy, other)).toEqual(['Main', 'Main answered', 'Copy', 'Copy answered'])
@@ -1251,7 +1255,7 @@ describe('child threads', () => {
     expect(get(child)).toMatchObject({ title: 'Tests', delegated: true, running: false, parentId: parent })
     expect(section(parent)).toBe('Active')
     manager.addSideResult(child)
-    expect(get(parent).items.at(-1)).toEqual({ kind: 'side', text: 'All pass.', delegated: true })
+    expect(get(parent).items.at(-1)).toMatchObject({ kind: 'side', text: 'All pass.', delegated: true })
     expect(get(parent).undelivered[0]?.text).toContain('result of a child thread')
   })
 

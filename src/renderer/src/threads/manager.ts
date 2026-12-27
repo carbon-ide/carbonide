@@ -132,6 +132,7 @@ import {
   threadTitle,
   titleFrom,
   withChoice,
+  withMessageIds,
   withoutAttempts,
   type ThreadSection,
   type ThreadStatus
@@ -832,11 +833,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { undelivered } = thread
     const linked = (draft.threads ?? [])
       .flatMap((link) => find(link.id) ?? [])
-      .flatMap((other) => linkedThread(other, goesOnFrom(other, id, find)))
+      .flatMap((other) => linkedThread(other, goesOnFrom(other, id, find) ? thread : null))
     // What is sent as new must not be in the history as well.
-    const before = historyOf(
-      again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
-    ).filter((message) => !undelivered.some(({ text }) => text === message.text))
+    const before = historyOf(again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread)
+      .filter((message) => !undelivered.some(({ text }) => text === message.text))
+      // Only the threads use the ids.
+      .map(({ id: _id, ...message }): ChatMessage => message)
     const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
     const first = isDraft(thread)
     const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, chosen?.provider ?? null)
@@ -1504,7 +1506,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         now: now(),
         parentId: from.parentId ?? from.id,
         // A side chat of a side chat belongs to the main thread, so its parent is not where it goes on from.
-        ...(from.parentId === null ? {} : { forkOf: { id: from.id, copied: 0 } }),
+        ...(from.parentId === null ? {} : { forkOf: { id: from.id } }),
         context: historyOf(from),
         mode: copiedMode(from),
         draft: asks ? EMPTY_DRAFT : draft
@@ -1676,7 +1678,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function start(saved: ThreadStore): void {
-    const threads = saved.threads.map((thread) => {
+    const threads = saved.threads.map(withMessageIds).map((thread) => {
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
         return { ...thread, running: false, items }
@@ -1856,7 +1858,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const next = state.openId ?? ''
       update(next, (thread) => ({
         ...(fork ? { ...withChoice(thread, choiceOf(from)), context, mode: copiedMode(from) } : thread),
-        ...(context.length > 0 ? { forkOf: { id, copied: 0 } } : {}),
+        ...(context.length > 0 ? { forkOf: { id } } : {}),
         draft: { ...thread.draft, quote, citations }
       }))
       if (context.length > 0) {
@@ -1998,17 +2000,18 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const noted: ThreadItem[] =
         ask.type === 'question' && 'answer' in reply
           ? [
-              { kind: 'agent', text: ask.prompt, asked: true },
+              { kind: 'agent', text: ask.prompt, id: crypto.randomUUID(), asked: true },
               {
                 kind: 'user',
                 text: answerText(ask, reply.answer),
+                id: crypto.randomUUID(),
                 asked: true,
                 ...(files.length > 0 ? { files } : {})
               }
             ]
           : feedback
             ? [
-                { kind: 'user', text: feedback, asked: true, messageId: requestId },
+                { kind: 'user', text: feedback, id: crypto.randomUUID(), asked: true, messageId: requestId },
                 ...notes.map((text): ThreadItem => ({ kind: 'note', text }))
               ]
             : []
@@ -2202,7 +2205,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const { delegated } = side
-      const item: ThreadItem = { kind: 'side', text: result.text, ...(delegated ? { delegated } : {}) }
+      const id = crypto.randomUUID()
+      const item: ThreadItem = { kind: 'side', text: result.text, id, ...(delegated ? { delegated } : {}) }
       updateChat(parent.id, (current) => withItem(current, item), {
         undelivered: [...parent.undelivered, sideResult(result.text, delegated)],
         activeAt: now(),
@@ -2228,7 +2232,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           mode: copiedMode(thread),
           // A call of the turn that still runs has no result in the fork.
           items: stopCalls(thread.items.slice(0, itemIndex + 1)),
-          forkOf: { id, copied: itemIndex + 1 }
+          forkOf: { id }
         }),
         choiceOf(thread)
       )
