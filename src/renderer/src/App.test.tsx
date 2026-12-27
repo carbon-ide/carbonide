@@ -2,7 +2,8 @@ import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
-import { stubChatApi, stubFilesApi } from './chat.fixtures'
+import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
+import { writeStash } from './draft'
 import { Galleries, shouldShowGalleries } from './Galleries'
 import { memoryStore } from './threads/rail.fixture'
 
@@ -62,6 +63,7 @@ function stubApi(): void {
 
 afterEach(() => {
   delete (window as { carbonide?: unknown }).carbonide
+  localStorage.clear()
 })
 
 describe('App', () => {
@@ -82,6 +84,20 @@ describe('App', () => {
     expect(screen.queryByRole('heading', { name: 'A4.F2 — Feedback & status' })).not.toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: 'Chat' })).toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument()
+  })
+
+  it('names what every stash holds when old files are removed, or says that one cannot be read', () => {
+    stubApi()
+    const { removeOld } = window.carbonide.files
+    writeStash('/tmp/one', [{ id: 'a', draft: { text: '', files: [fileOf('/saved/a.png')], chips: [] } }])
+    writeStash('/tmp/two', [])
+    localStorage.setItem('other', 'no JSON')
+    render(<App />)
+    expect(removeOld).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([expect.stringContaining('/saved/a.png'), '[]']))
+
+    localStorage.setItem('carbonide.chat.stash:/tmp/two', '[{')
+    render(<App />)
+    expect(removeOld).toHaveBeenLastCalledWith(null)
   })
 })
 

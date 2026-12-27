@@ -2436,6 +2436,48 @@ describe('a delegated child thread', () => {
     expect(claude.turns.map(({ context }) => context.model)).toEqual(models)
   })
 
+  it.each([
+    ['in the order of the messages', ['Use Sonnet', 'Use Haiku']],
+    ['in the opposite order', ['Use Haiku', 'Use Sonnet']]
+  ])('goes to the model of the later steered message when the answers come %s', async (_name, order) => {
+    const claude = vendor('claude', 'ready')
+    let goOn: (() => void) | undefined
+    const rig = await delegating({
+      others: [claude],
+      work: async (context) => {
+        await new Promise<void>((resolve) => (goOn = resolve))
+        await callTool(context, 'delegate_task', { prompt: 'Child task' })
+      }
+    })
+    const { agent } = rig
+    const { capabilities, start } = agent
+    const answers = new Map<string, () => void>()
+    agent.capabilities = () => ({ ...capabilities(), steer: true })
+    agent.start = async (context) => ({
+      ...(await start(context)),
+      steer: (text) => new Promise((resolve) => answers.set(text, () => resolve({ ok: true })))
+    })
+    await rig.send('Wait', { delegates: true })
+    const turnId = await until(
+      () => rig.chatEvents.flatMap(({ event }) => (event.type === 'chat.turn' ? [event.turnId] : []))[0]
+    )
+    const steer = (prompt: string, model: string) =>
+      rig.chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt, delegateTo: [{ provider: 'claude', model }] })
+    const steered = new Map([
+      ['Use Sonnet', steer('Use Sonnet', 'sonnet')],
+      ['Use Haiku', steer('Use Haiku', 'haiku')]
+    ])
+    await until(() => answers.size === 2)
+    for (const prompt of order) {
+      answers.get(prompt)?.()
+      await expect(steered.get(prompt)).resolves.toEqual({ ok: true })
+    }
+    goOn?.()
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.model)).toEqual(['haiku'])
+  })
+
   it('is refused for an agent that is not ready or a model that it does not have', async () => {
     const rig = await delegating({ others: [vendor('codex', 'missing')], task: { prompt: 'x', provider: 'codex' } })
     await rig.start()

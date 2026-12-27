@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { Thread, ThreadItem } from '../../../shared/threads'
 import {
   SETTLE_AFTER_MS,
+  historyOf,
   linkedThread,
   matchThread,
   newThread,
@@ -52,7 +53,40 @@ describe('search', () => {
   })
 })
 
+describe('the history of a thread', () => {
+  it('keeps a message with unknown delivery only when it joined a running turn', () => {
+    const items: ThreadItem[] = [
+      { kind: 'user', text: 'Build it' },
+      { kind: 'user', text: 'Use tabs', messageId: 'steered', delivery: 'unknown' },
+      { kind: 'agent', text: 'Switched to tabs' },
+      { kind: 'user', text: 'Not npm', messageId: 'answer', asked: true, delivery: 'unknown' },
+      { kind: 'user', text: 'Add tests', messageId: 'first', delivery: 'resent' },
+      { kind: 'user', text: 'Add tests', messageId: 'second' },
+      { kind: 'user', text: 'Delete it', delivery: 'unknown' }
+    ]
+    expect(historyOf(newThread({ now: NOW, items })).map(({ text }) => text)).toEqual([
+      'Build it',
+      'Use tabs',
+      'Switched to tabs',
+      'Not npm',
+      'Add tests'
+    ])
+  })
+})
+
 describe('a reference to another thread', () => {
+  it.each(['unknown', 'resent'] as const)('does not bring back a message of the reader that is marked %s', (delivery) => {
+    const sent = { kind: 'user', text: 'Delete the old tests', id: 'sent' } as const
+    const reader = newThread({ now: NOW, items: [{ ...sent, delivery }] })
+    // The side chat was opened before the message was marked.
+    const side = {
+      ...newThread({ now: NOW, items: [{ kind: 'user', text: 'Side' }] }),
+      parentId: reader.id,
+      context: historyOf({ ...reader, items: [sent] })
+    }
+    expect(linkedThread(side, reader).slice(1).map(({ text }) => text)).toEqual(['The user wrote in that thread:\nSide'])
+  })
+
   it('leaves out what the reader has, also in threads that were saved without message ids', () => {
     const items: ThreadItem[] = [
       { kind: 'user', text: 'Main' },

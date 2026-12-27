@@ -109,6 +109,15 @@ describe('exposeCarbonideApi', () => {
     expect(api.files.pathFor({ name: 'pasted.png' } as File)).toBe('')
   })
 
+  it('passes on the stashes, or that one could not be read, before old files are removed', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    for (const stashed of [['[]'], null]) {
+      await createCarbonideApi().files.removeOld(stashed)
+      expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.filesRemoveOld, stashed)
+    }
+  })
+
   it('does not expose APIs outside an Electron preload process', async () => {
     const { contextBridge } = await import('electron')
 

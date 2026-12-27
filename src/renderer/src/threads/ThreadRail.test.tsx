@@ -784,6 +784,18 @@ describe('the open thread', () => {
     expect(section('Working').getByText('Work')).toBeInTheDocument()
   })
 
+  it('offers only Send again for a message that the agent may have got, also at a usage limit', async () => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    rail.api.send.mockResolvedValueOnce({ ok: false, error: 'Host process exited', unknown: true })
+    await rail.send('Go on')
+    expect(await screen.findByRole('button', { name: 'Send again' })).toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getAllByRole('button').map((button) => button.textContent)).toEqual(['Snooze until reset'])
+  })
+
   it('says in the snooze menu that the thread still resumes at the reset, and turns that off there', async () => {
     const rail = await setupRail('/tmp/one', memoryStore(), { preferences: { onLimit: 'resume' } })
     const id = await rail.send('Work')

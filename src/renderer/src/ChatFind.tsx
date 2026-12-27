@@ -33,6 +33,11 @@ function textOf(log: HTMLElement | null, item: number | undefined): Element | nu
   return item === undefined ? null : (log?.querySelector(`[data-item="${item}"]`) ?? null)
 }
 
+/** The element of the item, or the entry that holds it while its own element is missing. */
+function elementOf(log: HTMLElement | null, item: number | undefined): Element | null {
+  return textOf(log, item) ?? (item === undefined ? null : (log?.querySelector(`[data-items~="${item}"]`) ?? null))
+}
+
 export function ChatFind({
   items,
   log,
@@ -52,6 +57,8 @@ export function ChatFind({
 }): ReactElement {
   const [index, setIndex] = useState(0)
   const field = useRef<HTMLDivElement>(null)
+  /** The element with the mark of the current match. */
+  const marked = useRef<Element | null>(null)
   const matches = useMemo(() => findMatches(items, query), [items, query])
   const at = matches.length > 0 ? index % matches.length : 0
   const match = matches[at]
@@ -66,14 +73,19 @@ export function ChatFind({
     }
   }, [asked])
 
+  // The transcript can replace the element of the match, for example when a single call becomes a group. So each render
+  // looks for it again.
   useEffect(() => {
-    const element = textOf(log.current, item) ?? log.current?.querySelector(`[data-items~="${item}"]`)
-    if (!element) {
-      return
+    const element = elementOf(log.current, item)
+    if (element !== marked.current) {
+      marked.current?.removeAttribute('data-found')
+      element?.setAttribute('data-found', 'true')
+      marked.current = element
     }
-    element.setAttribute('data-found', 'true')
-    element.scrollIntoView?.({ block: 'center' })
-    return () => element.removeAttribute('data-found')
+  })
+
+  useEffect(() => {
+    elementOf(log.current, item)?.scrollIntoView?.({ block: 'center' })
   }, [item, length, log, start])
 
   // A reply that still grows can turn the match into a link, which replaces the text nodes of the range. This does not

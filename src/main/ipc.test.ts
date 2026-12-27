@@ -7,6 +7,7 @@ import {
   rmSync,
   symlinkSync,
   unlinkSync,
+  utimesSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -544,13 +545,30 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.filesPreview, { path, bases: ['relative'] })).resolves.toMatchObject({ ok: false })
   })
 
-  it('previews from the folders of projects and runs, and from no other folder that the window names', async () => {
-    const folder = (): string => {
-      const path = mkdtempSync(join(tmpdir(), 'carbonide-preview-ipc-'))
-      writeFileSync(join(path, 'notes.txt'), 'Hello')
-      return path
+  it('removes old attachments only when the window could read every stash', async () => {
+    const { dir, call } = setup()
+    const { files } = (await call(IPC_CHANNELS.filesSave, 'paste.txt', new Uint8Array([1]))) as FilesResult
+    const path = files[0]?.path ?? ''
+    utimesSync(join(path, '..'), 1, 1)
+    for (const stashed of [null, 'text', [7], [path]]) {
+      await call(IPC_CHANNELS.filesRemoveOld, stashed)
+      expect(existsSync(path)).toBe(true)
     }
-    const [open, recent, run, other] = [folder(), folder(), folder(), folder()]
+    await call(IPC_CHANNELS.filesRemoveOld, [])
+    expect(existsSync(path)).toBe(false)
+  })
+
+  function previewFolder(): string {
+    const path = mkdtempSync(join(tmpdir(), 'carbonide-preview-ipc-'))
+    writeFileSync(join(path, 'notes.txt'), 'Hello')
+    return path
+  }
+
+  const preview = async (path: string, base: string): Promise<unknown> =>
+    handlers.get(IPC_CHANNELS.filesPreview)?.({}, { path, bases: [base] })
+
+  it('previews from the folders of projects and runs, and from no other folder that the window names', async () => {
+    const [open, recent, run, other] = [previewFolder(), previewFolder(), previewFolder(), previewFolder()]
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
     rememberOpenedProject(dir, recent)
     const context = contextFor(dir, vi.fn())
@@ -561,8 +579,6 @@ describe('settings IPC', () => {
     }
     handlers.clear()
     registerIpc(context)
-    const preview = async (path: string, base: string): Promise<unknown> =>
-      handlers.get(IPC_CHANNELS.filesPreview)?.({}, { path, bases: [base] })
 
     await expect(preview('notes.txt', run)).resolves.toMatchObject({ ok: false })
     sendRuns({ runs: [{ cwd: run } as AgentRunSnapshot] })
@@ -572,10 +588,37 @@ describe('settings IPC', () => {
     await expect(preview('notes.txt', other)).resolves.toMatchObject({ ok: false })
     // The file itself is on this computer, but it belongs to no opened folder.
     await expect(preview(join(other, 'notes.txt'), other)).resolves.toMatchObject({ preview: { outside: true } })
-    // Linux takes two slashes for one, so this would open if the window could say that the share is open.
-    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: false })
-    context.host.getProject = async () => ({ root: `/${other}` })
-    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: true })
+  })
+
+  // Linux takes two slashes for one, so this would open if the window could say that the share is open. Windows does not.
+  it.skipIf(process.platform === 'win32')('previews from a network folder only when it is open', async () => {
+    const share = `/${previewFolder()}`
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-')), vi.fn())
+    handlers.clear()
+    registerIpc(context)
+    await expect(preview(`${share}/notes.txt`, share)).resolves.toMatchObject({ ok: false })
+    context.host.getProject = async () => ({ root: share })
+    await expect(preview(`${share}/notes.txt`, share)).resolves.toMatchObject({ ok: true })
+  })
+
+  it.skipIf(process.platform === 'win32')('attaches from an open network folder that the settings do not have', async () => {
+    const share = `/${previewFolder()}`
+    const { host, call } = setup()
+    const describeNotes = () => call(IPC_CHANNELS.filesDescribe, [`${share}/notes.txt`])
+    await expect(describeNotes()).resolves.toMatchObject({ files: [], errors: [expect.any(String)] })
+    host.getProject = async () => ({ root: share })
+    await expect(describeNotes()).resolves.toMatchObject({ files: [{ name: 'notes.txt' }], errors: [] })
+    host.getProject = () => Promise.reject(new Error('The host exited'))
+    await expect(describeNotes()).resolves.toMatchObject({ files: [], errors: [expect.any(String)] })
+  })
+
+  it('attaches a file on this computer while the host does not answer', async () => {
+    const { host, call } = setup()
+    const getProject = vi.fn(() => new Promise<never>(() => undefined))
+    host.getProject = getProject
+    const path = join(previewFolder(), 'notes.txt')
+    await expect(call(IPC_CHANNELS.filesDescribe, [path])).resolves.toMatchObject({ files: [{ path }], errors: [] })
+    expect(getProject).not.toHaveBeenCalled()
   })
 })
 
