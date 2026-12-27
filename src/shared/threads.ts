@@ -23,11 +23,27 @@ import {
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { isMcpApp, type McpApp } from './mcp-apps'
 import { MAX_VISUAL_HTML, isVisual, type Visual } from './visual'
+import { isCheckpointId } from './workspace'
 
 export const THREADS_VERSION = 1
 
 /** Points at another thread. The title is the one it had when the link was made. */
 export type ThreadLink = { id: string; title: string }
+
+/** The files of a run as they were before a message. */
+export type ThreadCheckpoint = { id: string; runId: string }
+
+/** What the user wrote about a line, or about a whole file. */
+export type ReviewComment = {
+  path: string
+  /** Null for the whole file. */
+  line: number | null
+  /** `old` is a line that the change removed. */
+  side: 'old' | 'new'
+  /** The line as the user saw it. */
+  code: string
+  text: string
+}
 
 export type ChosenModel = { provider: AdapterProvider; id: string; label: string }
 
@@ -65,6 +81,10 @@ export type ThreadText = {
   linked?: ChatMessage[]
   /** A question that the agent asked during a turn, or the answer to it. It is neither a prompt nor a result. */
   asked?: true
+  /** Set on a message of the user, so the thread can go back to before it. */
+  checkpoint?: ThreadCheckpoint
+  /** The parts of the message, when it was more than the text that the user typed. */
+  draft?: ThreadDraft
   /** Set on a reply that was sent again. What it goes on with, oldest first: the request, then each such reply. */
   earlier?: string[]
   /** The result comes from a child thread and not from a side chat. */
@@ -139,6 +159,8 @@ export type ThreadDraft = {
   threads: ThreadLink[]
   /** Plan texts of the agent that the message quotes. */
   citations?: string[]
+  /** Review comments on files, which go at the end of the message. */
+  comments?: ReviewComment[]
 }
 
 /** With `send`, it goes with the next message. */
@@ -299,8 +321,8 @@ export function isDraft(thread: Thread): boolean {
 
 /** Nobody used the thread yet. A main thread with a context is a fork, which has the conversation that it goes on from. */
 export function isEmptyDraft(thread: Thread): boolean {
-  const { text, quote, files, threads, chips = [], citations = [] } = thread.draft
-  const attached = files.length + threads.length + chips.length + citations.length
+  const { text, quote, files, threads, chips = [], citations = [], comments = [] } = thread.draft
+  const attached = files.length + threads.length + chips.length + citations.length + comments.length
   const isFork = thread.parentId === null && thread.context.length > 0
   return isDraft(thread) && !isFork && !text.trim() && quote === null && attached === 0
 }
@@ -341,6 +363,21 @@ function isLinks(value: unknown): value is ThreadLink[] {
   return (
     Array.isArray(value) &&
     value.every((link) => isRecord(link) && isChatId(link.id) && typeof link.title === 'string')
+  )
+}
+
+function isThreadCheckpoint(value: unknown): value is ThreadCheckpoint {
+  return isRecord(value) && isCheckpointId(value.id) && typeof value.runId === 'string'
+}
+
+function isReviewComment(value: unknown): value is ReviewComment {
+  return (
+    isRecord(value) &&
+    typeof value.path === 'string' &&
+    (value.line === null || typeof value.line === 'number') &&
+    (value.side === 'old' || value.side === 'new') &&
+    typeof value.code === 'string' &&
+    typeof value.text === 'string'
   )
 }
 
@@ -426,6 +463,8 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
     (value.asked === undefined || value.asked === true) &&
+    (value.checkpoint === undefined || isThreadCheckpoint(value.checkpoint)) &&
+    (value.draft === undefined || isThreadDraft(value.draft)) &&
     (value.earlier === undefined || isStrings(value.earlier)) &&
     (value.delegated === undefined || value.delegated === true)
   )
@@ -440,7 +479,8 @@ function isThreadDraft(value: unknown): value is ThreadDraft {
     (value.attached === undefined || isChatFiles(value.attached)) &&
     (value.chips === undefined || isChips(value.chips)) &&
     isLinks(value.threads) &&
-    (value.citations === undefined || isStrings(value.citations))
+    (value.citations === undefined || isStrings(value.citations)) &&
+    (value.comments === undefined || (Array.isArray(value.comments) && value.comments.every(isReviewComment)))
   )
 }
 

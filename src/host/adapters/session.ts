@@ -17,7 +17,6 @@ import {
   type AdapterMcpServers,
   type AdapterProvider,
   type AdapterResumeRequest,
-  type AdapterRewindResult,
   type AdapterStartRequest,
   type AdapterTurnOptions,
   type AdapterUsageWindow,
@@ -72,11 +71,8 @@ export type SessionHost = {
   ) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  /** Goes back to a checkpoint and restores its files. The rewind in `control` only drops turns. */
-  rewind: (
-    sessionId: string,
-    checkpointId: string
-  ) => Promise<({ ok: true } & AdapterRewindResult) | { ok: false; error: string }>
+  /** Drops the turns from a checkpoint on. The rewind in `control` drops a number of turns. */
+  rewind: (sessionId: string, checkpointId: string) => { ok: true } | { ok: false; error: string }
   cancel: (sessionId: string) => { ok: true } | { ok: false; error: string }
   answerPermission: (
     sessionId: string,
@@ -99,16 +95,16 @@ export type SessionHost = {
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
   /**
-   * Cancels every session and lets a rewind finish. Resolves when all are done, or after a short time if one is not.
-   * The host then kills the processes that are left.
+   * Cancels every session. Resolves when all are done, or after a short time if one is not. The host then kills the
+   * processes that are left.
    */
   close: () => Promise<void>
   /**
-   * Cancels every session that works in one of the folders, and waits for it and for any rewind there to end.
+   * Cancels every session that works in one of the folders, and waits for it and for any process it left to end.
    * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
    */
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
-  /** A session, or a rewind, still works in the folder. A cancelled session counts until it has ended. */
+  /** A session, or a process that it left, still works in the folder. A cancelled session counts until it has ended. */
   worksIn: (root: string) => boolean
   /** A session in the folder works inside this process, so nothing but the end of this process is sure to end it. */
   needsRestart: (root: string) => boolean
@@ -147,7 +143,7 @@ type LiveSession = SessionRecord & {
   pendingQuestions: Set<string>
 }
 
-/** A running session, or a rewind that is restoring files. */
+/** A running session, or a process that outlived an action. */
 type ActiveWork = Pick<LiveSession, 'runId' | 'canonicalCwd'>
 
 function directoryExists(path: string): boolean {
@@ -312,17 +308,16 @@ export function createSessionHost(
 
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
-  const rewinding = new Map<string, ActiveWork>()
   /** Processes that outlived the action that started them. They can still write in the folder. */
   const lingering = new Set<ActiveWork & Pick<LiveSession, 'provider'>>()
   const listeners = new Set<(event: AdapterEvent) => void>()
-  /** Called after a session is added, and after a session or a rewind has ended. */
+  /** Called after a session is added, and after one or a process that it left has ended. */
   const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
 
   function activeWork(): ActiveWork[] {
-    return [...sessions.values(), ...rewinding.values(), ...lingering]
+    return [...sessions.values(), ...lingering]
   }
 
   function sessionsChanged(): void {
@@ -345,7 +340,7 @@ export function createSessionHost(
     sessionsChanged()
   }
 
-  /** Cancels the matching sessions and waits for them. A rewind cannot be cancelled, so it is only waited for. */
+  /** Cancels the matching sessions and waits for them. A process that one left cannot be cancelled, so it is only waited for. */
   function stopAndWait(matches: (work: ActiveWork) => boolean, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       const finish = (ended: boolean): void => {
@@ -452,9 +447,6 @@ export function createSessionHost(
     const sessionId = resumeSessionId ?? newSessionId
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
-    }
-    if (rewinding.has(sessionId)) {
-      return { ok: false, error: 'That session is being rewound.' }
     }
 
     const runId = nextRunId
@@ -603,9 +595,6 @@ export function createSessionHost(
     if (!adapter.control) {
       return { ok: false, error: 'This adapter does not support that action.' }
     }
-    if (rewinding.has(sessionId)) {
-      return { ok: false, error: 'That session is being rewound.' }
-    }
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
@@ -701,8 +690,8 @@ export function createSessionHost(
     },
     control: runControl,
     compact,
-    rewind: async (sessionId, checkpointId) => {
-      if (sessions.has(sessionId) || rewinding.has(sessionId)) {
+    rewind: (sessionId, checkpointId) => {
+      if (sessions.has(sessionId)) {
         return { ok: false, error: 'Wait for the session to finish before rewinding it.' }
       }
       const record = records.get(sessionId)
@@ -717,15 +706,11 @@ export function createSessionHost(
       if (blocked) {
         return { ok: false, error: blocked }
       }
-      rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
-      nextRunId += 1
       try {
-        return { ok: true, ...(await adapter.rewind({ sessionId, cwd: record.cwd, checkpointId })) }
+        adapter.rewind(sessionId, checkpointId)
+        return { ok: true }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The session could not be rewound.') }
-      } finally {
-        rewinding.delete(sessionId)
-        sessionsChanged()
       }
     },
     cancel: (sessionId) => {

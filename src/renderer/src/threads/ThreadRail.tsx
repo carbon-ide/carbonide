@@ -1,11 +1,12 @@
-import { useCallback, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
   type CarbonideApi,
   type ChatSettings,
-  type ChatViewPreferences
+  type ChatViewPreferences,
+  type DiffViewPreferences
 } from '../../../shared/ipc'
 import { chatKeys } from '../../../shared/keys'
 import type { ChatPreferences, Thread } from '../../../shared/threads'
@@ -17,12 +18,14 @@ import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { selectedSource } from '../ReplyText'
+import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
+import { isPrompt, titleFrom } from './model'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
-/** The chat: the open thread, and a side chat next to it. */
+/** The chat: the open thread, a side chat next to it, and the changes and files of one of them. */
 export function ThreadRail({
   api,
   hidden = false,
@@ -33,6 +36,8 @@ export function ThreadRail({
   savePreferences,
   view,
   onViewChange,
+  diffView,
+  onDiffViewChange,
   composer = DEFAULT_CHAT_SETTINGS,
   runs,
   busyRunIds,
@@ -56,6 +61,9 @@ export function ThreadRail({
   /** How the transcript is shown and announced. */
   view: ChatViewPreferences
   onViewChange: (change: Partial<ChatViewPreferences>) => void
+  /** How changes are shown. */
+  diffView: DiffViewPreferences
+  onDiffViewChange: (change: Partial<DiffViewPreferences>) => void
   /** How the composer works. */
   composer?: ChatSettings
   runs: AgentRunSnapshot[]
@@ -81,8 +89,11 @@ export function ThreadRail({
   const hiddenStatus = state && subagent && panes?.main !== subagent.thread ? statusOf(state, subagent.thread) : null
 
   /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
-  const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
-  const onPreview = useCallback((path: string, bases: string[]) => setPreview({ path, bases }), [])
+  const [preview, setPreview] = useState<{ path: string; bases: string[]; threadId: string | undefined } | null>(null)
+  const onPreview = useCallback(
+    (path: string, bases: string[], threadId: string | undefined) => setPreview({ path, bases, threadId }),
+    []
+  )
   // The shortcut stops one turn at a time, and only one on screen.
   const running = state && threadToStop(state)
   const keys = chatKeys(composer)
@@ -160,12 +171,48 @@ export function ThreadRail({
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
 
+  const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
+  useEffect(() => {
+    // On the page, because the diff of one tool call is in a dialog outside of the rail.
+    document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
+  }, [diffView.colorblind])
+  const canReview = api !== undefined && manager !== null
+  const openReview = useCallback(
+    (threadId: string, target: ReviewTarget): void =>
+      setOpened((current) => ({ threadId, target, nonce: (current?.nonce ?? 0) + 1 })),
+    []
+  )
+  const onScreen = (threadId: string | undefined): Thread | undefined =>
+    [panes?.main, panes?.side].find((entry) => entry?.id === threadId) ?? undefined
+  /** The thread that the pane belongs to. The pane hides while that thread is not on screen. */
+  const reviewed = opened ? onScreen(opened.threadId) : undefined
+  const previewedId = onScreen(preview?.threadId)?.id
+  // Without a run of its own, the pane follows the run of the thread, which can start or change later.
+  // A run that was accepted or discarded has no copy to review any more.
+  const reviewRun = runs.find((run) => run.id === (opened?.target.runId ?? reviewed?.runId) && !run.settled)
+  // A subagent edits the same copy, and its calls can be inside of its own item.
+  const finishedCalls = reviewed?.items
+    .flatMap((item) => (item.kind === 'subagent' ? (item.items ?? []) : [item]))
+    .filter((item) => item.kind === 'tool' && item.status !== 'running').length
+  const reviewVersion = useMemo(
+    () => ({ reviewRun, finishedCalls, running: reviewed?.running }),
+    [reviewRun, finishedCalls, reviewed?.running]
+  )
+  const turns = (reviewed?.items ?? []).flatMap((item) =>
+    isPrompt(item) && item.checkpoint && item.checkpoint.runId === reviewRun?.id
+      ? [{ checkpointId: item.checkpoint.id, label: titleFrom(item.text) }]
+      : []
+  )
+
   /** Where the agent of a thread works. Until a session starts in this window, only the run of the thread knows it. */
   const folderOf = ({ activeId, state: { cwd } }: Chat): string | null => {
     const runId = state?.threads.find((entry) => entry.id === activeId)?.runId
     return cwd ?? runs.find((run) => run.id === runId)?.cwd ?? null
   }
-  /** Only the agent that works in the folder of a run knows its changes. */
+  /** Only the agent that works in the folder of a run knows its changes, so only its thread takes comments on them. */
+  const worksIn = (of: Chat, run: AgentRunSnapshot): boolean => run.cwd === folderOf(of)
+  const reviewedChat = [chat, sideChat].find(({ activeId }) => activeId !== null && activeId === reviewed?.id)
+  const takesComments = !reviewRun || (reviewedChat !== undefined && worksIn(reviewedChat, reviewRun))
   const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
@@ -176,7 +223,7 @@ export function ThreadRail({
       canAccept={root !== null}
       onHideError={() => onHideRunError(run.id)}
       onComment={
-        of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
+        of.enabled && worksIn(of, run) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
       }
       onAction={(action, copyQuestionShown) => {
         // Stop and Discard both end the turn of a run that is still at work.
@@ -185,6 +232,7 @@ export function ThreadRail({
         }
         onRunAction(run, action, copyQuestionShown)
       }}
+      onReview={canReview && of.activeId ? () => of.activeId && openReview(of.activeId, { runId: run.id }) : undefined}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
@@ -197,12 +245,12 @@ export function ThreadRail({
   const threadRuns = runs.filter((run) => !elsewhere.has(run.id))
   const besideRuns = besideThread ? runs.filter((run) => run.id === besideThread.runId) : []
   // What is open in the main view hides the thread, and the reviews in it.
-  const reviewed = new Set([...(wide ? [] : threadRuns), ...besideRuns].map((run) => run.id))
+  const shownRuns = new Set([...(wide ? [] : threadRuns), ...besideRuns].map((run) => run.id))
   /** The errors and questions of runs whose review is not on screen, also because another thread has it. */
   const hiddenRunMessages = [
     ...Object.values(runErrors).map((message) => ({ ...message, kind: 'error', hide: onHideRunError })),
     ...Object.values(copyQuestions).map((message) => ({ ...message, kind: 'question', hide: onHideCopyQuestion }))
-  ].filter(({ run }) => !reviewed.has(run.id))
+  ].filter(({ run }) => !shownRuns.has(run.id))
   const pane = {
     manager,
     state,
@@ -211,7 +259,9 @@ export function ThreadRail({
     composer,
     files: api?.files,
     onPreview,
-    onCopy
+    onCopy,
+    runs,
+    ...(canReview ? { onReview: openReview } : {})
   }
   const hiddenMessages = hiddenRunMessages.map(({ kind, run, text, hide }) => (
     <HiddenRunMessage key={`${kind}:${run.id}`} run={run} text={text} onHide={() => hide(run.id)} />
@@ -256,10 +306,32 @@ export function ThreadRail({
           {wide ? hiddenMessages : null}
         </ThreadPane>
       ) : null}
+      {api && manager && opened && reviewed ? (
+        <ReviewPane
+          key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
+          workspace={api.workspace}
+          runId={reviewRun?.id ?? null}
+          target={opened.target}
+          turns={turns}
+          version={reviewVersion}
+          view={diffView}
+          onViewChange={onDiffViewChange}
+          onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
+          onClose={() => setOpened(null)}
+        />
+      ) : null}
       <FilePreviewDialog
         files={api?.files}
         path={preview?.path ?? null}
         bases={preview?.bases ?? []}
+        onOpenInFiles={
+          canReview && previewedId !== undefined
+            ? (path) => {
+                setPreview(null)
+                openReview(previewedId, { file: { path, line: null } })
+              }
+            : undefined
+        }
         onClose={() => setPreview(null)}
       />
     </aside>

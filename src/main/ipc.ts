@@ -17,6 +17,7 @@ import {
   parseChatPreferences,
   parseChatSettings,
   readChatView,
+  readDiffView,
   type BriefConfirmResult,
   type CarbonideSettings,
   type ChatAgentResult,
@@ -32,7 +33,9 @@ import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { parseAppearance } from '../shared/appearance'
 import {
+  isChatRewindRequest,
   isPreviewRequest,
+  type ChatRewindResult,
   type ChatSetup,
   type FilesResult,
   type FolderListing,
@@ -53,6 +56,7 @@ import {
 import type { CloneProgress } from '../shared/start'
 import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
+import { isWorkspaceCall, type WorkspaceResult } from '../shared/workspace'
 import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
@@ -399,7 +403,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch & Required<Pick<SettingsPatch, 'appearance'>> = { appearance: {} }
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
+    const { theme, chat, chatView, diffView, permissionMode, delegateApproval, hiddenSkills } = raw
     nextPatch.theme = parseThemeSettings(theme)
     nextPatch.appearance = parseAppearance(raw.appearance)
     nextPatch.composer = parseChatSettings(raw.composer)
@@ -409,6 +413,9 @@ export function registerIpc(context: IpcContext): void {
     }
     if (chatView) {
       nextPatch.chatView = readChatView(chatView)
+    }
+    if (diffView) {
+      nextPatch.diffView = readDiffView(diffView)
     }
     if (isSavedPermissionMode(permissionMode) && isAbsoluteAdapterCwd(permissionMode.root)) {
       nextPatch.permissionMode = permissionMode
@@ -577,6 +584,28 @@ export function registerIpc(context: IpcContext): void {
       ? chatRequest(() => context.host.answerChat(request))
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
+
+  ipcMain.handle(IPC_CHANNELS.chatRewind, async (_event, request: unknown): Promise<ChatRewindResult> => {
+    if (!isChatRewindRequest(request)) {
+      return { ok: false, error: 'That message is not available any more.' }
+    }
+    try {
+      return await context.host.rewindChat(request)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not rewind the chat.' }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.workspace, async (_event, call: unknown): Promise<WorkspaceResult> => {
+    if (!isWorkspaceCall(call)) {
+      return { ok: false, error: 'That file request is not valid.' }
+    }
+    try {
+      return await context.host.workspace(call)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not read the files.' }
+    }
+  })
 
   ipcMain.handle(IPC_CHANNELS.chatApp, async (_event, request: unknown): Promise<ChatAppResult> => {
     if (!isChatAppRequest(request)) {

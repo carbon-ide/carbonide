@@ -1,0 +1,308 @@
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { DiffScope } from '../shared/workspace'
+import { canCreateSymlink, git, initGitProject } from './agent-runs.fixtures'
+import { createCheckpoints, endOf } from './checkpoints'
+import { openCheckpoints } from './checkpoints.fixtures'
+import { readDiff, readHistory } from './run-diffs'
+import { hashRegularFile } from './run-files'
+
+describe('the changes of a turn', () => {
+  it('stop at the next turn when the end of the turn was never saved', () => {
+    const { cwd, workspace, checkpoints } = openCheckpoints(initGitProject('one'))
+    const changed = (checkpointId: string): string[] => {
+      const diff = readDiff(workspace(), checkpoints, { type: 'turn', checkpointId })
+      return diff.ok ? diff.files.map(({ path }) => path) : [diff.error]
+    }
+    checkpoints.save(workspace(), 'first')
+    writeFileSync(join(cwd, 'one.txt'), '1\n')
+    expect(changed('first')).toEqual(['one.txt'])
+    // After a restart, the next message goes on in the same run.
+    const restarted = createCheckpoints()
+    restarted.save(workspace(), 'second')
+    writeFileSync(join(cwd, 'two.txt'), '2\n')
+    restarted.save(workspace(), endOf('second'))
+    restarted.save(workspace(), 'third')
+    writeFileSync(join(cwd, 'three.txt'), '3\n')
+    expect([changed('first'), changed('second'), changed('third')]).toEqual([['one.txt'], ['two.txt'], ['three.txt']])
+  })
+})
+
+/** The kind and the path of each change in one comparison. */
+function changesIn({ workspace, checkpoints }: ReturnType<typeof openCheckpoints>, scope: DiffScope): string[] {
+  const diff = readDiff(workspace(), checkpoints, scope)
+  return diff.ok ? diff.files.map(({ path, status }) => `${status} ${path}`) : [diff.error]
+}
+
+function commitFiles(project: string, files: Record<string, string>): void {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(project, path, '..'), { recursive: true })
+    writeFileSync(join(project, path), text)
+  }
+  git(project, ['add', '.'])
+  git(project, ['commit', '--quiet', '-m', 'files'])
+}
+
+describe('a new rule that ignores files', () => {
+  it('does not make the ones that are still there look deleted', () => {
+    const project = initGitProject('one')
+    commitFiles(project, { 'data/seed.json': '{}\n', 'data/old.json': '{}\n' })
+    mkdirSync(join(project, 'coverage'))
+    writeFileSync(join(project, 'coverage/index.html'), 'x\n')
+    writeFileSync(join(project, 'coverage/gone.html'), 'x\n')
+    const opened = openCheckpoints(project)
+    const { cwd, workspace, checkpoints } = opened
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, '.gitignore'), 'coverage/\ndata/\n')
+    rmSync(join(cwd, 'data/old.json'))
+    rmSync(join(cwd, 'coverage/gone.html'))
+    const turn = { type: 'turn', checkpointId: 'first' } as const
+    const expected = ['added .gitignore', 'deleted coverage/gone.html', 'deleted data/old.json']
+    expect(changesIn(opened, turn)).toEqual(expected)
+    expect(checkpoints.save(workspace(), endOf('first'))).toEqual({ ok: true })
+    expect(changesIn(opened, turn)).toEqual(expected)
+
+    // The next turn starts without them, and that is no change either.
+    expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(changesIn(opened, { type: 'turn', checkpointId: 'second' })).toEqual([])
+  })
+
+  it('does not make them look deleted in turns whose end was never saved', () => {
+    const project = initGitProject('one')
+    const opened = openCheckpoints(project)
+    const { cwd, workspace, checkpoints } = opened
+    const write = (path: string): void => {
+      mkdirSync(join(cwd, path, '..'), { recursive: true })
+      writeFileSync(join(cwd, path), 'x\n')
+    }
+    write('data/seed.json')
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, '.gitignore'), 'data/\n')
+    // After a restart, the next message goes on in the same run.
+    expect(createCheckpoints().save(workspace(), 'second')).toEqual({ ok: true })
+    write('later.txt')
+    expect(checkpoints.commit(workspace(), endOf('first'))).not.toBeNull()
+    expect(changesIn(opened, { type: 'turn', checkpointId: 'first' })).toEqual(['added .gitignore'])
+    expect(changesIn(opened, { type: 'turn', checkpointId: 'second' })).toEqual(['added later.txt'])
+  })
+})
+
+describe('the changes since a commit', () => {
+  it('leave what the agent staged as it is', () => {
+    const opened = openCheckpoints(initGitProject('one'))
+    writeFileSync(join(opened.cwd, 'staged.txt'), 'staged\n')
+    git(opened.cwd, ['add', 'staged.txt'])
+    writeFileSync(join(opened.cwd, 'staged.txt'), 'later\n')
+    writeFileSync(join(opened.cwd, 'new.txt'), 'new\n')
+    const before = git(opened.cwd, ['status', '--porcelain'])
+    expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['added new.txt', 'added staged.txt'])
+    expect(git(opened.cwd, ['status', '--porcelain'])).toBe(before)
+  })
+
+  it.each([
+    ['core.autocrlf', null],
+    ['.gitattributes', '*.tsx text eol=crlf\n']
+  ])('do not have files that differ only by the line endings of %s', (_name, attributes) => {
+    const project = initGitProject('one')
+    if (attributes) {
+      writeFileSync(join(project, '.gitattributes'), attributes)
+      git(project, ['add', '.'])
+      git(project, ['commit', '--quiet', '-m', 'attributes'])
+    } else {
+      git(project, ['config', 'core.autocrlf', 'true'])
+    }
+    const page = join(project, 'app/page.tsx')
+    writeFileSync(page, readFileSync(page, 'utf8').replaceAll('\n', '\r\n'))
+
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(readFileSync(join(cwd, 'app/page.tsx'), 'utf8')).toContain('\r\n')
+    // The tree has the bytes as they are, so only the comparison makes the two equal.
+    expect(checkpoints.tree(workspace())).not.toBe(git(project, ['rev-parse', 'HEAD^{tree}']))
+    expect(readDiff(workspace(), checkpoints, { type: 'uncommitted' })).toEqual({ ok: true, files: [] })
+
+    writeFileSync(join(cwd, 'app/page.tsx'), `${readFileSync(page, 'utf8')}// more\r\n`)
+    expect(readDiff(workspace(), checkpoints, { type: 'uncommitted' })).toMatchObject({
+      files: [{ path: 'app/page.tsx', added: 1, removed: 0 }]
+    })
+  })
+
+  it('start at the branch and not at a tag with the same name', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    git(project, ['tag', 'main'])
+    commitFiles(project, { 'on-main.txt': 'x\n' })
+    const opened = openCheckpoints(project)
+    writeFileSync(join(opened.cwd, 'new.txt'), 'x\n')
+    expect(changesIn(opened, { type: 'branch', base: 'main' })).toEqual(['added new.txt'])
+  })
+
+  it('do not have a change of only line endings, and the changes of the turn do', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'data.csv': 'a\nb\n', 'tool.csv': 'a\nb\n' })
+    const opened = openCheckpoints(project)
+    const { cwd, workspace, checkpoints } = opened
+    // With this pair, git refuses to convert a file with the line endings of `new.csv`.
+    git(project, ['config', 'core.autocrlf', 'true'])
+    git(project, ['config', 'core.safecrlf', 'true'])
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, 'data.csv'), 'a\r\nb\r\n')
+    writeFileSync(join(cwd, 'tool.csv'), 'a\r\nb\r\n')
+    chmodSync(join(cwd, 'tool.csv'), 0o755)
+    writeFileSync(join(cwd, 'new.csv'), 'a\n')
+    // Windows does not keep whether a file can be run.
+    const tool = process.platform === 'win32' ? [] : ['edited tool.csv']
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      expect(changesIn(opened, scope)).toEqual(['added new.csv', ...tool])
+    }
+    const turn = { type: 'turn', checkpointId: 'first' } as const
+    expect(changesIn(opened, turn)).toEqual(['edited data.csv', 'added new.csv', 'edited tool.csv'])
+  })
+
+  it.skipIf(process.platform === 'win32')('never run a filter that the project got after the start', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    const opened = openCheckpoints(project)
+    const ran = join(mkdtempSync(join(tmpdir(), 'carbonide-filter-')), 'ran')
+    git(opened.cwd, ['config', 'filter.fmt.clean', `echo run >> '${ran}'; cat`])
+    writeFileSync(join(opened.cwd, '.gitattributes'), '* filter=fmt\n')
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      expect(changesIn(opened, scope)).toEqual(['added .gitattributes'])
+    }
+    expect(opened.checkpoints.save(opened.workspace(), 'first')).toEqual({ ok: true })
+    expect(existsSync(ran)).toBe(false)
+    // Git does run the filter for a plain command, so the test proves something.
+    git(opened.cwd, ['hash-object', 'app/page.tsx'])
+    expect(existsSync(ran)).toBe(true)
+  })
+
+  it('have a downloaded git-lfs file only when its content or its permissions changed', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    writeFileSync(join(project, '.gitattributes'), '*.png filter=lfs diff=lfs merge=lfs -text\n')
+    const images = { 'same ü.png': 'real image\n', 'edited.png': 'another image\n', 'tool.png': 'a tool\n' }
+    for (const [name, content] of Object.entries(images)) {
+      const hash = createHash('sha256').update(content).digest('hex')
+      const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+      writeFileSync(join(project, name), pointer)
+    }
+    // Without git-lfs, git commits the pointers as they are.
+    const noLfs = ['process', 'clean', 'smudge'].flatMap((key) => ['-c', `filter.lfs.${key}=`])
+    const off = [...noLfs, '-c', 'filter.lfs.required=false']
+    git(project, [...off, 'add', '.'])
+    git(project, [...off, 'commit', '--quiet', '-m', 'images'])
+    for (const [name, content] of Object.entries(images)) {
+      writeFileSync(join(project, name), content)
+    }
+
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(readFileSync(join(cwd, 'same ü.png'), 'utf8')).toBe('real image\n')
+    writeFileSync(join(cwd, 'edited.png'), 'a new image\n')
+    writeFileSync(join(cwd, 'app/page.tsx'), 'export default 1\n')
+    chmodSync(join(cwd, 'tool.png'), 0o755)
+    // Windows does not keep whether a file can be run.
+    const tool = process.platform === 'win32' ? [] : [['tool.png', 'Only the permissions changed.']]
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      const changed = readDiff(workspace(), checkpoints, scope)
+      expect(changed.ok && changed.files.map(({ path, note }) => [path, note])).toEqual([
+        ['app/page.tsx', null],
+        ['edited.png', null],
+        ...tool
+      ])
+    }
+  })
+})
+
+// /dev/zero has no end, so a read of it would never return.
+const canLinkToDevice = process.platform !== 'win32' && canCreateSymlink()
+it.runIf(canLinkToDevice)('does not read what a link in the place of a git-lfs file leads to', () => {
+  const project = initGitProject('one')
+  commitFiles(project, { '.gitattributes': '*.png filter=lfs -text\n' })
+  const content = 'real image\n'
+  const hash = createHash('sha256').update(content).digest('hex')
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+  writeFileSync(join(project, 'image.png'), pointer)
+  writeFileSync(join(project, 'device.png'), pointer)
+  const off = ['process', 'clean', 'smudge'].flatMap((key) => ['-c', `filter.lfs.${key}=`])
+  git(project, [...off, '-c', 'filter.lfs.required=false', 'add', '.'])
+  git(project, [...off, '-c', 'filter.lfs.required=false', 'commit', '--quiet', '-m', 'images'])
+  const opened = openCheckpoints(project)
+  const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'image.png')
+  writeFileSync(outside, content)
+  for (const [name, target] of [['image.png', outside], ['device.png', '/dev/zero']] as const) {
+    rmSync(join(opened.cwd, name))
+    symlinkSync(target, join(opened.cwd, name))
+  }
+  // The content behind the first link is the one of the pointer, and the link is still a change.
+  expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['edited device.png', 'edited image.png'])
+  expect(hashRegularFile(outside)).toEqual({ hash, size: content.length })
+  expect(hashRegularFile(join(opened.cwd, 'image.png'))).toBeNull()
+  expect(hashRegularFile('/dev/zero')).toBeNull()
+})
+
+it('neither compares nor saves or restores while the project has a hook that was added after the start', () => {
+  const project = initGitProject('one')
+  git(project, ['branch', '-M', 'main'])
+  const opened = openCheckpoints(project)
+  const { cwd, workspace, checkpoints } = opened
+  expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+  writeFileSync(join(cwd, 'new.txt'), 'x\n')
+  git(project, ['config', 'hook.demo.event', 'post-index-change'])
+  git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
+  const refused = expect.stringContaining('now defines a hook')
+  const turn = { type: 'turn', checkpointId: 'first' } as const
+  for (const scope of [turn, { type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+    expect(changesIn(opened, scope)).toEqual([refused])
+  }
+  expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: false, error: refused })
+  expect(checkpoints.restore(workspace(), 'first')).toEqual({ ok: false, error: refused })
+  expect(existsSync(join(cwd, 'new.txt'))).toBe(true)
+
+  git(project, ['config', '--remove-section', 'hook.demo'])
+  expect(changesIn(opened, turn)).toEqual(['added new.txt'])
+  expect(checkpoints.restore(workspace(), 'first')).toEqual({ ok: true })
+  expect(existsSync(join(cwd, 'new.txt'))).toBe(false)
+})
+
+it('keeps the spaces at the end of the last patch', () => {
+  const project = initGitProject('one')
+  commitFiles(project, { 'last.txt': 'old\n\n' })
+  const opened = openCheckpoints(project)
+  writeFileSync(join(opened.cwd, 'last.txt'), 'new  \n\n')
+  const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+  expect(diff.ok && diff.files[0]?.patch).toBe('@@ -1,2 +1,2 @@\n-old\n+new  \n ')
+})
+
+describe('the commits of a run', () => {
+  it.skipIf(process.platform === 'win32')('are read without the program that the project names for signatures', () => {
+    const project = initGitProject('one')
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-program-'))
+    const ran = join(tools, 'ran')
+    const program = join(tools, 'program')
+    const script = [
+      '#!/bin/sh',
+      `echo run >> '${ran}'`,
+      'cat > /dev/null',
+      "printf '\\n[GNUPG:] SIG_CREATED \\n' >&2",
+      "echo '-----BEGIN PGP SIGNATURE-----'",
+      "echo '-----END PGP SIGNATURE-----'"
+    ]
+    writeFileSync(program, `${script.join('\n')}\n`)
+    chmodSync(program, 0o755)
+    git(project, ['config', 'gpg.program', program])
+    git(project, ['config', 'log.showSignature', 'true'])
+    git(project, ['commit', '--quiet', '--allow-empty', '-S', '-m', 'Signed'])
+    rmSync(ran)
+
+    const history = readHistory(openCheckpoints(project).workspace())
+    expect(history).toMatchObject({ ok: true, commits: [{ title: 'Signed' }, { title: 'init' }] })
+    expect(history.ok && history.commits[0]?.id).toBe(git(project, ['rev-parse', 'HEAD']))
+    expect(existsSync(ran)).toBe(false)
+    // Git does run the program for a plain command, so the test proves something.
+    git(project, ['log', '-1'])
+    expect(existsSync(ran)).toBe(true)
+  })
+})

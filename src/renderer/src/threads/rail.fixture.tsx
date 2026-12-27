@@ -7,6 +7,7 @@ import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
 import {
   DEFAULT_CHAT_SETTINGS,
   DEFAULT_CHAT_VIEW,
+  DEFAULT_DIFF_VIEW,
   type AgentRunSnapshot,
   type CarbonideApi,
   type ChatSettings,
@@ -21,6 +22,7 @@ import {
   type ThreadsApi,
   type ThreadsChange
 } from '../../../shared/threads'
+import type { WorkspaceApi } from '../../../shared/workspace'
 import { stubFilesApi } from '../chat.fixtures'
 import { ChatAnnouncer } from '../ChatRail'
 import { EffortKeyFields } from '../ModelPicker'
@@ -68,6 +70,16 @@ export function memoryStore(saved: Record<string, ThreadStore & Pick<ThreadsChan
   }
 }
 
+/** A run without changes or files. */
+export function fakeWorkspace() {
+  return {
+    diff: vi.fn<WorkspaceApi['diff']>(async () => ({ ok: true, files: [] })),
+    history: vi.fn<WorkspaceApi['history']>(async () => ({ ok: true, git: true, commits: [], bases: [], base: null })),
+    files: vi.fn<WorkspaceApi['files']>(async () => ({ ok: true, paths: [] })),
+    read: vi.fn<WorkspaceApi['read']>(async () => ({ ok: false, error: 'That file does not exist.', missing: true }))
+  }
+}
+
 export function fakeChat(options: ChatApi['options'] = async () => [], agent?: ChatAgent) {
   const listeners = new Set<(event: ChatEvent) => void>()
   const publish = (event: ChatEvent): void => {
@@ -92,6 +104,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
       agent: vi.fn<ChatApi['agent']>(async () =>
         agent ? { ok: true, agent } : { ok: false, error: 'No agent is ready.' }
       ),
+      rewind: vi.fn<ChatApi['rewind']>(async () => ({ ok: true, note: null })),
       pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
       onEvent: (listener: (event: ChatEvent) => void) => {
         listeners.add(listener)
@@ -104,7 +117,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
   }
 }
 
-type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files'>
+type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files' | 'workspace'>
 
 function Rail({
   api,
@@ -133,6 +146,7 @@ function Rail({
 }) {
   const [preferences, setPreferences] = useState(initial)
   const [view, setView] = useState(initialView)
+  const [diffView, setDiffView] = useState(DEFAULT_DIFF_VIEW)
   const open = useThreads(api, root, preferences, notice, options)
   onSave(preferences)
   return (
@@ -149,6 +163,8 @@ function Rail({
         savePreferences={setPreferences}
         view={view}
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+        diffView={diffView}
+        onDiffViewChange={(change) => setDiffView((current) => ({ ...current, ...change }))}
         composer={composer}
         runs={runs}
         busyRunIds={[]}
@@ -195,12 +211,13 @@ export async function setupRail(
 ) {
   const user = userEvent.setup()
   const chat = fakeChat(options, agent)
+  const workspace = fakeWorkspace()
   const notice = vi.fn()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
   const files = stubFilesApi()
   files.pathFor.mockImplementation((file) => `/files/${file.name}`)
-  const api: RailApi = { chat: chat.api, threads: store, files }
+  const api: RailApi = { chat: chat.api, threads: store, files, workspace }
   const rail = (shown: string | null, changed: ThreadsOptions = {}) => (
     <Rail
       api={api}
@@ -224,6 +241,7 @@ export async function setupRail(
   return {
     api: chat.api,
     files,
+    workspace,
     store,
     user,
     notice,

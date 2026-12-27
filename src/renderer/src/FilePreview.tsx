@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactElement } from 'react'
 import type { FilePreview, FilesApi, PreviewResult } from '../../shared/chat'
 import { Markdown } from './markdown'
-import { Dialog } from './ui'
+import { Button, Dialog } from './ui'
 
 /** Together these allow at most 50,000 cells, because each one is an element of the page. */
 const MAX_ROWS = 500
@@ -132,6 +132,7 @@ export function FilePreviewDialog({
   path,
   bases,
   note,
+  onOpenInFiles,
   onClose
 }: {
   files: FilesApi | undefined
@@ -139,6 +140,8 @@ export function FilePreviewDialog({
   bases: string[]
   /** Says which version of the file this is. */
   note?: string
+  /** Opens the file next to its thread, where a file of a run can be edited. Absent when that thread is not on screen. */
+  onOpenInFiles?: (path: string) => void
   onClose: () => void
 }): ReactElement {
   const result = usePreview(files, path, bases)
@@ -161,7 +164,14 @@ export function FilePreviewDialog({
       onOpenChange={onClose}
     >
       {preview ? (
-        <PreviewBody preview={preview} url={url} />
+        <>
+          {onOpenInFiles && !preview.outside ? (
+            <Button size="small" kind="secondary" onClick={() => onOpenInFiles(preview.path)}>
+              Open in Files
+            </Button>
+          ) : null}
+          <PreviewBody preview={preview} url={url} />
+        </>
       ) : (
         <p role="status">{result && !result.ok ? result.error : 'Reading the file'}</p>
       )}

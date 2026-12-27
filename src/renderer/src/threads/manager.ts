@@ -36,7 +36,9 @@ import {
   isEmptyDraft,
   withPages,
   type OnLimit,
+  type ReviewComment,
   type Thread,
+  type ThreadCheckpoint,
   type ThreadDraft,
   type ThreadItem,
   type ThreadLeftOut,
@@ -109,7 +111,6 @@ import {
   EMPTY_DRAFT as EMPTY_MESSAGE,
   acceptFiles,
   draftOf,
-  isEmptyDraft as isEmptyMessage,
   leftOutNotes,
   namesUnknownSkill,
   quoted,
@@ -125,6 +126,7 @@ import {
   SECTIONS,
   awaitsResend,
   canResumeAtReset,
+  canSendDraft,
   choiceFields,
   choiceOf,
   compareThreads,
@@ -147,6 +149,7 @@ import {
   threadTitle,
   titleFrom,
   withChoice,
+  withComments,
   withMessageIds,
   withoutAttempts,
   type ThreadSection,
@@ -172,6 +175,7 @@ const GOES_ON_FROM = 'This thread goes on from'
 const CHAT_CLOSED = 'The chat was closed.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
 const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
+const GOING_BACK = 'Wait until the thread went back to the earlier message.'
 
 /** These say something about the agent of a thread, and nothing about a turn that may be over. */
 const WITHOUT_TURN: ReadonlyArray<ChatEvent['event']['type']> = [
@@ -309,6 +313,10 @@ type Turn = {
   stopped: boolean
   /** The user turned the resume off while this turn waited for its answer. */
   staysOff?: boolean
+  /** The id of the message that started it. */
+  promptId?: string
+  /** The files as they were before that message, until the transcript has them. */
+  checkpoint?: ThreadCheckpoint
 }
 
 /** What to send to go on with a thread from an earlier launch whose last turn ended early. Reads it from the transcript. */
@@ -327,22 +335,45 @@ function savedRecovery(thread: Thread): Omit<ChatRecovery, 'pause'> | null {
     : { draft: draftOfItem(last), earlier }
 }
 
-/** The messages that wait in the queue go back to the message that the user is writing when the thread is read again. */
-function savedDraft(draft: ThreadDraft, live: Live | undefined): ThreadDraft {
-  const waiting = live?.queue.filter(({ id }) => !live.sending.some((sent) => sent.id === id)) ?? []
-  if (waiting.length === 0) {
-    return draft
-  }
-  const all = [...waiting.map((entry) => entry.draft), draftOf(draft)]
+/** Several messages as one. */
+function joinMessages(all: Draft[]): Draft {
   const threads = all.flatMap((entry) => entry.threads ?? [])
   const files = all.flatMap((entry) => entry.files)
-  const merged = {
+  return {
     text: all.map(({ text }) => text).filter((text) => text.trim()).join('\n\n'),
     files: [...new Map(files.map((file) => [file.path, file])).values()],
     chips: all.reduce((sum, { chips }) => chips.reduce(withChip, sum), EMPTY_MESSAGE).chips,
     threads: [...new Map(threads.map((link) => [link.id, link])).values()]
   }
-  return { ...draft, ...threadDraftOf(merged) }
+}
+
+/** The messages that wait in the queue go back to the message that the user is writing when the thread is read again. */
+function savedDraft(draft: ThreadDraft, live: Live | undefined): ThreadDraft {
+  const waiting = live?.queue.filter(({ id }) => !live.sending.some((sent) => sent.id === id)) ?? []
+  return waiting.length === 0
+    ? draft
+    : { ...draft, ...threadDraftOf(joinMessages([...waiting.map((entry) => entry.draft), draftOf(draft)])) }
+}
+
+/** The message that a thread's draft makes. */
+function messageOf(draft: ThreadDraft): Draft {
+  const isMore = draft.quote !== null || Boolean(draft.citations?.length || draft.comments?.length)
+  return { ...draftOf(draft), text: draftPrompt(draft), ...(isMore ? { source: draft } : {}) }
+}
+
+/** The draft that a message was made of. */
+function sourceOf(message: Draft): ThreadDraft {
+  return message.source ?? { ...EMPTY_DRAFT, ...threadDraftOf(message) }
+}
+
+/** Puts an earlier message back into the draft. What the user already wrote for the next message stays. */
+function joinDrafts(before: ThreadDraft, typed: ThreadDraft): ThreadDraft {
+  return {
+    ...threadDraftOf(joinMessages([draftOf(before), draftOf(typed)])),
+    quote: before.quote ?? typed.quote,
+    citations: [...new Set([...(before.citations ?? []), ...(typed.citations ?? [])])],
+    comments: [...(before.comments ?? []), ...(typed.comments ?? [])]
+  }
 }
 
 function savedItem<Item extends ThreadItem>(item: Item): Item {
@@ -358,6 +389,11 @@ function savedItem<Item extends ThreadItem>(item: Item): Item {
     output: output.length > MAX_SAVED_DETAIL ? `…${output.slice(-MAX_SAVED_DETAIL)}` : output,
     diff: diff && diff.length > MAX_SAVED_DETAIL ? `${diff.slice(0, MAX_SAVED_DETAIL)}…` : diff
   }
+}
+
+/** A checkpoint belongs to the run of its thread, which a fork must not change. */
+function withoutCheckpoint(item: ThreadItem): ThreadItem {
+  return isPrompt(item) && item.checkpoint ? { ...item, checkpoint: undefined } : item
 }
 
 /** Exactly the same text of the same source is missing. */
@@ -477,6 +513,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const resumedAtReset = new Set<string>()
   /** The last turn of each thread. */
   const turns = new Map<string, Turn>()
+  /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
+  const rewinding = new Set<string>()
   /**
    * The end of a turn, and what came after it, while the host has not answered the send of that turn. The thread stays
    * busy until then, so an answer always belongs to the current turn.
@@ -817,6 +855,33 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return true
   }
 
+  /**
+   * Notes the checkpoint of a turn on its message, so the thread can go back to before it. While the send waits for its
+   * answer, that answer needs the message in the transcript as it is.
+   */
+  function markCheckpoint(id: string): void {
+    const turn = turns.get(id)
+    if (!turn?.checkpoint || state.waiting.includes(id)) {
+      return
+    }
+    const { promptId, checkpoint } = turn
+    turn.checkpoint = undefined
+    updateChat(id, (current) => {
+      const at = current.items.findLastIndex((item) => isPrompt(item) && item.id === promptId)
+      const prompt = current.items[at]
+      if (!prompt || !isPrompt(prompt)) {
+        return current
+      }
+      const marked = { ...prompt, checkpoint }
+      const { recovery } = current
+      return {
+        ...current,
+        items: current.items.with(at, marked),
+        recovery: recovery?.lost === prompt ? { ...recovery, lost: marked } : recovery
+      }
+    })
+  }
+
   /** Takes the end of a turn that came before the answer of the host, and what came after it. */
   function releaseHeld(id: string): void {
     const events = held.get(id) ?? []
@@ -831,7 +896,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   function request(
     id: string,
     work: Promise<ChatSendResult>,
-    refused: (error: string, unknown: boolean) => void,
+    refused: (error: string, unknown: boolean, keepMessage: boolean) => void,
     accepted: (leftOut: LeftOutContext[]) => void = () => undefined
   ): void {
     const settle = (result: ChatSendResult): void => {
@@ -841,7 +906,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (result.ok) {
         accepted(result.leftOut ?? [])
       } else {
-        refused(result.error, result.unknown === true)
+        refused(result.error, result.unknown === true, result.keepMessage === true)
       }
       advance(id)
     }
@@ -955,7 +1020,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       queuedId,
       earlier = [],
       again = false,
-      atReset = false
+      atReset = false,
+      composed = false
     }: {
       choice?: ModelChoice | null
       /** Why the model that the message names is not used. */
@@ -969,10 +1035,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
       again?: boolean
       /** The thread goes on by itself, because its limit was reset. */
       atReset?: boolean
+      /** It goes back to the composer when something else has to be done before it can be sent. */
+      composed?: boolean
     } = {}
   ): boolean {
     const thread = find(id)
-    if (!thread || thread.running) {
+    if (!thread || thread.running || rewinding.has(id)) {
       return false
     }
     resumedAtReset.delete(id)
@@ -1019,6 +1087,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       // After a restart, only the transcript can tell that this is not a request of its own.
       ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {})
     }
+    turn.promptId = item.id
     /** A message that waited in the queue is not one that the user writes now. */
     const byItself = atReset || queuedId !== undefined
     updateChat(
@@ -1080,7 +1149,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           ...(delegateTo.length > 0 ? { delegateTo } : {})
         })
       }),
-      (error, unknown) => {
+      (error, unknown, keepMessage) => {
         if (endWait(id, turn)) {
           if (atReset || unknown) {
             // The limit stays on screen with its Resume. By itself, the thread would be refused again and again, or send
@@ -1097,11 +1166,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
           (current) => (unknown ? loseTurn(current, item, error) : refuseTurn(current, item, error, queuedId)),
           ends ? { unread: !stopped && !isSeen(id), ...(stopped ? {} : { snoozedUntil: null }) } : {}
         )
+        if (keepMessage && composed) {
+          // The message is in the draft again, so neither the transcript nor a retry has it too.
+          reshapeChat(id, (current) => ({
+            ...current,
+            items: current.items.filter((other) => other !== item),
+            recovery: current.recovery?.draft === draft ? null : current.recovery
+          }))
+          update(id, (current) => ({ ...current, draft: joinDrafts(sourceOf(draft), current.draft) }))
+        }
+        if (turns.get(id) === turn) {
+          markCheckpoint(id)
+        }
         findAgent(id)
       },
       (leftOut) => {
         endWait(id, turn)
         updateChat(id, (current) => taken(current, item))
+        markCheckpoint(id)
         update(id, (current) => {
           const known = current.leftOut ?? []
           const items = [
@@ -1218,7 +1300,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     const entry = { id: crypto.randomUUID(), draft }
     if (!thread.running) {
-      post(id, draft, modelFor(senderOf(thread, picked), draft))
+      post(id, draft, { ...modelFor(senderOf(thread, picked), draft), composed: true })
     } else if (followUp === 'steer' && !hasUndelivered(thread) && takesSteer(senderOf(thread), draft)) {
       steer(id, entry)
     } else {
@@ -1344,7 +1426,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread) {
       return
     }
-    const problem = missing(chatState(state, thread), 'compact', 'compacting') ?? (thread.running ? BUSY_TURN : null)
+    const problem = rewinding.has(id)
+      ? GOING_BACK
+      : (missing(chatState(state, thread), 'compact', 'compacting') ?? (thread.running ? BUSY_TURN : null))
     if (problem) {
       note(id, problem)
       return
@@ -1366,7 +1450,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const sender = senderOf(thread)
     const holds = !thread.running
     // A turn that starts for the goal goes to the picked agent. Any other change is for the conversation that has it.
-    const problem = objective && !paused ? newGoalProblem(sender, draft) : missing(sender.state, 'goals', 'goals')
+    const problem = rewinding.has(id)
+      ? GOING_BACK
+      : objective && !paused
+        ? newGoalProblem(sender, draft)
+        : missing(sender.state, 'goals', 'goals')
     if (problem) {
       note(id, problem)
       return false
@@ -1481,13 +1569,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else if (held.has(chatId) || (event.type === 'session.ended' && state.waiting.includes(chatId))) {
       held.set(chatId, [...(held.get(chatId) ?? []), message])
     } else if (event.type === 'chat.started') {
-      const { provider, runId, branch }: ChatStartedEvent = event
+      const { provider, runId, branch, checkpointId }: ChatStartedEvent = event
       const turn = turns.get(chatId)
       if (turn) {
         turn.provider = provider
       }
       nameProvider(thread, provider)
       update(chatId, (current) => ({ ...current, runId, branch }))
+      if (turn && checkpointId) {
+        turn.checkpoint = { id: checkpointId, runId }
+        markCheckpoint(chatId)
+      }
     } else if (event.type === 'chat.delegated') {
       addChild(chatId, event.child)
     } else if (thread.running || WITHOUT_TURN.includes(event.type)) {
@@ -1552,10 +1644,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       mode: { value: permissionMode, folder: options.folder() },
       sent: { [provider]: choice }
     })
-    turns.set(id, { provider, stopped: false })
-    set({ threads: [...state.threads, withChoice(thread, choice)] })
     const draft = { ...EMPTY_MESSAGE, text: prompt }
     const item = sentItem(draft, null)
+    turns.set(id, { provider, stopped: false, promptId: item.id })
+    set({ threads: [...state.threads, withChoice(thread, choice)] })
     updateChat(id, (current) => ({
       // The host already took the message, so nothing can give it back.
       ...taken(startTurn(current, item, { draft, earlier: [] }), item),
@@ -1762,7 +1854,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({ threads: [...state.threads, side] })
     open(side.id)
     if (asks) {
-      dispatch(side.id, { ...draftOf(draft), text: draftPrompt(draft) }, 'queue')
+      dispatch(side.id, messageOf(draft), 'queue')
     }
   }
 
@@ -1786,7 +1878,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const { draft } = thread
     const own = draftOf(draft)
     const question = draft.quote === null ? sideCommand(draft.text) : null
-    if (question === null && isEmptyMessage(own)) {
+    // While the thread goes back, the message stays in the composer.
+    if (question === null && (!canSendDraft(draft) || rewinding.has(id))) {
       return
     }
     history = [...history, own]
@@ -1795,7 +1888,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       startSide(id, { ...draft, text: question }, picked)
       return
     }
-    const message = { ...own, text: draftPrompt(draft) }
+    const message = messageOf(draft)
     const order = threadSections(state).flatMap(({ section, threads }) =>
       section === 'Pinned' || section === 'Active' ? threads : []
     )
@@ -1816,7 +1909,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     dispatch(id, message, followUp, picked)
     for (const entry of added) {
       // A model that the message names is for the first thread only.
-      post(entry.id, withoutModel(message))
+      post(entry.id, withoutModel(message), { composed: true })
     }
     if (mode === 'background') {
       openDraft()
@@ -2116,6 +2209,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (!thread || (!thread.running && !modeOf(id)) || item.delivery !== 'unknown' || !thread.items.includes(item)) {
         return
       }
+      if (rewinding.has(id)) {
+        return
+      }
       const recovery = state.live[id]?.recovery
       markResent(id, item)
       if (!thread.running && recovery?.lost === item) {
@@ -2169,7 +2265,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const context = fork ? historyOf(from) : []
-      const { quote, citations } = from.draft
+      const { quote, citations, comments } = from.draft
       // The draft held the command.
       update(id, (thread) => ({ ...thread, draft: EMPTY_DRAFT }))
       openDraft()
@@ -2177,7 +2273,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       update(next, (thread) => ({
         ...(fork ? { ...withChoice(thread, choiceOf(from)), context, mode: copiedMode(from) } : thread),
         ...(context.length > 0 ? { forkOf: { id } } : {}),
-        draft: { ...thread.draft, quote, citations }
+        draft: { ...thread.draft, quote, citations, comments }
       }))
       if (context.length > 0) {
         // The transcript does not show the context, so this says that it is there.
@@ -2262,6 +2358,88 @@ export function createThreadManager(options: ThreadManagerOptions) {
         draft: { ...draft, citations: draft.citations?.filter((_, position) => position !== index) }
       })),
 
+    /** Adds a review comment to the next message. */
+    comment: (id: string, comment: ReviewComment) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, comments: [...(draft.comments ?? []), comment] }
+      })),
+    uncomment: (id: string, index: number) =>
+      update(id, ({ draft, ...thread }) => ({
+        ...thread,
+        draft: { ...draft, comments: draft.comments?.filter((_, position) => position !== index) }
+      })),
+
+    /**
+     * Takes the thread back to before one message of the user, and puts that message in the draft again. The files of
+     * the run go back too when the user wants that. Nothing changes when the host refuses, and the answer is then false.
+     */
+    rewind: async (id: string, itemIndex: number, revertFiles: boolean): Promise<boolean> => {
+      const thread = find(id)
+      const message = thread?.items[itemIndex]
+      if (!thread || thread.running || rewinding.has(id) || !message || !isPrompt(message)) {
+        return false
+      }
+      const kept = thread.items.slice(0, itemIndex)
+      const { checkpoint } = message
+      // The agent has a message that joined a running turn as a part of that turn, so its session does not end before it.
+      const joined = message.messageId ? kept.findLast((item) => isPrompt(item) && !item.messageId) : undefined
+      rewinding.add(id)
+      const result = await chat
+        .rewind({
+          chatId: id,
+          root,
+          ...(checkpoint ? { checkpointId: checkpoint.id, runId: checkpoint.runId } : {}),
+          ...(thread.runId ? { threadRunId: thread.runId } : {}),
+          // Only the threads use the ids.
+          history: historyOf({ ...thread, items: kept }).map(({ id: _id, ...entry }): ChatMessage => entry),
+          keptCheckpoints: kept.flatMap((item) =>
+            isPrompt(item) && item.checkpoint && item !== joined ? [item.checkpoint.id] : []
+          ),
+          revertFiles
+        })
+        .catch(() => ({ ok: false as const, error: 'The host did not answer.' }))
+      rewinding.delete(id)
+      if (disposed || !find(id)) {
+        return result.ok
+      }
+      if (!result.ok) {
+        updateChat(id, (current) => withItem(current, { kind: 'error', text: result.error }))
+        advance(id)
+        return false
+      }
+      turns.delete(id)
+      resumedAtReset.delete(id)
+      // The agent got these results with a message that is gone now, or not at all.
+      const pending = kept
+        .slice(kept.findLastIndex(isPrompt) + 1)
+        .flatMap((item) =>
+          item.kind === 'side'
+            ? [{ ...sideResult(item.text, item.delegated), sourceId: item.id ?? crypto.randomUUID() }]
+            : []
+        )
+      /** What the messages that stay refer to. The rest of anything else has nothing to go on from. */
+      const sources = kept.flatMap((item) => ('threads' in item ? (item.threads ?? []).map((link) => link.id) : []))
+      update(id, ({ draft: typed, leftOut, ...current }) => {
+        const rest = leftOut?.filter((entry) => sources.includes(entry.id)) ?? []
+        return {
+          ...current,
+          items: result.note ? [...kept, { kind: 'note', text: result.note }] : kept,
+          undelivered: pending,
+          ...(rest.length > 0 ? { leftOut: rest } : {}),
+          limit: null,
+          activeAt: now(),
+          title: kept.length === 0 && !current.titleFixed ? '' : current.title,
+          draft: joinDrafts(sourceOf(draftOfItem(message)), typed)
+        }
+      })
+      // The agent and the queue stay. What the host knew about the last turn goes with that turn.
+      setLive(id, { request: null, began: false, unsent: [], outcome: null, recovery: null, suggestion: null, context: null })
+      findAgent(id)
+      advance(id)
+      return true
+    },
+
     /** Lets the user choose files for the answer to a question. */
     pickAnswerFiles: (id: string, { requestId }: ChatAsk): void => {
       chat.pickFiles().then(
@@ -2336,7 +2514,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const declineWith = (catalog: ChatCatalog): void => {
-        const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
+        const message = { ...draft, text: withComments(draft.text, written?.comments) }
+        const reply = { decision: 'deny' as const, feedback: toReply(message, catalog.skills) }
         manager.answer(id, ask, reply, leftOutNotes(draft.text, catalog), written)
       }
       const reading = readSkillsFor(draft.text)
@@ -2440,7 +2619,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
                 text: draft.text === sent.text ? '' : draft.text,
                 files: draft.files.filter((path) => !sent.files.includes(path)),
                 chips: draft.chips?.filter((chip) => !sent.chips?.includes(chip)),
-                citations: draft.citations?.filter((citation) => !citations.includes(citation))
+                citations: draft.citations?.filter((citation) => !citations.includes(citation)),
+                comments: draft.comments?.filter((comment) => !sent.comments?.includes(comment))
               }
             }))
           }
@@ -2599,7 +2779,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const id = crypto.randomUUID()
       const item: ThreadItem = { kind: 'side', text: result.text, id, ...(delegated ? { delegated } : {}) }
       updateChat(parent.id, (current) => withItem(current, item), {
-        undelivered: [...parent.undelivered, { ...sideResult(result.text, delegated), sourceId: crypto.randomUUID() }],
+        // Going back to an earlier message finds the result by the item, so both have one id.
+        undelivered: [...parent.undelivered, { ...sideResult(result.text, delegated), sourceId: id }],
         activeAt: now(),
         settledAt: null,
         snoozedUntil: null,
@@ -2653,7 +2834,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           context: thread.context,
           mode: copiedMode(thread),
           // A call of the turn that still runs has no result in the fork.
-          items: stopCalls(thread.items.slice(0, itemIndex + 1)),
+          items: stopCalls(thread.items.slice(0, itemIndex + 1)).map(withoutCheckpoint),
           forkOf: { id }
         }),
         choiceOf(thread)

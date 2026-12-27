@@ -8,7 +8,7 @@ import { Galleries, shouldShowGalleries } from './Galleries'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubThemeApi } from './theme.fixtures'
-import { memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
@@ -65,6 +65,7 @@ function stubApi(): void {
     },
     chat: stubChatApi().api,
     files: stubFilesApi(),
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     app: {
       about: vi.fn()

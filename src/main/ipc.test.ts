@@ -106,6 +106,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       answerChat: async () => ({ ok: true }),
       useChatApp: async () => ({ ok: true }),
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
+      rewindChat: async () => ({ ok: true, note: null }),
+      workspace: async () => ({ ok: true, paths: [] }),
       onChatEvent: () => undefined,
       provideChatSetup: () => undefined
     }
@@ -700,6 +702,8 @@ describe('settings IPC', () => {
     set({ chat })
     set({ chatView: { toolDisplay: 'zen', titleStatus: true } })
     set({ chatView: { toolDisplay: 'loud', announceSteps: 'yes' } })
+    set({ diffView: { layout: 'split' } })
+    set({ diffView: { colorblind: true, collapsed: 'yes' } })
     // The folders do not exist, because the main process must not wait for a disk that is offline.
     const folder = { ino: '1', birthtime: '2' }
     set({ permissionMode: { root: '/tmp/one', mode: 'auto', folder } })
@@ -709,7 +713,8 @@ describe('settings IPC', () => {
     set({ permissionMode: { root: 'relative', mode: 'auto', folder } })
     const permissionModes = { '/tmp/one': { mode: 'auto', folder }, '/tmp/two': { mode: 'accept-edits', folder } }
     expect(readSettings(dir)).toMatchObject({
-      chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false }
+      chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
+      diffView: { layout: 'split', colorblind: true, collapsed: false }
     })
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
@@ -965,6 +970,37 @@ describe('settings IPC', () => {
     const path = join(previewFolder(), 'notes.txt')
     await expect(call(IPC_CHANNELS.filesDescribe, [path])).resolves.toMatchObject({ files: [{ path }], errors: [] })
     expect(getProject).not.toHaveBeenCalled()
+  })
+})
+
+describe('workspace IPC', () => {
+  it('passes valid file requests and rewinds to the host, and refuses the others', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async () => ({ ok: true, root: '/tmp/one' }))
+    const workspace = vi.spyOn(context.host, 'workspace')
+    const rewindChat = vi.spyOn(context.host, 'rewindChat')
+    handlers.clear()
+    registerIpc(context)
+    const call = (request: unknown) => handlers.get(IPC_CHANNELS.workspace)?.({}, request)
+    const rewind = (request: unknown) => handlers.get(IPC_CHANNELS.chatRewind)?.({}, request)
+
+    await expect(call({ method: 'files', request: { runId: 'run' } })).resolves.toEqual({ ok: true, paths: [] })
+    for (const request of [
+      null,
+      { method: 'delete', request: { runId: 'run', path: 'a' } },
+      { method: 'save', request: { runId: 'run', path: 'a', text: '', base: 'x' } },
+      { method: 'read', request: { runId: 'run', path: 'a\0b' } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'commit', commit: '--output=x' } } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'turn', checkpointId: '../x' } } }
+    ]) {
+      await expect(call(request)).resolves.toMatchObject({ ok: false })
+    }
+    expect(workspace).toHaveBeenCalledTimes(1)
+
+    const request = { chatId: 'chat', root: '/tmp/one', history: [], revertFiles: false }
+    await expect(rewind(request)).resolves.toEqual({ ok: true, note: null })
+    await expect(rewind({ ...request, checkpointId: 'HEAD' })).resolves.toMatchObject({ ok: false })
+    await expect(rewind({ ...request, keptCheckpoints: ['HEAD'] })).resolves.toMatchObject({ ok: false })
+    expect(rewindChat).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -3,6 +3,7 @@ import { TOO_MANY_FILES, describeLeftOut, leftOutName, type FilesApi } from '../
 import {
   DEFAULT_CHAT_SETTINGS,
   TOOL_DISPLAYS,
+  type AgentRunSnapshot,
   type ChatSettings,
   type ChatViewPreferences,
   type ToolDisplay
@@ -17,6 +18,7 @@ import { REGION, isBehindDialog } from './ChatKeys'
 import {
   EMPTY_CHAT,
   type ChatAsk,
+  type ChatItem,
   type ChatMedia,
   type ChatState,
   type ChatSubagent,
@@ -38,6 +40,7 @@ import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
 import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
+import type { ReviewTarget } from './review/ReviewPane'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
@@ -55,8 +58,8 @@ import type { LostProject } from './threads/useThreads'
 import { ReplyText, selectedSource } from './ReplyText'
 import { shownMedia } from './transcriptText'
 import { UsageDialog } from './UsageDialog'
-import { Button, Checkbox, Field, IconButton, Select, dialogJustClosed } from './ui'
-import { CaretDownIcon, CloseIcon, CopyIcon } from './ui/icons/Icon'
+import { Button, Checkbox, Dialog, Field, IconButton, Select, dialogJustClosed } from './ui'
+import { CaretDownIcon, CloseIcon, CopyIcon, FileIcon } from './ui/icons/Icon'
 
 function PermissionCard({
   ask,
@@ -211,6 +214,58 @@ type PreviewProps = {
   /** The folders that a relative path in a reply can belong to. */
   bases?: string[]
   onPreview?: (path: string) => void
+  /** Opens changes or a file next to the thread. It must stay the same function, or every message renders again. */
+  onReview?: (target: ReviewTarget) => void
+}
+
+/** Asks before the thread goes back, because the later messages are gone then. */
+function RewindDialog({
+  canRevert,
+  mustRevert,
+  plainCopy,
+  onRewind,
+  onClose
+}: {
+  canRevert: boolean
+  /** An earlier try did not finish, and the host refuses to go back without the files until one works. */
+  mustRevert: boolean
+  /** The run works in a copied folder, where no file counts as ignored. */
+  plainCopy: boolean
+  onRewind: (revertFiles: boolean) => void
+  onClose: () => void
+}): ReactElement {
+  const [wanted, setWanted] = useState(false)
+  const revertFiles = canRevert && (mustRevert || wanted)
+  return (
+    <Dialog
+      open
+      title="Edit from here"
+      description="This message and everything after it leave the thread. The message goes back to the message field, so you can change it and send it again."
+      kind="form"
+      confirmLabel="Go back"
+      onConfirm={() => onRewind(revertFiles)}
+      onOpenChange={onClose}
+    >
+      <Checkbox
+        checked={revertFiles}
+        disabled={!canRevert || mustRevert}
+        onChange={(event) => setWanted(event.target.checked)}
+      >
+        Also put the files back as they were before this message
+      </Checkbox>
+      <p className="chat-rail__weak">
+        {canRevert
+          ? `This also undoes your own edits since then. Newer files are deleted, even if ${
+              plainCopy
+                ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
+                : 'a rule added to .gitignore since then ignores them. Files that the earlier rules ignore stay as they are.'
+            } Tool folders such as node_modules stay as they are.${
+              plainCopy ? '' : ' Commits and staged edits stay too, so tell the agent when it should undo a commit.'
+            } Carbonide changes only the isolated copy, not the open project.`
+          : 'The files from before this message are not available, so the files stay as they are.'}
+      </p>
+    </Dialog>
+  )
 }
 
 /** The text the user selected inside the message, or all of it. */
@@ -232,7 +287,8 @@ const TranscriptItem = memo(function TranscriptItem({
   openThread,
   enabled,
   canSend,
-  onPreview
+  onPreview,
+  onReview
 }: PreviewProps & {
   item: ChatText | ChatMedia
   index: number
@@ -263,7 +319,11 @@ const TranscriptItem = memo(function TranscriptItem({
         className={`chat-rail__item chat-rail__item--${item.kind}`}
         {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
       >
-        {fromAgent ? <ReplyText text={item.text} onPreview={onPreview} /> : item.text}
+        {fromAgent ? (
+          <ReplyText text={item.text} bases={bases} onPreview={onPreview} onReview={onReview} />
+        ) : (
+          item.text
+        )}
       </p>
       {attached.length > 0 || item.chips?.length || item.threads?.length ? (
         <ul className="chat-composer__chips" aria-label="Sent with the message">
@@ -364,6 +424,8 @@ export function ChatTranscript({
   files,
   bases,
   onPreview,
+  runs = [],
+  onReview,
   findKey = chatKeys(DEFAULT_CHAT_SETTINGS).find
 }: PreviewProps & {
   /** The shortcut that opens the search. Null when there is none. */
@@ -371,9 +433,19 @@ export function ChatTranscript({
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
+  runs?: AgentRunSnapshot[]
 }): ReactElement {
   const { enabled, isSide } = chat
   const { items, asks, answering, status } = chat.state
+  /** The index of the message that the user wants to go back to. */
+  const [rewindIndex, setRewindIndex] = useState<number | null>(null)
+  const rewindItem = rewindIndex === null ? undefined : items[rewindIndex]
+  /** The run still has the files from before the message, and nobody accepted or discarded it. */
+  const checkpointRun = (item: ChatItem): AgentRunSnapshot | undefined =>
+    isPrompt(item) && item.checkpoint !== undefined
+      ? runs.find((run) => run.id === item.checkpoint?.runId && !run.settled)
+      : undefined
+  const hasCheckpoint = (item: ChatItem): boolean => checkpointRun(item) !== undefined
   const [query, setQuery] = useState('')
   /** How often the user asked for the search since it was closed. Zero when it is closed. */
   const [finding, setFinding] = useState(0)
@@ -428,6 +500,7 @@ export function ChatTranscript({
         enabled={enabled}
         canSend={enabled && (status !== 'idle' || chat.mode !== null)}
         onPreview={onPreview}
+        onReview={onReview}
       />
     )
   }
@@ -469,6 +542,8 @@ export function ChatTranscript({
             (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
             // The last reply is not complete while the turn runs.
             (status === 'idle' || entry.index < items.length - 1)
+          const prompt = entry.kind === 'item' && isPrompt(entry.item) ? entry.item : null
+          const { checkpoint } = prompt && hasCheckpoint(prompt) ? prompt : {}
           return (
             <div
               key={entry.index}
@@ -510,6 +585,24 @@ export function ChatTranscript({
                   Fork from here
                 </Button>
               ) : null}
+              {prompt && enabled && (status === 'idle' || (checkpoint && onReview)) ? (
+                <div className="chat-rail__actions">
+                  {checkpoint && onReview ? (
+                    <Button
+                      size="small"
+                      kind="ghost"
+                      onClick={() => onReview({ runId: checkpoint.runId, checkpointId: checkpoint.id })}
+                    >
+                      View changes
+                    </Button>
+                  ) : null}
+                  {status === 'idle' ? (
+                    <Button size="small" kind="ghost" onClick={() => setRewindIndex(entry.index)}>
+                      Edit from here
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           )
         })}
@@ -535,6 +628,15 @@ export function ChatTranscript({
         )}
       </div>
       {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
+      {rewindItem && rewindIndex !== null && status === 'idle' ? (
+        <RewindDialog
+          canRevert={hasCheckpoint(rewindItem)}
+          mustRevert={checkpointRun(rewindItem)?.restoreUnfinished === true}
+          plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
+          onRewind={(revertFiles) => void chat.rewind(rewindIndex, revertFiles)}
+          onClose={() => setRewindIndex(null)}
+        />
+      ) : null}
     </>
   )
 }
@@ -852,8 +954,11 @@ export type ThreadPaneProps = {
   /** Where the agent of the thread works. Null while it has no copy of the project. */
   folder: string | null
   /** `bases` are the folders that a relative path can belong to. */
-  onPreview: (path: string, bases: string[]) => void
+  onPreview: (path: string, bases: string[], threadId: string | undefined) => void
   onCopy: (text: string) => void
+  runs: AgentRunSnapshot[]
+  /** Opens changes or a file of the thread. Absent when the thread can only be read. */
+  onReview?: (threadId: string, target: ReviewTarget) => void
   /** The side chat takes the place of its parent. */
   wide?: boolean
   /** The run reviews of this thread. */
@@ -876,9 +981,16 @@ export function ThreadPane({
   folder,
   onPreview,
   onCopy,
+  runs,
+  onReview,
   wide = false,
   children
 }: ThreadPaneProps): ReactElement {
+  const threadId = thread?.id
+  const openReview = useMemo(
+    () => (threadId !== undefined && onReview ? (target: ReviewTarget) => onReview(threadId, target) : undefined),
+    [onReview, threadId]
+  )
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
@@ -890,7 +1002,7 @@ export function ThreadPane({
   const { items, status } = chat.state
   // The agent names files in its own copy first. A file it did not change is also in the project.
   const bases = useMemo(() => [folder, root].filter((base): base is string => base !== null), [folder, root])
-  const preview = useCallback((path: string) => onPreview(path, bases), [bases, onPreview])
+  const preview = useCallback((path: string) => onPreview(path, bases, threadId), [bases, onPreview, threadId])
   const hasTurns = items.some((item) => item.kind === 'user')
   const sides = state?.threads.filter((entry) => thread && entry.parentId === thread.id) ?? []
 
@@ -939,6 +1051,11 @@ export function ThreadPane({
             </IconButton>
           </>
         ) : null}
+        {openReview ? (
+          <IconButton label="Open changes and files" onClick={() => openReview({})}>
+            <FileIcon size={16} />
+          </IconButton>
+        ) : null}
         {thread && manager && hasTurns && !isSide ? (
           <IconButton label="Copy thread reference" onClick={() => onCopy(manager.reference(thread.id))}>
             <CopyIcon size={16} />
@@ -971,6 +1088,8 @@ export function ThreadPane({
           files={files}
           bases={bases}
           onPreview={preview}
+          runs={runs}
+          onReview={openReview}
           findKey={chatKeys(composer).find}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}

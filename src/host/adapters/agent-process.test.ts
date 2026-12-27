@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
-import { isRunning } from '../stubborn.fixtures'
+import { isRunning, writeStubborn } from '../stubborn.fixtures'
+import { agentLeftovers, endAgentProcesses, startAgentProcess } from './agent-process'
 import { createChildAdapter, HARNESS_CHILD_MESSAGE } from './child'
 import { createClaudeAdapter } from './claude'
 import { claudeProcess } from './claude-process'
@@ -109,6 +110,30 @@ it.skipIf(platform === 'win32')(
     await expect(serverAtSessionEnd({ tagged: true, exits: true })).resolves.toBe(false)
   }
 )
+
+it.skipIf(platform === 'win32')('does not wait for a process that refuses SIGKILL when all agents are ended', async () => {
+  const stubborn = writeStubborn()
+  const agent = startAgentProcess(process.execPath, [stubborn.script], { stdio: ['pipe', 'ignore', 'ignore'] })
+  const pids = await stubborn.started()
+  const server = pids.find((pid) => pid !== agent.child.pid) ?? 0
+  const kill = process.kill.bind(process)
+  const blocked = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+    if (pid === server && signal !== 0) {
+      throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+    }
+    return kill(pid, signal)
+  })
+  cleanUp.push(() => {
+    blocked.mockRestore()
+    stubborn.cleanUp()
+  })
+  const begun = Date.now()
+  await expect(endAgentProcesses(WAIT_MS)).resolves.toBe(false)
+  expect(Date.now() - begun).toBeLessThan(WAIT_MS / 2)
+  expect(pids.filter(isRunning)).toEqual([server])
+  // The host still reports it to the main process.
+  expect(agentLeftovers().map(({ pid }) => pid)).toEqual([server])
+})
 
 // Windows does not find a process whose parent is gone. Linux also runs these with the list of macOS.
 describe.skipIf(platform === 'win32').each([

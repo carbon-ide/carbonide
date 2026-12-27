@@ -25,7 +25,7 @@ import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { startTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
-import { lines, memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
@@ -218,7 +218,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
-        const { theme, appearance, chat, chatView, permissionMode, delegateApproval, panels } = patch
+        const { theme, appearance, chat, chatView, diffView, permissionMode, delegateApproval, panels } = patch
         const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
@@ -230,6 +230,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
           appearance: { ...settings.appearance, ...appearance },
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
+          diffView: { ...settings.diffView, ...diffView },
           permissionModes: permissionMode
             ? {
                 ...settings.permissionModes,
@@ -250,6 +251,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     chat: stubChatApi().api,
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     files: stubFilesApi(),
     app: {
@@ -842,6 +844,10 @@ describe('ProductWindow', () => {
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { [key]: true } })
       expect(box).toBeChecked()
     }
+    await user.click(dialog.getByRole('checkbox', { name: 'Start with the files of a diff closed' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { collapsed: true } })
+    await user.click(dialog.getByRole('checkbox', { name: /^Show changes in blue and orange/ }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { colorblind: true } })
     expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
@@ -3277,6 +3283,16 @@ describe('ProductWindow', () => {
       expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
     })
 
+    it('says which checkpoints stay until the user dismisses that', async () => {
+      const warning = 'The edits were applied. The checkpoints under refs/carbonide/checkpoints/run-1 stay.'
+      const kept = { ...run, settled: 'accepted' as const, refsKept: true, warning, changed: [], changes: [] }
+      await showRuns([kept])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(warning)
+      expect(review).not.toHaveTextContent('Isolated copy')
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
+    })
+
     it('says that dismissing also removes an isolated copy that is still there', async () => {
       await showRuns([{ ...run, settled: 'accepted', copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }])
       const review = await screen.findByRole('region', { name: 'Agent run review' })
@@ -3685,13 +3701,16 @@ describe('ProductWindow', () => {
       expect(screen.queryByText(error)).not.toBeInTheDocument()
     })
 
-    it('offers only Discard when the saved state of an accept cannot be read', async () => {
+    it('offers Discard but no Accept when the saved state of an accept cannot be read', async () => {
       const unreadable = { ...run, acceptUnreadable: true }
       await showRuns([unreadable])
       const review = await screen.findByRole('region', { name: 'Agent run review' })
       expect(review).toHaveTextContent('This run cannot be accepted')
       expect(review).not.toHaveTextContent('then accept or discard')
-      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Discard'])
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual([
+        'Open changes',
+        'Discard'
+      ])
     })
 
     it('shows the kind of each change and drops an accept error once the run is gone', async () => {

@@ -239,6 +239,28 @@ describe('ending processes', () => {
     await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
   })
 
+  it('gives up early on a process that refuses SIGKILL, but only once the others are gone', async () => {
+    const { pids, cleanUp: endBoth } = await startStubborn()
+    const [pid = 0, server = 0] = pids
+    const kill = process.kill.bind(process)
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((target, name) => {
+      if (target === server && name !== 0) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      }
+      return kill(target, name)
+    })
+    cleanUp.push(() => {
+      blocked.mockRestore()
+      endBoth()
+    })
+    const tree = processTree(() => ({ roots: [{ pid, startedAt: Date.now() }], tags: [] }))
+    const begun = Date.now()
+    await expect(tree.end(15_000, { giveUp: true })).resolves.toBe('running')
+    expect(Date.now() - begun).toBeLessThan(10_000)
+    expect(pids.filter(isRunning)).toEqual([server])
+    expect(tree.left().map((left) => left.pid)).toEqual([server])
+  })
+
   it('answers at once when nothing is left', async () => {
     await expect(endProcesses({ roots: [], tags: [`${AGENT_TAG}=nobody`] }, 10_000)).resolves.toBe('gone')
   })

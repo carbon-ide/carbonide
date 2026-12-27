@@ -1,15 +1,17 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, type Hash } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
   constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
   openSync,
   readdirSync,
+  readlinkSync,
   readSync,
   realpathSync,
   renameSync,
@@ -18,6 +20,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
+import * as nodePath from 'node:path'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
 
@@ -43,6 +46,100 @@ export function isInside(parent: string, child: string): boolean {
   const to = canonicalPath(child)
   const contained = relative(from, to)
   return contained === '' || (contained !== '..' && !contained.startsWith(`..${sep}`) && !isAbsolute(contained))
+}
+
+/**
+ * Where a path is inside one of the folders, or null when it is in none. It reads only the text. On Windows, a mere look
+ * at a path such as `//host/share` connects to that host and sends it the login of the user.
+ */
+export function placeInside(
+  roots: string[],
+  named: string,
+  paths: Pick<typeof nodePath, 'isAbsolute' | 'parse' | 'relative' | 'resolve' | 'sep'> = nodePath
+): string | null {
+  const driveOf = (path: string): string => paths.parse(path).root.toLowerCase()
+  for (const root of roots) {
+    const target = paths.resolve(root, named)
+    const inside = paths.relative(root, target)
+    // `relative` ignores leading backslashes, so it can take a network path for one on a drive.
+    if (
+      driveOf(root) === driveOf(target) &&
+      inside !== '..' &&
+      !inside.startsWith(`..${paths.sep}`) &&
+      !paths.isAbsolute(inside)
+    ) {
+      return inside
+    }
+  }
+  return null
+}
+
+/** A folder that links may lead into. `names` are other paths that lead to it, as the text of a link can have them. */
+export type LinkRoot = { folder: string; names?: string[] }
+
+export type FollowedPath =
+  /** `path` has no links any more. */
+  | { ok: true; path: string; missing: boolean }
+  | { ok: false; reason: 'outside' | 'loop' }
+
+/** As many as Linux follows in one path. */
+const MAX_LINKS = 40
+
+/**
+ * Follows the links in a path, but none that leads out of the roots. The target of each link is checked as text before
+ * anything looks at it, because on Windows a mere look at a network path sends the login of the user to that host.
+ */
+export function followInside(roots: LinkRoot[], path: string): FollowedPath {
+  let start = startInside(roots, path)
+  for (let links = 0; start && links <= MAX_LINKS; links += 1) {
+    const { folder, parts } = start
+    const step = firstLink(folder, parts)
+    if (!step.link) {
+      return { ok: true, path: join(folder, ...parts), missing: step.missing }
+    }
+    const { at, rest } = step.link
+    const target = startInside(roots, resolve(dirname(at), readlinkSync(at)))
+    start = target && { folder: target.folder, parts: [...target.parts, ...rest] }
+  }
+  return { ok: false, reason: start ? 'loop' : 'outside' }
+}
+
+function startInside(roots: LinkRoot[], path: string): { folder: string; parts: string[] } | null {
+  // The text of the folders is tried first, because their real path needs a look at the disk. The folder itself can be a
+  // link by now, so only the path to it is followed.
+  for (const namesOf of [
+    ({ folder, names = [] }: LinkRoot) => [folder, ...names],
+    ({ folder }: LinkRoot) => [join(canonicalPath(dirname(folder)), basename(folder))]
+  ]) {
+    for (const root of roots) {
+      const place = placeInside(namesOf(root), path)
+      if (place !== null) {
+        return { folder: root.folder, parts: place.split(sep).filter(Boolean) }
+      }
+    }
+  }
+  return null
+}
+
+/** The first link on the way, starting with the folder itself, which an agent can also replace. */
+function firstLink(
+  folder: string,
+  parts: string[]
+): { link: { at: string; rest: string[] } | null; missing: boolean } {
+  for (let length = 0; length <= parts.length; length += 1) {
+    const at = join(folder, ...parts.slice(0, length))
+    try {
+      if (lstatSync(at).isSymbolicLink()) {
+        return { link: { at, rest: parts.slice(length) }, missing: false }
+      }
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+        return { link: null, missing: true }
+      }
+      throw error
+    }
+  }
+  return { link: null, missing: false }
 }
 
 // The device number is left out because it can change when the computer restarts or a drive is mounted again.
@@ -100,15 +197,50 @@ export function hashFile(path: string, mode?: number | null): string | null {
       hash.update(`mode:${(mode ?? lstatSync(path).mode) & 0o777}\n`)
     }
     fd = openSync(path, 'r')
-    const buffer = Buffer.alloc(64 * 1024)
-    let bytes = 0
-    do {
-      bytes = readSync(fd, buffer, 0, buffer.length, null)
-      if (bytes > 0) {
-        hash.update(buffer.subarray(0, bytes))
-      }
-    } while (bytes > 0)
+    addContent(hash, fd)
     return hash.digest('hex')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+}
+
+/** Returns the size of the content. */
+function addContent(hash: Hash, fd: number): number {
+  const buffer = Buffer.alloc(64 * 1024)
+  let size = 0
+  for (;;) {
+    const bytes = readSync(fd, buffer, 0, buffer.length, null)
+    if (bytes === 0) {
+      return size
+    }
+    hash.update(buffer.subarray(0, bytes))
+    size += bytes
+  }
+}
+
+/**
+ * Hashes the content of a regular file, and returns null for anything else. An agent can put a link or a device in the
+ * place of a file. A device can have no end, and on Windows a link can lead to a host that then gets the user's login.
+ */
+export function hashRegularFile(path: string): { hash: string; size: number } | null {
+  let fd: number | undefined
+  try {
+    // Windows has no flag against links, so the path is checked before it is opened.
+    if (!lstatSync(path).isFile()) {
+      return null
+    }
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    // Another file can be there since the check.
+    if (!fstatSync(fd).isFile()) {
+      return null
+    }
+    const hash = createHash('sha256')
+    const size = addContent(hash, fd)
+    return { hash: hash.digest('hex'), size }
   } catch {
     return null
   } finally {
