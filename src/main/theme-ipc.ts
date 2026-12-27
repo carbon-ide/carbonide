@@ -4,7 +4,6 @@ import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type {
-  ThemeColor,
   ThemeFailure,
   ThemeImported,
   ThemeMade,
@@ -35,14 +34,6 @@ export function registerThemeIpc(
   ipcMain.handle(
     IPC_CHANNELS.themeRead,
     (_event, id: unknown): ThemeText => (typeof id === 'string' ? files.read(id) : NOT_VALID)
-  )
-
-  ipcMain.handle(
-    IPC_CHANNELS.themeSetColor,
-    (_event, id: unknown, name: unknown, value: unknown): ThemeText =>
-      typeof id === 'string' && typeof name === 'string' && typeof value === 'string'
-        ? files.setColor(id, name as ThemeColor, value)
-        : NOT_VALID
   )
 
   ipcMain.handle(

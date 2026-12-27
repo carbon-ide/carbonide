@@ -35,7 +35,6 @@ export function stubThemeApi(state = themeState()): {
       }),
       create: vi.fn(async () => none),
       read: vi.fn(async () => none),
-      setColor: vi.fn(async () => none),
       save: vi.fn(async () => none),
       share: vi.fn(async () => none),
       openFolder: vi.fn(async () => ({ ok: true }) as const),

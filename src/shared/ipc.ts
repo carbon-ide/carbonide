@@ -138,7 +138,6 @@ export const IPC_CHANNELS = {
   themeFilesChanged: 'carbonide:theme:files-changed',
   themeCreate: 'carbonide:theme:create',
   themeRead: 'carbonide:theme:read',
-  themeSetColor: 'carbonide:theme:set-color',
   themeSave: 'carbonide:theme:save',
   themeShare: 'carbonide:theme:share',
   themeOpenFolder: 'carbonide:theme:open-folder',

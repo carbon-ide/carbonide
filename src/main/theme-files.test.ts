@@ -61,10 +61,10 @@ describe('new themes', () => {
 })
 
 describe('changes of a theme file', () => {
-  it('sets one color and leaves the rest of the text alone', () => {
+  it('saves the text as it is, and leaves no other file behind', () => {
     const { files, folder, text, changed } = setup({ 'kelp.json': KELP })
     const next = KELP.replace('#E2EFEA', '#ABCDEF')
-    expect(files.setColor('kelp', 'text', '#abcdef')).toEqual({ ok: true, text: next, path: join(folder, 'kelp.json') })
+    expect(files.save('kelp', next, KELP)).toEqual({ ok: true, text: next, path: join(folder, 'kelp.json') })
     expect(text('kelp.json')).toBe(next)
     expect(readdirSync(folder)).toEqual(['kelp.json'])
     expect(changed).toHaveBeenCalledOnce()
@@ -90,8 +90,6 @@ describe('changes of a theme file', () => {
       error: expect.stringContaining('"text" must be a hex color') as string
     })
     expect(files.save('kelp', KELP + ' '.repeat(MAX_THEME_BYTES), KELP)).toMatchObject({ ok: false })
-    expect(files.setColor('kelp', 'text', 'red')).toMatchObject({ ok: false })
-    expect(files.setColor('kelp', '__proto__' as 'text', '#111111')).toMatchObject({ ok: false })
     expect(text('kelp.json')).toBe(KELP)
   })
 
@@ -100,7 +98,6 @@ describe('changes of a theme file', () => {
     writeFileSync(join(folder, '..', 'outside.json'), KELP)
     for (const id of ['graphite', 'Carbonide-Dark', '../outside', join(folder, 'kelp'), 'gone', '']) {
       expect(files.read(id).ok, id).toBe(false)
-      expect(files.setColor(id, 'text', '#111111').ok, id).toBe(false)
       expect(files.save(id, KELP, KELP).ok, id).toBe(false)
     }
     rmSync(folder, { recursive: true })
@@ -112,7 +109,7 @@ describe('changes of a theme file', () => {
     const outside = join(folder, '..', 'outside.json')
     writeFileSync(outside, KELP)
     symlinkSync(outside, join(folder, 'out.json'))
-    expect(files.setColor('out', 'text', '#111111').ok).toBe(false)
+    expect(files.save('out', KELP.replace('Kelp', 'Changed'), KELP).ok).toBe(false)
     expect(readFileSync(outside, 'utf8')).toBe(KELP)
   })
 })

@@ -7,7 +7,6 @@ import {
   BUILT_IN_THEMES,
   defaultTheme,
   isBuiltInTheme,
-  isHexColor,
   isPlainName,
   MAX_NAME_LENGTH,
   parseThemeFile,
@@ -15,7 +14,6 @@ import {
   THEME_COLORS,
   writeThemeFile,
   type Theme,
-  type ThemeColor,
   type ThemeFailure,
   type ThemeFile,
   type ThemeMade,
@@ -32,8 +30,8 @@ export type ThemeFiles = {
   /** Writes a new file. A name that is taken gets a number. */
   add: (theme: ThemeFile) => ThemeMade
   read: (id: string) => ThemeText
-  setColor: (id: string, name: ThemeColor, value: string) => ThemeText
-  save: (id: string, text: string, base: string) => ThemeSaved
+  /** Replaces the text. A file that does not say `base` any more stays as it is. */
+  save:(id: string, text: string, base: string) => ThemeSaved
   /** The text for another computer. It never needs another file of this one. */
   shared: (id: string) => ThemeText
 }
@@ -173,22 +171,6 @@ export function createThemeFiles(options: {
     read,
     create: ({ id, name, type, colors }) =>
       add({ name: `${name.slice(0, MAX_NAME_LENGTH - 10)} copy`, type, extends: id, colors }),
-    setColor: (id, name, value) => {
-      if (!THEME_COLORS.includes(name) || !isHexColor(value)) {
-        return failure('This is not a color of a theme.')
-      }
-      const file = read(id)
-      if (!file.ok) {
-        return file
-      }
-      let next: string
-      try {
-        next = setThemeColor(file.text, name, value)
-      } catch (error) {
-        return failure(`${id}.json: ${error instanceof Error ? error.message : 'the color could not be changed.'}`)
-      }
-      return next === file.text ? file : write(id, next)
-    },
     save: (id, text, base) => {
       const file = read(id)
       if (!file.ok) {

@@ -88,7 +88,6 @@ export function createCarbonideApi(): CarbonideApi {
       onFilesChanged: (listener) => subscribe<void>(IPC_CHANNELS.themeFilesChanged, listener),
       create: () => ipcRenderer.invoke(IPC_CHANNELS.themeCreate),
       read: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeRead, id),
-      setColor: (id, name, value) => ipcRenderer.invoke(IPC_CHANNELS.themeSetColor, id, name, value),
       save: (id, text, base) => ipcRenderer.invoke(IPC_CHANNELS.themeSave, id, text, base),
       share: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeShare, id),
       openFolder: () => ipcRenderer.invoke(IPC_CHANNELS.themeOpenFolder),

@@ -82,8 +82,6 @@ export type ThemeApi = {
   /** Makes a theme that extends the one that is chosen now. */
   create: () => Promise<ThemeMade>
   read: (id: string) => Promise<ThemeText>
-  /** Changes one color in the file and leaves the rest of its text alone. */
-  setColor: (id: string, name: ThemeColor, value: string) => Promise<ThemeText>
   /** Saves the whole text. `base` is the text it was written from. A file that says something else is not replaced. */
   save: (id: string, text: string, base: string) => Promise<ThemeSaved>
   /** Saves a copy where the user chooses. */

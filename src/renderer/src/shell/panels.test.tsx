@@ -62,6 +62,7 @@ function setup(saved: Record<string, PanelLayout> = {}) {
     drop: (panel: Panel) => fireEvent.pointerUp(edge(panel)),
     open: (root: string) => view.rerender(<Shell root={root} />),
     toggle: (panel: Panel) => act(() => panels?.toggle(panel)),
+    resetSizes: () => act(() => panels?.resetSizes()),
     shown: () => panels!.shown,
     saved: () => layouts
   }
@@ -131,6 +132,18 @@ describe('the edges of the panels', () => {
     act(() => edge('right').focus())
     await user.keyboard('{Enter}')
     expect([shown().left.size, shown().bottom.size, shown().right.size]).toEqual([224, 214, 344])
+  })
+
+  it('gives all panels their first size at once, and leaves the closed ones closed', () => {
+    const { shown, save, resetSizes } = setup({
+      '/one': { left: { size: 300, open: true }, bottom: { size: 400, open: false }, right: { size: 500, open: true } }
+    })
+    resetSizes()
+    expect(save).toHaveBeenCalledExactlyOnceWith('/one', {
+      ...DEFAULT_PANELS,
+      bottom: { ...DEFAULT_PANELS.bottom, open: false }
+    })
+    expect([shown().left.size, shown().right.size]).toEqual([224, 344])
   })
 
   it('works with the keyboard and tells its value to a screen reader', async () => {

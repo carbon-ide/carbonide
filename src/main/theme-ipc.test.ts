@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { dialog, shell } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS } from '../shared/ipc'
-import type { ThemeImported, ThemeMade } from '../shared/themes'
+import { setThemeColor, type ThemeImported, type ThemeMade } from '../shared/themes'
 import { registerThemeIpc } from './theme-ipc'
 import { createThemes, themesFolder, type Themes } from './themes'
 import { createVsCodeThemes } from './vscode-themes'
@@ -54,7 +54,8 @@ describe('theme IPC', () => {
   it('makes a theme from the active one, and shows a change at once', async () => {
     const made = (await call(IPC_CHANNELS.themeCreate)) as ThemeMade
     expect(made).toEqual({ ok: true, id: 'carbonide-dark-copy' })
-    await call(IPC_CHANNELS.themeSetColor, 'carbonide-dark-copy', 'text', '#ABCDEF')
+    const file = (await call(IPC_CHANNELS.themeRead, 'carbonide-dark-copy')) as { text: string }
+    await call(IPC_CHANNELS.themeSave, 'carbonide-dark-copy', setThemeColor(file.text, 'text', '#ABCDEF'), file.text)
     expect(themes.state().themes.find(({ id }) => id === 'carbonide-dark-copy')?.colors.text).toBe('#abcdef')
     expect(onFiles).toHaveBeenCalledTimes(2)
   })
@@ -62,7 +63,6 @@ describe('theme IPC', () => {
   it('refuses arguments that are not valid', async () => {
     for (const [channel, ...args] of [
       [IPC_CHANNELS.themeRead, 7],
-      [IPC_CHANNELS.themeSetColor, 'kelp', 'text', null],
       [IPC_CHANNELS.themeSave, 'kelp', KELP],
       [IPC_CHANNELS.themeShare, undefined],
       [IPC_CHANNELS.themeAddVsCode, '/etc/passwd'],

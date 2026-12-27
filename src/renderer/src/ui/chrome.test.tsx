@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { useState, type ReactElement } from 'react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Breadcrumbs } from './Breadcrumbs'
@@ -65,6 +66,37 @@ describe('Tabs', () => {
     )
 
     expect(screen.getByRole('tabpanel')).toHaveTextContent('Nodes panel')
+  })
+
+  it('closes a tab with its button or Delete, and leaves the focus alone when the tab stays', async () => {
+    const user = userEvent.setup()
+    const ask = vi.fn()
+    function Closing(): ReactElement {
+      const [open, setOpen] = useState(['code', 'nodes'])
+      const [, render] = useState(0)
+      const items = open.map((id) => ({
+        id,
+        label: id,
+        onClose: () => (id === 'code' ? ask() : setOpen((now) => now.filter((entry) => entry !== id)))
+      }))
+      return (
+        <>
+          <Tabs items={[{ id: 'canvas', label: 'canvas' }, ...items]} value={open.at(-1)} />
+          <button onClick={() => render((count) => count + 1)}>Again</button>
+        </>
+      )
+    }
+    render(<Closing />)
+    expect(screen.queryByRole('button', { name: 'Close canvas' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close code' }))
+    expect(ask).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Again' }))
+    expect(screen.getByRole('button', { name: 'Again' })).toHaveFocus()
+
+    act(() => screen.getByRole('tab', { name: 'nodes' }).focus())
+    await user.keyboard('{Delete}')
+    expect(screen.queryByRole('tab', { name: 'nodes' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'code' })).toHaveFocus()
   })
 })
 
