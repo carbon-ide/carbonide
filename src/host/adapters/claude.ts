@@ -35,7 +35,6 @@ import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
 import { gapBefore, type LastWritten } from './text-gap'
 import type {
-  AdapterRewindRequest,
   AdapterSessionContext,
   AdapterSessionHandle,
   AgentAdapter,
@@ -463,7 +462,7 @@ export function createClaudeAdapter(
       effort: models.some((model) => model.efforts),
       steer: streams,
       attachments: streams,
-      rewind: typeof query.rewindFiles === 'function',
+      rewind: true,
       questions: sdk.BUILTIN_TOOL_NAMES.includes('AskUserQuestion'),
       resume: true,
       compact: declared.commands.some((command) => command.name === 'compact'),
@@ -563,7 +562,7 @@ export function createClaudeAdapter(
     const runningTools = new Map<string, string>()
     const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
-    const keep = conversation.resumeAt ?? conversation.lastEntry
+    let keep = conversation.resumeAt ?? conversation.lastEntry
     // Claude suggests nothing after the first turn or while it plans, so those turns end without a wait.
     const suggests = suggestionWaitMs > 0 && !opensConversation && !compacting && !context.plan
     let suggestionTimer: ReturnType<typeof setTimeout> | undefined
@@ -704,7 +703,6 @@ export function createClaudeAdapter(
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
         forwardSubagentText: true,
-        enableFileCheckpointing: true,
         ...(suggests ? { promptSuggestions: true } : {}),
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
@@ -781,6 +779,14 @@ export function createClaudeAdapter(
       }
     }
 
+    /** Drops every entry seen so far, because Claude can no longer return to any of them. */
+    function forgetEntries(): void {
+      conversation.checkpoints = []
+      conversation.lastEntry = null
+      conversation.resumeAt = null
+      keep = null
+    }
+
     function onSystemMessage(message: Extract<SDKMessage, { type: 'system' }>): void {
       if (message.subtype === 'init') {
         // Claude can fall back to another mode, for example when a policy or the model rules this one out.
@@ -798,8 +804,7 @@ export function createClaudeAdapter(
         }
       } else if (message.subtype === 'compact_boundary') {
         // Claude cannot return to a point before the summary.
-        conversation.checkpoints = []
-        conversation.lastEntry = null
+        forgetEntries()
         answered = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
@@ -951,7 +956,14 @@ export function createClaudeAdapter(
       }
       // A Claude that fails to start still reports an id, but it saves no conversation under it.
       if (initialized && typeof message.session_id === 'string' && message.session_id) {
+        if (conversation.claudeSessionId !== message.session_id) {
+          // Entries belong to the session that made them. `/clear`, for example, starts another one.
+          forgetEntries()
+        }
         conversation.claudeSessionId = message.session_id
+      }
+      if (message.type === 'conversation_reset') {
+        forgetEntries()
       }
       if (
         (message.type === 'assistant' || message.type === 'user') &&
@@ -1074,66 +1086,19 @@ export function createClaudeAdapter(
     return conversation
   }
 
-  /** Restores files with the vendor's checkpoints, then drops the same turns from the conversation. */
-  async function rewind({
-    sessionId,
-    cwd,
-    checkpointId
-  }: AdapterRewindRequest): ReturnType<NonNullable<AgentAdapter['rewind']>> {
+  /** Drops the turns from a checkpoint on. The files stay as they are, because Carbonide has its own checkpoints. */
+  function rewind(sessionId: string, checkpointId: string): void {
     const conversation = savedConversation(sessionId)
     const index = conversation.checkpoints.findIndex((entry) => entry.id === checkpointId)
     const checkpoint = conversation.checkpoints[index]
     if (!checkpoint || !conversation.claudeSessionId) {
       throw new Error('That checkpoint is no longer available.')
     }
-    const sdk = await loadSdk()
-    const input = createPromptInput()
-    const claude = claudeProcess(options.killAfterMs)
-    const query = sdk.query({
-      prompt: input,
-      options: {
-        ...processOptions(),
-        ...QUIET_OPTIONS,
-        ...claude.options,
-        cwd,
-        permissionMode: 'default',
-        enableFileCheckpointing: true,
-        resume: conversation.claudeSessionId,
-        canUseTool: async () => ({ behavior: 'deny', message: 'This session only restores files.' })
-      }
-    })
-    try {
-      const explain = (error: unknown): never => {
-        throw new Error(withErrorOutput(error, claude))
-      }
-      const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
-        if (!result.canRewind) {
-          throw new Error(result.error ?? 'Claude could not restore the files.')
-        }
-        return {
-          changed: result.filesChanged ?? preview.filesChanged ?? [],
-          skipped: result.skippedLinks ?? 0
-        }
-      }
-      const restored = await withTimeout(
-        restore(),
-        PROBE_TIMEOUT_MS,
-        'Claude did not restore the files in time.'
-      )
-      conversation.checkpoints.splice(index)
-      conversation.resumeAt = checkpoint.keep
-      conversation.lastEntry = checkpoint.keep
-      if (checkpoint.keep === null) {
-        conversation.claudeSessionId = null
-      }
-      return restored
-    } finally {
-      await claude.closeAndWait(() => {
-        input.end()
-        query.close()
-      })
+    conversation.checkpoints.splice(index)
+    conversation.resumeAt = checkpoint.keep
+    conversation.lastEntry = checkpoint.keep
+    if (checkpoint.keep === null) {
+      conversation.claudeSessionId = null
     }
   }
 

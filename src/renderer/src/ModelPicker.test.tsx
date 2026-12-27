@@ -10,7 +10,7 @@ import type { ChatApi, ChatEvent } from '../../shared/chat'
 import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
 import { shortcutOf, stepEffort } from './modelChoice'
 import { EffortKeyFields } from './ModelPicker'
-import { setupRail } from './threads/rail.fixture'
+import { lines, setupRail } from './threads/rail.fixture'
 
 const ROOT = '/tmp/one'
 
@@ -303,7 +303,7 @@ describe('the model picker', () => {
     )
     expect(listed('Active')).toEqual([expect.stringContaining('Codex · gpt')])
     await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
-    expect(screen.getByRole('log')).toHaveTextContent('CompareFrom GPT')
+    expect(lines()).toEqual(['Compare', 'From GPT'])
     // The other models were for that one message.
     expect(await send('Go on')).toMatchObject({ chatId: sent[2]?.chatId, model: 'gpt' })
   })

@@ -9,7 +9,7 @@ import {
 } from '../../shared/adapters'
 import { isSentAsImage, type ChatAgent, type ChatCatalog, type ModelChoice } from '../../shared/chat'
 import type { ChatAppResult, McpAppAction } from '../../shared/mcp-apps'
-import type { Thread, ThreadLink } from '../../shared/threads'
+import type { ReviewComment, Thread, ThreadLink } from '../../shared/threads'
 import type { ChatAsk, ChatState, ChatText } from './chatState'
 import { draftModel, filesOf, toMessage, type ContextChip, type Draft } from './draft'
 import { providerLabel, sameChoice } from './modelChoice'
@@ -125,6 +125,9 @@ export type Chat = {
   citations: string[]
   cite: (text: string) => void
   uncite: (index: number) => void
+  /** Comments on changed or read files that go with the next message. */
+  comments: ReviewComment[]
+  uncomment: (index: number) => void
   addChip: (chip: ContextChip) => void
   /** Whether something put a part of the message there for the user, who goes on in the text field. True only once. */
   takeFocus: () => boolean
@@ -133,6 +136,8 @@ export type Chat = {
   openThread: (id: string) => void
   /** Copies the conversation up to and including one reply into a new thread. */
   fork: (itemIndex: number) => void
+  /** Goes back to before a message, which returns to the draft. Resolves to true when that worked. */
+  rewind: (itemIndex: number, revertFiles: boolean) => Promise<boolean>
   /** The project of the threads. */
   root: string | null
   /**
@@ -341,13 +346,20 @@ export function sentItem(draft: Draft, refused: string | null): ChatText {
     id: crypto.randomUUID(),
     ...(files.length > 0 ? { files: files.map(({ path }) => path), attached: files } : {}),
     ...(chips.length > 0 ? { chips } : {}),
-    ...(threads.length > 0 ? { threads } : {})
+    ...(threads.length > 0 ? { threads } : {}),
+    ...(draft.source ? { draft: draft.source } : {})
   }
 }
 
 /** The message that an item of the transcript shows. */
-export function draftOfItem({ text, files, attached, chips = [], threads }: ChatText): Draft {
-  return { text, files: filesOf(files, attached), chips, ...(threads ? { threads } : {}) }
+export function draftOfItem({ text, files, attached, chips = [], threads, draft: source }: ChatText): Draft {
+  return {
+    text,
+    files: filesOf(files, attached),
+    chips,
+    ...(threads ? { threads } : {}),
+    ...(source ? { source } : {})
+  }
 }
 
 /** Who gets a message that starts a turn now. `taker` is null while that agent is not known. */

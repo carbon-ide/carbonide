@@ -1236,6 +1236,8 @@ export function ProductWindow(): ReactElement {
             savePreferences={savePreferences}
             view={settings.chatView}
             onViewChange={(chatView) => void saveSettings({ chatView })}
+            diffView={settings.diffView}
+            onDiffViewChange={(diffView) => void saveSettings({ diffView })}
             composer={settings.composer}
             runs={agentRuns.filter(
               (run) =>

@@ -39,7 +39,7 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import type { FolderListing } from '../shared/chat'
+import type { ChatRewindRequest, ChatRewindResult, FolderListing } from '../shared/chat'
 import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import {
   HOST_TAG,
@@ -66,6 +66,7 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../shared/skills'
+import type { WorkspaceCall, WorkspaceResult } from '../shared/workspace'
 
 export type HostChild = {
   stdout?: NodeJS.ReadableStream | null
@@ -149,6 +150,8 @@ export type HostRuntime = {
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
   useChatApp: (request: ChatAppRequest) => Promise<ChatAppResult>
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
+  rewindChat: (request: ChatRewindRequest) => Promise<ChatRewindResult>
+  workspace: (call: WorkspaceCall) => Promise<WorkspaceResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
   /** `read` gives the settings to work that the host starts without a message, such as a child thread. */
   provideChatSetup: (read: (root: string) => Promise<ChatSetup>) => void
@@ -672,7 +675,12 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.') || type.startsWith('chat.') || type.startsWith('skills.')) {
+    if (
+      type.startsWith('agent-run.') ||
+      type.startsWith('chat.') ||
+      type.startsWith('skills.') ||
+      type === 'workspace'
+    ) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -910,7 +918,9 @@ export function createHostRuntime(options: {
       if (action === 'discard' && run.settled === 'accepted') {
         const next =
           run.backups.length === 0
-            ? 'Choose Remove copy to remove the isolated copy.'
+            ? run.refsKept && !run.copyLeft
+              ? 'Choose Dismiss to remove it from the list.'
+              : 'Choose Remove copy to remove the isolated copy.'
             : `Choose ${run.copyKept ? 'Remove copy' : 'Dismiss'} to remove it from the list. This keeps the backups.`
         return { ok: false, error: `The edits of this run were already applied, so it was not discarded. ${next}` }
       }
@@ -1149,6 +1159,24 @@ export function createHostRuntime(options: {
       return response.type === 'chat.agent'
         ? response.result
         : { ok: false, error: 'The host could not check the agents.' }
+    },
+    rewindChat: async (rewind) => {
+      // Without the files, a rewind changes nothing in the folder of the run.
+      const runId = rewind.revertFiles ? rewind.runId : undefined
+      if (runId !== undefined && (restarting || writersIn(runId).length > 0)) {
+        const writers = await writersLeft(() => writersIn(runId))
+        if (writers.length > 0) {
+          return { ok: false, error: oldAgentWrites(writers, 'nothing was changed') }
+        }
+      }
+      const response = await request({ ...rewind, id: randomUUID(), type: 'chat.rewind' })
+      return response.type === 'chat.rewound'
+        ? response.result
+        : { ok: false, error: 'The host could not rewind the chat.' }
+    },
+    workspace: async (call) => {
+      const response = await request({ id: randomUUID(), type: 'workspace', call })
+      return response.type === 'workspace' ? response.result : { ok: false, error: 'The host could not read the files.' }
     },
     onChatEvent: (listener) => {
       chatListeners.add(listener)

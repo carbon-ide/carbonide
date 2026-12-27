@@ -21,6 +21,7 @@ import {
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import type { ChatSetup } from '../shared/chat'
+import { isWorkspaceCall } from '../shared/workspace'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -46,6 +47,7 @@ import { checkedOutBranch, findGitDir } from './briefs/git'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
 import { readChatCatalog, readProjectFolder } from './chat-catalog'
+import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
@@ -61,6 +63,7 @@ import {
 } from './skills'
 import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
+import { createWorkspaceHost } from './workspace'
 
 export type HostPort = {
   on(event: 'message', listener: (event: { data: unknown }) => void): void
@@ -205,9 +208,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
+  const checkpoints = createCheckpoints()
+  const workspace = createWorkspaceHost({
+    agentRuns,
+    checkpoints,
+    projectRoot: () => canonicalCurrentRoot ?? currentRoot,
+    openedRoot: () => currentRoot
+  })
   const chat = createChatHost({
     sessions,
     agentRuns,
+    checkpoints,
     project: () =>
       currentRoot
         ? {
@@ -669,6 +680,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.rewind') {
+      send({ id: request.id, type: 'chat.rewound', result: await chat.rewind(request) })
+      return
+    }
+
+    if (request.type === 'workspace') {
+      send({ id: request.id, type: 'workspace', result: workspace.handle(request.call) })
+      return
+    }
+
     if (request.type === 'chat.setup') {
       wantedSetups.get(request.id)?.(request.setup)
       wantedSetups.delete(request.id)
@@ -843,7 +864,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
-        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
+        const { runId, copyQuestionShown, discardToken: shownToken } = request
+        const discarded = agentRuns.discard(runId, copyQuestionShown === true, shownToken, currentRoot)
         if (!discarded.ok) {
           publishRuns()
           const { error, asksAboutCopy, discardToken } = discarded
@@ -1264,6 +1286,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true
     }
+    if (request.type === 'workspace') {
+      return isWorkspaceCall(request.call)
+    }
     return (
       request.type === 'project.open' &&
       typeof request.path === 'string' &&
@@ -1291,7 +1316,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||
         request.type === 'agent-run.accept' ||
-        request.type === 'agent-run.discard'
+        request.type === 'agent-run.discard' ||
+        request.type === 'workspace'
       ) {
         const receivedAt = Date.now()
         enqueueProjectWork(() => handleRequest(request, receivedAt))

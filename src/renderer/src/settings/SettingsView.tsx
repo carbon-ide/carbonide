@@ -116,7 +116,7 @@ export function SettingsView({
   useEffect(() => search.current?.querySelector('input')?.focus(), [focusToken])
 
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const { theme, appearance, composer, chat, chatView } = settings
+  const { theme, appearance, composer, chat, chatView, diffView } = settings
   const ownSendKey = composer.keys?.send
   const caution = project && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
 
@@ -142,6 +142,16 @@ export function SettingsView({
     words,
     control: (
       <Checkbox checked={chatView[name]} onChange={(event) => void onSave({ chatView: { [name]: event.target.checked } })}>
+        {title}
+      </Checkbox>
+    )
+  })
+
+  const diff = (title: string, name: 'colorblind' | 'collapsed', words: string): Setting => ({
+    title,
+    words,
+    control: (
+      <Checkbox checked={diffView[name]} onChange={(event) => void onSave({ diffView: { [name]: event.target.checked } })}>
         {title}
       </Checkbox>
     )
@@ -284,7 +294,9 @@ export function SettingsView({
         },
         view('Read agent messages to a screen reader', 'announceMessages', 'accessibility announce'),
         view('Read the current step to a screen reader', 'announceSteps', 'accessibility announce'),
-        view('Show the chat status in the window title', 'titleStatus', 'accessibility')
+        view('Show the chat status in the window title', 'titleStatus', 'accessibility'),
+        diff('Show changes in blue and orange, for color blindness', 'colorblind', 'accessibility diff colors'),
+        diff('Start with the files of a diff closed', 'collapsed', 'changes collapsed review')
       ]
     },
     ...(project

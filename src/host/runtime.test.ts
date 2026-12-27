@@ -2599,6 +2599,9 @@ describe('agent run isolation', () => {
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        workspace: () => null,
+        unfinishedRestore: () => null,
+        refreshReview: () => undefined,
         blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
@@ -3051,6 +3054,24 @@ describe('a live session in the folder of a run', () => {
       type: 'agent-run.updated',
       run: { status: 'review', changed: ['new.txt'] }
     })
+  })
+
+  it('leaves nothing in a repository that was moved and opened again before the run was discarded', async () => {
+    const { root, runId, respond } = await startLiveRun(false, true)
+    // A Stop after the move would already connect the run to the moved repository.
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    await respond({ id: 'close', type: 'project.close' })
+    const moved = `${root}-moved`
+    renameSync(root, moved)
+    const git = (...args: string[]): string => execFileSync('git', args, { cwd: moved, encoding: 'utf8' })
+    git('update-ref', `refs/carbonide/checkpoints/${runId}/first`, 'HEAD')
+    await respond({ id: 'reopen', type: 'project.open', path: moved })
+    expect(git('worktree', 'list', '--porcelain')).toContain(runId)
+    expect(await respond({ id: 'discard', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.discarded'
+    })
+    expect(git('for-each-ref', 'refs/carbonide')).toBe('')
+    expect(git('worktree', 'list', '--porcelain')).not.toContain(runId)
   })
 
   it('stops and discards a run whose project folder is gone while another project is open', async () => {

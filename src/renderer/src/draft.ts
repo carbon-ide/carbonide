@@ -15,7 +15,14 @@ import type { ChosenModel, ContextChip, ThreadDraft, ThreadLink } from '../../sh
 export type { ChosenModel, ContextChip } from '../../shared/threads'
 
 /** A message with everything that goes with it. The passages that it quotes are already in the text. */
-export type Draft = { text: string; files: ChatFile[]; chips: ContextChip[]; threads?: ThreadLink[] }
+export type Draft = {
+  text: string
+  files: ChatFile[]
+  chips: ContextChip[]
+  threads?: ThreadLink[]
+  /** The thread's draft that the text was made of, when it is more than what the user typed. */
+  source?: ThreadDraft
+}
 
 export const EMPTY_DRAFT: Draft = { text: '', files: [], chips: [] }
 
@@ -37,8 +44,13 @@ export function draftOf({ text, files, attached, chips = [], threads }: ThreadDr
   return { text, files: filesOf(files, attached), chips, ...(threads.length > 0 ? { threads } : {}) }
 }
 
-/** The fields of a thread's draft for a message. What it quotes stays as it is. */
-export function threadDraftOf({ text, files, chips, threads = [] }: Draft): Omit<ThreadDraft, 'quote' | 'citations'> {
+/** The fields of a thread's draft for a message. What it quotes and its review comments stay as they are. */
+export function threadDraftOf({
+  text,
+  files,
+  chips,
+  threads = []
+}: Draft): Omit<ThreadDraft, 'quote' | 'citations' | 'comments'> {
   return {
     text,
     files: files.map(({ path }) => path),

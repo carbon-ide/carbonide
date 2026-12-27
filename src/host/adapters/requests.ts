@@ -56,9 +56,9 @@ export async function handleAdapterRequest(
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.rewind') {
-    const result = await sessions.rewind(request.sessionId, request.checkpointId)
+    const result = sessions.rewind(request.sessionId, request.checkpointId)
     return result.ok
-      ? { id: request.id, type: 'adapter.rewound', changed: result.changed, skipped: result.skipped }
+      ? { id: request.id, type: 'adapter.rewound' }
       : { id: request.id, type: 'adapter.rejected', error: result.error }
   }
   if (request.type === 'adapter.control') {

@@ -17,6 +17,7 @@ import type { SkillApproval } from '../shared/skills'
 import type { CloneProgress } from '../shared/start'
 import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
+import { WORKSPACE_METHODS, type WorkspaceApi, type WorkspaceRequest } from '../shared/workspace'
 
 export type { CarbonideApi }
 
@@ -135,9 +136,16 @@ export function createCarbonideApi(): CarbonideApi {
         ipcRenderer.invoke(IPC_CHANNELS.chatFolder, root, folder, limit),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      rewind: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatRewind, request),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
+    workspace:Object.fromEntries(
+      WORKSPACE_METHODS.map((method) => [
+        method,
+        (request: WorkspaceRequest) => ipcRenderer.invoke(IPC_CHANNELS.workspace, { method, request })
+      ])
+    ) as WorkspaceApi,
     files: {
       // A page no longer sees the path of a dropped file, so only the preload can ask for it.
       pathFor: (file) => webUtils.getPathForFile(file),

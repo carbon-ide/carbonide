@@ -18,6 +18,7 @@ import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadMana
 import { fakeChat, memoryStore } from './rail.fixture'
 
 const HOUR = 3_600_000
+const CHECKPOINT = '11111111-1111-4111-8111-111111111111'
 
 let made: ThreadManager[] = []
 
@@ -790,6 +791,84 @@ describe('sending', () => {
     emit(id, { type: 'warning', message: 'The host restarted.' })
     expect(get(id).items.at(-1)).toEqual({ kind: 'note', text: 'The host restarted.' })
     expect(get(id).running).toBe(false)
+  })
+
+  it('puts a message back into the draft when something else has to be done before it can be sent', async () => {
+    const { manager, api, get, talk } = await setup()
+    const id = await talk('First')
+    const before = get(id).items
+    let refuse: (() => void) | undefined
+    api.send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          refuse = () => resolve({ ok: false, error: 'Go back first.', keepMessage: true })
+        })
+    )
+    manager.setDraft(id, { text: 'Second', files: ['/a.png'] })
+    manager.send(id)
+    manager.setDraft(id, { text: 'Typed since' })
+    refuse?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).draft).toMatchObject({ text: 'Second\n\nTyped since', files: ['/a.png'] })
+    expect(get(id).items).toEqual([...before, { kind: 'error', text: 'Go back first.' }])
+    expect(get(id).running).toBe(false)
+    expect(manager.getState().live[id]?.recovery).toBeNull()
+  })
+
+  it.each([
+    ['arrives', { ok: true }, undefined],
+    ['does not arrive', { ok: false, error: 'Host process exited', unknown: true }, 'unknown']
+  ] as const)('keeps the checkpoint of a message whose answer %s later', async (_name, answer, delivery) => {
+    const { manager, api, publish, get, openId } = await setup()
+    const id = openId()
+    let settle: () => void = () => undefined
+    api.send.mockReturnValueOnce(new Promise((resolve) => (settle = () => resolve(answer))))
+    manager.setDraft(id, { text: 'Work' })
+    manager.send(id)
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null, checkpointId: CHECKPOINT } })
+    settle()
+    await vi.advanceTimersByTimeAsync(0)
+    const prompts = get(id).items.flatMap((item) => (item.kind === 'user' ? [item] : []))
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toMatchObject({ text: 'Work', checkpoint: { id: CHECKPOINT, runId: 'run' } })
+    expect(prompts.map((item) => item.delivery)).toEqual([delivery])
+  })
+
+  it('does not count the checkpoint of a turn as kept when it goes back to a message that joined that turn', async () => {
+    const { manager, api, publish, emit, get, talk } = await setup()
+    const id = await talk('Work', null)
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'run', provider: 'claude', branch: null, checkpointId: CHECKPOINT } })
+    publish({
+      chatId: id,
+      event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities: { ...EMPTY_CAPABILITIES, steer: true } }
+    })
+    publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+    manager.setDraft(id, { text: 'Use tabs' })
+    manager.submit(id, { followUp: 'steer' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.steer).toHaveBeenCalledOnce()
+    emit(id, { type: 'session.ended', reason: 'completed' })
+
+    expect(await manager.rewind(id, 1, false)).toBe(true)
+    // The agent has both messages in one turn, so the host must not think that its session ends before the second one.
+    expect(api.rewind.mock.lastCall?.[0]).toMatchObject({ keptCheckpoints: [], history: [{ from: 'user', text: 'Work' }] })
+    expect(api.rewind.mock.lastCall?.[0]).not.toHaveProperty('checkpointId')
+    expect(texts(get(id).items)).toEqual(['Work'])
+    expect(get(id).draft.text).toBe('Use tabs')
+  })
+
+  it('sends nothing while it goes back, and keeps the message that the user writes then', async () => {
+    const { manager, api, get, talk } = await setup()
+    const id = await talk('Work')
+    let settle: () => void = () => undefined
+    api.rewind.mockReturnValueOnce(new Promise((resolve) => (settle = () => resolve({ ok: true, note: null }))))
+    const done = manager.rewind(id, 0, false)
+    manager.setDraft(id, { text: 'Typed since' })
+    manager.send(id)
+    expect(api.send).toHaveBeenCalledOnce()
+    settle()
+    expect(await done).toBe(true)
+    expect(get(id)).toMatchObject({ items: [], draft: { text: 'Work\n\nTyped since' } })
   })
 
   describe('a message that the agent may have got when the host exits', () => {
@@ -1697,6 +1776,48 @@ describe('side chats and forks', () => {
     expect(section(draft)).toBe('Active')
   })
 
+  it('starts a new run in a new thread after another one went back to before its first message', async () => {
+    const { manager, get, api, emit, publish, openId } = await setup()
+    manager.newThread()
+    const id = openId()
+    manager.setDraft(id, { text: 'Rename it' })
+    manager.send(id)
+    await vi.advanceTimersByTimeAsync(0)
+    publish({ chatId: id, event: { type: 'chat.started', runId: 'old-run', provider: 'claude', branch: 'main' } })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await manager.rewind(id, 0, false)
+    expect(get(id)).toMatchObject({ items: [], runId: 'old-run', draft: { text: 'Rename it' } })
+    manager.setDraft(id, { text: '' })
+
+    manager.newThread()
+    manager.setDraft(openId(), { text: 'Another task' })
+    manager.send(openId())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Another task' })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('runId')
+  })
+
+  it('sends no history with the first message of a new thread after a restart with an unused side chat', async () => {
+    const before = await setup()
+    const parent = await before.talk('Build it', 'Built.')
+    before.manager.setDraft(parent, { text: '/side' })
+    before.manager.send(parent)
+    const side = before.manager.getState().sideId ?? ''
+    expect(before.get(side).context).toHaveLength(2)
+    before.manager.flush()
+
+    // The parent is gone, and the side chat was loaded as a thread of its own.
+    const saved = before.store.saved['/project']!
+    const threads = saved.threads.filter(({ id }) => id === side).map((thread) => ({ ...thread, parentId: null }))
+    const after = await setup({ store: memoryStore({ '/project': { ...saved, threads } }) })
+    const fresh = after.openId()
+    expect(fresh).not.toBe(side)
+    after.manager.setDraft(fresh, { text: 'Something new' })
+    after.manager.send(fresh)
+    expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ chatId: fresh, prompt: 'Something new' })
+    expect(after.api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
+  })
+
   it('keeps a fork without text when the user leaves it, opens a new thread, discards it or restarts', async () => {
     const { manager, get, section, store, talk, openId } = await setup()
     const from = await talk('Build it', 'Built.')
@@ -2123,6 +2244,31 @@ describe('child threads', () => {
     manager.addSideResult(child)
     expect(get(parent).items.at(-1)).toMatchObject({ kind: 'side', text: 'All pass.', delegated: true })
     expect(get(parent).undelivered[0]?.text).toContain('result of a child thread')
+  })
+
+  it('gives the result of a child again after going back to before the message that took it along', async () => {
+    const { manager, emit, get, delegate, talk } = await setup()
+    const parent = await talk('Build it')
+    const child = delegate(parent)
+    emit(child, { type: 'text', text: 'All pass.' })
+    emit(child, { type: 'session.ended', reason: 'completed' })
+    manager.addSideResult(child)
+    const added = get(parent).undelivered
+    expect(added).toHaveLength(1)
+    manager.setDraft(parent, { text: 'Go on' })
+    manager.send(parent)
+    await vi.advanceTimersByTimeAsync(0)
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    expect(get(parent).undelivered).toEqual([])
+
+    await manager.rewind(parent, get(parent).items.length - 1, false)
+    expect(get(parent)).toMatchObject({ draft: { text: 'Go on' }, undelivered: added })
+    expect(get(parent).items.at(-1)).toEqual({
+      kind: 'side',
+      text: 'All pass.',
+      delegated: true,
+      id: expect.any(String)
+    })
   })
 
   it('names the model to delegate to without changing the model of the parent', async () => {

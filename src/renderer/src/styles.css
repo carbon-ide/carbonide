@@ -69,6 +69,18 @@
   --on-danger: var(--color-button-text);
   --on-needs-you: var(--color-button-text);
   --on-string: var(--color-button-text);
+  --diff-added: var(--color-string);
+  --diff-removed: var(--color-danger);
+  --diff-added-fill: var(--color-added);
+  --diff-removed-fill: var(--color-removed);
+}
+
+/* Blue and orange stay apart in the common kinds of color blindness. The built-in themes have them in these colors. */
+[data-diff-colors='colorblind'] {
+  --diff-added: var(--color-function);
+  --diff-removed: var(--color-needs-you);
+  --diff-added-fill: color-mix(in srgb, var(--diff-added) 22%, transparent);
+  --diff-removed-fill: color-mix(in srgb, var(--diff-removed) 22%, transparent);
 }
 
 html,
@@ -4774,11 +4786,301 @@ video.chat-media {
 }
 
 .chat-rail__diff .is-added {
-  background: var(--color-added);
+  background: var(--diff-added-fill);
 }
 
 .chat-rail__diff .is-removed {
-  background: var(--color-removed);
+  background: var(--diff-removed-fill);
+}
+
+.chat-pane--review {
+  border-left: 1px solid var(--color-border);
+}
+
+/* Like a side chat, the changes go below the thread when the chat is narrow. */
+@container (max-width: 559px) {
+  .chat-pane--review {
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+  }
+
+  .chat-pane--review > .review__body {
+    flex: 1 0 320px;
+  }
+}
+
+.chat-pane--review .ui-tabs {
+  flex: 1;
+  width: auto;
+}
+
+.review__body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+}
+
+.review__view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.review__tools .ui-select {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
+}
+
+.review__tools .ui-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review__tools .ui-select__list {
+  z-index: 3;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.review__tools .ui-search {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.review__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review__files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review__files button {
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.review__files button:hover {
+  background: var(--color-raised-background);
+}
+
+.review__comment {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel-background);
+}
+
+.review__code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review__input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-app-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  resize: vertical;
+}
+
+.diff__file {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.diff__file-head {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 8px;
+}
+
+.diff__path {
+  min-width: 0;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.diff__added {
+  color: var(--diff-added);
+}
+
+.diff__removed {
+  color: var(--diff-removed);
+}
+
+.diff__body {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff__hunk {
+  padding: 2px 8px;
+  overflow: hidden;
+  background: var(--color-app-background);
+  color: var(--color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff__row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.diff__cell {
+  display: flex;
+  min-width: 0;
+}
+
+.diff__cell--added {
+  background: var(--diff-added-fill);
+}
+
+.diff__cell--removed {
+  background: var(--diff-removed-fill);
+}
+
+.diff__cell--empty {
+  background: var(--color-app-background);
+}
+
+.diff__cell.is-match .diff__text {
+  text-decoration: underline;
+}
+
+.diff__cell.is-current {
+  outline: 1px solid var(--color-needs-you);
+  outline-offset: -1px;
+}
+
+.diff__number {
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  text-align: right;
+}
+
+button.diff__number {
+  cursor: pointer;
+}
+
+button.diff__number:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.diff__sign {
+  flex: none;
+  width: 14px;
+  white-space: pre;
+  user-select: none;
+}
+
+.diff__cell--added .diff__sign {
+  color: var(--diff-added);
+}
+
+.diff__cell--removed .diff__sign {
+  color: var(--diff-removed);
+}
+
+.diff__text {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.preview__frame {
+  box-sizing: border-box;
+  width: 100%;
+  height: 70vh;
+  border: 1px solid var(--color-border);
+  /* A page without its own background expects the light canvas of the browser, whatever the theme is. */
+  color-scheme: light;
+  background: Canvas;
+}
+
+.preview__code,
+.preview__markdown pre {
+  margin: 0;
+  overflow: auto;
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.preview__markdown {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.preview__markdown pre {
+  padding: 8px;
+  background: var(--color-app-background);
+}
+
+.preview__markdown code {
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.preview__link {
+  text-decoration: underline;
+}
+
+.preview__table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.preview__table th,
+.preview__table td {
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  text-align: left;
 }
 
 .product-shell__preferences {

@@ -28,6 +28,7 @@ export function stubChatApi() {
     folder: vi.fn<ChatApi['folder']>(async () => ({ files: [], more: false })),
     agents: vi.fn<ChatApi['agents']>(async () => []),
     agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
+    rewind: vi.fn<ChatApi['rewind']>(async () => ({ ok: true, note: null })),
     pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
     onEvent: vi.fn<ChatApi['onEvent']>((listener) => {
       listeners.add(listener)

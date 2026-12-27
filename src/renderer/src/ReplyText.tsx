@@ -1,6 +1,8 @@
 import katex from 'katex'
 import 'katex/dist/katex.min.css'
 import { memo, useMemo, type ReactElement } from 'react'
+import { lineInProject } from './review/fileLinks'
+import type { ReviewTarget } from './review/ReviewPane'
 import { textParts, type TextPart } from './transcriptText'
 
 /** The attribute that holds the source of a formula, for Find and for quotes. */
@@ -30,22 +32,42 @@ const Formula = memo(function Formula({
   )
 })
 
-/** What the agent wrote, with links to files and with formulas. */
-export function ReplyText({ text, onPreview }: { text: string; onPreview?: (path: string) => void }): ReactElement {
+/** What the agent wrote, with links to files and with formulas. A link to a line of the project opens the review. */
+export function ReplyText({
+  text,
+  bases = [],
+  onPreview,
+  onReview
+}: {
+  text: string
+  /** The folders of the project. */
+  bases?: string[]
+  onPreview?: (path: string) => void
+  onReview?: (target: ReviewTarget) => void
+}): ReactElement {
   const parts = useMemo(() => textParts(text), [text])
   return (
     <>
-      {parts.map(({ text: source, path, math }, index) =>
-        math ? (
-          <Formula key={index} source={source} tex={math.tex} display={math.display} />
-        ) : path && onPreview ? (
-          <button key={index} type="button" className="chat-link" title={path} onClick={() => onPreview(path)}>
+      {parts.map(({ text: source, path, math }, index) => {
+        if (math) {
+          return <Formula key={index} source={source} tex={math.tex} display={math.display} />
+        }
+        if (!path || !onPreview) {
+          return source
+        }
+        const file = onReview ? lineInProject(source, bases) : null
+        return (
+          <button
+            key={index}
+            type="button"
+            className="chat-link"
+            title={file ? `${file.path}, line ${file.line}` : path}
+            onClick={() => (file ? onReview?.({ file }) : onPreview(path))}
+          >
             {source}
           </button>
-        ) : (
-          source
         )
-      )}
+      })}
     </>
   )
 }

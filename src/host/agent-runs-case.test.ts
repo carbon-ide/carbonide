@@ -2,8 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { DiffScope } from '../shared/workspace'
 import { createAgentRunHost } from './agent-runs'
 import { commitAll, git, writeNextFiles } from './agent-runs.fixtures'
+import { createCheckpoints, endOf } from './checkpoints'
+import { readDiff } from './run-diffs'
 
 /** macOS ignores case in its temporary folder. Under WSL only the Windows drive does. */
 function findFolderThatIgnoresCase(): string | null {
@@ -97,6 +100,27 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     expect(host.accept(id, project)).toMatchObject({ ok: true, run: null })
     expect(readFileSync(join(project, 'button.tsx'), 'utf8')).toContain('edited')
     expect(spellings(project, 'button.tsx')).toEqual(['button.tsx'])
+  }, 30_000)
+
+  it('shows the old name as deleted in every diff when only the case changed', () => {
+    const root = newRoot()
+    const project = newProject(root, { 'Button.tsx': 'one\n', 'components/Card.tsx': 'two\n' })
+    const { host, id, cwd } = startRun(project, join(root, 'runs'))
+    const checkpoints = createCheckpoints()
+    const run = host.workspace(id)!
+    expect(checkpoints.save(run, 'first')).toEqual({ ok: true })
+    renameSync(join(cwd, 'Button.tsx'), join(cwd, 'button.tsx'))
+    renameSync(join(cwd, 'components'), join(cwd, 'Components'))
+    const changed = (scope: DiffScope): string[] => {
+      const diff = readDiff(run, checkpoints, scope)
+      return diff.ok ? diff.files.map(({ path, status }) => `${status} ${path}`).sort() : [diff.error]
+    }
+    const expected = ['added Components/Card.tsx', 'added button.tsx', 'deleted Button.tsx', 'deleted components/Card.tsx']
+    expect(changed({ type: 'turn', checkpointId: 'first' })).toEqual(expected)
+    // Under WSL, every file on the Windows drive can be run, so files that nobody changed are listed too.
+    expect(changed({ type: 'uncommitted' })).toEqual(expect.arrayContaining(expected))
+    expect(checkpoints.save(run, endOf('first'))).toEqual({ ok: true })
+    expect(changed({ type: 'turn', checkpointId: 'first' })).toEqual(expected)
   }, 30_000)
 
   it('accepts edits under a folder whose case on disk differs from git', () => {

@@ -44,7 +44,8 @@ describe('createMainWindowOptions', () => {
       zoomFactor: 1,
       webSecurity: true,
       allowRunningInsecureContent: false,
-      webviewTag: false
+      webviewTag: false,
+      plugins: true
     })
   })
 
