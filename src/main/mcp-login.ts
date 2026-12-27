@@ -78,9 +78,9 @@ async function listenForCode(state: string): Promise<{ redirectUrl: string; code
   // The sign-in can fail before anything waits for the code.
   code.catch(() => undefined)
   const server: Server = createServer((request, response) => {
-    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
-    // Any page can open this address, so only the answer to this sign-in counts.
-    if (url.pathname !== '/callback' || url.searchParams.get('state') !== state) {
+    // Any page can open this address, so only the answer to this sign-in counts. A path such as `//` is no URL at all.
+    const url = URL.parse(request.url ?? '/', 'http://127.0.0.1')
+    if (url?.pathname !== '/callback' || url.searchParams.get('state') !== state) {
       response.writeHead(404).end()
       return
     }

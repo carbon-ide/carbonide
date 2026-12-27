@@ -207,6 +207,7 @@ describe('a server with a sign-in page', () => {
       const back = searchParams.get('redirect_uri') ?? ''
       // Another page guesses the address first.
       expect((await fetch(`${back}?code=stolen&state=wrong`)).status).toBe(404)
+      expect((await fetch(`${new URL(back).origin}//`)).status).toBe(404)
       await fetch(`${back}?${answer(searchParams.get('state') ?? '')}`)
     })
 
