@@ -278,6 +278,19 @@ describe('ending processes where the list is made by a program', () => {
     expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
   })
 
+  it('ends what a root started when the root ends while the list is made, but sends nothing to its number', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')
+    listTimes = [1000]
+    taskkillFailsAfter = 10
+    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
+    await vi.advanceTimersByTimeAsync(500)
+    root.ended = true
+    await expect(result(ending)).resolves.toBe('running')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
+  })
+
   it('ends a root that this process does not hold from the list that shows its start', async () => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     listed = ['4 0 500', '501 4 1000', '502 501 2000'].join('\n')

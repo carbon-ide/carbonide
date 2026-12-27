@@ -325,12 +325,22 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   }
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
-    const entries = await listProcesses(target().tags, timeoutMs)
+    const begun = target()
+    const endedBefore = new Set(begun.roots.flatMap(({ pid, ended }) => (ended ? [pid] : [])))
+    const entries = await listProcesses(begun.tags, timeoutMs)
     if (!entries || entries === 'late') {
       return entries
     }
-    // The target is read again, because a root can end while the list is made.
-    const found = selectProcesses(entries, target().roots, known)
+    // A root can end while the list is made. The list can still show it, and that entry leads to what it started, so the
+    // root counts as not ended here. It is left out itself, because another process can have its number by now.
+    const { roots } = target()
+    const justEnded = new Set(roots.flatMap(({ pid, ended }) => (ended && !endedBefore.has(pid) ? [pid] : [])))
+    const listedRoots = roots.map((root) => ({
+      ...root,
+      ended: endedBefore.has(root.pid),
+      held: root.held && !root.ended
+    }))
+    const found = selectProcesses(entries, listedRoots, known).filter(({ pid }) => !justEnded.has(pid))
     found.forEach(({ pid, started }) => known.set(pid, started))
     leftover = found.length > 0
     return found
