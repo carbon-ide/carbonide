@@ -13,18 +13,22 @@ const MAX_ROWS = 1000
 /** How many rows all files together draw at first. The files after that start closed, and the user can open each one. */
 const MAX_OPEN_ROWS = 5000
 
-/** The first files, for as long as their rows fit into the limit. */
-function filesToOpen(files: Array<{ file: DiffFile; hunks: DiffHunk[] }>): Set<string> {
-  let total = 0
-  const open = new Set<string>()
-  for (const { file, hunks } of files) {
-    total += Math.min(MAX_ROWS, hunks.reduce((sum, { lines }) => sum + lines.length + 1, 0))
-    if (total > MAX_OPEN_ROWS) {
-      break
-    }
-    open.add(file.path)
+type ParsedFile = { file: DiffFile; hunks: DiffHunk[] }
+
+/**
+ * Decides which of the new files start open: the first ones, for as long as their rows fit into the limit together with
+ * the files that are open already. A file keeps its decision, so a refresh does not close it while the user reads it.
+ */
+function decideOpen(files: ParsedFile[], decided: Map<string, boolean>): void {
+  const rowsOf = ({ hunks }: ParsedFile): number =>
+    Math.min(MAX_ROWS, hunks.reduce((sum, { lines }) => sum + lines.length + 1, 0))
+  let total = files.reduce((sum, item) => sum + (decided.get(item.file.path) ? rowsOf(item) : 0), 0)
+  let fits = true
+  for (const item of files.filter(({ file }) => !decided.has(file.path))) {
+    total += rowsOf(item)
+    fits &&= total <= MAX_OPEN_ROWS
+    decided.set(item.file.path, fits)
   }
-  return open
 }
 
 /** A message of the thread whose changes can be shown. */
@@ -320,7 +324,16 @@ export function ChangesView({
     () => (result?.ok ? result.files.map((file) => ({ file, hunks: parsePatch(file.patch ?? '') })) : []),
     [result]
   )
-  const startsOpen = useMemo(() => filesToOpen(files), [files])
+  const comparison = JSON.stringify([runId, scope])
+  const decisions = useRef({ comparison, open: new Map<string, boolean>() })
+  const startsOpen = useMemo(() => {
+    if (decisions.current.comparison !== comparison) {
+      decisions.current = { comparison, open: new Map() }
+    }
+    const { open } = decisions.current
+    decideOpen(files, open)
+    return new Set(files.map(({ file }) => file.path).filter((path) => open.get(path)))
+  }, [files, comparison])
 
   const query = text.trim().toLowerCase()
   const found = useMemo(
@@ -404,7 +417,7 @@ export function ChangesView({
       ) : null}
       {result?.ok && files.length === 0 ? <p className="chat-rail__weak">No changes.</p> : null}
       {!view.collapsed && startsOpen.size < files.length ? (
-        <p className="chat-rail__weak">{`There are many changes, so only the first ${startsOpen.size} files start open.`}</p>
+        <p className="chat-rail__weak">{`There are many changes, so only ${startsOpen.size} of ${files.length} files start open.`}</p>
       ) : null}
       {scope && !result ? <p className="chat-rail__weak">Loading changes.</p> : null}
       {!scope && history ? <p className="chat-rail__weak">There are no changes to show yet.</p> : null}
