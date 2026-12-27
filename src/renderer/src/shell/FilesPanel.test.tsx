@@ -34,11 +34,15 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
     },
     graph: { onUpdated: () => () => undefined }
   } as unknown as CarbonideApi
-  render(<FilesPanel api={api} root={ROOT} changes={new Map(Object.entries(changes))} visible />)
+  const panel = (made: Record<string, ChangedFile[]>) => (
+    <FilesPanel api={api} root={ROOT} changes={new Map(Object.entries(made))} visible />
+  )
+  const { rerender } = render(panel(changes))
   await act(async () => undefined)
   return {
     preview: filesApi.preview,
     user: userEvent.setup(),
+    setChanges: (next: Record<string, ChangedFile[]>) => act(async () => rerender(panel(next))),
     /** Something in the project changes, and the host answers this from now on. */
     change: (next: Partial<ChatCatalog>) =>
       act(async () => {
@@ -143,6 +147,42 @@ it.each([
   await change(listed)
   expect(rows()).toContain('index.mdxchanged')
   expect(rows()).not.toContain('other.mdx')
+})
+
+it('leaves out a closed folder that is gone when the list of its parent is cut or cannot be read', async () => {
+  const contents: Record<string, Awaited<ReturnType<ChatApi['folder']>>> = {
+    'content/': { files: ['content/alpha/', 'content/other/'], more: true },
+    'content/alpha/': { files: ['content/alpha/a.ts'], more: false }
+  }
+  read.mockImplementation(async (_root, path) => contents[path] ?? { files: [], more: false, unreadable: true })
+  const listed = { files: ['content/'], partial: ['content/'] }
+  const { change, user } = await setup(listed)
+  await user.click(screen.getByRole('treeitem', { name: 'content' }))
+  await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
+  expect(rows()).toEqual(['content', 'alpha', 'a.ts', 'other', 'Show more files'])
+  await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
+
+  contents['content/'] = { files: ['content/other/'], more: true }
+  await change(listed)
+  expect(rows()).toEqual(['content', 'other', 'Show more files'])
+  contents['content/'] = { files: ['content/other/'], more: false }
+  await change(listed)
+  expect(rows()).toEqual(['content', 'other'])
+  delete contents['content/']
+  await change(listed)
+  expect(rows()).toEqual(['content', 'other'])
+})
+
+it('leaves out a deleted folder past the limit as soon as its change is accepted', async () => {
+  read.mockResolvedValue({ files: ['zebra/index.mdx'], more: false })
+  const { setChanges } = await setup(
+    { files: ['a.ts'], partial: [''] },
+    { 'zebra/index.mdx': [{ runId: 'run', cwd: '/copies/1', deleted: true }] }
+  )
+  expect(rows()).toEqual(['zebra', 'index.mdxdeleted', 'a.ts', 'Show more files'])
+  // The new list comes later.
+  await setChanges({})
+  expect(rows()).toEqual(['a.ts', 'Show more files'])
 })
 
 it('leaves out what was read in a folder whose parent is gone', async () => {

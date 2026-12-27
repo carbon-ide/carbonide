@@ -73,7 +73,10 @@ export function pagesToRead(
   return [...(top !== undefined && incomplete('') ? [['', top] as [string, number]] : []), ...inside(nodes)]
 }
 
-/** Reads the folders in `wanted`, the JSON of `pagesToRead`, and reads them again with each new list. */
+/**
+ * Reads the folders in `wanted`, the JSON of `pagesToRead`, and reads them again with each new list. The pages of other
+ * folders are dropped, because nothing would tell that such a folder is gone when the list of its parent is cut.
+ */
 export function useFolderPages(
   api: { chat: Pick<ChatApi, 'folder'> } | undefined,
   root: string,
@@ -86,7 +89,13 @@ export function useFolderPages(
       return
     }
     let stopped = false
-    for (const [folder, limit] of JSON.parse(wanted) as ReturnType<typeof pagesToRead>) {
+    const folders = JSON.parse(wanted) as ReturnType<typeof pagesToRead>
+    const isWanted = new Set(folders.map(([folder]) => folder))
+    setPages((before) => {
+      const kept = [...before].filter(([folder]) => isWanted.has(folder))
+      return kept.length === before.size ? before : new Map(kept)
+    })
+    for (const [folder, limit] of folders) {
       void api.chat
         .folder(root, folder, limit)
         .catch(() => null)
