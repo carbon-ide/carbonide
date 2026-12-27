@@ -125,7 +125,6 @@ describe('the thread tabs', () => {
     const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
     const style = document.createElement('style')
     style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
-    document.head.append(style)
     // This browser has no layout, so it does not know this function.
     const reveal = vi.fn()
     Element.prototype.scrollIntoView = reveal
@@ -136,6 +135,8 @@ describe('the thread tabs', () => {
         await finished(rail, title)
       }
       expect(names()).toEqual(titles)
+      // Added only now, because every render and click is much slower with the whole stylesheet.
+      document.head.append(style)
       expect(getComputedStyle(screen.getByRole('tablist', { name: 'Open threads' })).overflowX).toBe('auto')
 
       await rail.user.click(tab('Task 1'))
