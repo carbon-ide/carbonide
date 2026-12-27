@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from 'chokidar'
-import { mkdirSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, realpathSync, watch as watchPath, type FSWatcher as PathWatcher } from 'node:fs'
+import { basename, join } from 'node:path'
 import { readContainedFile } from '../host/contained-file'
 import {
   BUILT_IN_THEMES,
@@ -228,6 +228,22 @@ export function createThemes(options: {
   const watching = new Promise<void>((resolve) => {
     watcher.once('ready', () => resolve())
   })
+  const restartWatch = (): void => {
+    void watcher.close()
+    watcher = startWatch()
+  }
+  // A watch ends when its folder is deleted, and does not come back with the folder. Only the folder around it tells
+  // that something else made it again.
+  let around: PathWatcher | undefined
+  try {
+    around = watchPath(userDataDir, (event, name) => {
+      if (event === 'rename' && name === basename(folder)) {
+        restartWatch()
+      }
+    }).on('error', (error) => console.error('A new themes folder is not noticed.', error))
+  } catch (error) {
+    console.error('A new themes folder is not noticed.', error)
+  }
 
   return {
     state: () => state,
@@ -235,14 +251,13 @@ export function createThemes(options: {
     files,
     restoreFolder: () => {
       mkdirSync(folder, { recursive: true })
-      // A watch ends when its folder is deleted, and does not come back with the folder, whoever makes that again.
-      void watcher.close()
-      watcher = startWatch()
+      restartWatch()
     },
     settingsChanged: publish,
     watching,
     close: async () => {
       clearTimeout(timer)
+      around?.close()
       await watcher.close()
     }
   }
