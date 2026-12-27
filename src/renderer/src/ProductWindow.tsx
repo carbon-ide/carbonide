@@ -16,9 +16,12 @@ import {
   type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
+import { chatKeys } from '../../shared/keys'
 import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
+import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
+import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
 import { LogoMark } from './LogoMark'
 import { EffortKeyFields } from './ModelPicker'
@@ -112,6 +115,8 @@ export function ProductWindow(): ReactElement {
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Why the key that was chosen for Send was not saved. */
+  const [sendProblem, setSendProblem] = useState<string | null>(null)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
@@ -708,6 +713,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const ownSendKey = settings.composer.keys?.send
   const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = skillsRun
     ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
@@ -921,15 +927,30 @@ export function ProductWindow(): ReactElement {
           />
           <Select
             label="Send with"
-            value={settings.composer.sendKey}
+            value={ownSendKey ? 'own' : settings.composer.sendKey}
             options={[
               { value: 'enter', label: 'Enter' },
-              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' },
+              ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
             ]}
-            onValueChange={(value) =>
-              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
-            }
+            onValueChange={(value) => {
+              if (value === 'own') {
+                return
+              }
+              const sendKey = value === 'mod-enter' ? 'mod-enter' : 'enter'
+              const taken = sendKeyProblem(settings.composer, sendKey, settings.chat.effortKeys)
+              setSendProblem(taken)
+              if (!taken) {
+                const { send, ...keys } = settings.composer.keys ?? {}
+                saveSettings({ composer: { sendKey, ...(send ? { keys } : {}) } })
+              }
+            }}
           />
+          {sendProblem ? (
+            <p className="chat-rail__hint" role="alert">
+              {sendProblem}
+            </p>
+          ) : null}
           {projectRoot && projectFolder && agent ? (
             <Select
               label="Permissions for new chats in this project"
@@ -997,7 +1018,34 @@ export function ProductWindow(): ReactElement {
               }}
             />
           ))}
-          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+          <EffortKeyFields
+            preferences={settings.chat}
+            savePreferences={savePreferences}
+            isTaken={(shortcut) => usedBy(shortcut, chatKeys(settings.composer), undefined) !== null}
+          />
+          <ChatKeyFields
+            settings={settings.composer}
+            effortKeys={settings.chat.effortKeys}
+            onChange={(keys) => {
+              setSendProblem(null)
+              saveSettings({ composer: { keys } })
+            }}
+          />
+          {api ? (
+            <McpServerFields
+              api={api.mcp}
+              servers={settings.mcpServers}
+              onChange={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
+            />
+          ) : null}
+          {api && projectRoot ? (
+            <SkillFields
+              catalog={api.chat.catalog}
+              root={projectRoot}
+              hidden={settings.hiddenSkills[projectRoot] ?? []}
+              onChange={(names) => saveSettings({ hiddenSkills: { root: projectRoot, names } })}
+            />
+          ) : null}
         </div>
       </Dialog>
     </div>

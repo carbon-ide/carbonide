@@ -24,7 +24,7 @@ import {
   type PermissionMode,
   type VendorProvider
 } from '../shared/adapters'
-import type { ChatMessage } from '../shared/chat'
+import type { ChatMessage, ChatSetup } from '../shared/chat'
 import {
   HOST_MESSAGE,
   isChatEvent,
@@ -123,6 +123,8 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
   const shown = new Map<string, FolderIdentity | null>()
   const chatEvents: ChatEvent[] = []
   const adapterEvents: AdapterEvent[] = []
+  /** What the main process answers when the host asks for the settings. */
+  const settings: { now: ChatSetup | null } = { now: null }
   let post: ((event: { data: unknown }) => void) | undefined
   host.attachPort({
     on: (_event, listener) => {
@@ -135,6 +137,9 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
         responses.set(envelope.id, envelope)
       } else if (envelope.event.type === 'chat.event') {
         chatEvents.push(envelope.event.payload)
+      } else if (envelope.event.type === 'chat.setup-wanted') {
+        const { id } = envelope.event.payload
+        post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup: settings.now } } })
       } else if (envelope.event.type === 'adapter.event') {
         adapterEvents.push(envelope.event.payload)
       }
@@ -181,7 +186,7 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
   }
 
   await request({ type: 'project.open', path: root })
-  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents }
+  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents, settings }
 }
 
 describe('a chat turn', () => {
@@ -2070,6 +2075,22 @@ describe('a delegated child thread', () => {
     expect(existsSync(join(rig.root, 'child.txt'))).toBe(true)
     expect(existsSync(join(rig.root, 'parent.txt'))).toBe(false)
     expect((await rig.runs()).map(({ changed }) => changed)).toContainEqual(['parent.txt'])
+  })
+
+  it.each([
+    ['the login as it is now', 'new', 'Bearer new'],
+    ['the login of its parent when the settings cannot be read', null, 'Bearer old']
+  ])('gets %s', async (_what, renewed, expected) => {
+    const setup = (token: string): ChatSetup => ({
+      mcpServers: { web: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: `Bearer ${token}` } } },
+      mcpLogins: ['web']
+    })
+    const rig = await delegating()
+    await rig.start(setup('old'))
+    rig.settings.now = renewed === null ? null : setup(renewed)
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(rig.agent.turns[1]?.context.mcpServers?.web).toMatchObject({ headers: { Authorization: expected } })
   })
 
   it.each([

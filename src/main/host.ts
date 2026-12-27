@@ -25,6 +25,7 @@ import {
   type ChatResult,
   type ChatSendRequest,
   type ChatSendResult,
+  type ChatSetup,
   type ChatSteerRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
@@ -37,6 +38,7 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import {
   HOST_TAG,
   LONGEST_LIST_MS,
@@ -132,7 +134,8 @@ export type HostRuntime = {
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
+  /** `setup` adds to the request what takes a while to find out. The chat can be stopped during that time too. */
+  sendChat: (request: ChatSendRequest, setup?: () => Promise<Partial<ChatSendRequest>>) => Promise<ChatSendResult>
   steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
   controlChat: (request: ChatControlRequest) => Promise<ChatResult>
   getChatCatalog: (root: string) => Promise<ChatCatalog>
@@ -141,8 +144,11 @@ export type HostRuntime = {
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  useChatApp: (request: ChatAppRequest) => Promise<ChatAppResult>
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
+  /** `read` gives the settings to work that the host starts without a message, such as a child thread. */
+  provideChatSetup: (read: (root: string) => Promise<ChatSetup>) => void
 }
 
 type Pending = {
@@ -155,6 +161,7 @@ const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
+const STOPPED = 'The turn was stopped before the agent started.'
 const HOST_RESTART_TRIES = 3
 /** How long a restart waits before it looks again for processes that are left. */
 const RESTART_PAUSE_MS = 1000
@@ -164,7 +171,6 @@ const RESTART_WAITS =
 const WRITER_LOOK_PAUSES_MS = [1000, 5000, 15_000, 30_000, 60_000]
 const oldAgentWrites = (result: string): string =>
   `An agent from before the background process restarted can still be writing in the folder of its run, so ${result}. Try again in a moment. If this message stays, end the process of that agent yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.`
-const STOPPED_BEFORE_START = 'The turn was stopped before the agent started.'
 const RESTART_UNSURE =
   'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
@@ -232,6 +238,7 @@ export function createHostRuntime(options: {
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
   const chatListeners = new Set<(event: ChatEvent) => void>()
+  let readChatSetup: ((root: string) => Promise<ChatSetup>) | null = null
   /** The session of each chat turn that is running, by chat id. */
   const chatTurns = new Map<string, string>()
   /** The last session of each chat that the running host knows, by chat id. */
@@ -241,6 +248,8 @@ export function createHostRuntime(options: {
    * begin before the last one is answered.
    */
   const startingChats = new Map<string, number>()
+  /** The sends among them that still wait for their setup, so the host does not know them yet. */
+  const settingUp = new Set<{ chatId: string; stopped: boolean }>()
   /** The messages that wait for the look for old agents. A stop takes them out, because no host has them yet. */
   const heldMessages = new Set<{ chatId: string }>()
   /** The runs of the last list that a host sent. */
@@ -342,6 +351,9 @@ export function createHostRuntime(options: {
       }
       if (event?.type === 'chat.event' && isChatEvent(event.payload)) {
         publishChat(event.payload)
+      }
+      if (event?.type === 'chat.setup-wanted') {
+        void answerSetup(event.payload)
       }
       return
     }
@@ -671,10 +683,10 @@ export function createHostRuntime(options: {
   }
 
   /** Until the host answers, the work has no session here that a closing window could stop. */
-  async function whileStarting(chatId: string, start: () => Promise<ChatSendResult>): Promise<ChatSendResult> {
+  async function whileStarting(chatId: string, work: () => Promise<ChatSendResult>): Promise<ChatSendResult> {
     startingChats.set(chatId, (startingChats.get(chatId) ?? 0) + 1)
     try {
-      return await start()
+      return await work()
     } finally {
       const left = (startingChats.get(chatId) ?? 1) - 1
       if (left > 0) {
@@ -692,13 +704,13 @@ export function createHostRuntime(options: {
       heldMessages.add(held)
       const ended = await oldWritersEnded()
       if (!heldMessages.delete(held)) {
-        return { ok: false, error: STOPPED_BEFORE_START }
+        return { ok: false, error: STOPPED }
       }
       if (!ended) {
         return { ok: false, error: oldAgentWrites('the message was not sent') }
       }
     }
-    return requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
+    return deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.send' }))
   }
 
   async function changeSkills(payload: SkillsHostRequest): Promise<SkillsResult> {
@@ -708,9 +720,49 @@ export function createHostRuntime(options: {
       : { ok: false, changed: [], error: 'The host could not change the files.' }
   }
 
+  async function sendChat(
+    chat: ChatSendRequest,
+    setup?: () => Promise<Partial<ChatSendRequest>>
+  ): Promise<ChatSendResult> {
+    if (!setup) {
+      return sendMessage(chat)
+    }
+    const waiting = { chatId: chat.chatId, stopped: false }
+    settingUp.add(waiting)
+    let added: Partial<ChatSendRequest>
+    try {
+      added = await setup()
+    } finally {
+      settingUp.delete(waiting)
+    }
+    // The look for old agents comes after the setup, because the host can also crash while the setup is read.
+    return waiting.stopped ? { ok: false, error: STOPPED } : sendMessage({ ...chat, ...added })
+  }
+
+  /** Always answers, because a chat in the host waits for it. */
+  async function answerSetup({ id, root }: { id: string; root: string }): Promise<void> {
+    let setup: ChatSetup | null = null
+    try {
+      setup = (await readChatSetup?.(root)) ?? null
+    } catch {
+      // The host goes on with the settings of the last message.
+    }
+    await request({ id, type: 'chat.setup', setup }).catch(() => {
+      // The host is gone, and its chats with it.
+    })
+  }
+
   async function stopChat(chatId: string): Promise<ChatResult> {
+    const waiting = [...settingUp].filter((send) => send.chatId === chatId)
+    for (const send of waiting) {
+      send.stopped = true
+    }
     const held = [...heldMessages].filter((message) => message.chatId === chatId)
     held.forEach((message) => heldMessages.delete(message))
+    // The host knows nothing about these, so it would say that no turn is running.
+    if (waiting.length > 0 && waiting.length === startingChats.get(chatId) && !chatTurns.has(chatId)) {
+      return { ok: true }
+    }
     const result = await requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
     return held.length > 0 ? { ok: true } : result
   }
@@ -978,7 +1030,7 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
       return response.type === 'chat.limits' ? response.windows : []
     },
-    sendChat: (chat) => deliverChat(whileStarting(chat.chatId, () => sendMessage(chat))),
+    sendChat: (chat, setup) => whileStarting(chat.chatId, () => sendChat(chat, setup)),
     steerChat: (chat) => deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' })),
     controlChat: (chat) =>
       whileStarting(chat.chatId, () => requestChat({ ...chat, id: randomUUID(), type: 'chat.control' })),
@@ -1004,6 +1056,12 @@ export function createHostRuntime(options: {
       }
     },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    useChatApp: async (wish) => {
+      const response = await request({ ...wish, id: randomUUID(), type: 'chat.app' })
+      return response.type === 'chat.app-done'
+        ? response.result
+        : { ok: false, error: 'The host could not answer the app.' }
+    },
     chatAgent: async (chatId) => {
       const response = await request({ id: randomUUID(), type: 'chat.agent', chatId })
       return response.type === 'chat.agent'
@@ -1012,6 +1070,9 @@ export function createHostRuntime(options: {
     },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
+    },
+    provideChatSetup: (read) => {
+      readChatSetup = read
     }
   }
 }

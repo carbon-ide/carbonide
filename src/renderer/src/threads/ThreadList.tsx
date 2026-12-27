@@ -1,5 +1,6 @@
 import { useState, type DragEvent, type ReactElement } from 'react'
 import { isDraft, type Thread } from '../../../shared/threads'
+import { REGION } from '../ChatKeys'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
 import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
 import {
@@ -291,7 +292,7 @@ export function ThreadList({
   }
 
   return (
-    <nav className="thread-list" aria-label="Threads" style={{ width }}>
+    <nav className="thread-list" aria-label="Threads" style={{ width }} {...{ [REGION]: 'threads' }}>
       <div className="thread-list__top">
         <SearchField
           label="Search threads"

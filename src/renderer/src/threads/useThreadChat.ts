@@ -80,6 +80,10 @@ function actionsOf(manager: ThreadManager | null, id: string | null): Omit<Chat,
     resume: run((to, thread) => to.resumeQueue(thread)),
     stop: run((to, thread) => to.stop(thread)),
     answer: run((to, thread, request, reply) => to.answer(thread, request, reply)),
+    useApp: async (server, action) =>
+      manager && id !== null
+        ? manager.useApp(id, server, action)
+        : { ok: false, error: 'This thread can only be read.' },
     decline: run((to, thread, request, draft) => to.decline(thread, request, draft)),
     attach: run((to, thread, request) => to.pickAnswerFiles(thread, request)),
     detach: run((to, thread, request, path) => to.dropAnswerFile(thread, request, path)),

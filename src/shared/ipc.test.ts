@@ -216,7 +216,9 @@ describe('theme and settings', () => {
       chat: { ...DEFAULT_SETTINGS.chat, lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      mcpServers: [],
+      hiddenSkills: {}
     })
   })
 })

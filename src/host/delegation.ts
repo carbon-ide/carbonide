@@ -4,7 +4,6 @@ import {
   isAdapterProvider,
   widestMode,
   type AdapterEvent,
-  type AdapterMcpServers,
   type PermissionMode
 } from '../shared/adapters'
 import {
@@ -16,7 +15,7 @@ import {
   type ModelChoice
 } from '../shared/chat'
 import type { SessionHost } from './adapters/session'
-import { createDelegateServer, type DelegateInput, type ToolReply } from './delegate-server'
+import { createDelegateServer, type DelegateInput, type DelegateTools, type ToolReply } from './delegate-server'
 
 /** Some agents give up on a tool after a minute, so a call returns before that and the agent asks again. */
 const WAIT_MS = 45_000
@@ -66,6 +65,8 @@ export type DelegationOptions = {
   stop: (chatId: string) => boolean
   /** The last thing that the agent of a chat wrote. */
   lastReply: (chatId: string) => string | null
+  /** Shows a page in the thread. It is no work for another agent, but the same server offers it. */
+  show: DelegateTools['show']
 }
 
 export type Delegation = ReturnType<typeof createDelegation>
@@ -76,9 +77,9 @@ function refused(text: string): ToolReply {
 
 /** Lets an agent start child chats. Each one is an ordinary chat with its own run, so the user can go on with it. */
 export function createDelegation(options: DelegationOptions) {
-  const { turnOf, describe, publish, start, stop, lastReply, waitMs = WAIT_MS } = options
+  const { turnOf, describe, publish, start, stop, lastReply, show, waitMs = WAIT_MS } = options
   const tasks = new Map<string, Task>()
-  const server = createDelegateServer({ delegate, wait })
+  const server = createDelegateServer({ delegate, wait, show })
 
   const tasksOf = (parentId: string): Task[] => [...tasks.values()].filter((task) => task.parentId === parentId)
 
@@ -255,7 +256,7 @@ export function createDelegation(options: DelegationOptions) {
   }
 
   return {
-    serversFor: (chatId: string): Promise<AdapterMcpServers> => server.serversFor(chatId),
+    serversFor: server.serversFor,
 
     /** The mode that a child started in. Undefined for a chat that this host did not delegate. */
     startedMode: (chatId: string): PermissionMode | undefined => tasks.get(chatId)?.permissionMode,
