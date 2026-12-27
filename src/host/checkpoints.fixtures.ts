@@ -6,7 +6,8 @@ import { createCheckpoints } from './checkpoints'
 
 /** A run of a project with checkpoints, without a chat and an agent around it. */
 export function openCheckpoints(project: string) {
-  const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-checkpoint-runs-')) })
+  const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-checkpoint-runs-'))
+  const host = createAgentRunHost({ runsDir })
   const started = host.start(project)
   if (!started.ok) {
     throw new Error(started.error)
@@ -19,7 +20,7 @@ export function openCheckpoints(project: string) {
     }
     return run
   }
-  return { host, id, cwd, workspace, checkpoints: createCheckpoints() }
+  return { host, runsDir, id, cwd, workspace, checkpoints: createCheckpoints() }
 }
 
 /** File permissions stop neither an administrator nor Windows from writing into a folder. */

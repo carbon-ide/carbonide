@@ -14,7 +14,15 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
-import { copyFile, ensureParent, hashFile, removeEmptyParents, removeFileOrLink, writeJson } from './run-files'
+import {
+  copyFile,
+  ensureParent,
+  followInside,
+  hashFile,
+  removeEmptyParents,
+  removeFileOrLink,
+  writeJson
+} from './run-files'
 import { git, gitBytes, type GitResult } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
@@ -435,13 +443,11 @@ export function createCheckpoints(): Checkpoints {
         const reason = `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}`
         const lost = changes.undo()
         if (lost.length > 0) {
-          const places = lost
-            .map(({ path, kept }) => `${path} is kept at ${kept} and belongs at ${join(run.folder, path)}`)
-            .join('; ')
+          const places = keptPlaces(lost, run.folder)
           return {
             ok: false,
             // Accept takes a file that is missing in the isolated copy for one that the agent deleted.
-            error: `${reason} These files could not be put back either: ${places}. Before Accept, put each of them back at its path in the isolated copy, because Accept removes every file from the open project that is missing there. Copying them to another folder is only enough before Discard. Both delete the kept files.`
+            error: `${reason} These files could not be put back either: ${places}. Accept is refused until each of them is back at its path in the isolated copy, or its kept file is removed. Accept deletes a file from the open project when it is missing in the copy. Discard deletes the kept files.`
           }
         }
         changes.forget()
@@ -467,10 +473,49 @@ type FileChanges = {
   forget: () => void
 }
 
+const RESTORE_PREFIX = 'restore-'
+const TAKEN = 'taken'
+
+/** All files and links below a folder. */
+function filesBelow(folder: string, prefix = ''): string[] {
+  return readdirSync(join(folder, prefix), { withFileTypes: true }).flatMap((entry) => {
+    const path = `${prefix}${entry.name}`
+    return entry.isDirectory() ? filesBelow(folder, `${path}/`) : [path]
+  })
+}
+
+/**
+ * The files that a failed restore took out of the isolated copy and could not put back, while they are missing there.
+ * The place where a file is kept ends with its path, so this also works after a restart.
+ */
+export function filesToPutBack(runDir: string, copy: string): Array<{ path: string; kept: string }> {
+  return readdirSync(runDir)
+    .filter((name) => name.startsWith(RESTORE_PREFIX) && existsSync(join(runDir, name, TAKEN)))
+    .flatMap((name) => {
+      const taken = join(runDir, name, TAKEN)
+      // The first folder is the number of the step, so one path can be taken twice.
+      return filesBelow(taken)
+        .filter((place) => place.includes('/'))
+        .map((place) => ({ path: place.slice(place.indexOf('/') + 1), kept: join(taken, place) }))
+    })
+    .filter(({ path }) => {
+      // Accept does not look behind links, so a file there is missing for it too.
+      const place = join(copy, path)
+      const found = followInside([{ folder: copy }], place)
+      return !found.ok || found.missing || found.path !== place
+    })
+}
+
+/** Says for each file where it is and where it has to go. */
+export function keptPlaces(files: Array<{ path: string; kept: string }>, copy: string): string {
+  return files.map(({ path, kept }) => `${path} is kept at ${kept} and belongs at ${join(copy, path)}`).join('; ')
+}
+
 /** Nothing is deleted before all files of a restore are in place, so a restore that fails can be undone. */
 function trackChanges(run: RunWorkspace): FileChanges {
-  const folder = join(run.runDir, `restore-${randomUUID()}`)
-  const taken = join(folder, 'taken')
+  const id = randomUUID()
+  const folder = join(run.runDir, `${RESTORE_PREFIX}${id}`)
+  const taken = join(folder, TAKEN)
   /** `kept` is where the earlier file is, or null for a file that the restore wrote. */
   const steps: Array<{ path: string; kept: string | null }> = []
 
@@ -479,7 +524,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
     if (!entryAt(absolute)) {
       return
     }
-    const kept = join(taken, String(steps.length))
+    const kept = join(taken, String(steps.length), path)
     ensureParent(kept)
     renameSync(absolute, kept)
     steps.push({ path, kept })
@@ -524,8 +569,15 @@ function trackChanges(run: RunWorkspace): FileChanges {
       return lost
     },
     forget: () => {
+      let unused = join(run.runDir, `unused-${id}`)
       try {
-        rmSync(folder, { recursive: true, force: true })
+        // By another name first, so files that cannot be deleted now are not taken for ones that have to go back.
+        renameSync(folder, unused)
+      } catch {
+        unused = folder
+      }
+      try {
+        rmSync(unused, { recursive: true, force: true })
       } catch {
         // The folder is deleted with the run.
       }
