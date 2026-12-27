@@ -70,6 +70,7 @@ export function startAgentProcess(
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => {
       root.ended = true
+      root.oursUntil = Date.now()
       // Another process can get the number from now on, also while something below the root still runs.
       changed()
       resolve()

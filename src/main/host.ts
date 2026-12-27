@@ -179,8 +179,8 @@ type HostProcesses = {
   tag: string
   host: ProcessRoot | null
   agents: ProcessRoot[]
-  /** The exit of the host was reported. */
-  exited: boolean
+  /** When the exit of the host was reported. */
+  exitedAt?: number
   /** The window was told that the turns of this host ended, so nothing more from it is passed on. */
   released: boolean
   tree: HostTree | null
@@ -193,7 +193,8 @@ function isProcessRoot(value: unknown): value is ProcessRoot {
   return (
     typeof root?.pid === 'number' &&
     typeof root.startedAt === 'number' &&
-    (root.started === undefined || typeof root.started === 'string')
+    (root.started === undefined || typeof root.started === 'string') &&
+    (root.oursUntil === undefined || typeof root.oursUntil === 'number')
   )
 }
 
@@ -215,7 +216,7 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
-  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false, tree: null }
+  let processes: HostProcesses = { tag: '', host: null, agents: [], released: false, tree: null }
   /**
    * Earlier hosts with agents that can still write, and how long the last look for them could take. The running host
    * does not know these agents, so everything that touches an existing run is held back here.
@@ -386,10 +387,15 @@ export function createHostRuntime(options: {
   }
 
   /** What a host started, as it is known now. The exit of the host can be reported while its processes are ended. */
-  function targetOf({ tag, host, agents, exited }: HostProcesses): ProcessTarget {
+  function targetOf({ tag, host, agents, exitedAt }: HostProcesses): ProcessTarget {
+    const exited = exitedAt !== undefined
     // The host is a child of this process, which holds it until its exit is reported.
-    const roots = host ? [{ ...host, ended: exited, held: !exited }] : []
-    return { roots: [...roots, ...agents], tags: [`${HOST_TAG}=${tag}`] }
+    const roots: ProcessRoot[] = host ? [{ ...host, ended: exited, held: !exited }] : []
+    return {
+      // The host saw when an agent ended before it. Nobody saw the end of the others, so the exit of the host counts.
+      roots: [...roots, ...agents].map((root) => ({ ...root, oursUntil: root.oursUntil ?? exitedAt })),
+      tags: [`${HOST_TAG}=${tag}`]
+    }
   }
 
   /**
@@ -496,7 +502,7 @@ export function createHostRuntime(options: {
         // Closing the app during the rounds below ends these too.
         noteWriters(left, result === 'gone', CRASH_END_MS)
         // Without a process list, the end of the host itself is all that can be known.
-        const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exited)
+        const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exitedAt !== undefined)
         if (!canStart() && !stopped) {
           notice(RESTART_WAITS)
         }
@@ -533,7 +539,7 @@ export function createHostRuntime(options: {
   function spawn(): void {
     const tag = randomUUID()
     const nextChild = options.fork(tag)
-    const started: HostProcesses = { tag, host: null, agents: [], exited: false, released: false, tree: null }
+    const started: HostProcesses = { tag, host: null, agents: [], released: false, tree: null }
     started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
@@ -562,7 +568,7 @@ export function createHostRuntime(options: {
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
     nextChild.on('exit', (code) => {
-      started.exited = true
+      started.exitedAt = Date.now()
       // A stop that was asked for has already let go of the child.
       if (child !== nextChild) {
         return

@@ -17,6 +17,11 @@ export type ProcessRoot = {
   /** It is known to be gone, so another process can have its number by now. */
   ended?: boolean
   /**
+   * When its exit, or the crash of the host that reported it, was seen, in milliseconds. What has its number as parent
+   * and started after that can belong to a later program.
+   */
+  oursUntil?: number
+  /**
    * This process started it and still has its open child handle. On Windows that keeps the number from being used again
    * until the exit is reported. Never sent to another process, which has no such handle.
    */
@@ -325,6 +330,16 @@ function numberInUse(pid: number): boolean {
   }
 }
 
+/** False for a process that this user may not end, such as one that was started with sudo. */
+function takesSignals(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'EPERM'
+  }
+}
+
 function toRoot({ pid, started, startedAt }: ProcessEntry): ProcessRoot {
   return { pid, started, startedAt: startedAt ?? 0 }
 }
@@ -361,8 +376,10 @@ export type ProcessTree = {
    * follows a `running`. SIGKILL is then left to that call if this one has too little time for the full wait.
    *
    * Set `later` for every call after the first cleanup, when other programs can have got the numbers of the target. Only
-   * a process that a list showed as part of the target with the same start, or that has a tag, then gets a signal,
-   * together with what is below it while it runs. Anything else that may belong to the target only counts as `running`.
+   * a process that a list showed as part of the target with the same start, that has a tag, or that a root of the target
+   * started on Windows before `oursUntil`, then gets a signal, together with what is below it while it runs. Anything
+   * else that may belong to the target only counts as `running`. The call returns before the time is over when a complete
+   * list shows only processes that it cannot end.
    */
   end: (
     timeoutMs: number,
@@ -412,10 +429,22 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return currentRoots(later).filter(({ pid, ended }) => !ended && pid !== process.pid)
   }
 
+  /** Whether a root of the target started it while the number of that root was surely its own. Only Windows can tell. */
+  function startedByRoot({ parent, startedAt }: ProcessEntry): boolean {
+    return target().roots.some(
+      (root) =>
+        root.pid === parent &&
+        root.oursUntil !== undefined &&
+        startedAt !== null &&
+        startedAt >= Number(root.started ?? root.startedAt) &&
+        startedAt <= root.oursUntil
+    )
+  }
+
   /** The part of `found` that surely belongs to the target. The rest was only found through a number it once had. */
   function surelyOurs(entries: ProcessEntry[], found: ProcessEntry[]): ProcessEntry[] {
-    const seen = entries.filter(({ pid, started }) => known.get(pid) === started)
-    const sure = new Set(selectProcesses(entries, seen.map(toRoot)))
+    const ours = entries.filter((entry) => known.get(entry.pid) === entry.started || startedByRoot(entry))
+    const sure = new Set(selectProcesses(entries, ours.map(toRoot)))
     return found.filter((entry) => sure.has(entry))
   }
 
@@ -524,7 +553,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
     if (process.platform === 'win32') {
       // The list takes about a second there, and this needs none. If it fails, the list below still finds the whole
-      // tree, so no root is killed on its own before that. Another program can have the number of a root that is not
+      // tree, so no held root is killed on its own before that. Another program can have the number of a root that is not
       // held, so such a root is only ended once a list shows it with the expected start.
       liveRoots(later)
         .filter(({ held }) => held)
@@ -588,6 +617,11 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       if (found.length === 0) {
         last = []
         return 'gone'
+      }
+      if (later && !sure.some(({ pid }) => takesSignals(pid))) {
+        // More time would end none of them.
+        await killing
+        return 'running'
       }
       // In the only call, half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
       killFrom ??= Date.now() + (callsAgain ? TERM_GRACE_MS : Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2))

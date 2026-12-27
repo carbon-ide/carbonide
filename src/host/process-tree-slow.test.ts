@@ -571,7 +571,7 @@ describe('ending processes where the list is made by a program', () => {
     const root = { pid: 501, startedAt: expect.any(Number), started: 'Fri Dec 26 10:00:01 2026' }
     expect(roots.at(-1)).toEqual(root)
     child.emit('exit', 0)
-    expect(roots.at(-1)).toEqual({ ...root, ended: true })
+    expect(roots.at(-1)).toEqual({ ...root, ended: true, oursUntil: Date.now() })
   })
 
   it('reads every start in the same time zone, so it stays the same when the zone of the computer changes', async () => {
@@ -631,7 +631,7 @@ describe('ending processes where the list is made by a program', () => {
     })
 
     it.each([
-      ['below a number that was once a root', root, ['502 501 90000']],
+      ['below a number that was once a root', { ...root, oursUntil: 50_000 }, ['502 501 50001']],
       ['with the number of a root whose start was never read', { pid: 501, startedAt: 1000 }, ['501 4 1200']]
     ])('sends nothing to a process %s, but does not say that all are gone', async (_name, agent, lines) => {
       listTimes = [Infinity]
@@ -648,6 +648,58 @@ describe('ending processes where the list is made by a program', () => {
       expect(signals()).toEqual([])
       show()
       await expect(result(tree.end(1500, { later: true }))).resolves.toBe('gone')
+    })
+
+    it.each([
+      ['its parent ended by itself', '4 0 500', []],
+      ['the check of the roots ended only its parent', '501 4 1000', [[501, 'SIGKILL']]]
+    ])('ends what a root started before the crash, although no list was in time and %s', async (_name, look, first) => {
+      listTimes = [Infinity]
+      checked = look
+      inUse = [501]
+      const tree = processTree(() => ({ roots: [{ ...root, oursUntil: 50_000 }], tags: [] }))
+      await expect(result(tree.end(4000))).resolves.toBe('running')
+      expect(signals()).toEqual(first)
+      vi.mocked(process.kill).mockClear()
+      inUse = []
+      listTimes = [50]
+      // The second one started after the crash, when another program could have the number.
+      show('502 501 50000', '503 501 50001', '504 502 60000')
+      await expect(result(tree.end(4000, { later: true }))).resolves.toBe('running')
+      expect(signals()).toEqual([[502, 'SIGTERM'], [504, 'SIGTERM'], [502, 'SIGKILL'], [504, 'SIGKILL']])
+    })
+
+    it('goes on until what it can end is gone, and then does not wait for what it cannot end', async () => {
+      const other = { pid: 503, startedAt: 3000, started: '3000' }
+      const tree = processTree(() => ({ roots: [root, other], tags: [] }))
+      show('501 4 1000', '503 4 3000')
+      vi.mocked(process.kill).mockImplementation((pid, name) => {
+        if (pid === 501) {
+          throw Object.assign(new Error('not allowed'), { code: 'EPERM' })
+        }
+        if (name === 'SIGKILL') {
+          show('501 4 1000')
+        }
+        return true
+      })
+      for (const [timeoutMs, atMost] of [[20_000, 2000], [20_000, 60]] as const) {
+        const done = vi.fn()
+        void tree.end(timeoutMs, { later: true }).then(done)
+        await vi.advanceTimersByTimeAsync(atMost)
+        expect(done).toHaveBeenCalledExactlyOnceWith('running')
+      }
+      expect(signals().filter(([pid]) => pid === 503)).toEqual([[503, 'SIGTERM'], [503, 'SIGKILL']])
+    })
+
+    it('ends what the host started once its exit is seen, also when a look came before that', async () => {
+      const host: ProcessRoot = { ...root }
+      const tree = processTree(() => ({ roots: [host], tags: [] }))
+      show('502 501 2000')
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('running')
+      expect(signals()).toEqual([])
+      host.oursUntil = 3000
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('running')
+      expect(signals()).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
     })
 
     it('forgets a number for good once a list was without it, also while another process still runs', async () => {
@@ -676,6 +728,20 @@ describe('ending processes where the list is made by a program', () => {
       expect(tree.left()).toEqual([])
       expect(signals()).toEqual([])
     })
+  })
+
+  it('ends a process in a later look by its tag, although no list showed it before and its parent is gone', async () => {
+    const tag = 'CARBONIDE_HOST_TAG=one'
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 0, ended: true }], tags: [tag] }))
+    listTimes = [Infinity]
+    await expect(result(tree.end(4000))).resolves.toBe('running')
+    vi.mocked(process.kill).mockClear()
+    // In a group of its own, so only the tag connects it.
+    listed = [OTHER, `${WORKER.replace(' 501 ', '   1 ')} ${tag}`].join('\n')
+    listTimes = [50]
+    await expect(result(tree.end(4000, { later: true }))).resolves.toBe('running')
+    const signals = vi.mocked(process.kill).mock.calls.filter(([, name]) => name !== 0)
+    expect(signals).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
   })
 
   it('gives up on a list that never comes', async () => {

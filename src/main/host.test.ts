@@ -436,11 +436,24 @@ describe('createHostRuntime', () => {
       }
     }
 
+    it('keeps when an agent ended before the crash, as the host saw it', () => {
+      const { children, targets } = setup()
+      const ended = { ...agent, ended: true, oursUntil: 3 }
+      children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [ended] })
+      children[0]?.emit('exit', 1)
+      expect(targets[0]?.().roots[1]).toEqual(ended)
+    })
+
     it('ends them after a crash, and only then starts the next host and answers', async () => {
       const { runtime, children, ports, tags, endProcesses, finish } = setup()
       children[0]?.emit('exit', 1)
+      const oursUntil = expect.any(Number)
       expect(endProcesses).toHaveBeenCalledExactlyOnceWith(
-        { roots: [{ ...host, ended: true, held: false }, agent], tags: [`${HOST_TAG}=${tags[0]}`] },
+        {
+          // Another program can have their numbers from the exit on.
+          roots: [{ ...host, ended: true, held: false, oursUntil }, { ...agent, oursUntil }],
+          tags: [`${HOST_TAG}=${tags[0]}`]
+        },
         CRASH_END_MS,
         false
       )
@@ -889,7 +902,11 @@ describe('createHostRuntime', () => {
         expect(children[0]?.killed).toBe(false)
         // Another program can get its number once its exit is reported, also while the agents are still being ended.
         children[0]?.emit('exit', 1)
-        expect(targets[0]?.().roots).toEqual([{ ...host, ended: true, held: false }, agent])
+        const oursUntil = Date.now()
+        expect(targets[0]?.().roots).toEqual([
+          { ...host, ended: true, held: false, oursUntil },
+          { ...agent, oursUntil }
+        ])
         finish('running')
         await stopping
         expect(children[0]?.killed).toBe(true)
