@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto'
+import { devNull } from 'node:os'
 import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
+import { startCopyRoot } from './accept'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
+import { probeContainedFile } from './contained-file'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
 import { git, gitUntrimmed } from './run-git'
 
@@ -12,6 +15,8 @@ const MAX_COMMITS = 50
 /** A longer patch of one file is not read by anyone, and it would make the window slow. */
 const MAX_FILE_PATCH = 1_000_000
 const MAX_PATCH = 20_000_000
+/** A larger file is not compared with the one that the run started with. */
+const MAX_FILE_BYTES = 16 * 1024 * 1024
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
 
 type RawChange = {
@@ -255,7 +260,58 @@ function emptyTree(run: RunWorkspace): string {
   return made.stdout
 }
 
-function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope): [from: string, to: string] {
+/** Compares one file with the copy that was made of it when the run started. Accept compares with the same copy. */
+function diffFile(run: RunWorkspace, path: string, hideWhitespace: boolean): DiffFile[] {
+  const side = (root: string) => {
+    const file = join(root, path)
+    return { file, status: probeContainedFile(root, file, { maxBytes: MAX_FILE_BYTES, refuseLink: true }).status }
+  }
+  const start = side(startCopyRoot(run.runDir))
+  const now = side(run.cwd)
+  if (start.status === 'missing' && now.status === 'missing') {
+    return []
+  }
+  const status = start.status === 'missing' ? 'added' : now.status === 'missing' ? 'deleted' : 'edited'
+  const file: DiffFile = { path, status, added: 0, removed: 0, patch: null, note: null }
+  if (start.status === 'too-large' || now.status === 'too-large') {
+    return [{ ...file, note: 'This change is too large to show.' }]
+  }
+  if (start.status === 'unreadable' || now.status === 'unreadable') {
+    return [{ ...file, note: 'This file cannot be compared.' }]
+  }
+  const compared = gitUntrimmed(
+    // Outside the project, so its settings for git do not count.
+    run.runDir,
+    [
+      'diff',
+      '--no-index',
+      '--no-color',
+      '--no-ext-diff',
+      '--no-textconv',
+      ...(hideWhitespace ? ['--ignore-all-space'] : []),
+      '--',
+      start.status === 'ok' ? start.file : devNull,
+      now.status === 'ok' ? now.file : devNull
+    ],
+    TIMEOUT_MS
+  )
+  // Git ends with 1 when the files differ.
+  if (compared.status !== 0 && compared.status !== 1) {
+    throw new Error(compared.stderr || 'The changes could not be read.')
+  }
+  if (!compared.stdout) {
+    return status === 'edited' ? [] : [{ ...file, note: 'An empty file.' }]
+  }
+  const section = compared.stdout.slice(compared.stdout.indexOf('\n') + 1)
+  const described = describeFile({ path, status, oid: '', modeChanged: false }, path, section, hideWhitespace)
+  return described ? [described] : []
+}
+
+function treesFor(
+  run: RunWorkspace,
+  checkpoints: Checkpoints,
+  scope: Exclude<DiffScope, { type: 'run' }>
+): [from: string, to: string] {
   if (scope.type === 'turn') {
     const from = checkpoints.commit(run, scope.checkpointId)
     if (from === null) {
@@ -283,6 +339,9 @@ export function readDiff(
   hideWhitespace = false
 ): WorkspaceResult<'diff'> {
   try {
+    if (scope.type === 'run') {
+      return { ok: true, files: diffFile(run, scope.path, hideWhitespace) }
+    }
     refuseHooks(run)
     const againstCommit = scope.type === 'uncommitted' || scope.type === 'branch'
     return { ok: true, files: diffTrees(run, treesFor(run, checkpoints, scope), hideWhitespace, againstCommit) }
