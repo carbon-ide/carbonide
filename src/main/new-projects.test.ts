@@ -208,6 +208,29 @@ describe('a clone', () => {
     expect(readdirSync(projects)).toEqual(['mine.txt'])
   })
 
+  it.skipIf(process.platform === 'win32').each([
+    ['Host key verification failed.', 'Host key verification failed. fatal: Could not read from remote repository.'],
+    [
+      'Connection closed by 192.0.2.1 port 22',
+      'Connection closed by 192.0.2.1 port 22 fatal: Could not read from remote repository.'
+    ],
+    [
+      'git@example.com: Permission denied (publickey).',
+      'Git could not sign in to this repository. Sign in with Git on this computer, then try again.'
+    ]
+  ])('gives the reason of ssh: %s', async (line, error) => {
+    const script = join(dir, 'ssh.sh')
+    writeFileSync(script, `#!/bin/sh\necho '${line}' >&2\nexit 255\n`)
+    chmodSync(script, 0o755)
+    const start = make({ GIT_SSH_COMMAND: `'${script}'`, GIT_SSH_VARIANT: 'simple' })
+    expect(await start.clone('git@example.com:owner/shop.git', join(projects, 'shop'), vi.fn())).toEqual({
+      ok: false,
+      canceled: false,
+      error
+    })
+    expect(readdirSync(home)).toEqual([])
+  })
+
   it.skipIf(process.platform === 'win32')('can be canceled, which ends its processes and keeps other files', async () => {
     mkdirSync(join(projects, 'shop'), { recursive: true })
     writeFileSync(join(projects, 'mine.txt'), 'mine')

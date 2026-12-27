@@ -35,7 +35,12 @@ function failureText(lines: string[]): string {
   if (/could not read (Username|Password)|Authentication failed|Permission denied \(publickey/i.test(text)) {
     return 'Git could not sign in to this repository. Sign in with Git on this computer, then try again.'
   }
-  const told = lines.filter((line) => /^(fatal|error|ERROR|remote|ssh):/.test(line))
+  // Git only says that the connection failed. The reason is in the lines of ssh before that, mostly without a prefix.
+  const lost = lines.findIndex((line) => line.startsWith('fatal: Could not read from remote repository'))
+  const told =
+    lost > 0
+      ? lines.slice(0, lost + 1).filter((line) => !line.startsWith('Cloning into '))
+      : lines.filter((line) => /^(fatal|error|ERROR|remote|ssh):/.test(line))
   return (told.length > 0 ? told : lines).slice(-MAX_ERROR_LINES).join(' ') || 'Git stopped without saying why.'
 }
 
