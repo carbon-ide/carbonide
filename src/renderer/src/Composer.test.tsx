@@ -546,6 +546,25 @@ describe('follow-ups', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
   })
 
+  it('saves the open queued message when another one is opened for editing', async () => {
+    const { api, user, begin, end } = await setup()
+    await begin()
+    await user.type(message(), 'Frist{Enter}')
+    await user.type(message(), 'Second{Enter}')
+    await user.click(within(queue()).getAllByRole('button', { name: 'Edit' })[0] as HTMLElement)
+    end()
+    const editor = screen.getByLabelText('Edit queued message')
+    await user.clear(editor)
+    // Without a text it cannot be saved, so it stays open.
+    expect(within(queue()).getByRole('button', { name: 'Edit' })).toBeDisabled()
+    await user.type(editor, 'First')
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(within(queue()).getByRole('button', { name: 'Edit' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' }))
+    expect(screen.getByLabelText('Edit queued message')).toHaveValue('Second')
+  })
+
   // The browser runs React's update between two listeners of one event, and jsdom does not. So this checks what the
   // window looks at, and not only that the turn goes on.
   it.each([

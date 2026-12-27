@@ -7,7 +7,7 @@ import {
   type ModelChoice
 } from '../../shared/chat'
 import type { ThreadItem, ThreadMedia, ThreadSubagent, ThreadText, ThreadTool } from '../../shared/threads'
-import { EMPTY_DRAFT, toMessage, type Draft } from './draft'
+import { EMPTY_DRAFT, draftProblem, isEmptyDraft, toMessage, type Draft } from './draft'
 
 export type ChatTool = ThreadTool
 
@@ -87,6 +87,8 @@ export type ChatState = {
   steered: string[]
   /** The queued message that is open for editing. It is not sent until that ends. */
   editing: string | null
+  /** The text of that message as the user has changed it so far. It only counts while `editing` is set. */
+  editingText: string
   /** The agent that answers, once the host named it. */
   agent: Omit<ChatAgentEvent, 'type'> | null
   sessionId: string | null
@@ -130,6 +132,7 @@ export const EMPTY_CHAT: ChatState = {
   refusedBy: {},
   steered: [],
   editing: null,
+  editingText: '',
   agent: null,
   sessionId: null,
   turnId: null,
@@ -240,6 +243,25 @@ export function markSending(state: ChatState, id: string, item: ChatItem): ChatS
     ...state,
     sending: [...state.sending, { id, item }],
     editing: state.editing === id ? null : state.editing
+  }
+}
+
+/** The queued message that is open for editing, with the text as it is now. */
+export function openEdit({ queue, editing, editingText }: ChatState): QueuedMessage | null {
+  const entry = queue.find(({ id }) => id === editing)
+  return entry ? { ...entry, draft: { ...entry.draft, text: editingText } } : null
+}
+
+/** Saves the queued message that is open for editing and closes it. Returns null when it cannot be sent like that. */
+export function saveEdit(state: ChatState): ChatState | null {
+  const edited = openEdit(state)
+  if (edited && (isEmptyDraft(edited.draft) || draftProblem(edited.draft) !== null)) {
+    return null
+  }
+  return {
+    ...state,
+    editing: null,
+    queue: edited ? state.queue.map((entry) => (entry.id === edited.id ? edited : entry)) : state.queue
   }
 }
 

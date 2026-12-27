@@ -82,6 +82,7 @@ import {
   refuseTurn,
   refuseWork,
   removeFile,
+  saveEdit,
   sendsUrgent,
   startTurn,
   startWork,
@@ -1947,16 +1948,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }))
       dispatch(id, draftOfItem(item), 'steer')
     },
+    /** Opening another message first saves the open one. If that cannot be saved, it stays open. */
     editQueued: (id: string, entryId: string | null): void => {
-      setLive(id, { editing: entryId })
+      updateChat(id, (current) => {
+        if (entryId === null) {
+          return { ...current, editing: null }
+        }
+        const entry = current.queue.find((other) => other.id === entryId)
+        const saved = entry && current.editing !== entryId ? saveEdit(current) : null
+        return entry && saved ? { ...saved, editing: entryId, editingText: entry.draft.text } : current
+      })
       advance(id)
     },
-    saveQueued: (id: string, entryId: string, text: string): void => {
-      updateChat(id, (current) => ({
-        ...current,
-        editing: null,
-        queue: current.queue.map((entry) => (entry.id === entryId ? { ...entry, draft: { ...entry.draft, text } } : entry))
-      }))
+    typeQueued: (id: string, text: string): void => setLive(id, { editingText: text }),
+    saveQueued: (id: string): void => {
+      updateChat(id, (current) => saveEdit(current) ?? current)
       advance(id)
     },
     removeQueued: (id: string, entryId: string): void => {

@@ -148,8 +148,12 @@ export type Chat = {
   sendNow: (id: string) => void
   /** Sends a message of the transcript again, for which it is not known if the agent got it. */
   resend: (item: ChatText) => void
+  /** Opens a queued message for editing, and saves the one that was open. Null closes the open one without saving it. */
   editQueued: (id: string | null) => void
-  saveQueued: (id: string, text: string) => void
+  /** Changes the text of the message that is open for editing. */
+  typeQueued: (text: string) => void
+  /** Saves the message that is open for editing. */
+  saveQueued: () => void
   removeQueued: (id: string) => void
   resume: () => void
   stop: () => void

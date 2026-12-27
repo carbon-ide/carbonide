@@ -492,6 +492,24 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
+  it('keeps the edit of a queued message while another thread is open', async () => {
+    const { api, user, send, emit } = await setupRail()
+    const id = await send('Alpha')
+    await user.type(screen.getByLabelText('Message'), 'Frist{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.clear(screen.getByLabelText('Edit queued message'))
+    await user.type(screen.getByLabelText('Edit queued message'), 'First')
+    await user.click(screen.getByRole('button', { name: 'New thread' }))
+    expect(screen.queryByLabelText('Edit queued message')).not.toBeInTheDocument()
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await user.click(openRow('Alpha'))
+    expect(screen.getByLabelText('Edit queued message')).toHaveValue('First')
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: id, prompt: 'First' }))
+  })
+
   it('keeps the line breaks next to a thread reference, and the next paste lands at the cursor', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'Alpha')
