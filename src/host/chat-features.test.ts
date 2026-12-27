@@ -85,8 +85,8 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
   const events: Array<ChatEvent['event']> = []
-  /** What the main process answers when the host asks for the settings. */
-  const settings: { now: ChatSetup | null } = { now: null }
+  /** What the main process answers when the host asks for the settings. A promise makes the host wait. */
+  const settings: { now: ChatSetup | null | Promise<ChatSetup | null> } = { now: null }
   let post: ((event: { data: unknown }) => void) | undefined
   host.attachPort({
     on: (_event, listener) => {
@@ -101,7 +101,9 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
         events.push(envelope.event.payload.event)
       } else if (envelope.event.type === 'chat.setup-wanted') {
         const { id } = envelope.event.payload
-        post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup: settings.now } } })
+        void Promise.resolve(settings.now).then((setup) =>
+          post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup } } })
+        )
       }
     }
   })
@@ -505,6 +507,32 @@ describe('the MCP servers and hidden skills from the settings', () => {
     await expect(control({ type: 'compact' })).resolves.toEqual({ ok: true })
     expect(compact.mock.calls[0]?.[0].mcpServers).toEqual({ docs, web: web('two') })
     await ended(2)
+  })
+
+  it.each(['the user stops it', 'its project is closed'])('do not start a compaction when %s while they are read', async (what) => {
+    const { adapter } = agent({ compact: true })
+    const compact = vi.fn(adapter.resume)
+    adapter.compact = compact
+    const { chat, request, send, control, of, ended, settings, turnIds } = await open(adapter)
+    await send('One')
+    await ended(1)
+    let answer: (setup: null) => void = () => undefined
+    settings.now = new Promise((resolve) => (answer = resolve))
+    const compacting = control({ type: 'compact' })
+    await vi.waitFor(() => expect(turnIds()).toHaveLength(2))
+    if (what === 'the user stops it') {
+      await expect(chat({ type: 'chat.stop', chatId: 'chat-1' })).resolves.toEqual({ ok: true })
+      answer(null)
+      await expect(compacting).resolves.toEqual({ ok: true })
+      expect(of('session.ended').map(({ reason }) => reason)).toEqual(['completed', 'cancelled'])
+      await expect(send('Two')).resolves.toEqual({ ok: true })
+    } else {
+      await request({ type: 'project.open', path: initGitProject('two') })
+      answer(null)
+      await expect(compacting).resolves.toMatchObject({ ok: false })
+      expect(of('session.ended')).toHaveLength(1)
+    }
+    expect(compact).not.toHaveBeenCalled()
   })
 
   it.each([
