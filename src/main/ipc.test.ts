@@ -286,38 +286,71 @@ describe('start screen IPC', () => {
     expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: true, root: path })
   })
 
-  it.each([
+  describe.each([
     ['clone', IPC_CHANNELS.startClone, ['https://example.com/owner/shop']],
     ['create', IPC_CHANNELS.startCreate, []]
-  ] as const)('does not replace a project that opens while a %s finishes', async (kind, channel, args) => {
-    const { dir, context, openProject, call } = setup()
-    const path = join(dir, 'projects', 'shop')
-    let finishMaking = (): void => undefined
-    vi.spyOn(context.newProjects, kind).mockReturnValueOnce(
-      new Promise((resolve) => {
-        finishMaking = () => resolve({ ok: true, path })
-      })
-    )
-    let finishOpening = (): void => undefined
-    openProject.mockReturnValueOnce(
-      new Promise((resolve) => {
-        finishOpening = () => resolve({ ok: true, root: dir })
-      })
-    )
+  ] as const)('while a %s runs and another project is chosen', (kind, channel, args) => {
+    /** Starts to make a folder, then to open another one. The test finishes both. */
+    async function start() {
+      const { dir, context, openProject, call } = setup()
+      const path = join(dir, 'projects', 'shop')
+      const made = { resolve: (_result: { ok: true; path: string }): void => undefined }
+      const other = { resolve: (_result: { ok: boolean; root: string; error?: string }): void => undefined }
+      vi.spyOn(context.newProjects, kind).mockReturnValueOnce(
+        new Promise((resolve) => {
+          made.resolve = resolve
+        })
+      )
+      openProject.mockReturnValueOnce(
+        new Promise((resolve) => {
+          other.resolve = resolve
+        })
+      )
+      const answers: string[] = []
+      const making = Promise.resolve(call(channel, ...args, path)).finally(() => answers.push('made'))
+      const opening = Promise.resolve(call(IPC_CHANNELS.startOpenDropped, dir)).finally(() => answers.push('other'))
+      await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce())
+      return { dir, path, openProject, made, other, making, opening, answers }
+    }
 
-    const making = call(channel, ...args, path)
-    const opening = call(IPC_CHANNELS.startOpenDropped, dir)
-    await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce())
-    finishMaking()
-    expect(await making).toEqual({
-      ok: false,
-      canceled: false,
-      error: `${path} was created, but not opened, because you chose another project in the meantime.`
+    it.each(['before', 'after'])('opens the new folder when the other open is rejected %s it is ready', async (order) => {
+      const { dir, path, openProject, made, other, making, opening } = await start()
+      const rejected = { ok: false, root: dir, error: 'This folder is not a Next.js app.' }
+      if (order === 'before') {
+        other.resolve(rejected)
+        await opening
+        made.resolve({ ok: true, path })
+      } else {
+        made.resolve({ ok: true, path })
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(openProject).toHaveBeenCalledOnce()
+        other.resolve(rejected)
+      }
+      expect(await opening).toMatchObject({ ok: false })
+      expect(await making).toEqual({ ok: true, root: path })
+      expect(readSettings(dir).lastProjectPath).toBe(path)
     })
-    finishOpening()
-    expect(await opening).toEqual({ ok: true, root: dir })
-    expect(openProject).toHaveBeenCalledOnce()
-    expect(readSettings(dir).lastProjectPath).toBe(dir)
+
+    it('keeps the other project, lists the new folder, and answers last', async () => {
+      const { dir, path, openProject, made, other, making, opening, answers } = await start()
+      made.resolve({ ok: true, path })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(answers).toEqual([])
+      other.resolve({ ok: true, root: dir })
+
+      expect(await making).toEqual({
+        ok: false,
+        canceled: false,
+        error: `${path} was created, but not opened, because you chose another project in the meantime.`
+      })
+      expect(await opening).toEqual({ ok: true, root: dir })
+      expect(answers).toEqual(['other', 'made'])
+      expect(openProject).toHaveBeenCalledOnce()
+      const { lastProjectPath, recentProjects, projectsOpenedAt } = readSettings(dir)
+      expect(lastProjectPath).toBe(dir)
+      expect(recentProjects).toEqual([path, dir])
+      expect(Object.keys(projectsOpenedAt)).toEqual([dir])
+    })
   })
 
   it('opens nothing after a refused folder or address', async () => {
