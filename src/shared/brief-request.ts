@@ -14,7 +14,7 @@ export type BriefRequest = {
   count: number
   /** How many of them are in this request. */
   covered: number
-  /** Names what this request asks for. Passed as `asked` to the next one, they go last there. */
+  /** Names what this request asks for. Passed as `asked` to the next one, they wait there until nothing else is left. */
   keys: string[]
   /** Like `keys`, for everything that needs a brief, also what does not fit in this request. */
   pending: string[]
@@ -100,10 +100,12 @@ export function briefRequest(
   }))
   // One that can never fit would keep the count above zero for good.
   const fitting = listed.filter(({ line }) => line.length <= MAX_REQUEST_LENGTH)
-  const ordered = [...fitting.filter(({ key }) => !asked.has(key)), ...fitting.filter(({ key }) => asked.has(key))]
-  const chosen: typeof ordered = []
+  // The agent can have written the briefs that were asked for, with only the Accept missing. So they do not fill up a
+  // request for others.
+  const others = fitting.filter(({ key }) => !asked.has(key))
+  const chosen: typeof fitting = []
   let length = 0
-  for (const entry of ordered) {
+  for (const entry of others.length > 0 ? others : fitting) {
     length += entry.line.length + 1
     if (chosen.length === MAX_REQUEST_FILES || length > MAX_REQUEST_LENGTH + 1) {
       break
@@ -113,12 +115,12 @@ export function briefRequest(
   if (chosen.length === 0) {
     return null
   }
-  const total = (entries: typeof ordered): number => entries.reduce((sum, { size }) => sum + size, 0)
+  const total = (entries: typeof fitting): number => entries.reduce((sum, { size }) => sum + size, 0)
   return {
     count: total(fitting),
     covered: total(chosen),
     keys: chosen.map(({ key }) => key),
-    pending: ordered.map(({ key }) => key),
+    pending: fitting.map(({ key }) => key),
     prompt: `${intro()}\n\n${chosen.map(({ line }) => line).join('\n')}`
   }
 }

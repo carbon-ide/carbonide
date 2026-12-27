@@ -87,14 +87,13 @@ describe('briefRequest', () => {
     expect(lines(first?.prompt)).toHaveLength(20)
 
     const second = briefRequest(graph, briefs, ids, new Set(first?.keys))
-    expect(second?.keys.slice(0, 6)).toEqual([
-      'file:f19.ts',
-      'file:f20.ts',
-      'file:f21.ts',
-      'file:f22.ts',
-      'file:f23.ts',
-      'file:f24.ts'
-    ])
+    // The ones that were asked for do not fill it up, because their briefs can be waiting for the Accept.
+    expect(second?.keys).toEqual(['file:f19.ts', 'file:f20.ts', 'file:f21.ts', 'file:f22.ts', 'file:f23.ts'])
+    expect(second).toMatchObject({ count: 25, covered: 5 })
+    expect(second?.pending).toHaveLength(25)
+
+    const third = briefRequest(graph, briefs, ids, new Set([...(first?.keys ?? []), ...(second?.keys ?? [])]))
+    expect(third?.keys).toEqual(first?.keys)
   })
 
   it('writes a name so that it cannot pass for a line of the request', () => {

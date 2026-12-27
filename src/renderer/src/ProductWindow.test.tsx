@@ -1015,7 +1015,7 @@ describe('ProductWindow', () => {
       })
       await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
       await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
-      expect(asked(1).slice(0, 5)).toEqual(paths.slice(20))
+      expect(asked(1)).toEqual(paths.slice(20))
     })
 
     it('offers the skills first when the project does not have them', async () => {

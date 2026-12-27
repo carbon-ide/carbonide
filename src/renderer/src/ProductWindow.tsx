@@ -538,7 +538,7 @@ export function ProductWindow(): ReactElement {
   const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ask: BriefAsk } | null>(null)
   /** The project whose skills are being checked for an ask. A slow check must not hold up an ask in another project. */
   const checkingBriefAsk = useRef<ThreadManager | null>(null)
-  /** What this window asked an agent for in the open project. The next ask for a canvas starts with the others. */
+  /** What this window asked an agent for in the open project. The next ask for a canvas takes the others first. */
   const askedBriefs = useRef(new Set<string>())
 
   useEffect(
