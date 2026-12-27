@@ -920,6 +920,7 @@ export function ProductWindow(): ReactElement {
         agent={agent}
         defaultMode={defaultMode}
         delegatesAllowed={delegatesAllowed}
+        visible={tab === id}
         focusToken={settingsFocus}
         onAllowDelegates={allowDelegates}
         onSave={saveSettings}

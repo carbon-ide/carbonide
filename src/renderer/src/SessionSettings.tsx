@@ -215,16 +215,25 @@ export function SkillFields({
   catalog,
   root,
   hidden,
+  visible = true,
+  readToken = 0,
   onChange
 }: {
   catalog: CarbonideApi['chat']['catalog']
   root: string
   hidden: string[]
+  /** The list is read each time this becomes true, because the files of the project can change in between. */
+  visible?: boolean
+  /** A new number reads the list again. */
+  readToken?: number
   onChange: (names: string[]) => void
 }): ReactElement | null {
   const [skills, setSkills] = useState<ChatSkill[]>([])
 
   useEffect(() => {
+    if (!visible) {
+      return
+    }
     let current = true
     catalog(root).then(
       (read) => {
@@ -239,7 +248,7 @@ export function SkillFields({
     return () => {
       current = false
     }
-  }, [catalog, root])
+  }, [catalog, root, visible, readToken])
 
   if (skills.length === 0) {
     return null

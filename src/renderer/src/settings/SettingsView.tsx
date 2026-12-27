@@ -71,6 +71,8 @@ export type SettingsViewProps = {
   agent: ChatAgent | null
   defaultMode: PermissionMode
   delegatesAllowed: boolean
+  /** False while another tab covers the settings. */
+  visible: boolean
   /** A new number asks for the focus in the search field. */
   focusToken: number
   onAllowDelegates: (allowed: boolean) => void
@@ -92,6 +94,7 @@ export function SettingsView({
   agent,
   defaultMode,
   delegatesAllowed,
+  visible,
   focusToken,
   onAllowDelegates,
   onSave,
@@ -112,6 +115,7 @@ export function SettingsView({
   useEffect(() => setFonts(installedFonts()), [])
   useEffect(() => search.current?.querySelector('input')?.focus(), [focusToken])
 
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const { theme, appearance, composer, chat, chatView } = settings
   const ownSendKey = composer.keys?.send
   const caution = project && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
@@ -450,9 +454,12 @@ export function SettingsView({
                 words: 'hide',
                 body: (
                   <SkillFields
+                    key={project.root}
                     catalog={api.chat.catalog}
                     root={project.root}
                     hidden={settings.hiddenSkills[project.root] ?? []}
+                    visible={visible && (words.length > 0 || current === 'tools')}
+                    readToken={focusToken}
                     onChange={(names) => void onSave({ hiddenSkills: { root: project.root, names } })}
                   />
                 )
@@ -463,7 +470,6 @@ export function SettingsView({
     }
   ]
 
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
   const isFound = (section: Section, { title, description = '', words: more = '' }: Setting): boolean => {
     const text = `${section.title} ${title} ${description} ${more}`.toLowerCase()
     return words.every((word) => text.includes(word))

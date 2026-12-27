@@ -17,6 +17,7 @@ function show(changes: Partial<SettingsViewProps> = {}) {
     agent: null,
     defaultMode: 'supervised',
     delegatesAllowed: false,
+    visible: true,
     focusToken: 1,
     onAllowDelegates: vi.fn(),
     onSave: vi.fn(async () => undefined),
@@ -27,12 +28,13 @@ function show(changes: Partial<SettingsViewProps> = {}) {
     onAddVsCode: vi.fn(),
     ...changes
   }
-  render(<SettingsView {...props} />)
+  const { rerender } = render(<SettingsView {...props} />)
+  const update = (next: Partial<SettingsViewProps>): void => rerender(<SettingsView {...props} {...next} />)
   const sections = (): Array<string | null> =>
     within(screen.getByRole('navigation', { name: 'Settings sections' }))
       .getAllByRole('button')
       .map((button) => button.textContent)
-  return { props, theme, sections, user: userEvent.setup() }
+  return { props, theme, sections, update, user: userEvent.setup() }
 }
 
 describe('SettingsView', () => {
@@ -49,6 +51,30 @@ describe('SettingsView', () => {
   it('has the permissions of an open project', () => {
     const project = { root: '/p', folder: { ino: '1', birthtime: null } }
     expect(show({ project }).sections()).toContain('Permissions')
+  })
+
+  it('reads the skills again when they are shown again or the settings are asked for again', async () => {
+    const chat = stubChatApi().api
+    let names = ['review']
+    chat.catalog = vi.fn(async () => ({
+      files: [],
+      skills: names.map((name) => ({ name, description: '', path: `.claude/skills/${name}/SKILL.md` }))
+    }))
+    const { user, update } = show({
+      api: { theme: stubThemeApi().api, mcp: {}, chat } as unknown as CarbonideApi,
+      project: { root: '/p', folder: { ino: '1', birthtime: null } }
+    })
+    await user.click(screen.getByRole('button', { name: 'Tools' }))
+    expect(await screen.findByRole('checkbox', { name: 'review' })).toBeInTheDocument()
+
+    names = ['review', 'deploy']
+    update({ visible: false })
+    update({ visible: true })
+    expect(await screen.findByRole('checkbox', { name: 'deploy' })).toBeInTheDocument()
+
+    names = ['review', 'deploy', 'test']
+    update({ focusToken: 2 })
+    expect(await screen.findByRole('checkbox', { name: 'test' })).toBeInTheDocument()
   })
 
   it('finds settings of every section by their words', async () => {
