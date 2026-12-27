@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, rename, rm, rmdir, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
+import { setTimeout } from 'node:timers/promises'
 import {
   isFolderName,
   readRepositoryAddress,
@@ -15,6 +16,9 @@ import { readSettings, updateSettings } from './persist'
 /** The name of the copy of the sample project. */
 const SAMPLE_NAME = 'mini-next'
 const MAX_TRIES = 1000
+/** Each wait is longer than the last one, about 5 seconds in all. */
+const RENAME_TRIES = 10
+const RENAME_DELAY_MS = 100
 const TAKEN = 'already has files, so nothing was created. Choose another place or name.'
 const BUSY = 'Another project is still being created. Wait for it, or cancel it first.'
 const NOT_PLANNED = 'That folder is not the one that was shown, so nothing was created. Try again.'
@@ -66,6 +70,21 @@ async function makeFolders(path: string): Promise<() => Promise<void>> {
   }
 }
 
+/** Windows refuses the rename while another program, such as a virus scanner, has one of the new files open. */
+async function renameFolder(from: string, to: string, signal?: AbortSignal): Promise<void> {
+  for (let tries = 1; ; tries += 1) {
+    try {
+      return await rename(from, to)
+    } catch (error) {
+      if (process.platform !== 'win32' || tries === RENAME_TRIES || !hasCode(error, 'EPERM', 'EACCES', 'EBUSY')) {
+        throw error
+      }
+    }
+    await setTimeout(tries * RENAME_DELAY_MS)
+    signal?.throwIfAborted()
+  }
+}
+
 /**
  * Fills a new folder next to `target` and then renames it, so `target` is never half done. After a failure or an abort,
  * only that new folder is removed, so no file of the user can be lost.
@@ -95,7 +114,7 @@ export async function buildFolder(
         }
       })
     }
-    await rename(folder, target).catch((error: unknown) => {
+    await renameFolder(folder, target, signal).catch((error: unknown) => {
       // Files can arrive at any time, and the system then refuses the rename.
       throw hasCode(error, 'ENOTEMPTY', 'EEXIST', 'ENOTDIR') ? new Error(`${target} ${TAKEN}`) : error
     })

@@ -21,6 +21,23 @@ import { readProgress, runGit } from './git'
 import { buildFolder, createNewProjects, recentProjects, type NewProjects } from './new-projects'
 import { forgetRecentProject, readSettings, rememberOpenedProject } from './persist'
 
+/** The errors of the next renames. */
+const { renameErrors } = vi.hoisted(() => ({ renameErrors: [] as string[] }))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    rename: async (from: string, to: string): Promise<void> => {
+      const code = renameErrors.shift()
+      if (code) {
+        throw Object.assign(new Error(`${code}: rename`), { code })
+      }
+      return fs.rename(from, to)
+    }
+  }
+})
+
 const samplePath = join(dirname(fileURLToPath(import.meta.url)), '../../fixtures/mini-next')
 const ADDRESS = 'https://example.com/owner/shop.git'
 
@@ -35,7 +52,11 @@ beforeEach(() => {
   mkdirSync(home)
 })
 
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+afterEach(() => {
+  renameErrors.length = 0
+  vi.restoreAllMocks()
+  rmSync(dir, { recursive: true, force: true })
+})
 
 function make(gitEnv?: NodeJS.ProcessEnv): NewProjects {
   return createNewProjects({ userDataDir: join(dir, 'data'), home, samplePath, gitEnv })
@@ -132,6 +153,36 @@ describe('a new project', () => {
     await expect(buildFolder(path, fill)).rejects.toThrow('already has files')
     expect(readdirSync(projects)).toEqual(['shop'])
     expect(readdirSync(path)).toEqual(['mine.txt'])
+  })
+
+  describe('while Windows refuses the rename', () => {
+    const path = (): string => join(projects, 'shop')
+    const fill = async (folder: string): Promise<void> => writeFileSync(join(folder, 'new.txt'), 'new')
+    beforeEach(() => void vi.spyOn(process, 'platform', 'get').mockReturnValue('win32'))
+
+    it('tries again, so the finished folder is not lost', async () => {
+      renameErrors.push('EPERM', 'EACCES', 'EBUSY')
+      await buildFolder(path(), fill)
+      expect(readdirSync(projects)).toEqual(['shop'])
+      expect(readdirSync(path())).toEqual(['new.txt'])
+    })
+
+    it('can be canceled between two tries', async () => {
+      renameErrors.push(...Array<string>(10).fill('EBUSY'))
+      const abort = new AbortController()
+      const building = buildFolder(path(), fill, abort.signal)
+      const refused = expect(building).rejects.toThrow('Canceled')
+      await vi.waitFor(() => expect(renameErrors.length).toBeLessThan(10))
+      abort.abort(new Error('Canceled'))
+      await refused
+      expect(readdirSync(home)).toEqual([])
+    })
+
+    it('does not try again after another error', async () => {
+      renameErrors.push('ENOSPC', 'ENOSPC')
+      await expect(buildFolder(path(), fill)).rejects.toThrow('ENOSPC')
+      expect(renameErrors).toHaveLength(1)
+    })
   })
 
   it.runIf(canCreateSymlink())('does not replace a link', async () => {
