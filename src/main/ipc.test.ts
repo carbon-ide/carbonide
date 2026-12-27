@@ -611,6 +611,15 @@ describe('settings IPC', () => {
     host.getProject = () => Promise.reject(new Error('The host exited'))
     await expect(describeNotes()).resolves.toMatchObject({ files: [], errors: [expect.any(String)] })
   })
+
+  it('attaches a file on this computer while the host does not answer', async () => {
+    const { host, call } = setup()
+    const getProject = vi.fn(() => new Promise<never>(() => undefined))
+    host.getProject = getProject
+    const path = join(previewFolder(), 'notes.txt')
+    await expect(call(IPC_CHANNELS.filesDescribe, [path])).resolves.toMatchObject({ files: [{ path }], errors: [] })
+    expect(getProject).not.toHaveBeenCalled()
+  })
 })
 
 describe('threads IPC', () => {

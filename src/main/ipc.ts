@@ -395,7 +395,8 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
-    return describeFiles(valid, await withOpenProject(knownFolders()))
+    // The host can be busy for seconds, so a file on this computer must not wait for it.
+    return describeFiles(valid, knownFolders(), openProject)
   })
 
   ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
@@ -424,9 +425,9 @@ export function registerIpc(context: IpcContext): void {
   const knownFolders = (): string[] => [...runFolders, ...readSettings(context.userDataDir).recentProjects]
 
   /** The project is missing from the recent ones when the settings could not be saved. */
-  async function withOpenProject(folders: string[]): Promise<string[]> {
+  async function openProject(): Promise<string[]> {
     const project = await context.host.getProject().catch(() => null)
-    return project?.root ? [...folders, project.root] : folders
+    return project?.root ? [project.root] : []
   }
 
   /**
@@ -435,7 +436,7 @@ export function registerIpc(context: IpcContext): void {
    */
   async function openedFolders(folders: string[]): Promise<string[]> {
     const saved = knownFolders()
-    const known = folders.every((folder) => saved.includes(folder)) ? saved : await withOpenProject(saved)
+    const known = folders.every((folder) => saved.includes(folder)) ? saved : [...saved, ...(await openProject())]
     return folders.filter((folder) => known.includes(folder))
   }
 

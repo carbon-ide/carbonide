@@ -48,7 +48,11 @@ export function safeFileName(name: string): string {
   return cutToBytes(stem, MAX_NAME_BYTES - extension.length) + extension || 'attachment'
 }
 
-async function describeFile(path: string, bases: string[]): Promise<ChatFile | string> {
+async function describeFile(
+  path: string,
+  bases: string[],
+  moreBases: () => Promise<string[]>
+): Promise<ChatFile | string> {
   const full = path === '~' || path.startsWith('~/') ? join(homedir(), path.slice(1)) : path
   if (!isAbsolute(full)) {
     return `${path} is not a full path.`
@@ -58,7 +62,7 @@ async function describeFile(path: string, bases: string[]): Promise<ChatFile | s
     return refused
   }
   const name = basename(full) || full
-  if (await reachesNetwork(full, bases)) {
+  if ((await reachesNetwork(full, bases)) && (await reachesNetwork(full, [...bases, ...(await moreBases())]))) {
     return `${name} was not attached, because its path leads to another computer or cannot be followed.`
   }
   try {
@@ -76,9 +80,20 @@ async function describeFile(path: string, bases: string[]): Promise<ChatFile | s
   }
 }
 
-/** `bases` gives access to network folders, so it may hold only folders that this process knows the user opened. */
-export async function describeFiles(paths: string[], bases: string[] = []): Promise<FilesResult> {
-  const described = await Promise.all(paths.slice(0, MAX_ATTACHMENTS).map((path) => describeFile(path, bases)))
+/**
+ * `bases` gives access to network folders, so it may hold only folders that this process knows the user opened. The same
+ * goes for `findMore`, which can be slow. It is asked at most once, and only when `bases` do not allow a path.
+ */
+export async function describeFiles(
+  paths: string[],
+  bases: string[] = [],
+  findMore: () => Promise<string[]> = async () => []
+): Promise<FilesResult> {
+  let more: Promise<string[]> | undefined
+  const moreBases = (): Promise<string[]> => (more ??= findMore())
+  const described = await Promise.all(
+    paths.slice(0, MAX_ATTACHMENTS).map((path) => describeFile(path, bases, moreBases))
+  )
   const errors = described.filter((entry): entry is string => typeof entry === 'string')
   if (paths.length > MAX_ATTACHMENTS) {
     errors.push(`Only the first ${MAX_ATTACHMENTS} files were attached.`)
