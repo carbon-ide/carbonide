@@ -26,6 +26,8 @@ type FakeSdkOptions = {
   agents?: string[]
   methods?: { streamInput?: boolean; rewindFiles?: boolean; setMcpServers?: boolean }
   initMode?: string
+  /** The MCP servers that Claude reports at the start. */
+  servers?: Array<{ name: string; status: string }>
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
   /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
@@ -144,7 +146,12 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
             })
             continue
           }
-          send({ type: 'system', subtype: 'init', permissionMode: settings.initMode ?? options.permissionMode })
+          send({
+            type: 'system',
+            subtype: 'init',
+            permissionMode: settings.initMode ?? options.permissionMode,
+            ...(settings.servers ? { mcp_servers: settings.servers } : {})
+          })
           send({ ...message, isReplay: true })
           void settings.script?.(turn, turns.length - 1)
         }
@@ -827,6 +834,28 @@ describe('createClaudeAdapter', () => {
     expect(JSON.stringify(options?.systemPrompt)).not.toContain('Claude reads this itself.')
     expect(options).not.toHaveProperty('allowDangerouslySkipPermissions')
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('turns hidden skills off, and says which server needs a login', async () => {
+    const { events, turns, waitFor, start } = setup({
+      servers: [
+        { name: 'web', status: 'needs-auth' },
+        { name: 'docs', status: 'connected' },
+        { name: 'own', status: 'failed' }
+      ],
+      script: (turn) => turn.result()
+    })
+    const url = 'https://example.com/mcp'
+    await start({
+      mcpServers: { web: { type: 'http', url }, docs: { type: 'http', url } },
+      hiddenSkills: [{ name: 'deploy', path: '/home/me/.claude/skills/deploy/SKILL.md' }]
+    })
+    await waitFor('session.ended')
+    expect(turns[0]?.options.settings).toMatchObject({ skillOverrides: { deploy: 'off' } })
+    // The server `own` comes from the setup of the user, which Carbonide does not manage.
+    expect(events.flatMap((event) => (event.type === 'warning' ? [event.message] : []))).toEqual([
+      expect.stringContaining('"web" asks you to sign in')
+    ])
   })
 
   it('does not ask before a tool of Carbonide itself, which asks the user where it matters', async () => {

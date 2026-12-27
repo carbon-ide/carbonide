@@ -107,6 +107,9 @@ export type AdapterMcpServer =
 
 export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
+/** A skill that the user hid, with the absolute path of its `SKILL.md`. */
+export type HiddenSkill = { name: string; path: string }
+
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
 export type AdapterLoginStatus = {
@@ -144,6 +147,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
   permissionMode: PermissionMode
   /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
+  /** The agent does not load these. An adapter whose vendor cannot leave a skill out ignores them. */
+  hiddenSkills?: HiddenSkill[]
   /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
   trustProject?: boolean
 }
@@ -406,7 +411,7 @@ export function isAdapterAttachment(value: unknown): value is AdapterAttachment 
   )
 }
 
-function isLoopbackUrl(value: string): boolean {
+export function isLoopbackUrl(value: string): boolean {
   try {
     return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname)
   } catch {

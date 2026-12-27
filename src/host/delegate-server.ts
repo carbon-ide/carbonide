@@ -2,9 +2,8 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { VENDOR_PROVIDERS, type AdapterMcpServers } from '../shared/adapters'
+import { OWN_MCP_SERVER as SERVER_NAME } from '../shared/mcp'
 
-/** The name that the agents know the tools of Carbonide by. */
-const SERVER_NAME = 'carbonide'
 const PROTOCOL_VERSION = '2025-06-18'
 const MAX_BODY_BYTES = 1_000_000
 

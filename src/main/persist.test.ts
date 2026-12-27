@@ -18,7 +18,9 @@ describe('persist', () => {
       chat: DEFAULT_CHAT_PREFERENCES,
       chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: {},
-      delegateApprovals: {}
+      delegateApprovals: {},
+      mcpServers: [],
+      hiddenSkills: {}
     })
   })
 
@@ -33,7 +35,9 @@ describe('persist', () => {
       chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
       chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
       permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      mcpServers: [{ name: 'web', type: 'http', url: 'https://example.com/mcp', enabled: false, secrets: ['X-Key'] }],
+      hiddenSkills: { '/tmp/mini-next': ['deploy'] }
     }
     writeSettings(dir, settings)
 

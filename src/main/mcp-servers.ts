@@ -1,0 +1,206 @@
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { AdapterMcpServers } from '../shared/adapters'
+import { mcpProblem, type McpResult, type McpServerInput, type SavedMcpServer } from '../shared/mcp'
+import type { McpLogin } from './mcp-login'
+import { readSettings, updateSettings } from './persist'
+
+/** The part of Electron's `safeStorage` that is needed here. The key is in the keychain of the system. */
+export type SecretCipher = {
+  available: () => boolean
+  encrypt: (text: string) => Buffer
+  decrypt: (data: Buffer) => string
+}
+
+/** What the settings file must not hold about one server. */
+type Secrets = { values: Record<string, string>; login?: McpLogin }
+
+/** Signs in to a server, or renews a login that is about to end. */
+export type McpSignIn = {
+  open: (url: string) => Promise<McpLogin>
+  renew: (url: string, login: McpLogin) => Promise<McpLogin>
+}
+
+export type McpStore = ReturnType<typeof createMcpStore>
+
+const NO_KEYCHAIN =
+  'This computer has no keychain that Carbonide can use, so secret values and logins cannot be saved. Nothing was changed.'
+
+export function secretsPath(userDataDir: string): string {
+  return join(userDataDir, 'mcp-secrets.json')
+}
+
+function failed(error: string): McpResult {
+  return { ok: false, error }
+}
+
+/** Keeps the servers in the settings file and their secrets, encrypted, in a file of their own. */
+export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn: McpSignIn) {
+  const saved = (): SavedMcpServer[] => readSettings(userDataDir).mcpServers
+
+  function readFile(): Record<string, string> {
+    try {
+      const parsed = JSON.parse(readFileSync(secretsPath(userDataDir), 'utf8')) as unknown
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, string>) : {}
+    } catch {
+      return {}
+    }
+  }
+
+  /** Null when there are secrets that this computer can no longer read. */
+  function read(name: string): Secrets | null {
+    const data = readFile()[name]
+    if (data === undefined) {
+      return { values: {} }
+    }
+    try {
+      return JSON.parse(cipher.decrypt(Buffer.from(data, 'base64'))) as Secrets
+    } catch {
+      return null
+    }
+  }
+
+  function write(change: (entries: Record<string, string>) => void): void {
+    const entries = readFile()
+    change(entries)
+    mkdirSync(userDataDir, { recursive: true })
+    const path = secretsPath(userDataDir)
+    const temporary = `${path}.${process.pid}.tmp`
+    writeFileSync(temporary, `${JSON.stringify(entries, null, 2)}\n`, { mode: 0o600 })
+    renameSync(temporary, path)
+  }
+
+  function put(name: string, secrets: Secrets, previous = name): void {
+    const isEmpty = Object.keys(secrets.values).length === 0 && !secrets.login
+    write((entries) => {
+      delete entries[previous]
+      if (isEmpty) {
+        delete entries[name]
+      } else {
+        entries[name] = cipher.encrypt(JSON.stringify(secrets)).toString('base64')
+      }
+    })
+  }
+
+  function store(servers: SavedMcpServer[]): McpResult {
+    return { ok: true, servers: updateSettings(userDataDir, { mcpServers: servers }).mcpServers }
+  }
+
+  function change(name: string, update: (server: SavedMcpServer) => SavedMcpServer): McpResult {
+    return store(saved().map((server) => (server.name === name ? update(server) : server)))
+  }
+
+  return {
+    save: (input: McpServerInput): McpResult => {
+      const problem = mcpProblem(input)
+      if (problem) {
+        return failed(problem)
+      }
+      const servers = saved()
+      const { name, secrets: names, previous } = input
+      const before = servers.find((server) => server.name === previous)
+      if (servers.some((server) => server.name === name && server !== before)) {
+        return failed(`There is already a server with the name "${name}".`)
+      }
+      const known = before ? read(before.name) : { values: {} }
+      const values: Record<string, string> = {}
+      for (const key of names) {
+        const value = input.values[key] || known?.values[key]
+        if (!value) {
+          return failed(`Enter a value for "${key}".`)
+        }
+        values[key] = value
+      }
+      // A login belongs to the server that gave it.
+      const samePlace = before && before.type !== 'stdio' && input.type !== 'stdio' && before.url === input.url
+      const login = samePlace ? known?.login : undefined
+      if ((names.length > 0 || login) && !cipher.available()) {
+        return failed(NO_KEYCHAIN)
+      }
+      const next: SavedMcpServer = {
+        name,
+        enabled: before?.enabled ?? true,
+        secrets: names,
+        ...(input.type === 'stdio'
+          ? { type: input.type, command: input.command.trim(), args: input.args }
+          : { type: input.type, url: input.url.trim() }),
+        ...(login ? { signedIn: true as const } : {})
+      }
+      put(name, { values, ...(login ? { login } : {}) }, before?.name)
+      return store(before ? servers.map((server) => (server === before ? next : server)) : [...servers, next])
+    },
+
+    enable: (name: string, enabled: boolean): McpResult => change(name, (server) => ({ ...server, enabled })),
+
+    remove: (name: string): McpResult => {
+      put(name, { values: {} })
+      return store(saved().filter((server) => server.name !== name))
+    },
+
+    signIn: async (name: string): Promise<McpResult> => {
+      const server = saved().find((entry) => entry.name === name)
+      if (!server || server.type === 'stdio') {
+        return failed('Only a server with a URL has a sign-in page.')
+      }
+      if (!cipher.available()) {
+        return failed(NO_KEYCHAIN)
+      }
+      let login: McpLogin
+      try {
+        login = await signIn.open(server.url)
+      } catch (error) {
+        return failed(error instanceof Error ? error.message : 'The sign-in did not work.')
+      }
+      // The user can change or remove the server while the browser is open.
+      const now = saved().find((entry) => entry.name === name)
+      if (!now || now.type === 'stdio' || now.url !== server.url) {
+        return failed('The server was changed during the sign-in. Sign in again.')
+      }
+      put(name, { values: read(name)?.values ?? {}, login })
+      return change(name, (entry) => ({ ...entry, signedIn: true }))
+    },
+
+    /** The enabled servers with their secrets, for the host only. `problems` names each one that is left out. */
+    resolve: async (): Promise<{ servers: AdapterMcpServers; problems: string[] }> => {
+      const servers: AdapterMcpServers = {}
+      const problems: string[] = []
+      for (const server of saved().filter(({ enabled }) => enabled)) {
+        const { name } = server
+        const secrets = read(name)
+        if (!secrets || server.secrets.some((key) => !secrets.values[key])) {
+          problems.push(
+            `The MCP server "${name}" was left out, because its secret values could not be read. Enter them again in Settings.`
+          )
+          continue
+        }
+        if (server.type === 'stdio') {
+          servers[name] = { type: 'stdio', command: server.command, args: server.args, env: secrets.values }
+          continue
+        }
+        let { login } = secrets
+        if (login) {
+          try {
+            const renewed = await signIn.renew(server.url, login)
+            if (renewed !== login) {
+              put(name, { ...secrets, login: renewed })
+              login = renewed
+            }
+          } catch {
+            problems.push(`The MCP server "${name}" was left out, because its login ended. Sign in again in Settings.`)
+            continue
+          }
+        }
+        const headers = {
+          ...secrets.values,
+          ...(login ? { Authorization: `Bearer ${login.tokens.access_token}` } : {})
+        }
+        servers[name] = {
+          type: server.type,
+          url: server.url,
+          ...(Object.keys(headers).length > 0 ? { headers } : {})
+        }
+      }
+      return { servers, problems }
+    }
+  }
+}

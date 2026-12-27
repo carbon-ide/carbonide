@@ -7,6 +7,7 @@ import { IPC_CHANNELS } from '../shared/ipc'
 import type { SkillsState } from '../shared/skills'
 import type { HostRuntime } from './host'
 import { registerIpc } from './ipc'
+import { testStore } from './mcp.fixtures'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
 
 const { handlers } = vi.hoisted(() => ({
@@ -95,7 +96,12 @@ describe('skills IPC', () => {
     host.checkSkills.mockResolvedValue(stateOf(root))
     host.addSkills.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
     host.removeSkills.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
-    registerIpc({ userDataDir: person, host: host as unknown as HostRuntime, getWindow: () => null })
+    registerIpc({
+      userDataDir: person,
+      host: host as unknown as HostRuntime,
+      getWindow: () => null,
+      mcp: testStore(person)
+    })
   })
 
   it('asks until the user says "Not now", and only for an opened project', async () => {

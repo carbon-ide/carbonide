@@ -181,6 +181,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       remove: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
       notNow: vi.fn().mockResolvedValue(undefined)
     },
+    mcp: { save: vi.fn(), enable: vi.fn(), remove: vi.fn(), signIn: vi.fn() },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })

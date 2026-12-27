@@ -2,6 +2,7 @@ import {
   isAbsoluteAttachmentPath,
   isAdapterCapabilities,
   isAdapterEvent,
+  isAdapterMcpServers,
   isAdapterProvider,
   isPermissionDecision,
   isPermissionMode,
@@ -9,6 +10,7 @@ import {
   type AdapterCapabilities,
   type AdapterDescriptor,
   type AdapterEvent,
+  type AdapterMcpServers,
   type AdapterProvider,
   type AdapterUsageWindow,
   type PermissionDecision,
@@ -180,6 +182,12 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
+  /** The MCP servers of the user, with their secrets. Only the main process sets this and the next two. */
+  mcpServers?: AdapterMcpServers
+  /** The names of the skills that the agent must not get. */
+  hiddenSkills?: string[]
+  /** Why some servers are missing. The user is told when the turn starts. */
+  setupProblems?: string[]
 }
 
 export type ChatSteerRequest = ChatPrompt & {
@@ -290,8 +298,11 @@ export type ChatSkill = {
 /** A skill that no message can use. The reason names its path and is safe to show. */
 export type LeftOutSkill = { name: string; reason: string }
 
-/** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
-export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[] }
+/**
+ * What the composer can mention. Paths are relative to the project, and a folder ends with a slash. The user hid the
+ * skills in `hidden`, so no message can use them.
+ */
+export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[]; hidden?: ChatSkill[] }
 
 export type ChatApi = {
   /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
@@ -504,6 +515,10 @@ export function isModelChoice(value: unknown): value is ModelChoice {
   )
 }
 
+function isOptionalTexts(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isNonEmptyString))
+}
+
 function isOptionalChoices(value: unknown): boolean {
   return value === undefined || (Array.isArray(value) && value.every(isModelChoice))
 }
@@ -524,6 +539,9 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
     (request.delegates === undefined || request.delegates === true) &&
     isOptionalChoices(request.delegateTo) &&
+    (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
+    isOptionalTexts(request.hiddenSkills) &&
+    isOptionalTexts(request.setupProblems) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined

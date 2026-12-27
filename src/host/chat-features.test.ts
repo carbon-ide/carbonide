@@ -391,6 +391,49 @@ describe('goals and compacting', () => {
   })
 })
 
+describe('the MCP servers and hidden skills from the settings', () => {
+  const docs = { type: 'stdio' as const, command: 'docs-mcp', env: { KEY: 'x1' } }
+  const old = { type: 'sse' as const, url: 'https://example.com/sse' }
+
+  it('are in the next session, which restarts when they change', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { home, send, of, ended } = await open(adapter)
+    const path = join(home, '.claude/skills/deploy/SKILL.md')
+    mkdirSync(join(home, '.claude/skills/deploy'), { recursive: true })
+    writeFileSync(path, '---\nname: deploy\ndescription: Deploys the app\n---\n')
+
+    await send('One', { mcpServers: { docs }, hiddenSkills: [] })
+    await ended(1)
+    expect(contexts[0]?.mcpServers).toEqual({ docs })
+    expect(contexts[0]).not.toHaveProperty('hiddenSkills')
+
+    // The server was turned off, and the skill was hidden.
+    await send('Two', { mcpServers: {}, hiddenSkills: ['deploy'] })
+    await ended(2)
+    expect(contexts[1]?.mcpServers).toEqual({})
+    expect(contexts[1]?.hiddenSkills).toEqual([{ name: 'deploy', path: realpathSync(path) }])
+    expect(contexts[1]?.reloaded).toBe(true)
+    expect(contexts[1]?.sessionId).toBe(contexts[0]?.sessionId)
+    expect(of('warning').map(({ message }) => message)).toEqual([expect.stringContaining('restarts')])
+
+    await send('Three', { mcpServers: {}, hiddenSkills: ['deploy'] })
+    await ended(3)
+    expect(contexts[2]?.reloaded).toBe(false)
+  })
+
+  it.each([
+    ['an agent that takes none', 'cursor' as const, false, undefined, ['bad login', 'takes no MCP servers']],
+    ['Codex, which has no SSE', 'codex' as const, true, { docs }, ['bad login', 'without the MCP server "old"']]
+  ])('are left out with a reason for %s', async (_what, provider, mcpServers, expected, reasons) => {
+    const { adapter, contexts } = agent({ mcpServers }, provider)
+    const { send, of, ended } = await open(adapter)
+    await send('One', { mcpServers: { docs, old }, setupProblems: ['A server has a bad login.'] })
+    await ended(1)
+    expect(contexts[0]?.mcpServers).toEqual(expected)
+    expect(of('warning').map(({ message }) => message)).toEqual(reasons.map((reason) => expect.stringContaining(reason)))
+  })
+})
+
 describe('skills and MCP servers that change', () => {
   it('restarts the agent with them and says so once', async () => {
     const { adapter, contexts } = agent({}, 'claude')

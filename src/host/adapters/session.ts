@@ -21,6 +21,7 @@ import {
   type AdapterStartRequest,
   type AdapterTurnOptions,
   type AdapterUsageWindow,
+  type HiddenSkill,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
@@ -54,10 +55,14 @@ export type SessionHost = {
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   /**
    * Without a `model` the session keeps the one it has. Null goes back to the vendor's default. Without `mcpServers` it
-   * keeps its servers.
+   * keeps its servers, and without `hiddenSkills` it keeps those.
    */
   resume: (
-    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null; mcpServers?: AdapterMcpServers }
+    request: Omit<AdapterResumeRequest, 'model'> & {
+      model?: string | null
+      mcpServers?: AdapterMcpServers
+      hiddenSkills?: HiddenSkill[]
+    }
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
@@ -113,6 +118,7 @@ type SessionRecord = {
   effort: string | undefined
   serviceTier: string | undefined
   mcpServers: AdapterMcpServers | undefined
+  hiddenSkills: HiddenSkill[] | undefined
   trustProject: boolean | undefined
 }
 
@@ -483,6 +489,7 @@ export function createSessionHost(
       goal: turn.goal,
       reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
+      ...(record.hiddenSkills?.length ? { hiddenSkills: record.hiddenSkills } : {}),
       trustProject: record.trustProject,
       signal: live.controller.signal,
       emit: emitRun
@@ -641,6 +648,7 @@ export function createSessionHost(
           effort: request.effort,
           serviceTier: request.serviceTier,
           mcpServers: request.mcpServers,
+          hiddenSkills: request.hiddenSkills,
           trustProject: request.trustProject
         },
         request,
@@ -655,7 +663,12 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const { model: requested, mcpServers = record.mcpServers, ...turn } = request
+      const {
+        model: requested,
+        mcpServers = record.mcpServers,
+        hiddenSkills = record.hiddenSkills,
+        ...turn
+      } = request
       const { replaceModel } = request
       const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
       // A new model may not take the effort and tier that were chosen for the earlier one.
@@ -663,7 +676,11 @@ export function createSessionHost(
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
       const permissionMode = request.permissionMode ?? record.permissionMode
-      return begin({ ...record, model, effort, serviceTier, permissionMode, mcpServers }, turn, request.sessionId)
+      return begin(
+        { ...record, model, effort, serviceTier, permissionMode, mcpServers, hiddenSkills },
+        turn,
+        request.sessionId
+      )
     },
     control: runControl,
     compact,

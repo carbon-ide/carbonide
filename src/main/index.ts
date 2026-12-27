@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -14,6 +14,8 @@ import {
 import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
+import { createMcpSignIn } from './mcp-login'
+import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createMainWindowOptions } from './window'
@@ -56,6 +58,15 @@ const host = createHostRuntime({
       [HOST_TAG]: tag
     })
 })
+
+const cipher: SecretCipher = {
+  // Without a keychain, Electron on Linux uses a password that everybody knows.
+  available: () =>
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data)
+}
 
 function getDevRendererUrl(): string | undefined {
   return resolveDevRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
@@ -192,18 +203,17 @@ app.whenReady().then(() => {
     broadcastToWindows(IPC_CHANNELS.chatEvent, event)
   })
 
-  registerIpc({
-    userDataDir: app.getPath('userData'),
+  const userDataDir = app.getPath('userData')
+  const context = {
+    userDataDir,
     host,
-    getWindow: () => mainWindow
-  })
+    getWindow: () => mainWindow,
+    mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
+  }
+  registerIpc(context)
 
   createWindow()
-  void restoreLastProject({
-    userDataDir: app.getPath('userData'),
-    host,
-    getWindow: () => mainWindow
-  })
+  void restoreLastProject(context)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

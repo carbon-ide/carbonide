@@ -3004,6 +3004,47 @@ video.chat-media {
   gap: 12px;
 }
 
+.session-settings,
+.session-settings__form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.session-settings__form {
+  align-self: stretch;
+}
+
+.session-settings h3,
+.session-settings p,
+.session-settings__list {
+  margin: 0;
+  padding: 0;
+}
+
+.session-settings__list {
+  align-self: stretch;
+  list-style: none;
+}
+
+.session-settings__list li,
+.session-settings__secret,
+.session-settings__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.session-settings__list .chat-rail__weak {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-rail__form .ui-field {
   flex: 1;
   width: auto;

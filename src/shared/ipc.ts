@@ -36,6 +36,7 @@ import {
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { parseChatKeys, type ChatKeyChanges } from './keys'
+import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -135,6 +136,10 @@ export const IPC_CHANNELS = {
   skillsAdd: 'carbonide:skills:add',
   skillsRemove: 'carbonide:skills:remove',
   skillsNotNow: 'carbonide:skills:not-now',
+  mcpSave: 'carbonide:mcp:save',
+  mcpEnable: 'carbonide:mcp:enable',
+  mcpRemove: 'carbonide:mcp:remove',
+  mcpSignIn: 'carbonide:mcp:sign-in',
   chatOptions: 'carbonide:chat:options',
   chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
@@ -241,6 +246,10 @@ export type CarbonideSettings = {
   permissionModes: Record<string, SavedPermissionMode>
   /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
   delegateApprovals: Record<string, FolderIdentity>
+  /** The servers that agent sessions get. Only `mcp` of the API changes them, and their secrets are not here. */
+  mcpServers: SavedMcpServer[]
+  /** The names of the skills that agents do not get, by project path. */
+  hiddenSkills: Record<string, string[]>
 }
 
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
@@ -259,6 +268,8 @@ export type SettingsPatch = {
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
+  /** Replaces the hidden skills of one project. */
+  hiddenSkills?: { root: string; names: string[] }
 }
 
 export type CarbonideApi = {
@@ -284,6 +295,7 @@ export type CarbonideApi = {
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
   skills: SkillsApi
+  mcp: McpApi
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -451,7 +463,9 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
   permissionModes: {},
-  delegateApprovals: {}
+  delegateApprovals: {},
+  mcpServers: [],
+  hiddenSkills: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -684,6 +698,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     permissionModes: readPermissionModes(raw.permissionModes),
-    delegateApprovals: readDelegateApprovals(raw.delegateApprovals)
+    delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
+    mcpServers: parseMcpServers(raw.mcpServers),
+    hiddenSkills: parseHiddenSkills(raw.hiddenSkills)
   }
 }

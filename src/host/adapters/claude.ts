@@ -132,6 +132,12 @@ function windowByName(name: string): number {
   return isLarge ? LARGE_WINDOW : SMALL_WINDOW
 }
 
+/** What the user is told about a server that Claude could not use, by the status that Claude reports. */
+const SERVER_PROBLEMS: Record<string, string | undefined> = {
+  'needs-auth': 'asks you to sign in. Open Settings and choose Sign in, then send your next message.',
+  failed: 'did not start, so the agent works without it. Check it in Settings.'
+}
+
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const VERSION_TIMEOUT_MS = 4000
@@ -532,7 +538,10 @@ export function createClaudeAdapter(
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
       ...(context.serviceTier ? { fastMode: context.serviceTier === 'fast' } : {}),
-      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
+      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {}),
+      ...(context.hiddenSkills
+        ? { skillOverrides: Object.fromEntries(context.hiddenSkills.map(({ name }) => [name, 'off' as const])) }
+        : {})
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
@@ -554,6 +563,8 @@ export function createClaudeAdapter(
     let cancelTimer: ReturnType<typeof setTimeout> | undefined
     let initialized = false
     let modeChecked = false
+    /** The MCP servers that the user was told about. */
+    const troubled = new Set<string>()
     let checkpointed = false
     let streamedText = false
     let streamedReasoning = false
@@ -766,6 +777,14 @@ export function createClaudeAdapter(
           finish('Claude did not accept that permission mode, so the session was stopped.')
         }
         modeChecked = true
+        for (const { name, status } of message.mcp_servers ?? []) {
+          const problem = SERVER_PROBLEMS[status]
+          // The settings of Carbonide can repair only the servers that it gave the session.
+          if (problem && context.mcpServers?.[name] && !trusted.includes(name) && !troubled.has(name)) {
+            troubled.add(name)
+            emit({ type: 'warning', sessionId, message: `The MCP server "${name}" ${problem}` })
+          }
+        }
       } else if (message.subtype === 'compact_boundary') {
         // Claude cannot return to a point before the summary.
         conversation.checkpoints = []

@@ -1,0 +1,234 @@
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { McpServerInput } from '../shared/mcp'
+import { createMcpSignIn, type McpLogin } from './mcp-login'
+import { secretsPath } from './mcp-servers'
+import { TEST_CIPHER, testStore } from './mcp.fixtures'
+import { readSettings, settingsPath } from './persist'
+
+const SECRET = 'sk-very-secret'
+const newDir = (): string => mkdtempSync(join(tmpdir(), 'carbonide-mcp-'))
+const program = (fields: Partial<McpServerInput> = {}): McpServerInput =>
+  ({
+    name: 'docs',
+    type: 'stdio',
+    command: 'docs-mcp',
+    args: ['--fast'],
+    secrets: ['DOCS_TOKEN'],
+    values: { DOCS_TOKEN: SECRET },
+    ...fields
+  }) as McpServerInput
+const site = (fields: Partial<McpServerInput> = {}): McpServerInput =>
+  ({ name: 'web', type: 'http', url: 'https://example.com/mcp', secrets: [], values: {}, ...fields }) as McpServerInput
+
+describe('the MCP servers of the user', () => {
+  it('gives an added server to the sessions, and keeps its secret out of the settings file', async () => {
+    const dir = newDir()
+    const store = testStore(dir)
+    const saved = store.save(program())
+    expect(saved).toEqual({
+      ok: true,
+      servers: [
+        { name: 'docs', type: 'stdio', command: 'docs-mcp', args: ['--fast'], enabled: true, secrets: ['DOCS_TOKEN'] }
+      ]
+    })
+    // The answer goes to the window.
+    expect(JSON.stringify(saved)).not.toContain(SECRET)
+    expect(readFileSync(settingsPath(dir), 'utf8')).not.toContain(SECRET)
+    expect(readFileSync(secretsPath(dir), 'utf8')).not.toContain(SECRET)
+    if (process.platform !== 'win32') {
+      expect(statSync(secretsPath(dir)).mode & 0o777).toBe(0o600)
+    }
+    await expect(store.resolve()).resolves.toEqual({
+      servers: { docs: { type: 'stdio', command: 'docs-mcp', args: ['--fast'], env: { DOCS_TOKEN: SECRET } } },
+      problems: []
+    })
+  })
+
+  it('leaves a disabled server out until it is enabled again', async () => {
+    const store = testStore(newDir())
+    store.save(program())
+    store.save(site())
+    expect(store.enable('docs', false)).toMatchObject({ servers: [{ name: 'docs', enabled: false }, { name: 'web' }] })
+    expect(Object.keys((await store.resolve()).servers)).toEqual(['web'])
+    store.enable('docs', true)
+    expect(Object.keys((await store.resolve()).servers)).toEqual(['docs', 'web'])
+  })
+
+  it('keeps a secret that is not entered again, also under a new name, and deletes it with the server', async () => {
+    const dir = newDir()
+    const store = testStore(dir)
+    store.save(program())
+    store.save(program({ name: 'manual', previous: 'docs', values: {} }))
+    const { servers } = await store.resolve()
+    expect(servers).toEqual({ manual: expect.objectContaining({ env: { DOCS_TOKEN: SECRET } }) })
+
+    expect(store.remove('manual')).toEqual({ ok: true, servers: [] })
+    expect(readFileSync(secretsPath(dir), 'utf8').trim()).toBe('{}')
+    expect(store.save(program({ values: {} }))).toEqual({ ok: false, error: 'Enter a value for "DOCS_TOKEN".' })
+  })
+
+  it.each([
+    ['the name of the tools of Carbonide', program({ name: 'carbonide' })],
+    ['a name that Codex refuses', program({ name: 'a.b' })],
+    ['a password in the URL', site({ url: 'https://me:pass@example.com/mcp' })],
+    ['headers without https', site({ url: 'http://example.com/mcp', secrets: ['X-Key'], values: { 'X-Key': SECRET } })],
+    ['a value with a line break', program({ values: { DOCS_TOKEN: 'a\nb' } })],
+    ['another protocol', site({ url: 'file:///etc/passwd' })]
+  ])('refuses %s', (_what, input) => {
+    const dir = newDir()
+    expect(testStore(dir).save(input)).toMatchObject({ ok: false })
+    expect(readSettings(dir).mcpServers).toEqual([])
+  })
+
+  it('saves no secret without a keychain', () => {
+    const dir = newDir()
+    const store = testStore(dir, { cipher: { ...TEST_CIPHER, available: () => false } })
+    expect(store.save(program())).toMatchObject({ ok: false, error: expect.stringContaining('no keychain') })
+    expect(existsSync(secretsPath(dir))).toBe(false)
+    expect(store.save(program({ secrets: [], values: {} }))).toMatchObject({ ok: true })
+  })
+
+  it('says which server is left out when its secret can no longer be read', async () => {
+    const dir = newDir()
+    const store = testStore(dir)
+    store.save(program())
+    writeFileSync(secretsPath(dir), '{"docs":"broken"}')
+    await expect(store.resolve()).resolves.toEqual({
+      servers: {},
+      problems: [expect.stringContaining('"docs" was left out')]
+    })
+  })
+
+  it('drops a value that was written into the settings file', () => {
+    const dir = newDir()
+    testStore(dir).save(program())
+    const settings = JSON.parse(readFileSync(settingsPath(dir), 'utf8')) as { mcpServers: object[] }
+    settings.mcpServers = settings.mcpServers.map((server) => ({ ...server, env: { DOCS_TOKEN: SECRET } }))
+    writeFileSync(settingsPath(dir), JSON.stringify(settings))
+    expect(JSON.stringify(readSettings(dir))).not.toContain(SECRET)
+  })
+})
+
+describe('a server with a sign-in page', () => {
+  let server: Server | null = null
+  afterEach(() => {
+    server?.close()
+    server?.closeAllConnections()
+    server = null
+  })
+
+  /** An MCP server that is also its own authorization server. */
+  async function startServer(expiresIn = 3600): Promise<{ url: string; grants: string[] }> {
+    const grants: string[] = []
+    let origin = ''
+    server = createServer((request, response) => {
+      const url = new URL(request.url ?? '/', origin)
+      const json = (body: object, status = 200): void => {
+        response.writeHead(status, { 'content-type': 'application/json' })
+        response.end(JSON.stringify(body))
+      }
+      let body = ''
+      request.on('data', (chunk: Buffer) => (body += chunk.toString()))
+      request.on('end', () => {
+        if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
+          json({ resource: `${origin}/mcp`, authorization_servers: [origin] })
+        } else if (url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
+          json({
+            issuer: origin,
+            authorization_endpoint: `${origin}/authorize`,
+            token_endpoint: `${origin}/token`,
+            registration_endpoint: `${origin}/register`,
+            response_types_supported: ['code'],
+            code_challenge_methods_supported: ['S256'],
+            token_endpoint_auth_methods_supported: ['none']
+          })
+        } else if (url.pathname === '/register') {
+          json({ ...(JSON.parse(body) as object), client_id: 'client-1' }, 201)
+        } else if (url.pathname === '/token') {
+          const grant = new URLSearchParams(body).get('grant_type') ?? ''
+          grants.push(grant)
+          json({
+            access_token: `${SECRET}-${grants.length}`,
+            token_type: 'Bearer',
+            refresh_token: 'again',
+            expires_in: expiresIn
+          })
+        } else {
+          json({}, 404)
+        }
+      })
+    })
+    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    return { url: `${origin}/mcp`, grants }
+  }
+
+  /** The user signs in, and the server sends the browser back to Carbonide. */
+  const browser = (answer: (state: string) => string) =>
+    vi.fn(async (page: string) => {
+      const { searchParams } = new URL(page)
+      const back = searchParams.get('redirect_uri') ?? ''
+      // Another page guesses the address first.
+      expect((await fetch(`${back}?code=stolen&state=wrong`)).status).toBe(404)
+      await fetch(`${back}?${answer(searchParams.get('state') ?? '')}`)
+    })
+
+  it('asks the user in the browser, and gives the session the login', async () => {
+    const dir = newDir()
+    const { url } = await startServer()
+    const open = browser((state) => `code=ok&state=${state}`)
+    const store = testStore(dir, { signIn: createMcpSignIn(open) })
+    store.save(site({ url }))
+    await expect(store.signIn('web')).resolves.toMatchObject({ ok: true, servers: [{ name: 'web', signedIn: true }] })
+    expect(open).toHaveBeenCalledTimes(1)
+    await expect(store.resolve()).resolves.toEqual({
+      servers: { web: { type: 'http', url, headers: { Authorization: `Bearer ${SECRET}-1` } } },
+      problems: []
+    })
+    for (const path of [settingsPath(dir), secretsPath(dir)]) {
+      expect(readFileSync(path, 'utf8')).not.toContain(SECRET)
+    }
+    // The login belongs to that address only.
+    expect(store.save(site({ url: 'https://example.com/other', previous: 'web' }))).toMatchObject({ ok: true })
+    expect((await store.resolve()).servers.web).not.toHaveProperty('headers')
+  })
+
+  it('renews a login that is about to end', async () => {
+    const { url, grants } = await startServer(1)
+    const store = testStore(newDir(), { signIn: createMcpSignIn(browser((state) => `code=ok&state=${state}`)) })
+    store.save(site({ url }))
+    await store.signIn('web')
+    expect((await store.resolve()).servers.web).toMatchObject({ headers: { Authorization: `Bearer ${SECRET}-2` } })
+    expect(grants).toEqual(['authorization_code', 'refresh_token'])
+  })
+
+  it('stays signed out when the user refuses, and leaves a server out when its login ended', async () => {
+    const { url } = await startServer()
+    const refused = testStore(newDir(), {
+      signIn: createMcpSignIn(browser((state) => `error=access_denied&state=${state}`))
+    })
+    refused.save(site({ url }))
+    await expect(refused.signIn('web')).resolves.toEqual({ ok: false, error: 'The server refused the sign-in.' })
+
+    const login = { tokens: { access_token: 'old', token_type: 'Bearer' } } as McpLogin
+    const ended = testStore(newDir(), {
+      signIn: {
+        open: async () => login,
+        renew: async () => {
+          throw new Error('The login ended.')
+        }
+      }
+    })
+    ended.save(site({ url }))
+    await ended.signIn('web')
+    await expect(ended.resolve()).resolves.toEqual({
+      servers: {},
+      problems: [expect.stringContaining('Sign in again')]
+    })
+  })
+})

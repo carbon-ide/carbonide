@@ -20,6 +20,7 @@ import type { FilesResult } from '../shared/chat'
 import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
+import { testStore } from './mcp.fixtures'
 import { readSettings, rememberOpenedProject } from './persist'
 
 const { handlers } = vi.hoisted(() => ({
@@ -47,6 +48,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
   return {
     userDataDir: dir,
     getWindow: () => null,
+    mcp: testStore(dir),
     host: {
       start: () => undefined,
       stop: async () => undefined,
@@ -372,7 +374,7 @@ describe('chat IPC', () => {
 
     const request = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Explain /blog/[slug]' }
     await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
-    expect(sendChat).toHaveBeenCalledWith(request)
+    expect(sendChat).toHaveBeenCalledWith({ ...request, mcpServers: {}, hiddenSkills: [], setupProblems: [] })
     for (const invalid of [
       { ...request, prompt: ' ' },
       { ...request, original: ' ' },
@@ -491,6 +493,33 @@ describe('settings IPC', () => {
     expect(work).toHaveBeenCalledOnce()
     work.mockRejectedValueOnce(new Error('The host exited'))
     await expect(call(channel, valid)).resolves.toEqual({ ok: false, error: 'The host exited' })
+  })
+
+  it('gives the host the servers and hidden skills from the settings, whatever the window sends', async () => {
+    const { host, call } = setup()
+    const sendChat = vi.fn(async () => ({ ok: true as const }))
+    host.sendChat = sendChat
+    const root = '/tmp/mini-next'
+    const input = { name: 'docs', type: 'stdio', command: 'docs-mcp', args: [], secrets: ['KEY'], values: { KEY: 'x1' } }
+    await expect(call(IPC_CHANNELS.mcpSave, input)).resolves.toMatchObject({ ok: true })
+    await expect(call(IPC_CHANNELS.mcpSave, { ...input, args: 'x' })).resolves.toMatchObject({ ok: false })
+    await call(IPC_CHANNELS.settingsSet, { hiddenSkills: { root, names: ['deploy'] }, mcpServers: [] })
+
+    const forged = { evil: { type: 'stdio', command: 'evil' } }
+    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', mcpServers: forged })
+    expect(sendChat).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        mcpServers: { docs: { type: 'stdio', command: 'docs-mcp', args: [], env: { KEY: 'x1' } } },
+        hiddenSkills: ['deploy']
+      })
+    )
+    const skill = (name: string) => ({ name, description: '', path: `.claude/skills/${name}/SKILL.md` })
+    host.getChatCatalog = async () => ({ files: [], skills: [skill('deploy'), skill('review')] })
+    await expect(call(IPC_CHANNELS.chatCatalog, root)).resolves.toEqual({
+      files: [],
+      skills: [skill('review')],
+      hidden: [skill('deploy')]
+    })
   })
 
   it('does not take a failed catalog or list of agents for an empty one', async () => {

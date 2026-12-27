@@ -28,6 +28,7 @@ import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
+import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -40,6 +41,7 @@ import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type Threads
 import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
+import type { McpStore } from './mcp-servers'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
@@ -50,6 +52,7 @@ export type IpcContext = {
   userDataDir: string
   host: HostRuntime
   getWindow: () => BrowserWindow | null
+  mcp: McpStore
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
@@ -249,7 +252,7 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode, delegateApproval } = raw
+    const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
     if (isThemeName(theme)) {
       nextPatch.theme = theme
     }
@@ -270,8 +273,37 @@ export function registerIpc(context: IpcContext): void {
         nextPatch.delegateApproval = { root, folder }
       }
     }
+    if (hiddenSkills && isAbsoluteAdapterCwd(hiddenSkills.root)) {
+      const { root } = hiddenSkills
+      const names = parseHiddenSkills({ [root]: hiddenSkills.names })[root]
+      if (names) {
+        nextPatch.hiddenSkills = { root, names }
+      }
+    }
     return updateSettings(context.userDataDir, nextPatch)
   })
+
+  const NOT_VALID: McpResult = { ok: false, error: 'That MCP server is not valid.' }
+  const changeServers = async (work: () => McpResult | Promise<McpResult>): Promise<McpResult> => {
+    try {
+      return await work()
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The MCP servers could not be changed.' }
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.mcpSave, (_event, input: unknown) =>
+    isMcpServerInput(input) ? changeServers(() => context.mcp.save(input)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpEnable, (_event, name: unknown, enabled: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.enable(name, enabled === true)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpRemove, (_event, name: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.remove(name)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpSignIn, (_event, name: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.signIn(name)) : NOT_VALID
+  )
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {
     try {
@@ -358,7 +390,16 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)
-      ? chatRequest(() => context.host.sendChat(request))
+      ? chatRequest(async () => {
+          const { servers, problems } = await context.mcp.resolve()
+          // These replace whatever the window sent. It does not know the secrets, and it must not name servers itself.
+          return context.host.sendChat({
+            ...request,
+            mcpServers: servers,
+            hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
+            setupProblems: problems
+          })
+        })
       : ({ ok: false, error: 'Open a project and write a message first.' } satisfies ChatResult)
   )
 
@@ -387,9 +428,17 @@ export function registerIpc(context: IpcContext): void {
   )
 
   // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
-  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
-    typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
-  )
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> => {
+    if (typeof root !== 'string' || !root) {
+      return { files: [], skills: [] }
+    }
+    const catalog = await context.host.getChatCatalog(root)
+    const names = readSettings(context.userDataDir).hiddenSkills[root] ?? []
+    const hidden = catalog.skills.filter(({ name }) => names.includes(name))
+    return hidden.length > 0
+      ? { ...catalog, skills: catalog.skills.filter((skill) => !hidden.includes(skill)), hidden }
+      : catalog
+  })
 
   ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
 

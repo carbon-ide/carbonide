@@ -22,6 +22,7 @@ import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../sha
 import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { ChatKeyFields, usedBy } from './ChatKeys'
+import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
@@ -943,6 +944,21 @@ export function ProductWindow(): ReactElement {
             effortKeys={settings.chat.effortKeys}
             onChange={(keys) => saveSettings({ composer: { keys } })}
           />
+          {api ? (
+            <McpServerFields
+              api={api.mcp}
+              servers={settings.mcpServers}
+              onChange={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
+            />
+          ) : null}
+          {api && projectRoot ? (
+            <SkillFields
+              catalog={api.chat.catalog}
+              root={projectRoot}
+              hidden={settings.hiddenSkills[projectRoot] ?? []}
+              onChange={(names) => saveSettings({ hiddenSkills: { root: projectRoot, names } })}
+            />
+          ) : null}
         </div>
       </Dialog>
     </div>
