@@ -30,6 +30,22 @@ export type McpStore = ReturnType<typeof createMcpStore>
 const NO_KEYCHAIN =
   'This computer has no keychain that Carbonide can use, so secret values and logins cannot be saved. Nothing was changed.'
 
+/** How long a message waits for the renewals. One that takes longer goes on, and its login is saved for later messages. */
+const RENEW_WAIT_MS = 10_000
+
+/** Rejects when `work` takes too long, but does not stop it. */
+async function waitFor(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new NoAnswerError('The server did not answer in time.')), ms)
+  })
+  try {
+    await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function secretsPath(userDataDir: string): string {
   return join(userDataDir, 'mcp-secrets.json')
 }
@@ -39,7 +55,12 @@ function failed(error: string): McpResult {
 }
 
 /** Keeps the servers in the settings file and their secrets, encrypted, in a file of their own. */
-export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn: McpSignIn) {
+export function createMcpStore(
+  userDataDir: string,
+  cipher: SecretCipher,
+  signIn: McpSignIn,
+  renewWaitMs: number = RENEW_WAIT_MS
+) {
   const saved = (): SavedMcpServer[] => readSettings(userDataDir).mcpServers
 
   function readFile(): Record<string, string> {
@@ -209,7 +230,9 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
         saved().map(async (server) => {
           const login = server.enabled && server.type !== 'stdio' ? read(server.name)?.login : undefined
           if (login && server.type !== 'stdio') {
-            await renew(server.url, login).catch((error: unknown) => failures.set(login.tokens.access_token, error))
+            await waitFor(renew(server.url, login), renewWaitMs).catch((error: unknown) =>
+              failures.set(login.tokens.access_token, error)
+            )
           }
         })
       )

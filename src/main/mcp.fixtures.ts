@@ -16,6 +16,9 @@ const NO_SIGN_IN: McpSignIn = {
   renew: async (_url, login) => login
 }
 
-export function testStore(dir: string, { cipher = TEST_CIPHER, signIn = NO_SIGN_IN } = {}): McpStore {
-  return createMcpStore(dir, cipher, signIn)
+export function testStore(
+  dir: string,
+  { cipher = TEST_CIPHER, signIn = NO_SIGN_IN, renewWaitMs = 10_000 } = {}
+): McpStore {
+  return createMcpStore(dir, cipher, signIn, renewWaitMs)
 }

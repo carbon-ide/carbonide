@@ -20,8 +20,11 @@ export type McpLogin = {
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 /** A login that ends sooner than this is renewed, so it does not end at the start of the turn. */
 const RENEW_BEFORE_MS = 5 * 60_000
-/** For all requests of one renewal together. The message of the user waits for it. */
-const RENEW_TIMEOUT_MS = 10_000
+/**
+ * For all requests of one renewal together. It is much longer than a message waits, because a server can replace the
+ * refresh token before its answer arrives, and the new login is lost without that answer.
+ */
+const RENEW_TIMEOUT_MS = 2 * 60_000
 const TIMED_OUT = 'The sign-in was not finished in time. Try again.'
 
 function expiry({ expires_in: seconds }: OAuthTokens): { expiresAt?: number } {

@@ -264,6 +264,32 @@ describe('a server with a sign-in page', () => {
     }
   })
 
+  it('saves a renewed login that comes after the message stopped waiting', async () => {
+    const loginOf = (token: string, expiresAt: number) =>
+      ({ tokens: { access_token: token, token_type: 'Bearer' }, expiresAt }) as McpLogin
+    let finish: () => void = () => undefined
+    const renew = vi.fn((_url: string, login: McpLogin) =>
+      login.tokens.access_token === 'old'
+        ? new Promise<McpLogin>((resolve) => (finish = () => resolve(loginOf('new', Date.now() + 3_600_000))))
+        : Promise.resolve(login)
+    )
+    const store = testStore(newDir(), { signIn: { open: async () => loginOf('old', 1), renew }, renewWaitMs: 20 })
+    store.save(site())
+    await store.signIn('web')
+    const leftOut = { servers: {}, problems: [expect.stringContaining('did not answer')] }
+    await expect(store.resolve()).resolves.toEqual(leftOut)
+    // The next message joins the same renewal, because the server can accept the refresh token only once.
+    await expect(store.resolve()).resolves.toEqual(leftOut)
+    expect(renew).toHaveBeenCalledTimes(1)
+    finish()
+    await vi.waitFor(async () =>
+      expect(await store.resolve()).toMatchObject({
+        servers: { web: { headers: { Authorization: 'Bearer new' } } },
+        problems: []
+      })
+    )
+  })
+
   it('gives a renewed login only to the server that it belongs to, with what was saved in the meantime', async () => {
     const url = 'https://example.com/mcp'
     const loginOf = (token: string) => ({ tokens: { access_token: token, token_type: 'Bearer' } }) as McpLogin
