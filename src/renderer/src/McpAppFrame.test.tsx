@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import type { McpApp } from '../../shared/mcp-apps'
 import { log, setupRail } from './threads/rail.fixture'
 
@@ -109,13 +110,16 @@ describe('the app of an MCP server', () => {
   })
 
   it('puts an allowed message in the thread, and saves an allowed file where the user wants', async () => {
-    const { api, show, files } = await withApp()
+    const { api, show, files, publish, chatId } = await withApp()
+    const capabilities = { ...EMPTY_CAPABILITIES, steer: true }
+    publish({ chatId, event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities } })
     show()
     const { ask } = page()
     await expect(ask(1, 'ui/message', { role: 'user', content: [{ type: 'text', text: 'Buy it' }] })).resolves.toMatchObject(
       { result: {} }
     )
     expect(await screen.findByText('Buy it')).toBeInTheDocument()
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ chatId, turnId: 't', prompt: 'Buy it' }))
 
     const contents = [{ type: 'resource', resource: { uri: 'file:///a/bill.txt', mimeType: 'text/plain', text: 'é' } }]
     await ask(2, 'ui/download-file', { contents })

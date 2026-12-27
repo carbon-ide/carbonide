@@ -1922,6 +1922,65 @@ describe('child threads', () => {
     expect(get(id)).toMatchObject({ provider: 'claude', model: 'opus' })
   })
 
+  describe('an allowed message of an app', () => {
+    const message = { type: 'message' as const, text: 'Buy it' }
+    const withTurn = async (canSteer = true) => {
+      const rail = await setup()
+      const id = await rail.talk('Show my cart', null)
+      const capabilities = { ...EMPTY_CAPABILITIES, steer: canSteer }
+      rail.publish({ chatId: id, event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities } })
+      rail.publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+      return { ...rail, id }
+    }
+    /** Ends the turn, and says whether the message started one of its own. */
+    const startsTurn = async ({ api, emit, id }: Awaited<ReturnType<typeof withTurn>>): Promise<boolean> => {
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      await vi.advanceTimersByTimeAsync(0)
+      return api.send.mock.calls.length > 1
+    }
+
+    it('joins the running turn, also when another model is picked for the next message', async () => {
+      const rail = await withTurn()
+      rail.manager.pick.current = () => ({ provider: 'claude', model: 'opus' })
+      await expect(rail.manager.useApp(rail.id, 'shop', message)).resolves.toEqual({ ok: true })
+      expect(rail.api.steer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ chatId: rail.id, turnId: 'turn-1', prompt: 'Buy it' })
+      )
+      expect(texts(rail.get(rail.id).items)).toContain('Buy it')
+      expect(await startsTurn(rail)).toBe(false)
+    })
+
+    it('is not sent later when the agent takes no message, or refuses this one', async () => {
+      const without = await withTurn(false)
+      await expect(without.manager.useApp(without.id, 'shop', message)).resolves.toMatchObject({ ok: false })
+      expect(without.api.steer).not.toHaveBeenCalled()
+      expect(await startsTurn(without)).toBe(false)
+
+      const refused = await withTurn()
+      refused.api.steer.mockResolvedValueOnce({ ok: false, error: 'Too late.' })
+      await expect(refused.manager.useApp(refused.id, 'shop', message)).resolves.toEqual({ ok: false, error: 'Too late.' })
+      const shown = texts(refused.get(refused.id).items)
+      expect(shown).toContain('Too late. The message of the app was not sent.')
+      expect(shown).not.toContain('Buy it')
+      expect(await startsTurn(refused)).toBe(false)
+    })
+
+    it('does not go to a turn that started while the user was asked', async () => {
+      const rail = await withTurn()
+      let allow: () => void = () => undefined
+      rail.api.app.mockReturnValueOnce(new Promise((resolve) => (allow = () => resolve({ ok: true }))))
+      const answer = rail.manager.useApp(rail.id, 'shop', message)
+      rail.emit(rail.id, { type: 'session.ended', reason: 'completed' })
+      rail.manager.setDraft(rail.id, { text: 'Something else' })
+      rail.manager.send(rail.id)
+      await vi.advanceTimersByTimeAsync(0)
+      rail.publish({ chatId: rail.id, event: { type: 'chat.turn', turnId: 'turn-2' } })
+      allow()
+      await expect(answer).resolves.toMatchObject({ ok: false })
+      expect(rail.api.steer).not.toHaveBeenCalled()
+    })
+  })
+
   it('names the model of a message that joins the running turn, but not in a child thread', async () => {
     const { manager, api, publish, delegate, talk } = await setup()
     manager.follow({

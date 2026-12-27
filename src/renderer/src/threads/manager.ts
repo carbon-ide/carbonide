@@ -1096,8 +1096,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return true
   }
 
-  /** Gives a message to the running turn, one from the queue or one that the user just sent. */
-  function steer(id: string, entry: QueuedMessage): void {
+  /**
+   * Gives a message to the running turn, one from the queue or one that the user just sent. With `settled`, the message is
+   * only for this turn, so it is not queued when the agent refuses it. `settled` then hears why.
+   */
+  function steer(id: string, entry: QueuedMessage, settled?: (refused: string | null) => void): void {
     const thread = find(id)
     if (!thread) {
       return
@@ -1130,12 +1133,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
       deliverInOrder(id, draft, item, (message) =>
         chat.steer({ chatId: id, turnId, messageId, ...message, ...(delegateTo.length > 0 ? { delegateTo } : {}) })
       ),
-      (error, unknown) =>
+      (error, unknown) => {
         reshapeChat(id, (latest) => {
           if (unknown) {
             // The agent may have it, so only the user can send it again.
             const left = taken(latest, item, entry.id)
             return markUnknown(left, messageId) ?? left
+          }
+          if (settled) {
+            const left = taken(latest, item, entry.id)
+            return withItem(
+              { ...left, items: left.items.filter((other) => other !== item) },
+              { kind: 'note', text: `${error} The message of the app was not sent.` }
+            )
           }
           // The message did not join, so the note about its model comes with its next try.
           const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
@@ -1150,8 +1160,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
           // The agent did not get it, and the turn may have just ended.
           const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
           return queueRefused(withItem(kept, { kind: 'note', text: `${error} The message was queued.` }), entry)
-        }),
-      () => updateChat(id, (current) => taken(current, item, entry.id))
+        })
+        settled?.(error)
+      },
+      () => {
+        updateChat(id, (current) => taken(current, item, entry.id))
+        settled?.(null)
+      }
     )
   }
 
@@ -2176,15 +2191,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (!find(id)?.running) {
         return over
       }
+      const turn = turns.get(id)
       const result = await chat
         .app({ chatId: id, server, action })
         .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
       if (result.ok && action.type === 'message') {
-        // The user allowed it for this turn and not for a new one.
-        if (disposed || !find(id)?.running) {
+        // The user allowed it for this turn and not for a new one, so it never waits in the queue.
+        const thread = find(id)
+        if (disposed || !thread?.running || turns.get(id) !== turn) {
           return over
         }
-        dispatch(id, { ...EMPTY_MESSAGE, text: action.text }, 'steer')
+        const draft = { ...EMPTY_MESSAGE, text: action.text }
+        const sender = senderOf(thread)
+        // The model in the picker is for the next message of the user.
+        if (!takesSteer({ ...sender, picked: sender.state.turnChoice }, draft)) {
+          return { ok: false, error: 'The agent takes no message right now, so it was not sent.' }
+        }
+        return new Promise((resolve) =>
+          steer(id, { id: crypto.randomUUID(), draft }, (refused) =>
+            resolve(refused === null ? result : { ok: false, error: refused })
+          )
+        )
       }
       return result
     },
