@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync
@@ -289,6 +290,28 @@ describe('a checkpoint', () => {
       type: 'agent-run.accepted'
     })
     expect(readFileSync(join(root, 'one.txt'), 'utf8')).toBe('1\n')
+  })
+
+  it('is saved and restored after the project was moved', async () => {
+    const agent = steps(
+      ({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')),
+      ({ cwd }) => writeFileSync(join(cwd, PAGE), page('three'))
+    )
+    const { root, request, turn, rewind, cwd } = await openReview(agent)
+    const { runId } = await turn('First')
+    const moved = `${root}-moved`
+    renameSync(root, moved)
+    await expect(request({ type: 'project.open', path: moved })).resolves.toMatchObject({ type: 'project.opened' })
+    const second = await turn('Second', { root: moved, runId })
+    expect(second).toMatchObject({ runId, checkpointId: expect.any(String) })
+    expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('three'))
+
+    // In a new host, only the rewind itself can connect the copy to the moved project.
+    const link = join(await cwd(), '.git')
+    writeFileSync(link, readFileSync(link, 'utf8').replace(moved, root))
+    const { checkpointId } = second
+    await expect(rewind({ root: moved, runId, checkpointId })).resolves.toMatchObject({ ok: true })
+    expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('two'))
   })
 
   it('leaves the open project unchanged when the run is discarded after a revert', async () => {
