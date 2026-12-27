@@ -7,14 +7,23 @@ export type RunAction = 'stop' | 'accept' | 'discard'
 /** What the host answered to an action on a run. The run is kept to name it while its review is not on screen. */
 export type RunMessage = { run: AgentRunSnapshot; text: string }
 
-export function RunErrorText({ text, onHide }: { text: string; onHide: () => void }): ReactElement {
+/** Why something failed, with one button. */
+export function RunErrorText({
+  text,
+  // Dismiss is the action that removes an accepted run, so this button must not read the same.
+  button = 'Hide error',
+  onClick
+}: {
+  text: string
+  button?: string
+  onClick: () => void
+}): ReactElement {
   return (
     <>
       <p className="product-shell__error">{text}</p>
       <div className="product-shell__run-actions">
-        {/* Dismiss is the action that removes an accepted run, so this button must not read the same. */}
-        <Button kind="secondary" size="small" onClick={onHide}>
-          Hide error
+        <Button kind="secondary" size="small" onClick={onClick}>
+          {button}
         </Button>
       </div>
     </>
@@ -26,6 +35,7 @@ export function RunReview({
   run,
   busy,
   error,
+  unsaved,
   question,
   onHideError,
   onAction,
@@ -35,6 +45,8 @@ export function RunReview({
   busy: boolean
   /** Why the last action on the run failed. */
   error: string | undefined
+  /** Why Accept was refused while the editor has text that is not saved. */
+  unsaved: { text: string; onDiscard: () => void } | undefined
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
   onHideError: () => void
@@ -77,7 +89,11 @@ export function RunReview({
           ))}
         </ul>
       ) : null}
-      {error ? <RunErrorText text={error} onHide={onHideError} /> : null}
+      {unsaved ? (
+        <RunErrorText text={unsaved.text} button="Discard unsaved text" onClick={unsaved.onDiscard} />
+      ) : error ? (
+        <RunErrorText text={error} onClick={onHideError} />
+      ) : null}
       {copyQuestion ? (
         <p className="product-shell__error" role="alert">
           {copyQuestion}

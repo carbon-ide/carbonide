@@ -32,6 +32,12 @@ export function unsavedFiles(drafts: Map<string, FileDraft>, runId: string): str
   })
 }
 
+/** A copy of the drafts without those of some files of a run. */
+export function withoutDrafts(drafts: Map<string, FileDraft>, runId: string, paths: string[]): Map<string, FileDraft> {
+  const dropped = new Set(paths.map((path) => draftKey(runId, path)))
+  return new Map([...drafts].filter(([key]) => !dropped.has(key)))
+}
+
 function Source({
   path,
   text,
@@ -107,7 +113,7 @@ export function FileView({
   line: number | null
   /** Changes when the file can have changed. */
   version: unknown
-  /** Keeps the texts that are not saved while another file or thread is open. */
+  /** Keeps the texts that are not saved while another file or thread is open. A new map resets the open editor. */
   drafts: Map<string, FileDraft>
   /** The same file has another, shorter path. */
   onRename: (path: string) => void
@@ -132,6 +138,8 @@ export function FileView({
     }
     setDraft(next)
   }
+
+  useLayoutEffect(() => setDraft(drafts.get(key) ?? null), [drafts, key])
 
   useEffect(() => {
     if (file && file.path !== path) {

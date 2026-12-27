@@ -304,6 +304,35 @@ describe('the files of a run', () => {
     expect(refusal()).not.toBeInTheDocument()
   })
 
+  it('lets the user discard a text that is not saved in a file that the agent deleted', async () => {
+    const { user, click, editor, runAction, workspace } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await click('Close changes and files')
+    workspace.read.mockResolvedValue({ ok: false, error: 'It does not exist.', missing: true })
+    workspace.diff.mockResolvedValue({ ok: true, files: [{ ...PAGE, status: 'deleted' }] })
+    await click('Accept')
+    expect(screen.getByText(/not saved in app\/page\.tsx/)).toBeInTheDocument()
+
+    await click('Discard unsaved text')
+    expect(screen.queryByText(/not saved in/)).not.toBeInTheDocument()
+    expect(runAction).not.toHaveBeenCalled()
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledExactlyOnceWith(RUN, 'accept', undefined)
+  })
+
+  it('closes an open editor when its text is discarded after a refused Accept', async () => {
+    const { user, click, editor, runAction, pane } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await click('Accept')
+    await click('Discard unsaved text')
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+    expect(pane().getByText('one')).toBeInTheDocument()
+    await click('Edit')
+    expect(editor()).toHaveValue('one\n')
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledOnce()
+  })
+
   it('accepts while the editor is open without a change', async () => {
     const { click, runAction } = await setupEditor()
     await click('Accept')

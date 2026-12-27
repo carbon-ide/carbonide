@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
 import type {
   AgentRunSnapshot,
   CarbonideApi,
@@ -11,7 +11,7 @@ import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../Cha
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import { unsavedFiles, type FileDraft } from '../review/FileView'
+import { unsavedFiles, withoutDrafts, type FileDraft } from '../review/FileView'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
@@ -148,10 +148,10 @@ export function ThreadRail({
   }
 
   const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
-  /** The texts that the user did not save yet, by run and file. */
-  const drafts = useRef(new Map<string, FileDraft>())
-  /** Why the last Accept was not sent to the host. */
-  const [refused, setRefused] = useState<{ runId: string; text: string } | null>(null)
+  /** The texts that the user did not save yet, by run and file. The editor writes into the map. A new map resets it. */
+  const [drafts, setDrafts] = useState(() => new Map<string, FileDraft>())
+  /** The files whose text was not saved at the last Accept, which was then not sent to the host. */
+  const [refused, setRefused] = useState<{ runId: string; files: string[] } | null>(null)
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -183,18 +183,26 @@ export function ThreadRail({
       key={run.id}
       run={run}
       busy={busyRunIds.includes(run.id)}
-      error={refused?.runId === run.id ? refused.text : runErrors[run.id]?.text}
+      error={runErrors[run.id]?.text}
+      unsaved={
+        refused?.runId === run.id
+          ? {
+              text: `The editor has text that is not saved in ${refused.files.join(', ')}. Save it in the editor or discard it, then accept again.`,
+              onDiscard: () => {
+                // Only the files that the message names, because the user can have typed in another one since then.
+                setDrafts(withoutDrafts(drafts, run.id, refused.files))
+                setRefused(null)
+              }
+            }
+          : undefined
+      }
       question={copyQuestions[run.id]?.text}
-      onHideError={() => {
-        setRefused(null)
-        onHideRunError(run.id)
-      }}
+      onHideError={() => onHideRunError(run.id)}
       onAction={(action, copyQuestionShown) => {
         // Accept ends the run, and with it the only place where this text could be saved.
-        const unsaved = action === 'accept' ? unsavedFiles(drafts.current, run.id) : []
-        if (unsaved.length > 0) {
-          const text = `The editor has text that is not saved in ${unsaved.join(', ')}. Open Changes, then save it or discard your edits there, and accept again.`
-          setRefused({ runId: run.id, text })
+        const files = action === 'accept' ? unsavedFiles(drafts, run.id) : []
+        if (files.length > 0) {
+          setRefused({ runId: run.id, files })
           return
         }
         setRefused(null)
@@ -246,7 +254,7 @@ export function ThreadRail({
       <p className="product-shell__run-project">
         Agent run {run.id} in {run.projectRoot}
       </p>
-      <RunErrorText text={text} onHide={() => hide(run.id)} />
+      <RunErrorText text={text} onClick={() => hide(run.id)} />
     </div>
   ))
 
@@ -306,7 +314,7 @@ export function ThreadRail({
           turns={turns}
           version={reviewVersion}
           view={diffView}
-          drafts={drafts.current}
+          drafts={drafts}
           onViewChange={onDiffViewChange}
           onComment={(comment) => manager.comment(reviewed.id, comment)}
           onClose={() => setOpened(null)}
