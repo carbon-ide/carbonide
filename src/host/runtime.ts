@@ -85,6 +85,8 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  /** How long to wait before the git folder of a project without one is looked for again. */
+  gitFolderRetryMs?: number
   delegateWaitMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
@@ -98,6 +100,7 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+const GIT_FOLDER_RETRY_MS = 10000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
@@ -132,23 +135,27 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let canonicalCurrentRoot: string | null = null
   /** The folder that was at the path when the project was opened. The path can lead to another one later. */
   let currentFolder: FolderIdentity | null = null
-  /** Where git keeps the open project, once git has said so. The window asks for the branch every second. */
-  let gitFolder: { root: string; path: string | null } | null = null
+  /**
+   * Where git keeps the open project, once git has said so. The window asks for the branch every second, so without a
+   * folder git is only asked again after `retryAt`. The user can run `git init` later.
+   */
+  let gitFolder: { root: string; path: string | null; retryAt: number } | null = null
 
   function currentBranch(): string | null {
     const root = canonicalCurrentRoot
     if (root === null) {
       return null
     }
-    if (gitFolder?.root !== root) {
-      const found = { root, path: null as string | null }
+    if (gitFolder?.root !== root || (gitFolder.path === null && performance.now() >= gitFolder.retryAt)) {
+      // No second search starts while this one runs.
+      const found = { root, path: null as string | null, retryAt: Infinity }
       gitFolder = found
-      void findGitDir(root).then(
-        (path) => {
+      void findGitDir(root)
+        .catch(() => null)
+        .then((path) => {
           found.path = path
-        },
-        () => undefined
-      )
+          found.retryAt = performance.now() + (options.gitFolderRetryMs ?? GIT_FOLDER_RETRY_MS)
+        })
     }
     return gitFolder.path === null ? null : checkedOutBranch(gitFolder.path)
   }

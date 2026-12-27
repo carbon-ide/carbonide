@@ -1061,11 +1061,13 @@ describe('host graph loads', () => {
     expect(recorder.responses.at(-1)).toEqual({ id: 'graph', type: 'graph.state', snapshot: null })
   })
 
-  it('says which branch is checked out, also after a checkout', async () => {
+  it.each(['before', 'after'])('says which branch is checked out, with a git init %s the project opens', async (when) => {
     const root = writeNextApp('one')
     const git = (...args: string[]): unknown => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
-    git('init', '-b', 'main')
-    const host = createHostRuntime({ watch: () => silentWatch() })
+    if (when === 'before') {
+      git('init', '-b', 'main')
+    }
+    const host = createHostRuntime({ watch: () => silentWatch(), gitFolderRetryMs: 20 })
     hosts.push(host)
     const recorder = createRecorder()
     host.attachPort(recorder.port)
@@ -1076,6 +1078,13 @@ describe('host graph loads', () => {
     }
     expect(await branch()).toBeNull()
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    if (when === 'after') {
+      expect(await branch()).toBeNull()
+      // Long enough for git to answer that there is no repository.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(await branch()).toBeNull()
+      git('init', '-b', 'main')
+    }
     await vi.waitFor(async () => expect(await branch()).toBe('main'), { timeout: 5000 })
     git('checkout', '-b', 'feat/shell')
     expect(await branch()).toBe('feat/shell')
