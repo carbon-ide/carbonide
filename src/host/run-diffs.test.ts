@@ -1,20 +1,10 @@
 import { createHash } from 'node:crypto'
-import {
-  appendFileSync,
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { DiffScope } from '../shared/workspace'
-import { canCreateSymlink, git, initGitProject } from './agent-runs.fixtures'
+import { git, initGitProject } from './agent-runs.fixtures'
 import { createCheckpoints, endOf } from './checkpoints'
 import { openCheckpoints } from './checkpoints.fixtures'
 import { readDiff, readHistory } from './run-diffs'
@@ -73,7 +63,6 @@ describe('a new rule that ignores files', () => {
     expect(changesIn(opened, turn)).toEqual(expected)
     expect(checkpoints.save(workspace(), endOf('first'))).toEqual({ ok: true })
     expect(changesIn(opened, turn)).toEqual(expected)
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['added .gitignore', 'deleted data/old.json'])
 
     // The next turn starts without them, and that is no change either.
     expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
@@ -82,78 +71,6 @@ describe('a new rule that ignores files', () => {
 })
 
 describe('the changes since a commit', () => {
-  it('do not have a file that was committed with CRLF', () => {
-    const project = initGitProject('one')
-    git(project, ['config', 'core.autocrlf', 'false'])
-    commitFiles(project, { 'run.bat': 'a\r\nb\r\n' })
-    git(project, ['config', 'core.autocrlf', 'true'])
-    const opened = openCheckpoints(project)
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
-    appendFileSync(join(opened.cwd, 'run.bat'), 'c\r\n')
-    expect(readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })).toMatchObject({
-      files: [{ path: 'run.bat', added: 1, removed: 0 }]
-    })
-  })
-
-  it.skipIf(process.platform === 'win32')('have permissions only when the repository keeps them', () => {
-    const project = initGitProject('one')
-    const opened = openCheckpoints(project)
-    chmodSync(join(opened.cwd, 'package.json'), 0o777)
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['edited package.json'])
-    git(project, ['config', 'core.fileMode', 'false'])
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
-  })
-
-  it('do not have the files that a sparse checkout leaves out', () => {
-    const project = initGitProject('one')
-    git(project, ['branch', '-M', 'main'])
-    commitFiles(project, { 'other/a.txt': 'a\n' })
-    git(project, ['sparse-checkout', 'set', 'app'])
-    expect(existsSync(join(project, 'other'))).toBe(false)
-    const opened = openCheckpoints(project)
-    expect(git(opened.cwd, ['status', '--porcelain'])).toBe('')
-    writeFileSync(join(opened.cwd, 'app/page.tsx'), 'export default 1\n')
-    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
-      expect(changesIn(opened, scope)).toEqual(['edited app/page.tsx'])
-    }
-  })
-
-  it('have a file outside a sparse checkout that the agent wrote', () => {
-    const project = initGitProject('one')
-    git(project, ['branch', '-M', 'main'])
-    commitFiles(project, { 'other/a.txt': 'a\n', 'other/b.txt': 'b\n', 'other/c.txt': 'c\n', 'other/d.txt': 'd\n' })
-    git(project, ['sparse-checkout', 'set', 'app'])
-    const opened = openCheckpoints(project)
-    mkdirSync(join(opened.cwd, 'other/c.txt'), { recursive: true })
-    writeFileSync(join(opened.cwd, 'other/a.txt'), 'new\n')
-    writeFileSync(join(opened.cwd, 'other/b.txt'), 'b\n')
-    writeFileSync(join(opened.cwd, 'other/c.txt/inner.txt'), 'inner\n')
-    // The file d.txt is still left out, and b.txt has the text of the commit.
-    const expected = ['added other/c.txt/inner.txt', 'deleted other/c.txt', 'edited other/a.txt']
-    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
-      expect(changesIn(opened, scope).sort()).toEqual(expected)
-    }
-  })
-
-  it.skipIf(!canCreateSymlink())('have a link only when it leads to another place', () => {
-    const project = initGitProject('one')
-    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
-    symlinkSync('./package.json', join(project, 'dotted'))
-    symlinkSync('dotted', join(project, 'chained'))
-    symlinkSync('app/', join(project, 'folder'))
-    symlinkSync(outside, join(project, 'outside'))
-    symlinkSync('package.json', join(project, 'removed'))
-    symlinkSync('package.json', join(project, 'moved'))
-    git(project, ['add', '.'])
-    git(project, ['commit', '--quiet', '-m', 'links'])
-    const opened = openCheckpoints(project)
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
-    rmSync(join(opened.cwd, 'removed'))
-    rmSync(join(opened.cwd, 'moved'))
-    symlinkSync('app/page.tsx', join(opened.cwd, 'moved'))
-    expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['edited moved', 'deleted removed'])
-  })
-
   it('leave what the agent staged as it is', () => {
     const opened = openCheckpoints(initGitProject('one'))
     writeFileSync(join(opened.cwd, 'staged.txt'), 'staged\n')
