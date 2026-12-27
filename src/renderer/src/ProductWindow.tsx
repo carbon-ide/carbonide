@@ -566,6 +566,9 @@ export function ProductWindow(): ReactElement {
   /** The same as `threads.manager`, for answers that arrive after a later render. */
   const currentManager = useRef<ThreadManager | null>(null)
   currentManager.current = threads?.manager ?? null
+  /** The same as `settings.hiddenSkills`, because the user can turn a skill off between the click and the request. */
+  const currentHiddenSkills = useRef(settings.hiddenSkills)
+  currentHiddenSkills.current = settings.hiddenSkills
   /** The ask for the briefs of some cards that waits for the user to say yes to a new chat. */
   const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ids: string[] } | null>(null)
   /** The project whose skills are being checked for an ask. A slow check must not hold up an ask in another project. */
@@ -591,6 +594,13 @@ export function ProductWindow(): ReactElement {
       )
       return
     }
+    // The request says to follow this skill, and a session is told not to when it is off.
+    if (currentHiddenSkills.current[manager.root]?.includes('initialize')) {
+      const reason = 'The skill "initialize" is turned off for this project. Turn it on in the settings to ask for briefs.'
+      setError(reason)
+      pushLine(reason)
+      return
+    }
     // The chat shows the request, or says why it was not sent.
     openPanel('right', true)
     manager.askForBriefs(request.prompt, startNew)
@@ -599,13 +609,6 @@ export function ProductWindow(): ReactElement {
   const askForBriefs = async (ids: string[]): Promise<void> => {
     const manager = currentManager.current
     if (!manager || checkingBriefAsk.current === manager) {
-      return
-    }
-    // The request says to follow this skill, and a session is told not to when it is off.
-    if (settings.hiddenSkills[manager.root]?.includes('initialize')) {
-      const reason = 'The skill "initialize" is turned off for this project. Turn it on in the settings to ask for briefs.'
-      setError(reason)
-      pushLine(reason)
       return
     }
     checkingBriefAsk.current = manager

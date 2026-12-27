@@ -1107,19 +1107,46 @@ describe('ProductWindow', () => {
       expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
     })
 
-    it('says why and sends nothing when the user turned the initialize skill off', async () => {
+    it('offers the missing skills first also when the initialize skill is off', async () => {
       const { user, chat } = await openWithAgent({ hiddenSkills: ['initialize'] })
+      const changes = [{ path: SKILL, action: 'create' as const, hash: null, older: false, text: 'Text' }]
+      window.carbonide.skills.check = vi
+        .fn()
+        .mockResolvedValue({ ...SKILLS_THERE, offer: 'add', changes, removals: [] })
       await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
+      expect(screen.queryByText(/The skill "initialize" is turned off/)).not.toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
+    it('says why and sends nothing when the initialize skill was turned off before the yes to a new chat', async () => {
+      const { user, chat } = await openWithAgent()
+      chat.catalog.mockResolvedValue({ files: [], skills: [{ name: 'initialize', description: '', path: SKILL }] })
+      window.carbonide.settings.set = vi
+        .fn()
+        .mockResolvedValue({ ...DEFAULT_SETTINGS, hiddenSkills: { '/tmp/mini-next': ['initialize'] } })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })
+
+      // The palette also opens over a dialog.
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /^Settings/ }))
+      const settings = within(await screen.findByRole('dialog', { name: 'Settings' }))
+      await user.click(await settings.findByRole('checkbox', { name: 'initialize' }))
+      await waitFor(() => expect(settings.getByRole('checkbox', { name: 'initialize' })).not.toBeChecked())
+      await user.click(settings.getByRole('button', { name: 'Done' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
       const reason = /The skill "initialize" is turned off/
       expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
       expect(chat.send).not.toHaveBeenCalled()
     })
 
     it('can ask when only the update skill is off', async () => {
-      const { user } = await openWithAgent({ hiddenSkills: ['update'] })
+      const { user, chat } = await openWithAgent({ hiddenSkills: ['update'] })
       await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
-      expect(await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })).toBeInTheDocument()
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
     })
 
     it('cannot ask without an agent', async () => {
