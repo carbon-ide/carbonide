@@ -29,6 +29,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { parseAppearance, zoomOf } from '../shared/appearance'
 import {
   isPreviewRequest,
   type ChatSetup,
@@ -57,6 +58,7 @@ import type { McpStore } from './mcp-servers'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { registerThemeIpc } from './theme-ipc'
 import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
@@ -64,7 +66,7 @@ import { readProjectThreads, writeProjectThreads } from './threads'
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
-  themes: Pick<Themes, 'state' | 'settingsChanged'>
+  themes: Pick<Themes, 'state' | 'folder' | 'files' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
   mcp: McpStore
 }
@@ -264,10 +266,11 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
-    const nextPatch: SettingsPatch = {}
+    const nextPatch: SettingsPatch & Required<Pick<SettingsPatch, 'appearance'>> = { appearance: {} }
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
     const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
     nextPatch.theme = parseThemeSettings(theme)
+    nextPatch.appearance = parseAppearance(raw.appearance)
     nextPatch.composer = parseChatSettings(raw.composer)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
@@ -298,13 +301,13 @@ export function registerIpc(context: IpcContext): void {
     }
     const saved = updateSettings(context.userDataDir, nextPatch)
     context.themes.settingsChanged()
+    if (nextPatch.appearance.textSize) {
+      context.getWindow()?.webContents.setZoomFactor(zoomOf(saved.appearance.textSize))
+    }
     return saved
   })
 
-  ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
-    // The page waits for this, so it never paints with other colors first.
-    event.returnValue = context.themes.state()
-  })
+  registerThemeIpc(context)
 
   const NOT_VALID: McpResult = { ok: false, error: 'That MCP server is not valid.' }
   const changeServers = async (work: () => McpResult | Promise<McpResult>): Promise<McpResult> => {

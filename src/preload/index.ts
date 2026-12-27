@@ -84,7 +84,16 @@ export function createCarbonideApi(): CarbonideApi {
     },
     theme: {
       current: () => ipcRenderer.sendSync(IPC_CHANNELS.themeCurrent) as ThemeState,
-      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener)
+      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener),
+      onFilesChanged: (listener) => subscribe<void>(IPC_CHANNELS.themeFilesChanged, listener),
+      create: () => ipcRenderer.invoke(IPC_CHANNELS.themeCreate),
+      read: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeRead, id),
+      setColor: (id, name, value) => ipcRenderer.invoke(IPC_CHANNELS.themeSetColor, id, name, value),
+      save: (id, text, base) => ipcRenderer.invoke(IPC_CHANNELS.themeSave, id, text, base),
+      share: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeShare, id),
+      openFolder: () => ipcRenderer.invoke(IPC_CHANNELS.themeOpenFolder),
+      listVsCode: () => ipcRenderer.invoke(IPC_CHANNELS.themeListVsCode),
+      addVsCode: (key) => ipcRenderer.invoke(IPC_CHANNELS.themeAddVsCode, key)
     },
     agentRun: {
       start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),

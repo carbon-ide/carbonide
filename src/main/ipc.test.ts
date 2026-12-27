@@ -26,6 +26,8 @@ import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { testStore } from './mcp.fixtures'
 import { readSettings, rememberOpenedProject } from './persist'
+import { createThemeFiles } from './theme-files'
+import { themesFolder } from './themes'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
@@ -56,7 +58,9 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     getWindow: () => null,
     mcp: testStore(dir),
     themes: {
-      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
+      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
+      folder: themesFolder(dir),
+      files: createThemeFiles({ folder: themesFolder(dir), themes: () => [], changed: () => undefined }),
       settingsChanged: vi.fn()
     },
     host: {
@@ -277,6 +281,20 @@ describe('settings IPC', () => {
     settingsSet?.({}, { chat: { ...chat, lastChoice: { provider: 'gone' }, customModels: [null, ...chat.customModels] } })
     const { lastChoice: _damaged, ...rest } = chat
     expect(readSettings(dir).chat).toEqual(rest)
+  })
+
+  it('saves a valid font and text size, and resizes the window at once', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    const setZoomFactor = vi.fn()
+    const window = { webContents: { setZoomFactor } } as unknown as ReturnType<IpcContext['getWindow']>
+    registerIpc({ ...contextFor(dir, vi.fn()), getWindow: () => window })
+    const set = (appearance: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, { appearance })
+    set({ textSize: 18 })
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1.5)
+    set({ font: 'Hack' })
+    set({ font: 'x"; } body {', textSize: 900 })
+    expect(setZoomFactor).toHaveBeenCalledOnce()
+    expect(readSettings(dir).appearance).toEqual({ font: 'Hack', textSize: 18 })
   })
 
   it('answers with the current theme at once, and tells the themes about a new choice', () => {

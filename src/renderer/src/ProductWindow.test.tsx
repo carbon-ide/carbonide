@@ -21,7 +21,7 @@ import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 import { stubFrameApi } from './shell/frame.fixtures'
-import { stubThemeApi, themeState } from './theme.fixtures'
+import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
@@ -295,7 +295,7 @@ describe('ProductWindow', () => {
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { light: 'docs' } })
 
     const problem = 'kelp.json: "text" must be a hex color such as "#1F4A3B", not "red".'
-    const themes = [...themeState().themes, { id: 'kelp', name: 'Kelp', type: 'dark' as const }]
+    const themes = [...themeState().themes, KELP]
     act(() => emit(themeState({ themes, problems: [problem] })))
     act(() => emit(themeState({ themes, problems: [problem] })))
     expect(await offered('Dark theme')).toEqual(['Carbonide Dark', 'Graphite', 'Kelp'])

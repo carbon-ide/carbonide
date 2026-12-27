@@ -10,6 +10,7 @@ import type { HostRuntime } from './host'
 import { registerIpc } from './ipc'
 import { testStore } from './mcp.fixtures'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { createThemeFiles } from './theme-files'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>()
@@ -102,7 +103,12 @@ describe('skills IPC', () => {
       host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
       getWindow: () => null,
       mcp: testStore(person),
-      themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
+      themes: {
+        state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
+        folder: person,
+        files: createThemeFiles({ folder: person, themes: () => [], changed: () => undefined }),
+        settingsChanged: vi.fn()
+      }
     })
   })
 

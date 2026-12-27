@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
+import { zoomOf } from '../shared/appearance'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
   isAllowedRendererUrl,
@@ -46,7 +47,8 @@ function themes(): Themes {
       // A reload and a resize show this color before the page paints.
       mainWindow?.setBackgroundColor(state.active.colors['app.background'])
       broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
-    }
+    },
+    onFiles: () => broadcastToWindows(IPC_CHANNELS.themeFilesChanged, null)
   })
   return openThemes
 }
@@ -158,7 +160,8 @@ function createWindow(): void {
       join(__dirname, '../preload/index.js'),
       themes().state().active.colors['app.background'],
       settings.windowBounds,
-      iconPath()
+      iconPath(),
+      zoomOf(settings.appearance.textSize)
     )
   )
 

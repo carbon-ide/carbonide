@@ -15,7 +15,9 @@ export function createMainWindowOptions(
   /** The color of the theme behind the panels. The window shows it until the page has painted. */
   backgroundColor: string,
   bounds?: WindowBounds | null,
-  iconPath?: string
+  iconPath?: string,
+  /** How much larger than usual everything is. It follows the text size. */
+  zoomFactor = 1
 ): BrowserWindowConstructorOptions {
   const options: BrowserWindowConstructorOptions = {
     width: bounds?.width ?? DEFAULT_WINDOW_WIDTH,
@@ -37,6 +39,7 @@ export function createMainWindowOptions(
       nodeIntegrationInWorker: false,
       nodeIntegrationInSubFrames: false,
       sandbox: true,
+      zoomFactor,
       webSecurity: true,
       allowRunningInsecureContent: false,
       webviewTag: false,

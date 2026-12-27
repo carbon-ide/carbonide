@@ -11,7 +11,8 @@ import {
   type ThemeState
 } from '../shared/themes'
 import { readSettings, settingsPath, updateSettings } from './persist'
-import { createThemeReader, createThemes, MAX_THEME_BYTES, themesFolder, type SystemTheme, type Themes } from './themes'
+import { MAX_THEME_BYTES } from './theme-files'
+import { createThemeReader, createThemes, themesFolder, type SystemTheme, type Themes } from './themes'
 
 vi.mock('../host/contained-file', async (original) => {
   const real = await original<typeof import('../host/contained-file')>()
