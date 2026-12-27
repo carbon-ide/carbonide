@@ -220,6 +220,36 @@ export function colorVariable(name: ThemeColor): string {
   return `--color-${name.replace('.', '-').replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`
 }
 
+/** The colors that are text on the panels, and also the background of a badge, a button or a search match. */
+export const FILL_COLORS = ['danger', 'needsYou', 'string'] as const satisfies readonly ThemeColor[]
+
+/** The CSS variable of the text on a fill. For `needsYou` it is `--on-needs-you`. */
+export function fillTextVariable(name: (typeof FILL_COLORS)[number]): string {
+  return colorVariable(name).replace('--color-', '--on-')
+}
+
+function luminance(color: string): number {
+  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((start) => {
+    const part = Number.parseInt(longHex(color).slice(start, start + 2), 16) / 255
+    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+/** The contrast of two hex colors as WCAG defines it, from 1 to 21. */
+export function contrast(one: string, other: string): number {
+  const [light = 0, dark = 0] = [one, other].map(luminance).sort((a, b) => b - a)
+  return (light + 0.05) / (dark + 0.05)
+}
+
+/** The text color for a fill: `preferred` when it can be read there, otherwise black or white. */
+export function textOn(fill: string, preferred: string): string {
+  if (contrast(preferred, fill) >= 4.5) {
+    return preferred
+  }
+  return contrast('#000000', fill) > contrast('#ffffff', fill) ? '#000000' : '#ffffff'
+}
+
 /** Keeps the valid parts. The single name that older versions saved has none, so it becomes the default. */
 export function parseThemeSettings(value: unknown): Partial<ThemeSettings> {
   const raw = (value && typeof value === 'object' ? value : {}) as Partial<ThemeSettings>

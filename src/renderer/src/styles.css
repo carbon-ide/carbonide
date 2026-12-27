@@ -65,6 +65,10 @@
   --flow-statement: var(--color-map-wire);
   --flow-other: var(--color-text-muted);
   --radius-toggle: 10px;
+  /* The text on a fill of these colors. theme.ts replaces them with colors that can be read there. */
+  --on-danger: var(--color-button-text);
+  --on-needs-you: var(--color-button-text);
+  --on-string: var(--color-button-text);
 }
 
 html,
@@ -145,12 +149,12 @@ body,
 
 .ui-button--danger {
   background: var(--color-danger);
-  color: var(--color-button-text);
+  color: var(--on-danger);
 }
 
 .ui-button--success {
   background: var(--color-string);
-  color: var(--color-button-text);
+  color: var(--on-string);
 }
 
 .ui-button:focus-visible {
@@ -552,17 +556,17 @@ body,
 
 .ui-badge--success {
   background: var(--color-string);
-  color: var(--color-button-text);
+  color: var(--on-string);
 }
 
 .ui-badge--warning {
   background: var(--color-needs-you);
-  color: var(--color-button-text);
+  color: var(--on-needs-you);
 }
 
 .ui-badge--danger {
   background: var(--color-danger);
-  color: var(--color-button-text);
+  color: var(--on-danger);
 }
 
 .ui-spinner {
@@ -2459,7 +2463,7 @@ video.chat-media {
 
 ::highlight(chat-find) {
   background: var(--color-needs-you);
-  color: var(--color-button-text);
+  color: var(--on-needs-you);
 }
 
 .chat-rail__entry {

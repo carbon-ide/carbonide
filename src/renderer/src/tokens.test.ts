@@ -3,7 +3,17 @@ import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { BUILT_IN_THEMES, colorVariable, THEME_COLORS, type Theme, type ThemeColor } from '../../shared/themes'
+import {
+  BUILT_IN_THEMES,
+  colorVariable,
+  contrast,
+  FILL_COLORS,
+  fillTextVariable,
+  textOn,
+  THEME_COLORS,
+  type Theme,
+  type ThemeColor
+} from '../../shared/themes'
 
 const rendererDir = dirname(fileURLToPath(import.meta.url))
 const read = (path: string): string => readFileSync(join(rendererDir, path), 'utf8')
@@ -28,17 +38,8 @@ const rules: Rule[] = [...stylesCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, s
   )
 }))
 
-function luminance(hex: string): number {
-  const [red = 0, green = 0, blue = 0] = [1, 3, 5].map((start) => {
-    const part = Number.parseInt(hex.slice(start, start + 2), 16) / 255
-    return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4
-  })
-  return 0.2126 * red + 0.7152 * green + 0.0722 * blue
-}
-
-function contrast(theme: Theme, front: ThemeColor, back: ThemeColor): number {
-  const [light = 0, dark = 0] = [theme.colors[front], theme.colors[back]].map(luminance).sort((a, b) => b - a)
-  return (light + 0.05) / (dark + 0.05)
+function contrastIn(theme: Theme, front: ThemeColor, back: ThemeColor): number {
+  return contrast(theme.colors[front], theme.colors[back])
 }
 
 const byVariable = new Map(THEME_COLORS.map((name) => [`var(${colorVariable(name)})`, name]))
@@ -92,7 +93,7 @@ describe('colors of the renderer', () => {
 
 describe.each(BUILT_IN_THEMES.map((theme) => [theme.name, theme] as const))('contrast of %s', (_name, theme) => {
   it('is at least 4.5 to 1 for text on every surface', () => {
-    const weak = PAIRS.map(([front, back]) => [front, back, contrast(theme, front, back)] as const)
+    const weak = PAIRS.map(([front, back]) => [front, back, contrastIn(theme, front, back)] as const)
       .filter(([, , ratio]) => ratio < 4.5)
       .map(([front, back, ratio]) => `${front} on ${back}: ${ratio.toFixed(2)}`)
     expect(weak).toEqual([])
@@ -102,10 +103,29 @@ describe.each(BUILT_IN_THEMES.map((theme) => [theme.name, theme] as const))('con
     const pairs = rules.flatMap(({ selector, values }) => {
       const front = byVariable.get(values.get('color') ?? '')
       const back = byVariable.get(values.get('background') ?? '')
-      return front && back ? [{ selector, ratio: contrast(theme, front, back) }] : []
+      return front && back ? [{ selector, ratio: contrastIn(theme, front, back) }] : []
     })
-    expect(pairs.length).toBeGreaterThan(15)
+    expect(pairs.length).toBeGreaterThan(10)
     expect(pairs.filter(({ ratio }) => ratio < 4.5)).toEqual([])
+  })
+
+  it('needs no other text color than the one of the button on a fill', () => {
+    const { colors } = theme
+    expect(FILL_COLORS.map((name) => textOn(colors[name], colors['button.text']))).toEqual(
+      FILL_COLORS.map(() => colors['button.text'])
+    )
+  })
+})
+
+describe('text on a fill', () => {
+  it.each(FILL_COLORS)('has the color for %s in every rule', (name) => {
+    const fills = rules.filter(
+      ({ values }) => values.get('background') === `var(${colorVariable(name)})` && values.has('color')
+    )
+    expect(fills.length).toBeGreaterThan(0)
+    for (const { selector, values } of fills) {
+      expect(values.get('color'), selector).toBe(`var(${fillTextVariable(name)})`)
+    }
   })
 })
 

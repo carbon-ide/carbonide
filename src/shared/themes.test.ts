@@ -4,11 +4,13 @@ import {
   CARBONIDE_DARK,
   CARBONIDE_LIGHT,
   colorVariable,
+  contrast,
   DEFAULT_THEME_SETTINGS,
   isHexColor,
   parseThemeFile,
   parseThemeSettings,
   resolveTheme,
+  textOn,
   THEME_COLORS,
   type ThemeFile
 } from './themes'
@@ -47,6 +49,21 @@ describe('built-in themes', () => {
     expect(colorVariable('text.muted')).toBe('--color-text-muted')
     expect(colorVariable('needsYou')).toBe('--color-needs-you')
     expect(new Set(THEME_COLORS.map(colorVariable)).size).toBe(THEME_COLORS.length)
+  })
+})
+
+describe('textOn', () => {
+  it('measures the contrast as WCAG does', () => {
+    expect(contrast('#000', '#ffffff')).toBeCloseTo(21)
+    expect(contrast('#777777', '#ffffff')).toBeCloseTo(4.48, 2)
+  })
+
+  it('keeps a readable color, and otherwise finds one for any fill', () => {
+    expect(textOn('#ebbe72', '#11161f')).toBe('#11161f')
+    for (let gray = 0; gray < 256; gray += 1) {
+      const fill = `#${gray.toString(16).padStart(2, '0').repeat(3)}`
+      expect(contrast(textOn(fill, fill), fill), fill).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })
 

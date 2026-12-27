@@ -25,6 +25,18 @@ describe('applyTheme', () => {
     expect(root.dataset.theme).toBe('light')
   })
 
+  it('keeps the text on badges and matches readable when a theme only changes its button', () => {
+    const on = (name: string): string => root.style.getPropertyValue(`--on-${name}`)
+    applyTheme(CARBONIDE_DARK)
+    expect([on('danger'), on('needs-you'), on('string')]).toEqual(Array(3).fill(CARBONIDE_DARK.colors['button.text']))
+    const colors = { ...CARBONIDE_DARK.colors, button: '#1d4ed8', 'button.text': '#ffffff' }
+    applyTheme({ ...CARBONIDE_DARK, colors })
+    expect(shown('button.text')).toBe('#ffffff')
+    expect([on('danger'), on('needs-you'), on('string')]).toEqual(Array(3).fill('#000000'))
+    applyTheme({ ...CARBONIDE_LIGHT, colors: { ...CARBONIDE_LIGHT.colors, 'button.text': '#000000' } })
+    expect(on('danger')).toBe('#ffffff')
+  })
+
   it('lets nothing but a hex color through', () => {
     const colors = {
       ...CARBONIDE_DARK.colors,
