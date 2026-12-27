@@ -678,6 +678,26 @@ describe('createHostRuntime', () => {
         expect(sentTypes(ports[1])).toEqual(['chat.send', 'chat.send'])
       })
 
+      it('hold back a rewind only when it puts files back', async () => {
+        const { runtime, ports, endProcesses, finish } = crash()
+        const rewind = { chatId: 'chat-1', root: '/tmp/project', checkpointId: 'first', runId: 'run-1', history: [] }
+        // Asked for before the next host runs, so it must not slip through with the restart.
+        const early = runtime.rewindChat({ ...rewind, revertFiles: true })
+        finish('running')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(2))
+        finish('running')
+        await expect(early).resolves.toEqual({ ok: false, error: expect.stringContaining('nothing was changed') })
+        expect(sentTypes(ports[1])).toEqual([])
+
+        void runtime.rewindChat({ ...rewind, revertFiles: false })
+        expect(sentTypes(ports[1])).toEqual(['chat.rewind'])
+
+        void runtime.rewindChat({ ...rewind, revertFiles: true })
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(3))
+        finish('gone')
+        await vi.waitFor(() => expect(sentTypes(ports[1])).toEqual(['chat.rewind', 'chat.rewind']))
+      })
+
       it('hold back only the runs from before the crash, and no message that starts a new run', async () => {
         const { runtime, ports, endProcesses, finish } = crash()
         finish('running')

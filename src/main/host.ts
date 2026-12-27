@@ -1161,6 +1161,14 @@ export function createHostRuntime(options: {
         : { ok: false, error: 'The host could not check the agents.' }
     },
     rewindChat: async (rewind) => {
+      // Without the files, a rewind changes nothing in the folder of the run.
+      const runId = rewind.revertFiles ? rewind.runId : undefined
+      if (runId !== undefined && (restarting || writersIn(runId).length > 0)) {
+        const writers = await writersLeft(() => writersIn(runId))
+        if (writers.length > 0) {
+          return { ok: false, error: oldAgentWrites(writers, 'nothing was changed') }
+        }
+      }
       const response = await request({ ...rewind, id: randomUUID(), type: 'chat.rewind' })
       return response.type === 'chat.rewound'
         ? response.result
