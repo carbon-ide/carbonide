@@ -20,6 +20,7 @@ import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatSendRequest, FilesResult } from '../shared/chat'
 import { DEFAULT_SETTINGS, IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
+import { DEFAULT_PANELS } from '../shared/panels'
 import { CARBONIDE_DARK } from '../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
@@ -88,6 +89,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       steerChat: async () => ({ ok: true }),
       controlChat: async () => ({ ok: true }),
       getChatCatalog: async () => ({ files: [], skills: [] }),
+      getProjectFolder: async () => ({ files: [], more: false }),
       listAgents: async () => [],
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
@@ -632,6 +634,12 @@ describe('settings IPC', () => {
     getChatCatalog.mockRejectedValueOnce(new Error('The host exited'))
     await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).rejects.toThrow('The host exited')
 
+    const getProjectFolder = vi.fn(async () => ({ files: ['app/a.ts'], more: false }))
+    host.getProjectFolder = getProjectFolder
+    await expect(call(IPC_CHANNELS.chatFolder, '/tmp/mini-next', 'app/', 10)).resolves.toMatchObject({ more: false })
+    expect(getProjectFolder).toHaveBeenCalledExactlyOnceWith({ root: '/tmp/mini-next', folder: 'app/', limit: 10 })
+    await expect(call(IPC_CHANNELS.chatFolder, '/tmp/mini-next', 'app/', 0)).rejects.toThrow('not valid')
+
     await expect(call(IPC_CHANNELS.chatAgents)).resolves.toEqual([])
     host.listAgents = async () => {
       throw new Error('Host request timed out')
@@ -857,12 +865,65 @@ describe('threads IPC', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-threads-ipc-'))
     handlers.clear()
     registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
-    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { listHidden: true } })
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { onLimit: 'snooze' } })
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: { mode: 'light' } })
-    expect(readSettings(dir)).toMatchObject({ theme: { mode: 'light' }, chat: { listHidden: true, listWidth: 220 } })
+    expect(readSettings(dir)).toMatchObject({ theme: { mode: 'light' }, chat: { onLimit: 'snooze' } })
     // A damaged patch does not reset what is saved.
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: [] })
-    expect(readSettings(dir).chat.listHidden).toBe(true)
+    expect(readSettings(dir).chat.onLimit).toBe('snooze')
+  })
+})
+
+describe('the frame of the window', () => {
+  it('remembers the panels of each project, and only valid sizes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-panels-'))
+    handlers.clear()
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/one' })))
+    const save = (panels: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, { panels })
+    const one = { ...DEFAULT_PANELS, right: { size: 480, open: false } }
+    save({ root: '/tmp/one', layout: one })
+    save({ root: '/tmp/two', layout: { left: { size: 9000, open: true }, bottom: { size: 'high' } } })
+    const two = { ...DEFAULT_PANELS, left: { size: 420, open: true } }
+    expect(readSettings(dir).panels).toEqual({ '/tmp/one': one, '/tmp/two': two })
+    for (const damaged of [null, 'x', { root: 'relative', layout: one }, { root: '/tmp/one', layout: [] }]) {
+      save(damaged)
+    }
+    expect(readSettings(dir).panels).toEqual({ '/tmp/one': one, '/tmp/two': two })
+  })
+
+  it('runs only the named actions of the title bar', () => {
+    let maximized = false
+    const page = { paste: vi.fn(), reload: vi.fn() }
+    const window = {
+      minimize: vi.fn(),
+      close: vi.fn(),
+      destroy: vi.fn(),
+      isMaximized: () => maximized,
+      maximize: vi.fn(() => (maximized = true)),
+      unmaximize: vi.fn(() => (maximized = false)),
+      webContents: page
+    }
+    handlers.clear()
+    registerIpc({
+      ...contextFor(tmpdir(), async () => ({ ok: true, root: '/tmp/one' })),
+      getWindow: () => window as unknown as ReturnType<IpcContext['getWindow']>
+    })
+    const control = (action: unknown): unknown => handlers.get(IPC_CHANNELS.frameControl)?.({}, action)
+    control('minimize')
+    expect(window.minimize).toHaveBeenCalledOnce()
+    control('toggle-maximize')
+    expect(handlers.get(IPC_CHANNELS.frameMaximized)?.({})).toBe(true)
+    control('toggle-maximize')
+    expect(window.unmaximize).toHaveBeenCalledOnce()
+    control('close')
+    expect(window.close).toHaveBeenCalledOnce()
+    control('destroy')
+    expect(window.destroy).not.toHaveBeenCalled()
+
+    handlers.get(IPC_CHANNELS.frameEdit)?.({}, 'paste')
+    expect(page.paste).toHaveBeenCalledOnce()
+    handlers.get(IPC_CHANNELS.frameEdit)?.({}, 'reload')
+    expect(page.reload).not.toHaveBeenCalled()
   })
 })
 

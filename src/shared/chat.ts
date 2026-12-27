@@ -309,11 +309,32 @@ export type ChatSkill = {
 /** A skill that no message can use. The reason names its path and is safe to show. */
 export type LeftOutSkill = { name: string; reason: string }
 
-/**
- * What the composer can mention. Paths are relative to the project, and a folder ends with a slash. The user hid the
- * skills in `hidden`, so no message can use them.
- */
-export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[]; hidden?: ChatSkill[] }
+/** The files and folders of a project that are listed at most. More of them are read folder by folder. */
+export const MAX_CATALOG_FILES = 10_000
+
+/** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
+export type ChatCatalog = {
+  files: string[]
+  skills: ChatSkill[]
+  leftOut?: LeftOutSkill[]
+  /** The skills that the user hid, so no message can use them. */
+  hidden?: ChatSkill[]
+  /**
+   * The folders in the list whose contents are missing or not complete, because the list ends at `MAX_CATALOG_FILES`.
+   * An empty path is the project itself.
+   */
+  partial?: string[]
+  /** The folders whose contents could not be read. An empty path is the project itself. */
+  unreadable?: string[]
+}
+
+/** What is directly in one folder. The paths are like those of the catalog. */
+export type FolderListing = {
+  files: string[]
+  /** The folder has more entries than were asked for. */
+  more: boolean
+  unreadable?: boolean
+}
 
 export type ChatApi = {
   /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */
@@ -335,6 +356,8 @@ export type ChatApi = {
   /** Does what the page of an MCP server asks for. It can wait for the user, who gets a permission request. */
   app: (request: ChatAppRequest) => Promise<ChatAppResult>
   catalog: (root: string) => Promise<ChatCatalog>
+  /** The first `limit` entries of a folder of the project, for one that the catalog does not have completely. */
+  folder: (root: string, folder: string, limit: number) => Promise<FolderListing>
   /** The agents on this computer and their models. This asks each vendor, so it can take a few seconds. */
   agents: () => Promise<AdapterDescriptor[]>
   agent: (chatId: string) => Promise<ChatAgentResult>

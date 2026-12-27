@@ -33,6 +33,13 @@ describe('createMainWindowOptions', () => {
     })
   })
 
+  it('leaves the title bar to the page, but keeps the window buttons of macOS', () => {
+    const options = createMainWindowOptions('/app/out/preload/index.js', '#e4e9f4')
+    expect(options.titleBarStyle).toBe('hidden')
+    expect(options.frame).toBeUndefined()
+    expect(options.trafficLightPosition).toEqual({ x: 14, y: 13 })
+  })
+
   it.each([
     ['darwin', true],
     ['linux', false],

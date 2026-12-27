@@ -4,7 +4,16 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentRunHost } from '../agent-runs'
-import { createGitHistory, findGitDir, gitHeadStamp, gitIgnoredPaths, gitLinkAsFile, gitRunsUseWorktree, resolveGit } from './git'
+import {
+  checkedOutBranch,
+  createGitHistory,
+  findGitDir,
+  gitHeadStamp,
+  gitIgnoredPaths,
+  gitLinkAsFile,
+  gitRunsUseWorktree,
+  resolveGit
+} from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -219,6 +228,18 @@ exec '${real}' "$@"
     vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'carbonide-empty-')))
     expect(await gitLinkAsFile(plain, 'AGENTS.md')).toBeNull()
     expect(await gitLinkAsFile(join(repository, 'lib'), 'AGENTS.md')).toBe('unknown')
+  })
+})
+
+describe('the branch that is checked out', () => {
+  it.each([
+    ['a branch', 'ref: refs/heads/feat/shell\n', 'feat/shell'],
+    ['a detached HEAD', 'a94a8fe5ccb19ba61c4c0873d391e987982fbbd3\n', null],
+    ['the reftable format', 'ref: refs/heads/.invalid\n', null]
+  ])('is read from %s', (_what, head, branch) => {
+    const gitDir = mkdtempSync(join(tmpdir(), 'carbonide-branch-'))
+    put(gitDir, 'HEAD', head)
+    expect(checkedOutBranch(gitDir)).toBe(branch)
   })
 })
 

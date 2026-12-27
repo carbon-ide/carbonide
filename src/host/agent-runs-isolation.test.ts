@@ -1482,7 +1482,11 @@ describe('createAgentRunHost', () => {
     if (!stopped.ok) {
       return
     }
-    expect(stopped.run.changes).toContainEqual({ path: 'app/page.tsx', kind: 'deleted' })
+    expect(stopped.run.changes).toContainEqual({
+      path: 'app/page.tsx',
+      kind: 'deleted',
+      lines: { added: 0, removed: 1 }
+    })
     host.discard(started.run.id)
   })
 

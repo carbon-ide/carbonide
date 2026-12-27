@@ -4,6 +4,7 @@ import {
   ReactFlowProvider,
   useNodesInitialized,
   useReactFlow,
+  useViewport,
   type Edge,
   type EdgeChangeset,
   type NodeChangeset,
@@ -17,6 +18,7 @@ import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '
 import { canvasCards, focusedCard } from './briefScope'
 import { CarbonNode, type CarbonFlowNode } from './CarbonNode'
 import { cardContent, sameContent } from './cardContent'
+import { MAX_ZOOM, MIN_ZOOM, useKeepView } from './mapView'
 import { Scene } from './scene'
 import { Breadcrumbs, Button } from './ui'
 import '@xyflow/react/dist/style.css'
@@ -87,6 +89,22 @@ function sceneEdges(scene: Scene): Edge[] {
   }))
 }
 
+/** On its own, because the zoom changes all the time while the map moves. */
+function ZoomButton({ onFit }: { onFit: () => void }): ReactElement {
+  const percent = `${Math.round(useViewport().zoom * 100)}%`
+  return (
+    <Button
+      kind="ghost"
+      size="small"
+      aria-label={`Zoom ${percent}. Show the whole map`}
+      title="Show the whole map"
+      onClick={onFit}
+    >
+      {percent}
+    </Button>
+  )
+}
+
 function GraphCanvasInner({
   snapshot,
   briefs = null,
@@ -103,6 +121,8 @@ function GraphCanvasInner({
   const [canReset, setCanReset] = useState(false)
   const { fitView } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
+  const flow = useRef<HTMLDivElement>(null)
+  useKeepView(flow)
   const loadedRoot = useRef<string | null>(null)
   const loadedEpoch = useRef(-1)
   const lastGeneration = useRef(0)
@@ -317,8 +337,9 @@ function GraphCanvasInner({
         <Button kind="ghost" size="small" disabled={!canReset} onClick={resetLayout}>
           Reset layout
         </Button>
+        <ZoomButton onFit={requestFit} />
       </div>
-      <div className="graph-canvas__flow">
+      <div className="graph-canvas__flow" ref={flow}>
         <ReactFlow
           nodes={nodes}
           edges={edges}
@@ -327,8 +348,8 @@ function GraphCanvasInner({
           onEdgesChange={onEdgesChange}
           onNodeClick={onNodeClick}
           onNodeDragStop={onNodeDragStop}
-          minZoom={0.2}
-          maxZoom={2}
+          minZoom={MIN_ZOOM}
+          maxZoom={MAX_ZOOM}
           proOptions={{ hideAttribution: true }}
           nodesConnectable={false}
           nodesDraggable

@@ -38,6 +38,7 @@ import { isFolderIdentity, type FolderIdentity } from './folder'
 import { parseChatKeys, type ChatKeyChanges } from './keys'
 import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
 import { isChatAppRequest, type ChatAppRequest, type ChatAppResult } from './mcp-apps'
+import { parsePanels, type PanelLayout } from './panels'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -52,7 +53,8 @@ import type {
   ChatSendResult,
   ChatSetup,
   ChatSteerRequest,
-  FilesApi
+  FilesApi,
+  FolderListing
 } from './chat'
 import {
   isChatAnswerRequest,
@@ -134,6 +136,10 @@ export const IPC_CHANNELS = {
   themeCurrent: 'carbonide:theme:current',
   themeUpdated: 'carbonide:theme:updated',
   appAbout: 'carbonide:app:about',
+  frameControl: 'carbonide:frame:control',
+  frameEdit: 'carbonide:frame:edit',
+  frameMaximized: 'carbonide:frame:maximized',
+  frameMaximizedEvent: 'carbonide:frame:maximized-event',
   agentRunStart: 'carbonide:agent-run:start',
   agentRunStop: 'carbonide:agent-run:stop',
   agentRunList: 'carbonide:agent-run:list',
@@ -157,6 +163,7 @@ export const IPC_CHANNELS = {
   chatAnswer: 'carbonide:chat:answer',
   chatApp: 'carbonide:chat:app',
   chatCatalog: 'carbonide:chat:catalog',
+  chatFolder: 'carbonide:chat:folder',
   chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
   chatPickFiles: 'carbonide:chat:pick-files',
@@ -182,6 +189,8 @@ export type ProjectSnapshot = {
   root: string | null
   /** The folder that was at the path when the project was opened. */
   folder?: FolderIdentity | null
+  /** The branch that is checked out. Null without git, for a detached HEAD, and until git has answered. */
+  branch?: string | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
@@ -255,6 +264,8 @@ export type CarbonideSettings = {
   permissionModes: Record<string, SavedPermissionMode>
   /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
   delegateApprovals: Record<string, FolderIdentity>
+  /** The sizes of the panels and which ones are open, by project path. */
+  panels: Record<string, PanelLayout>
   /** The servers that agent sessions get. Only `mcp` of the API changes them, and their secrets are not here. */
   mcpServers: SavedMcpServer[]
   /** The names of the skills that agents do not get, by project path. */
@@ -278,12 +289,38 @@ export type SettingsPatch = {
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
+  /** Replaces the saved panels of one project. */
+  panels?: { root: string; layout: PanelLayout }
   /** Replaces the hidden skills of one project. */
   hiddenSkills?: { root: string; names: string[] }
 }
 
+/** What the custom title bar can do with its window. */
+export const WINDOW_ACTIONS = ['minimize', 'toggle-maximize', 'close'] as const
+export type WindowAction = (typeof WINDOW_ACTIONS)[number]
+
+/** What the Edit menu does in the field that has the focus. Only these methods of the page can be called. */
+export const EDIT_ACTIONS = ['undo', 'redo', 'cut', 'copy', 'paste', 'selectAll'] as const
+export type EditAction = (typeof EDIT_ACTIONS)[number]
+
+export function isWindowAction(value: unknown): value is WindowAction {
+  return (WINDOW_ACTIONS as readonly unknown[]).includes(value)
+}
+
+export function isEditAction(value: unknown): value is EditAction {
+  return (EDIT_ACTIONS as readonly unknown[]).includes(value)
+}
+
 export type CarbonideApi = {
   appName: typeof APP_NAME
+  /** The name that Node gives the system, such as `darwin`. */
+  platform: string
+  frame: {
+    control: (action: WindowAction) => Promise<void>
+    edit: (action: EditAction) => Promise<void>
+    isMaximized: () => Promise<boolean>
+    onMaximized: (listener: (maximized: boolean) => void) => () => void
+  }
   host: {
     heartbeat: () => Promise<HeartbeatPayload>
     onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => () => void
@@ -377,6 +414,7 @@ export type HostRequest =
   | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
   | ({ id: string; type: 'chat.control' } & ChatControlRequest)
   | { id: string; type: 'chat.catalog'; root: string }
+  | { id: string; type: 'chat.folder'; root: string; folder: string; limit: number }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | ({ id: string; type: 'chat.app' } & ChatAppRequest)
@@ -417,6 +455,7 @@ export type HostResponse =
       root: string | null
       canonicalRoot: string | null
       folder: FolderIdentity | null
+      branch: string | null
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
@@ -439,7 +478,8 @@ export type HostResponse =
   | { id: string; type: 'chat.done'; result: ChatSendResult }
   | { id: string; type: 'chat.app-done'; result: ChatAppResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
-  /** The catalog was not read. An empty one would say that there are no files and skills. */
+  | { id: string; type: 'chat.folder'; listing: FolderListing }
+  /** The catalog or the folder was not read. An empty one would say that there is nothing in it. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
@@ -485,6 +525,7 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   chatView: DEFAULT_CHAT_VIEW,
   permissionModes: {},
   delegateApprovals: {},
+  panels: {},
   mcpServers: [],
   hiddenSkills: {}
 }
@@ -568,6 +609,19 @@ export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')
 }
 
+export type FolderRequest = { root: string; folder: string; limit: number }
+
+export function isFolderRequest(value: { [Key in keyof FolderRequest]: unknown }): value is FolderRequest {
+  const { root, folder, limit } = value
+  return (
+    typeof root === 'string' &&
+    root.length > 0 &&
+    typeof folder === 'string' &&
+    Number.isSafeInteger(limit) &&
+    (limit as number) > 0
+  )
+}
+
 export function isChatHostRequest(value: unknown): value is Extract<HostRequest, { type: `chat.${string}` }> {
   if (!value || typeof value !== 'object') {
     return false
@@ -580,6 +634,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
+    (request.type === 'chat.folder' && isFolderRequest(request)) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
     (request.type === 'chat.app' && isChatAppRequest(request)) ||
@@ -719,6 +774,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     permissionModes: readPermissionModes(raw.permissionModes),
     delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
+    panels: parsePanels(raw.panels),
     mcpServers: parseMcpServers(raw.mcpServers),
     hiddenSkills: parseHiddenSkills(raw.hiddenSkills)
   }

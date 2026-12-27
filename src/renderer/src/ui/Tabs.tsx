@@ -10,6 +10,9 @@ import {
 export type TabItem = {
   id: string
   label: string
+  icon?: ReactNode
+  /** Shows only the icon. The label is still the name of the tab. */
+  iconOnly?: boolean
   disabled?: boolean
   panel?: ReactNode
 }
@@ -20,6 +23,8 @@ export type TabsProps = {
   defaultValue?: string
   onValueChange?: (id: string) => void
   label?: string
+  /** Keeps the panels that are not shown, so what the user did in them is still there. */
+  keepPanels?: boolean
   className?: string
 }
 
@@ -33,13 +38,14 @@ export function Tabs({
   defaultValue,
   onValueChange,
   label = 'Tabs',
+  keepPanels = false,
   className
 }: TabsProps): ReactElement {
   const reactId = useId()
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const [uncontrolled, setUncontrolled] = useState(defaultValue ?? firstEnabledId(items) ?? '')
   const selected = value ?? uncontrolled
-  const selectedItem = items.find((item) => item.id === selected && !item.disabled)
+  const panels = items.filter((item) => item.panel && (keepPanels || (item.id === selected && !item.disabled)))
   const classes = ['ui-tabs', className].filter(Boolean).join(' ')
 
   function select(id: string): void {
@@ -122,26 +128,34 @@ export function Tabs({
               aria-controls={item.panel ? panelId : undefined}
               disabled={item.disabled}
               tabIndex={isSelected ? 0 : -1}
+              title={item.iconOnly ? item.label : undefined}
               onClick={() => select(item.id)}
               onKeyDown={(event) => onKeyDown(event, index)}
             >
-              <span className="ui-tab__label">{item.label}</span>
+              {item.icon ? (
+                <span className="ui-tab__icon" aria-hidden="true">
+                  {item.icon}
+                </span>
+              ) : null}
+              <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
               {isSelected ? <span className="ui-tab__underline" /> : null}
             </button>
           )
         })}
       </div>
       <div className="ui-tabs__rule" />
-      {selectedItem?.panel ? (
+      {panels.map((item) => (
         <div
+          key={item.id}
           className="ui-tabs__panel"
           role="tabpanel"
-          id={`${reactId}-panel-${selectedItem.id}`}
-          aria-labelledby={`${reactId}-tab-${selectedItem.id}`}
+          id={`${reactId}-panel-${item.id}`}
+          aria-labelledby={`${reactId}-tab-${item.id}`}
+          hidden={item.id !== selected}
         >
-          {selectedItem.panel}
+          {item.panel}
         </div>
-      ) : null}
+      ))}
     </div>
   )
 }

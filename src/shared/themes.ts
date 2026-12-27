@@ -262,7 +262,14 @@ export function parseThemeSettings(value: unknown): Partial<ThemeSettings> {
 
 /** A wrong value as it is shown in a message, without line breaks and not longer than a line. */
 export function shown(value: unknown): string {
-  const text = (JSON.stringify(value) ?? 'nothing').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
+  let json: string | undefined
+  try {
+    json = JSON.stringify(value)
+  } catch {
+    // `JSON.parse` reads thousands of nested brackets, but writing them again overflows the stack.
+    return 'a value that is nested too deeply'
+  }
+  const text = (json ?? 'nothing').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
   return text.length > 60 ? `${text.slice(0, 60)}…` : text
 }
 

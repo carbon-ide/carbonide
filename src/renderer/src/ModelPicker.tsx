@@ -11,6 +11,7 @@ import type { ChatPreferences } from '../../shared/threads'
 import type { Chat } from './chat'
 import {
   fitChoice,
+  isTakenShortcut,
   modelsOf,
   providerLabel,
   readyVendors,
@@ -350,10 +351,17 @@ export function EffortKeyFields({
       }}
     />
   )
+  const { increase, decrease } = preferences.effortKeys ?? {}
+  const taken = [increase, decrease].filter((shortcut) => shortcut !== undefined).filter(isTakenShortcut)
   return (
     <>
       {field('increase', 'Increase effort shortcut')}
       {field('decrease', 'Decrease effort shortcut')}
+      {taken.map((shortcut) => (
+        <p key={shortcut} className="chat-composer__problem">
+          {`Carbonide now uses ${shortcut} for something else. Choose another shortcut for the effort.`}
+        </p>
+      ))}
     </>
   )
 }

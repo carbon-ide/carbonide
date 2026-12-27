@@ -38,6 +38,7 @@ async function setup({
   titleModel = false,
   folder = FOLDER,
   defaultMode = 'supervised' as PermissionMode,
+  hidden = false,
   /** The agent that the host names for a thread without a provider. */
   agent = CLAUDE
 } = {}) {
@@ -58,6 +59,7 @@ async function setup({
     onLimit: () => onLimit,
     hasTitleModel: () => titleModel,
     notice,
+    hidden,
     onReleased: () => undefined
   })
   made.push(manager)
@@ -647,6 +649,20 @@ describe('a restart', () => {
     manager.setDraft(id, { text: 'AB' })
     manager.dispose()
     expect(store.saved['/project']?.threads.find((thread) => thread.id === id)?.draft.text).toBe('AB')
+  })
+
+  it('keeps the open thread unread when it is read back while the chat is closed', async () => {
+    const store = memoryStore()
+    const before = await setup({ store, hidden: true })
+    const id = await before.talk('Work')
+    expect(before.status(id)).toBe('unread')
+    before.manager.dispose()
+
+    const after = await setup({ store, hidden: true })
+    expect(after.openId()).toBe(id)
+    expect(after.status(id)).toBe('unread')
+    after.manager.setHidden(false)
+    expect(after.status(id)).toBe('idle')
   })
 
   it('saves a discarded draft again after an undo', async () => {

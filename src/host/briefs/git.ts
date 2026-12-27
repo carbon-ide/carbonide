@@ -256,6 +256,13 @@ export async function gitHead(root: string): Promise<string | null> {
   return results.map(({ output }) => output.toString('utf8').trim()).join(' ')
 }
 
+/** The branch that is checked out, without starting git. Null for a detached HEAD, or when git keeps it elsewhere. */
+export function checkedOutBranch(gitDir: string): string | null {
+  const branch = /^ref: refs\/heads\/(\S+)/.exec(readText(join(gitDir, 'HEAD')))?.[1]
+  // With the reftable format this file only holds a name that git does not allow.
+  return branch && branch !== '.invalid' ? branch : null
+}
+
 /**
  * Changes when HEAD moves for any reason. It can also change when HEAD stays, such as after a stash,
  * a hard reset or, with the reftable format, a fetch. `gitHead` tells whether it really moved.
