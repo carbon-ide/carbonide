@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
@@ -354,7 +354,7 @@ describe('createHostRuntime', () => {
         },
         processTree: (target) => {
           targets.push(target)
-          return { end: (timeoutMs) => endProcesses(target(), timeoutMs) }
+          return { end: (timeoutMs) => endProcesses(target(), timeoutMs), left: () => [] }
         }
       })
       runtime.start()
@@ -381,6 +381,86 @@ describe('createHostRuntime', () => {
       const { request } = ports[1]?.sent[0] as { request: { id: string } }
       ports[1]?.emit('message', { data: { id: request.id, type: 'heartbeat', payload: { at: 1, count: 1 } } })
       await expect(heartbeat).resolves.toEqual({ at: 1, count: 1 })
+    })
+
+    describe('and can still write after a crash', () => {
+      const actions = [
+        { act: 'acceptAgentRun', type: 'agent-run.accept' },
+        { act: 'discardAgentRun', type: 'agent-run.discard' }
+      ] as const
+
+      /** The number of the agent is in use for as long as `alive` says so. No real process gets a signal. */
+      function crash(alive: () => boolean) {
+        const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        const kill = vi.spyOn(process, 'kill').mockImplementation((pid) => {
+          if (pid !== agent.pid || !alive()) {
+            throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+          }
+          return true
+        })
+        onTestFinished(() => {
+          report.mockRestore()
+          kill.mockRestore()
+        })
+        const started = setup()
+        started.children[0]?.emit('exit', 1)
+        return started
+      }
+
+      const sentTypes = (port: FakePort | undefined): string[] =>
+        (port?.sent ?? []).map((message) => (message as { request: { type: string } }).request.type)
+
+      it.each(actions)('hold back $act until they are gone', async ({ act, type }) => {
+        const { runtime, children, ports, endProcesses, finish } = crash(() => true)
+        // Asked for before the next host runs, so it must not slip through with the restart.
+        const early = runtime[act]('run-1')
+        finish('unknown')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(2))
+        expect(children).toHaveLength(2)
+        finish('running')
+        const refused = { ok: false, error: expect.stringContaining('nothing was changed') }
+        await expect(early).resolves.toEqual(refused)
+
+        const again = runtime[act]('run-1')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(3))
+        finish('unknown')
+        await expect(again).resolves.toEqual(refused)
+        expect(endProcesses.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([CRASH_END_MS, 8000, 16_000])
+        expect(sentTypes(ports[1])).toEqual([])
+
+        void runtime[act]('run-1')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(4))
+        finish('gone')
+        await vi.waitFor(() => expect(sentTypes(ports[1])).toEqual([type]))
+        // Nothing is left to look for.
+        void runtime[act]('run-2')
+        expect(sentTypes(ports[1])).toEqual([type, type])
+        expect(endProcesses).toHaveBeenCalledTimes(4)
+      })
+
+      it('hold back nothing any more without a process list once their numbers are free', async () => {
+        let alive = true
+        const { runtime, ports, endProcesses, finish } = crash(() => alive)
+        finish('unknown')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        alive = false
+        void runtime.acceptAgentRun('run-1')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(2))
+        finish('unknown')
+        await vi.waitFor(() => expect(sentTypes(ports[1])).toEqual(['agent-run.accept']))
+      })
+
+      it('are looked for once when two actions wait for them', async () => {
+        const { runtime, ports, endProcesses, finish } = crash(() => true)
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        void runtime.acceptAgentRun('run-1')
+        void runtime.discardAgentRun('run-2')
+        await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(2))
+        finish('gone')
+        await vi.waitFor(() => expect(sentTypes(ports[1])).toEqual(['agent-run.accept', 'agent-run.discard']))
+        expect(endProcesses).toHaveBeenCalledTimes(2)
+      })
     })
 
     it('waits for them when the app closes right after a crash, and starts no other host', async () => {

@@ -157,6 +157,8 @@ const HOST_RESTART_TRIES = 3
 const RESTART_PAUSE_MS = 1000
 const RESTART_WAITS =
   'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying.'
+const OLD_AGENT_WRITES =
+  'An agent from before the background process restarted can still be writing in the folder of its run, so nothing was changed. Try again in a moment. If this message stays, end the process of that agent yourself.'
 const RESTART_UNSURE =
   'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
@@ -169,8 +171,10 @@ type HostProcesses = {
   exited: boolean
   /** The window was told that the turns of this host ended, so nothing more from it is passed on. */
   released: boolean
-  tree: Pick<ProcessTree, 'end'> | null
+  tree: HostTree | null
 }
+
+type HostTree = Pick<ProcessTree, 'end' | 'left'>
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
   const root = value as ProcessRoot | null | undefined
@@ -181,6 +185,23 @@ function isProcessRoot(value: unknown): value is ProcessRoot {
   )
 }
 
+/** Whether a process has this number. After a reuse that is another one, so only a `false` is certain. */
+function numberInUse(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // Any other failure, such as a missing permission, does not show that it ended.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+/** Without a process list, the end of the processes that are known by number has to do. */
+function canStillWrite({ agents, tree }: HostProcesses, result: EndResult): boolean {
+  const known = [...agents.filter(({ ended }) => !ended), ...(tree?.left() ?? [])]
+  return result === 'running' || (result === 'unknown' && known.some(({ pid }) => numberInUse(pid)))
+}
+
 export function createHostRuntime(options: {
   /** The tag goes into the environment of the host, and everything that the host starts gets it from there. */
   fork: (tag: string) => HostChild
@@ -189,7 +210,7 @@ export function createHostRuntime(options: {
    * Kills the agents that a host left behind when it crashed or did not stop in time. Each host gets one tree, so a
    * later round of a restart still knows what an earlier one found through a parent that is gone by now.
    */
-  processTree?: (target: () => ProcessTarget) => Pick<ProcessTree, 'end'>
+  processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
 }): HostRuntime {
@@ -200,6 +221,12 @@ export function createHostRuntime(options: {
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
   let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false, tree: null }
+  /**
+   * Earlier hosts with agents that can still write, and how long the last look for them could take. The running host
+   * does not know these agents, so Accept and Discard are held back here.
+   */
+  const oldWriters = new Map<HostProcesses, number>()
+  let checkingWriters: Promise<void> | null = null
   let openRoot: string | null = null
   /** Where each opened path led at that time, by path. */
   const openedFolders = new Map<string, string>()
@@ -372,6 +399,37 @@ export function createHostRuntime(options: {
     return result
   }
 
+  function noteWriters(left: HostProcesses, result: EndResult, timeoutMs: number): void {
+    if (canStillWrite(left, result)) {
+      oldWriters.set(left, timeoutMs)
+    } else {
+      oldWriters.delete(left)
+    }
+  }
+
+  /** Tries again to end the agents of earlier hosts. Each try has more time, for a computer that lists slowly. */
+  async function endOldWriters(): Promise<void> {
+    await Promise.all(
+      [...oldWriters].map(async ([left, lastMs]) => {
+        const timeoutMs = Math.min(lastMs * 2, LONGEST_LIST_MS)
+        noteWriters(left, await endLeftovers(left, timeoutMs), timeoutMs)
+      })
+    )
+  }
+
+  /** Resolves with false while an agent of an earlier host can still write in the folder of its run. */
+  async function oldWritersEnded(): Promise<boolean> {
+    do {
+      // After a crash it is only known who can still write once the processes were looked for.
+      await restarting
+      checkingWriters ??= endOldWriters().finally(() => {
+        checkingWriters = null
+      })
+      await checkingWriters
+    } while (restarting)
+    return oldWriters.size === 0
+  }
+
   function notice(text: string): void {
     for (const listener of noticeListeners) {
       listener(text)
@@ -416,6 +474,7 @@ export function createHostRuntime(options: {
         if (result === 'unknown' && !stopped) {
           notice(RESTART_UNSURE)
         }
+        noteWriters(left, result, CRASH_END_MS)
         startNext()
       })
     }
@@ -476,9 +535,12 @@ export function createHostRuntime(options: {
       const reported = reportCrash(code, output, fatal)
       release()
       if (started.tree) {
-        // The next host lets the user accept and discard these runs, so no agent may still write in them. An app that
-        // closes now also waits for the crash file.
-        restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(startNext)
+        // The next host lets the user accept and discard these runs, so no agent may still write in them. When that is
+        // not certain, both are refused until it is. An app that closes now also waits for the crash file.
+        restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(([result]) => {
+          noteWriters(started, result, CRASH_END_MS)
+          startNext()
+        })
       } else {
         startNext()
       }
@@ -630,6 +692,9 @@ export function createHostRuntime(options: {
     runId: string
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
+    if ((restarting || oldWriters.size > 0) && !(await oldWritersEnded())) {
+      return { ok: false, error: OLD_AGENT_WRITES }
+    }
     try {
       const response = await request({ ...work, id: randomUUID(), runId })
       if (response.type === 'agent-run.accepted') {
