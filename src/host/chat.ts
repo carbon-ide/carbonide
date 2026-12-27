@@ -59,6 +59,7 @@ import {
 } from './handoff'
 import { createMcpApps } from './mcp-apps'
 import { connectMcp, type ConnectMcp } from './mcp-client'
+import { isNewRepository } from './compilers/next/project'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
 import { buildVisual, type VisualInput } from './visuals'
@@ -256,6 +257,14 @@ function projectNote(changed: string[]): string {
 function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
 }
+
+/** Without this, the agent can choose something that Carbonide refuses to open after the user accepts it. */
+const NEW_PROJECT_NOTE = [
+  '<carbonide_note>',
+  'This project has no code yet. Carbonide only opens Next.js apps, so build this as a Next.js app.',
+  'Put its package.json, with next in the dependencies, in the root of the project and not in a subfolder.',
+  '</carbonide_note>'
+].join('\n')
 
 /** The message as the user sees it, for a session that goes on without the earlier one. */
 function visibleMessage({ prompt, context, attachments = [] }: ChatPrompt): HistoryMessage {
@@ -731,6 +740,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         void reviewRun(run.id, turn, !run.reused)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
+    }
+    // Text after a command would become a part of that command.
+    if (!resuming && !prompt.startsWith('/') && isNewRepository(chat.root)) {
+      text = `${text}\n\n${NEW_PROJECT_NOTE}`
     }
     // After a restart of the host the history can lack the request too, and a later handoff needs it.
     const recorded = chat.history.some(({ role, text }) => role === 'user' && text === original)

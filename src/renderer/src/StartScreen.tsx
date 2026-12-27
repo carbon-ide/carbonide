@@ -602,7 +602,7 @@ export function StartScreen({
               ref={input}
               className="start-composer__input"
               aria-labelledby={headingId}
-              placeholder="Describe a new project, or open one below"
+              placeholder="Describe a new Next.js app, or open one below"
               spellCheck={false}
               value={text}
               readOnly={busy}

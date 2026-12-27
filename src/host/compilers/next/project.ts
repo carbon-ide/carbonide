@@ -28,7 +28,7 @@ const MAX_MANIFEST_BYTES = 1_000_000
 const NOT_CODE = new Set(['.git', '.carbon', '.claude', 'AGENTS.md', '.DS_Store'])
 
 /** A git repository without any code yet, which an agent can fill. */
-function isNewRepository(root: string): boolean {
+export function isNewRepository(root: string): boolean {
   try {
     const entries = readdirSync(root, { withFileTypes: true })
     return (
