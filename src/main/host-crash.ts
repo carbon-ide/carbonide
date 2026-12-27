@@ -11,6 +11,34 @@ const MAX_LINE = 300
 const CRASH_FILE = /^host-crash-.*\.log$/
 const ERROR_LINE = /^\s*(Uncaught\s+)?[\w.]*(Error|Exception)\b/
 
+/** What of the diagnostic report of Node goes into a crash file. The rest has the environment, which can hold keys. */
+const REPORT_PARTS = ['javascriptStack', 'nativeStack', 'javascriptHeap', 'resourceUsage'] as const
+
+/** Why V8 ended a host, for example because it had no memory left. */
+export type FatalError = {
+  /** One line for the console. */
+  message: string
+  /** The text for the crash file. */
+  details: string
+}
+
+/** Reads what Electron says about a fatal error of V8: where it was, and the diagnostic report of Node as JSON. */
+export function readFatalError(location: string, report: string): FatalError {
+  let parts: Record<string, unknown> = {}
+  try {
+    const parsed: unknown = JSON.parse(report)
+    parts = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {}
+  } catch {
+    // The location alone still says something.
+  }
+  const event = (parts.header as { event?: unknown } | null | undefined)?.event
+  const reason = [typeof event === 'string' ? event : '', location].filter(Boolean).join(' at ')
+  const message = `FatalError: ${reason || 'V8 could not continue'}`
+  const kept = Object.fromEntries(REPORT_PARTS.flatMap((name) => (name in parts ? [[name, parts[name]]] : [])))
+  const details = Object.keys(kept).length > 0 ? `${message}\n${JSON.stringify(kept, null, 2)}` : message
+  return { message: message.replace(/\s+/g, ' ').slice(0, MAX_LINE), details }
+}
+
 export type HostOutput = {
   /** Both streams, in the order in which they arrived. */
   text: () => string

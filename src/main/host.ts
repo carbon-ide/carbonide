@@ -45,7 +45,14 @@ import {
   type ProcessTarget
 } from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
-import { crashLine, readHostOutput, writeCrashFile, type HostOutput } from './host-crash'
+import {
+  crashLine,
+  readFatalError,
+  readHostOutput,
+  writeCrashFile,
+  type FatalError,
+  type HostOutput
+} from './host-crash'
 import {
   SKILLS_CHECK_FAILED,
   type SkillApproval,
@@ -62,6 +69,7 @@ export type HostChild = {
   on: {
     (event: 'exit', listener: (code: number) => void): unknown
     (event: 'message', listener: (message: unknown) => void): unknown
+    (event: 'error', listener: (type: 'FatalError', location: string, report: string) => void): unknown
   }
   kill: () => boolean
 }
@@ -374,11 +382,12 @@ export function createHostRuntime(options: {
   }
 
   /** Saves why the host crashed. Resolves with the line for the console, and never fails. */
-  async function reportCrash(code: number, output: HostOutput): Promise<string> {
+  async function reportCrash(code: number, output: HostOutput, fatal: FatalError | null): Promise<string> {
     const at = new Date()
     await output.finish()
-    const path = options.logsDir ? writeCrashFile(options.logsDir, { at, code, output: output.text() }) : null
-    return crashLine(code, output.lastError(), path)
+    const text = [...(fatal ? [`${fatal.details}\n\n`] : []), output.text()].join('')
+    const path = options.logsDir ? writeCrashFile(options.logsDir, { at, code, output: text }) : null
+    return crashLine(code, fatal?.message ?? output.lastError(), path)
   }
 
   /** Lets go of a host that is gone or has to go. The window gets no more answers from it. */
@@ -436,6 +445,11 @@ export function createHostRuntime(options: {
     const started: HostProcesses = { tag, host: null, agents: [], exited: false, released: false }
     processes = started
     const output = readHostOutput(nextChild)
+    let fatal: FatalError | null = null
+    // Comes before the exit. Without a listener it would be an uncaught error in this process.
+    nextChild.on('error', (_type, location, report) => {
+      fatal = readFatalError(location, report)
+    })
     nextChild.on('message', (message) => {
       const report = message as { type?: unknown; host?: unknown; agents?: unknown } | null | undefined
       if (report?.type === HOST_MESSAGE.processes && isProcessRoot(report.host) && Array.isArray(report.agents)) {
@@ -461,7 +475,7 @@ export function createHostRuntime(options: {
       if (child !== nextChild) {
         return
       }
-      const reported = reportCrash(code, output)
+      const reported = reportCrash(code, output, fatal)
       release()
       if (options.endProcesses) {
         // The next host lets the user accept and discard these runs, so no agent may still write in them. An app that

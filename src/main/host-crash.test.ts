@@ -7,7 +7,14 @@ import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { HOST_MESSAGE } from '../shared/ipc'
 import { createHostRuntime } from './host'
-import { crashLine, MAX_CRASH_FILES, MAX_HOST_OUTPUT, readHostOutput, writeCrashFile } from './host-crash'
+import {
+  crashLine,
+  MAX_CRASH_FILES,
+  MAX_HOST_OUTPUT,
+  readFatalError,
+  readHostOutput,
+  writeCrashFile
+} from './host-crash'
 
 const cleanUp: Array<() => Promise<void>> = []
 
@@ -31,6 +38,8 @@ function startHost(logsDir: string) {
   const script = join(tempDir(), 'host.cjs')
   writeFileSync(script, HOST)
   const hosts: ChildProcess[] = []
+  /** What the runtime sees of each host. */
+  const children: EventEmitter[] = []
   const notices: string[] = []
   const runtime = createHostRuntime({
     logsDir,
@@ -47,6 +56,7 @@ function startHost(logsDir: string) {
       const host = fork(script, [], { stdio: ['ignore', 'pipe', 'pipe', 'ipc'] })
       hosts.push(host)
       const child = new EventEmitter()
+      children.push(child)
       host.on('exit', (code) => {
         child.emit('exit', code ?? 1)
         // As Electron does.
@@ -69,7 +79,7 @@ function startHost(logsDir: string) {
     hosts.forEach((host) => host.kill('SIGKILL'))
   })
   runtime.start()
-  return { runtime, hosts, notices }
+  return { runtime, hosts, children, notices }
 }
 
 describe('a host process that crashes', () => {
@@ -92,6 +102,26 @@ describe('a host process that crashes', () => {
     expect(hosts).toHaveLength(2)
     await expect(runtime.heartbeat()).resolves.toEqual({ at: 1, count: 7 })
     expect(notices).toHaveLength(1)
+  })
+
+  it('says why V8 ended the host, but saves nothing from the environment', async () => {
+    const logsDir = join(tempDir(), 'logs')
+    const { runtime, children, hosts, notices } = startHost(logsDir)
+    await runtime.heartbeat()
+    vi.stubEnv('CARBONIDE_TEST_KEY', 'secret-key')
+    const report = process.report.getReport() as { header: { event: string } }
+    vi.unstubAllEnvs()
+    expect(JSON.stringify(report)).toContain('secret-key')
+    report.header.event = 'Reached heap limit'
+    children[0]?.emit('error', 'FatalError', 'v8::Heap', JSON.stringify(report))
+    hosts[0]?.send({ code: `console.error('last words'); process.exit(134)` })
+    await vi.waitFor(() => expect(notices).toHaveLength(1), { timeout: 10_000 })
+    expect(notices[0]).toContain('(exit code 134). Last error: FatalError: Reached heap limit at v8::Heap Crash file: ')
+    const text = readFileSync(join(logsDir, readdirSync(logsDir)[0] ?? ''), 'utf8')
+    expect(text).toContain('FatalError: Reached heap limit at v8::Heap\n')
+    expect(text).toContain('"javascriptHeap"')
+    expect(text).toContain('last words')
+    expect(text).not.toContain('secret-key')
   })
 
   it('restarts when the crash file cannot be written, and leaves its path out of the line', async () => {
@@ -137,6 +167,17 @@ describe('a host process that crashes', () => {
     expect(text).not.toContain('START')
     expect(text.slice(text.indexOf('\n\n') + 2)).toHaveLength(MAX_HOST_OUTPUT)
     expect(text.endsWith('x\nError: the end\n')).toBe(true)
+  })
+})
+
+describe('a fatal error of V8', () => {
+  it.each([
+    ['is not JSON', 'cut off {'],
+    ['is not an object', 'null'],
+    ['has no header', '{"environmentVariables":{"KEY":"secret"}}']
+  ])('still names the location when the report %s', (_name, report) => {
+    const message = 'FatalError: v8::Heap'
+    expect(readFatalError('v8::Heap', report)).toEqual({ message, details: message })
   })
 })
 
