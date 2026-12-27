@@ -211,6 +211,8 @@ export type ThreadsState = {
   /** The threads whose message the host has neither accepted nor refused yet. */
   waiting: string[]
   openId: string | null
+  /** The threads that have a tab, in the order of the tabs. `openTabs` gives the threads. */
+  tabs: string[]
   /** The side chat that is open next to its parent. */
   sideId: string | null
   /** The subagent that is open next to its thread, in front of a side chat. */
@@ -261,6 +263,7 @@ const EMPTY_STATE: ThreadsState = {
   live: {},
   waiting: [],
   openId: null,
+  tabs: [],
   sideId: null,
   subagent: null,
   wide: false,
@@ -504,6 +507,22 @@ export function threadSections(state: ThreadsState): Array<{ section: ThreadSect
   }))
 }
 
+/** The threads that have a tab. The open thread always has one. */
+export function openTabs({ threads, tabs }: Pick<ThreadsState, 'threads' | 'tabs'>): Thread[] {
+  return tabs.flatMap((id) => threads.find((thread) => thread.id === id && thread.parentId === null) ?? [])
+}
+
+/** What the dot of a thread says: it, or a thread that belongs to it, needs the user or is at work. */
+export function dotOf(state: ThreadsState, thread: Thread): 'needs-you' | 'working' | null {
+  const statuses = state.threads
+    .filter((entry) => entry.id === thread.id || entry.parentId === thread.id)
+    .map((entry) => statusOf(state, entry))
+  if (statuses.some((status) => status === 'approval' || status === 'input')) {
+    return 'needs-you'
+  }
+  return statuses.includes('working') ? 'working' : null
+}
+
 /** Holds the threads of one project. React only shows them, so a turn goes on when its thread is not on screen. */
 export function createThreadManager(options: ThreadManagerOptions) {
   const { root, chat, store, notice } = options
@@ -568,7 +587,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (disposed) {
       return
     }
-    const saves = change.threads !== undefined || change.openId !== undefined
+    const saves = [change.threads, change.openId, change.tabs].some((entry) => entry !== undefined)
     state = { ...state, ...change }
     if (saves && key !== null) {
       revision += 1
@@ -608,7 +627,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     return {
       change: {
-        index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
+        index: {
+          version: THREADS_VERSION,
+          openThreadId: state.openId,
+          tabs: openTabs(state).map((thread) => thread.id),
+          threads: ids
+        },
         changed: changed.map((thread) => ({
           ...thread,
           items: thread.items.map((item) => withPages(savedItem(item), toSaved)),
@@ -694,7 +718,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Changes what is on screen. The user sees the threads that appear, so their results are read. */
-  function show(change: Partial<Pick<ThreadsState, 'openId' | 'sideId' | 'subagent' | 'wide' | 'threads'>>): void {
+  function show(change: Partial<Pick<ThreadsState, 'openId' | 'tabs' | 'sideId' | 'subagent' | 'wide' | 'threads'>>): void {
     const before = seenThreads(state)
     const after = seenThreads({ ...state, ...change })
     const threads = change.threads ?? state.threads
@@ -1736,6 +1760,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const isSameSide = side !== null && side.id === state.sideId && state.subagent === null
     show({
       openId: main.id,
+      tabs: state.tabs.includes(main.id) ? state.tabs : [...state.tabs, main.id],
       sideId: kept?.id ?? null,
       subagent: side === null && main.id === state.openId ? state.subagent : null,
       // The user can be at work in the side chat that takes the place of the thread.
@@ -1754,6 +1779,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const draft = empty ? renewDraft(empty) : newThread({ now: now() })
     set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
     open(draft.id)
+  }
+
+  /** Closes only the tab. The thread stays in the list, and its work goes on. */
+  function closeTab(id: string): void {
+    const shown = openTabs(state).map((thread) => thread.id)
+    const at = shown.indexOf(id)
+    if (at < 0) {
+      return
+    }
+    const tabs = shown.filter((entry) => entry !== id)
+    set({ tabs })
+    if (id !== state.openId) {
+      return
+    }
+    // The next tab takes the place of the closed one, or the one before it when that was the last.
+    const next = tabs[at] ?? tabs.at(-1)
+    if (next === undefined) {
+      openDraft()
+    } else {
+      open(next)
+    }
   }
 
   function openNext(order: Thread[], id: string): void {
@@ -2030,7 +2076,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })
-    set({ ready: true, threads })
+    set({ ready: true, threads, tabs: saved.tabs ?? [] })
     const openThread = find(saved.openThreadId)
     if (openThread) {
       open(openThread.id)
@@ -2084,6 +2130,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     open,
     newThread: openDraft,
+    closeTab,
 
     setDraft: (id: string, change: Partial<ThreadDraft>) =>
       update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),

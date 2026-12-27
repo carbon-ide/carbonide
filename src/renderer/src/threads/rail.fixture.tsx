@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { vi } from 'vitest'
 import type { AdapterEvent } from '../../../shared/adapters'
@@ -192,6 +192,8 @@ export type RailOptions = ThreadsOptions & {
   runs?: AgentRunSnapshot[]
   runErrors?: Record<string, RunMessage>
   copyQuestions?: Record<string, RunMessage>
+  /** Whether the tools of the open thread are shown, which most tests of them need. */
+  tools?: boolean
 }
 
 export async function setupRail(
@@ -206,6 +208,7 @@ export async function setupRail(
     runErrors = {},
     copyQuestions = {},
     composer = {},
+    tools = true,
     ...threadsOptions
   }: RailOptions = {}
 ) {
@@ -238,6 +241,10 @@ export async function setupRail(
   const view = render(rail(root))
   // The saved threads are read first.
   await act(async () => undefined)
+  const toolsButton = screen.queryByRole('button', { name: 'Thread tools' })
+  if (tools && toolsButton) {
+    fireEvent.click(toolsButton)
+  }
   return {
     api: chat.api,
     files,

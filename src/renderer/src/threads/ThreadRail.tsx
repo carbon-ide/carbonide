@@ -22,6 +22,7 @@ import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
+import { ThreadTabs } from './ThreadTabs'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
@@ -171,7 +172,8 @@ export function ThreadRail({
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
 
-  const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [opened, setOpened] =useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -269,57 +271,68 @@ export function ThreadRail({
 
   return (
     <aside ref={rail} className="product-shell__chat" aria-label="Chat">
-      {wide ? null : (
-        <ThreadPane
-          {...pane}
-          thread={thread}
-          chat={chat}
-          folder={folderOf(chat)}
-          lost={open?.lost}
-          models={models}
-          picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
-        >
-          {threadRuns.map((run) => reviewIn(chat, run))}
-          {hiddenMessages}
-        </ThreadPane>
-      )}
-      {subagent ? (
-        <SubagentPane
-          key={`${subagent.thread.id} ${subagent.item.id}`}
-          subagent={subagent.item}
-          thread={subagent.thread}
-          waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
+      {state && thread ? (
+        <ThreadTabs
+          state={state}
           manager={manager}
-          wide={wide}
-        >
-          {wide ? hiddenMessages : null}
-        </SubagentPane>
-      ) : besideThread ? (
-        <ThreadPane
-          {...pane}
-          thread={besideThread}
-          chat={sideChat}
-          folder={folderOf(sideChat)}
-          wide={wide}
-        >
-          {besideRuns.map((run) => reviewIn(sideChat, run))}
-          {wide ? hiddenMessages : null}
-        </ThreadPane>
-      ) : null}
-      {api && manager && opened && reviewed ? (
-        <ReviewPane
-          key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
-          workspace={api.workspace}
-          runId={reviewRun?.id ?? null}
-          target={opened.target}
-          turns={turns}
-          version={reviewVersion}
-          view={diffView}
-          onViewChange={onDiffViewChange}
-          onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
-          onClose={() => setOpened(null)}
+          toolsOpen={toolsOpen}
+          onToggleTools={() => setToolsOpen((open) => !open)}
         />
       ) : null}
+      <div className="product-shell__panes">
+        {wide ? null : (
+          <ThreadPane
+            {...pane}
+            toolsOpen={toolsOpen}
+            thread={thread}
+            chat={chat}
+            folder={folderOf(chat)}
+            lost={open?.lost}
+            models={models}
+            picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
+          >
+            {threadRuns.map((run) => reviewIn(chat, run))}
+            {hiddenMessages}
+          </ThreadPane>
+        )}
+        {subagent ? (
+          <SubagentPane
+            key={`${subagent.thread.id} ${subagent.item.id}`}
+            subagent={subagent.item}
+            thread={subagent.thread}
+            waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
+            manager={manager}
+            wide={wide}
+          >
+            {wide ? hiddenMessages : null}
+          </SubagentPane>
+        ) : besideThread ? (
+          <ThreadPane
+            {...pane}
+            thread={besideThread}
+            chat={sideChat}
+            folder={folderOf(sideChat)}
+            wide={wide}
+          >
+            {besideRuns.map((run) => reviewIn(sideChat, run))}
+            {wide ? hiddenMessages : null}
+          </ThreadPane>
+        ) : null}
+        {api && manager && opened && reviewed ? (
+          <ReviewPane
+            key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
+            workspace={api.workspace}
+            runId={reviewRun?.id ?? null}
+            target={opened.target}
+            turns={turns}
+            version={reviewVersion}
+            view={diffView}
+            onViewChange={onDiffViewChange}
+            onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
+            onClose={() => setOpened(null)}
+          />
+        ) : null}
+      </div>
       <FilePreviewDialog
         files={api?.files}
         path={preview?.path ?? null}

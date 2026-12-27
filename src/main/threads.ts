@@ -145,7 +145,12 @@ export function readProjectThreads(userDataDir: string, projectFolder: string): 
   }
   return {
     key,
-    store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads: reachable },
+    store: {
+      version: THREADS_VERSION,
+      openThreadId: index?.openThreadId ?? null,
+      ...(index?.tabs ? { tabs: index.tabs } : {}),
+      threads: reachable
+    },
     ...(used.size > 0 ? { pages } : {}),
     notices,
     writable

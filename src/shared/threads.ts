@@ -240,6 +240,8 @@ export type Thread = {
 export type ThreadStore = {
   version: typeof THREADS_VERSION
   openThreadId: string | null
+  /** The threads that have a tab, in the order of the tabs. An earlier version saved none. */
+  tabs?: string[]
   threads: Thread[]
 }
 
@@ -247,6 +249,7 @@ export type ThreadStore = {
 export type ThreadsIndex = {
   version: typeof THREADS_VERSION
   openThreadId: string | null
+  tabs?: string[]
   /** The ids of all threads in their order. */
   threads: string[]
 }
@@ -573,6 +576,7 @@ export function isThreadsIndex(value: unknown): value is ThreadsIndex {
     isRecord(value) &&
     value.version === THREADS_VERSION &&
     isTextOrNull(value.openThreadId) &&
+    (value.tabs === undefined || isStrings(value.tabs)) &&
     isStrings(value.threads) &&
     value.threads.every(isFileId) &&
     new Set(value.threads).size === value.threads.length

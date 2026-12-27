@@ -49,6 +49,10 @@ export const CircleIcon = lineIcon(CIRCLE)
 export const CheckCircleIcon = lineIcon(`${CIRCLE}M5.2 8.3L7.2 10.3L10.8 6.2`)
 export const XCircleIcon = lineIcon(`${CIRCLE}M6 6L10 10M10 6L6 10`)
 export const WarningCircleIcon = lineIcon(`${CIRCLE}M8 4.8V8.6M8 11V11.01`)
+export const ClockIcon = lineIcon(`${CIRCLE}M8 4.6V8L10.4 9.6`)
+export const MoreIcon = lineIcon(
+  'M4 8A0.6 0.6 0 1 1 2.8 8A0.6 0.6 0 1 1 4 8ZM8.6 8A0.6 0.6 0 1 1 7.4 8A0.6 0.6 0 1 1 8.6 8ZM13.2 8A0.6 0.6 0 1 1 12 8A0.6 0.6 0 1 1 13.2 8Z'
+)
 export const SpinnerGapIcon = lineIcon(
   'M8 1.5V4M8 12V14.5M1.5 8H4M12 8H14.5M3.4 3.4L5.2 5.2M10.8 10.8L12.6 12.6M3.4 12.6L5.2 10.8M10.8 5.2L12.6 3.4'
 )

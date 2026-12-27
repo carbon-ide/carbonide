@@ -3810,8 +3810,163 @@ body,
 .product-shell__chat {
   display: flex;
   flex: 1;
+  flex-direction: column;
   box-sizing: border-box;
+  min-width: 0;
   min-height: 0;
+}
+
+.product-shell__panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.thread-tabs {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  height: 37px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.thread-tabs__tabs {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.thread-tabs__tabs > .ui-tabs__rule {
+  display: none;
+}
+
+.thread-tabs__tabs > .ui-tabs__list {
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.thread-tabs__tabs .ui-tab-box,
+.thread-tabs__tabs .ui-tab {
+  flex-shrink: 0;
+}
+
+.product-shell .thread-tabs__tabs .ui-tab {
+  flex-direction: row;
+  gap: 7px;
+  max-width: 170px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+}
+
+.product-shell .thread-tabs__tabs > .ui-tabs__list > .ui-tab {
+  padding-right: 10px;
+}
+
+.thread-tabs__tabs .ui-tab__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Stays at the edge when the other tabs scroll, so the open thread is always named. */
+.thread-tabs__tabs .ui-tab-box--selected,
+.thread-tabs__tabs > .ui-tabs__list > .ui-tab--selected {
+  position: sticky;
+  z-index: 1;
+  right: 0;
+  left: 0;
+  border-radius: var(--radius-button);
+}
+
+.thread-tabs__buttons {
+  display: flex;
+  flex: none;
+  margin-left: 4px;
+}
+
+.thread-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.thread-dot--working {
+  background: var(--color-function);
+}
+
+.thread-dot--needs-you {
+  background: var(--color-needs-you);
+}
+
+.thread-tabs__history {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 6px;
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 12px));
+}
+
+.thread-history {
+  max-height: 320px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
+  outline: none;
+}
+
+.thread-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.thread-history__open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.thread-history__open:hover,
+.thread-history__open:focus-visible {
+  outline: none;
+  background: var(--color-raised-background);
+}
+
+.thread-history__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-history__time,
+.thread-history__empty {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.thread-history__empty {
+  margin: 0;
+  padding: 6px 8px;
 }
 
 .chat-pane {
@@ -3829,7 +3984,7 @@ body,
 
 /* Two panes next to each other need more room than the chat has at first, so the side chat goes below the thread. */
 @container (max-width: 559px) {
-  .product-shell__chat {
+  .product-shell__panes {
     flex-direction: column;
   }
 
@@ -3839,15 +3994,15 @@ body,
   }
 
   /* Half of the height is too little for a transcript above a message field, so both keep their room and the chat scrolls. */
-  .product-shell__chat:has(> .chat-pane + .chat-pane) {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) {
     overflow-y: auto;
   }
 
-  .product-shell__chat:has(> .chat-pane + .chat-pane) > .chat-pane {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) > .chat-pane {
     flex: 1 0 auto;
   }
 
-  .product-shell__chat:has(> .chat-pane + .chat-pane) .product-shell__chat-body {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) .product-shell__chat-body {
     flex: 1 0 200px;
   }
 }
@@ -3855,7 +4010,12 @@ body,
 .chat-pane__top {
   display: flex;
   align-items: center;
-  padding: 0 4px;
+  padding: 4px;
+}
+
+.chat-pane__top[hidden],
+.chat-rail__tools[hidden] {
+  display: none;
 }
 
 .chat-pane__up {

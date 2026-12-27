@@ -421,6 +421,7 @@ export function ChatTranscript({
   chat,
   display = 'all',
   onDisplayChange,
+  toolsOpen = false,
   files,
   bases,
   onPreview,
@@ -433,6 +434,8 @@ export function ChatTranscript({
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
+  /** Shows the search and the choice of tool calls. The shortcut shows the search in any case. */
+  toolsOpen?: boolean
   runs?: AgentRunSnapshot[]
 }): ReactElement {
   const { enabled, isSide } = chat
@@ -508,7 +511,8 @@ export function ChatTranscript({
   return (
     <>
       {isSide ? null : (
-        <div className="chat-rail__tools">
+        // Hidden and not gone, so the search can take its mark off the transcript when it closes.
+        <div className="chat-rail__tools" hidden={!toolsOpen && finding === 0 && query === ''}>
           <ChatFind
             items={items}
             log={log}
@@ -517,12 +521,14 @@ export function ChatTranscript({
             asked={finding}
             onClose={closeFind}
           />
-          <Select
-            label="Tool calls"
-            value={display}
-            options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
-            onValueChange={(value) => onDisplayChange?.(value as ToolDisplay)}
-          />
+          {toolsOpen ? (
+            <Select
+              label="Tool calls"
+              value={display}
+              options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
+              onValueChange={(value) => onDisplayChange?.(value as ToolDisplay)}
+            />
+          ) : null}
         </div>
       )}
       {/* The status region says what matters, so the text does not interrupt a screen reader while it streams. */}
@@ -961,6 +967,8 @@ export type ThreadPaneProps = {
   onReview?: (threadId: string, target: ReviewTarget) => void
   /** The side chat takes the place of its parent. */
   wide?: boolean
+  /** Shows the tools for the open thread. A side chat always shows its own. */
+  toolsOpen?: boolean
   /** The run reviews of this thread. */
   children?: ReactNode
 }
@@ -984,6 +992,7 @@ export function ThreadPane({
   runs,
   onReview,
   wide = false,
+  toolsOpen = false,
   children
 }: ThreadPaneProps): ReactElement {
   const threadId = thread?.id
@@ -1037,10 +1046,13 @@ export function ThreadPane({
         }
       }}
     >
-      <div className="chat-pane__top">
-        <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
-          {thread ? `${isSide ? `${name}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
-        </div>
+      <div className="chat-pane__top" hidden={thread !== null && !isSide && !toolsOpen}>
+        {/* The tab already names the open thread. */}
+        {thread && !isSide ? null : (
+          <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
+            {thread ? `${name}: ${threadTitle(thread)}` : 'Start the first graph'}
+          </div>
+        )}
         {hasTurns ? (
           <>
             <IconButton label="Previous turn" onClick={() => goToTurn(-1)}>
@@ -1085,6 +1097,7 @@ export function ThreadPane({
           chat={chat}
           display={display}
           onDisplayChange={onDisplayChange}
+          toolsOpen={toolsOpen}
           files={files}
           bases={bases}
           onPreview={preview}

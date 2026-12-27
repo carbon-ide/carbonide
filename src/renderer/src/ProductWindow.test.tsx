@@ -769,6 +769,7 @@ describe('ProductWindow', () => {
     )
 
     // Saving another setting keeps the model that was just chosen.
+    await user.click(screen.getByRole('button', { name: 'Thread tools' }))
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
@@ -832,6 +833,7 @@ describe('ProductWindow', () => {
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { colorblind: true } })
     expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
+    await user.click(screen.getByRole('button', { name: 'Thread tools' }))
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { toolDisplay: 'zen' } })

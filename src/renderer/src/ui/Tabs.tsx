@@ -12,6 +12,10 @@ import { CloseIcon } from './icons/Icon'
 export type TabItem = {
   id: string
   label: string
+  /** Said after the label to a screen reader, for what the icon shows. */
+  note?: string
+  /** Shown while the pointer rests on the tab. */
+  title?: string
   icon?: ReactNode
   /** Shows only the icon. The label is still the name of the tab. */
   iconOnly?: boolean
@@ -154,7 +158,7 @@ export function Tabs({
               aria-keyshortcuts={item.onClose ? 'Delete' : undefined}
               disabled={item.disabled}
               tabIndex={isSelected ? 0 : -1}
-              title={item.iconOnly ? item.label : undefined}
+              title={item.title ?? (item.iconOnly ? item.label : undefined)}
               onClick={() => select(item.id)}
               onKeyDown={(event) => onKeyDown(event, index)}
             >
@@ -164,6 +168,7 @@ export function Tabs({
                 </span>
               ) : null}
               <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
+              {item.note ? <span className="ui-visually-hidden">{`, ${item.note}`}</span> : null}
               {isSelected ? <span className="ui-tab__underline" /> : null}
             </button>
           )
