@@ -183,6 +183,8 @@ type Turn = {
   vendorCheckpoint: string | null
   /** A command such as `/compact` runs, and not a message. */
   control: boolean
+  /** Its message told the agent to build a Next.js app, so a rewind that drops the turn drops that too. */
+  askedForNext: boolean
   cancelled: boolean
   /** The agent sent an event of this turn, so the turn began even if its start reports a failure. */
   answered: boolean
@@ -811,6 +813,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turn.sessionId = sessionId
     turn.runId = run.id
     turn.checkpointId = checkpoint.id
+    turn.askedForNext = asksForNext
     turns.set(sessionId, turn)
     chat.turns.push(turn)
     const offered = projectSetup(chat.root)
@@ -1022,7 +1025,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       const sessionKept = await rewindSession(chat, index)
       const hadSession = chat.session !== null
-      chat.session = sessionKept && chat.session ? { ...chat.session, usedTokens: null } : null
+      if (sessionKept && chat.session) {
+        const { setup } = chat.session
+        const askedForNext = setup.askedForNext && !chat.turns.slice(index).some((turn) => turn.askedForNext)
+        chat.session = { ...chat.session, usedTokens: null, setup: { ...setup, askedForNext } }
+      } else {
+        chat.session = null
+      }
       chat.history = toHistory(request.history)
       chat.turns = chat.turns.slice(0, Math.max(index, 0))
       const label = chat.agent?.label ?? 'The agent'
@@ -1176,6 +1185,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       checkpointId: null,
       vendorCheckpoint: null,
       control: sessionId !== null,
+      askedForNext: false,
       cancelled: false,
       answered: false,
       began: false,

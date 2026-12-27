@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -377,6 +378,29 @@ describe('a rewind of the conversation', () => {
       kind: 'resume',
       context: { sessionId: agent.turns[0]?.context.sessionId, prompt: 'Again' }
     })
+  })
+
+  it('asks for a Next.js app again only when the message that asked for it was dropped', async () => {
+    const control = vi.fn(async () => undefined)
+    const agent = { ...steps(), capabilities: () => ({ ...FAKE_CAPABILITIES, rewind: true }), control }
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-review-new-')))
+    git(root, ['init', '--quiet'])
+    const { turn, rewind } = await openReview(agent, root)
+    // Text after a command would become a part of it, so the second message is the one that asks.
+    await turn('/plan Build a recipe box')
+    const asking = await turn('Build it, wrong')
+    const later = await turn('Add a search, wrong')
+    const lastPrompt = (): string | undefined => agent.turns.at(-1)?.context.prompt
+
+    const { runId } = asking
+    expect(await rewind({ runId, checkpointId: later.checkpointId, history: kept })).toEqual({ ok: true, note: null })
+    await turn('Add a search', { runId, history: kept })
+    expect(lastPrompt()).toBe('Add a search')
+
+    expect(await rewind({ runId, checkpointId: asking.checkpointId, history: kept })).toEqual({ ok: true, note: null })
+    await turn('Build it', { runId, history: kept })
+    expect(agent.turns.at(-1)?.kind).toBe('resume')
+    expect(lastPrompt()).toMatch(/^Build it\n\n<carbonide_note>\n.*Next\.js app/)
   })
 
   /**
