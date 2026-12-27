@@ -693,6 +693,19 @@ describe('a file that the user and the agent both changed', () => {
     await waitFor(() => expect(editor()).toHaveValue('agent\n'))
   })
 
+  it('follows the agent without a question when both wrote the same text', async () => {
+    const { user, workspace, id, emit, send, click, editor, runAction } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine', 'h2') })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    expect(await screen.findByRole('button', { name: 'Stop editing' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
+    expect(editor()).toHaveValue('one\nmine')
+    await click('Accept')
+    expect(runAction).toHaveBeenCalledOnce()
+  })
+
   it('stops the edit when the new text of the agent can only be read', async () => {
     const { workspace, id, emit, send } = await setupEditor()
     await send('Go on')
