@@ -20,6 +20,32 @@ export const THEME_SECTIONS = {
   changes: ['added', 'removed']
 } as const
 
+/**
+ * The 16 colors that programs in the terminal choose from, for the section `terminal` of a theme file. VS Code has the
+ * same names, as `terminal.ansiRed`. No theme needs them: `terminalColors` takes the missing ones from the other colors.
+ */
+export const TERMINAL_COLORS = [
+  'ansiBlack',
+  'ansiRed',
+  'ansiGreen',
+  'ansiYellow',
+  'ansiBlue',
+  'ansiMagenta',
+  'ansiCyan',
+  'ansiWhite',
+  'ansiBrightBlack',
+  'ansiBrightRed',
+  'ansiBrightGreen',
+  'ansiBrightYellow',
+  'ansiBrightBlue',
+  'ansiBrightMagenta',
+  'ansiBrightCyan',
+  'ansiBrightWhite'
+] as const
+
+export type TerminalColor = (typeof TERMINAL_COLORS)[number]
+export type TerminalColors = Record<TerminalColor, string>
+
 type ThemeSection = keyof typeof THEME_SECTIONS
 
 export type ThemeColor = (typeof THEME_SECTIONS)[ThemeSection][number]
@@ -34,6 +60,8 @@ export type Theme = {
   name: string
   type: ThemeType
   colors: ThemeColors
+  /** Only the terminal colors that a theme file sets. */
+  terminal?: Partial<TerminalColors>
 }
 
 /** What a theme file says, before the colors that it leaves out are filled in. */
@@ -42,6 +70,7 @@ export type ThemeFile = {
   type: ThemeType
   extends: string
   colors: Partial<ThemeColors>
+  terminal?: Partial<TerminalColors>
 }
 
 export type ThemeChoice = Pick<Theme, 'id' | 'name' | 'type'>
@@ -250,6 +279,52 @@ export function textOn(fill: string, preferred: string): string {
   return contrast('#000000', fill) > contrast('#ffffff', fill) ? '#000000' : '#ffffff'
 }
 
+/** `share` of the first color and the rest of the second. */
+function mix(one: string, other: string, share: number): string {
+  const [a, b] = [longHex(one), longHex(other)]
+  const parts = [1, 3, 5].map((start) => {
+    const [from, to] = [a, b].map((color) => Number.parseInt(color.slice(start, start + 2), 16)) as [number, number]
+    return Math.round(from * share + to * (1 - share))
+      .toString(16)
+      .padStart(2, '0')
+  })
+  return `#${parts.join('')}`
+}
+
+/** All 16 colors of the terminal: the ones that the theme sets, and for the rest the ones that fit its other colors. */
+export function terminalColors({ type, colors, terminal = {} }: Theme): TerminalColors {
+  const light = type === 'light'
+  const { text, border } = colors
+  const muted = colors['text.muted']
+  const bright = (color: string): string => mix(color, text, 0.75)
+  const cyan = mix(colors.function, colors.string, 0.5)
+  const own: TerminalColors = {
+    // Black is the darkest and white the lightest of the grays, in a light theme too.
+    ansiBlack: light ? text : border,
+    ansiRed: colors.danger,
+    ansiGreen: colors.string,
+    ansiYellow: colors.needsYou,
+    ansiBlue: colors.function,
+    ansiMagenta: colors.keyword,
+    ansiCyan: cyan,
+    ansiWhite: light ? border : mix(text, muted, 0.6),
+    ansiBrightBlack: muted,
+    ansiBrightRed: bright(colors.danger),
+    ansiBrightGreen: bright(colors.string),
+    ansiBrightYellow: bright(colors.needsYou),
+    ansiBrightBlue: bright(colors.function),
+    ansiBrightMagenta: bright(colors.keyword),
+    ansiBrightCyan: bright(cyan),
+    ansiBrightWhite: light ? colors['card.background'] : text
+  }
+  return Object.fromEntries(
+    TERMINAL_COLORS.map((name) => {
+      const set = terminal[name]
+      return [name, isHexColor(set) ? set : own[name]]
+    })
+  ) as TerminalColors
+}
+
 /** Keeps the valid parts. The single name that older versions saved has none, so it becomes the default. */
 export function parseThemeSettings(value: unknown): Partial<ThemeSettings> {
   const raw = (value && typeof value === 'object' ? value : {}) as Partial<ThemeSettings>
@@ -306,8 +381,10 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
   }
 
   const colors: Partial<ThemeColors> = {}
+  const terminal: Partial<TerminalColors> = {}
+  const sections: Record<ThemeSection | 'terminal', readonly string[]> = { ...THEME_SECTIONS, terminal: TERMINAL_COLORS }
   const unknown: string[] = []
-  for (const section of Object.keys(THEME_SECTIONS) as ThemeSection[]) {
+  for (const section of Object.keys(sections) as Array<keyof typeof sections>) {
     const values = raw[section]
     if (values === undefined) {
       continue
@@ -315,7 +392,7 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
     if (!isRecord(values)) {
       return wrong(`"${section}" must be an object in { }, not ${shown(values)}.`)
     }
-    const names: readonly string[] = THEME_SECTIONS[section]
+    const names = sections[section]
     for (const [name, value] of Object.entries(values)) {
       if (!names.includes(name)) {
         unknown.push(`${fileName}: ${shown(name)} in "${section}" is not a color of Carbonide, so it is ignored.`)
@@ -324,19 +401,29 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
       if (!isHexColor(value)) {
         return wrong(`"${name}" must be a hex color such as "#1F4A3B", not ${shown(value)}.`)
       }
-      colors[name as ThemeColor] = longHex(value)
+      if (section === 'terminal') {
+        terminal[name as TerminalColor] = longHex(value)
+      } else {
+        colors[name as ThemeColor] = longHex(value)
+      }
     }
   }
   // Plain values such as "$schema" or "author" are fine. An object is most likely a section with a wrong name.
   for (const [name, value] of Object.entries(raw)) {
-    if (isRecord(value) && !Object.hasOwn(THEME_SECTIONS, name)) {
+    if (isRecord(value) && !Object.hasOwn(sections, name)) {
       unknown.push(`${fileName}: ${shown(name)} is not a section of a theme, so it is ignored.`)
     }
   }
   const more = unknown.length - MAX_NOTES
   return {
     ok: true,
-    theme: { name: raw.name.trim(), type, extends: raw.extends ?? defaultTheme(type).id, colors },
+    theme: {
+      name: raw.name.trim(),
+      type,
+      extends: raw.extends ?? defaultTheme(type).id,
+      colors,
+      ...(Object.keys(terminal).length > 0 ? { terminal } : {})
+    },
     notes: more > 0 ? [...unknown.slice(0, MAX_NOTES), `${fileName}: ${more} more names are ignored.`] : unknown
   }
 }
@@ -354,6 +441,7 @@ export function resolveTheme(
     return { ok: false, reason: 'the theme was not found.', culprit: id }
   }
   const layers = [file.colors]
+  let { terminal } = file
   const seen = new Set([id])
   let child = id
   let parent = file.extends
@@ -381,9 +469,10 @@ export function resolveTheme(
       }
     }
     layers.push(next.colors)
+    terminal = next.terminal ? { ...next.terminal, ...terminal } : terminal
     child = parent
     parent = next.extends
   }
   const colors = Object.assign({}, ...layers.reverse()) as ThemeColors
-  return { ok: true, theme: { id, name: file.name, type: file.type, colors } }
+  return { ok: true, theme: { id, name: file.name, type: file.type, colors, ...(terminal ? { terminal } : {}) } }
 }

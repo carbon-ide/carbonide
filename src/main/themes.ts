@@ -50,7 +50,8 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
   const keepLast = (id: string, files: Map<string, ThemeFile>): boolean => {
     const last = resolved.get(id)
     if (last) {
-      files.set(id, { name: last.name, type: last.type, extends: defaultTheme(last.type).id, colors: last.colors })
+      const { name, type, colors, terminal } = last
+      files.set(id, { name, type, extends: defaultTheme(type).id, colors, ...(terminal ? { terminal } : {}) })
     }
     return last !== undefined
   }
