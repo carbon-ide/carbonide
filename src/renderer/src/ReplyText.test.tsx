@@ -2,6 +2,7 @@ import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import { rangeOf } from './ChatFind'
 import { ReplyText, selectedSource } from './ReplyText'
+import { log, setupRail } from './threads/rail.fixture'
 
 function shown(text: string): HTMLElement {
   return render(
@@ -34,5 +35,18 @@ describe('the text of a reply', () => {
     const selection = window.getSelection() as Selection
     selection.selectAllChildren(shown('So $x^2$ is even.'))
     expect(selectedSource(selection)).toBe('So $x^2$ is even.')
+  })
+
+  it('keeps messages apart, and leaves out the buttons between them', async () => {
+    const { send, emit } = await setupRail()
+    const chatId = await send('Prove it')
+    emit(chatId, { type: 'text', text: 'Open app/page.tsx. So $x^2$.' })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    await send('Next step')
+    const selection = window.getSelection() as Selection
+    const [, reply, next] = log().querySelectorAll('p[data-item]')
+    expect(log()).toHaveTextContent('Fork from here')
+    selection.setBaseAndExtent(reply as Element, 0, next as Element, 1)
+    expect(selectedSource(selection)).toBe('Open app/page.tsx. So $x^2$.\n\nNext step')
   })
 })

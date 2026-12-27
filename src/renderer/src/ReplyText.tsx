@@ -60,5 +60,9 @@ export function selectedSource(selection: Selection): string {
   for (const formula of formulas) {
     formula.replaceWith(formula.getAttribute(FORMULA) ?? '')
   }
-  return (part.textContent ?? '').trim()
+  // The selection can go over several messages. Unlike `toString`, this text has no breaks between them, and it has the
+  // labels of the buttons under each one. Only a link to a file is a button that belongs to the text.
+  part.querySelectorAll('button:not(.chat-link)').forEach((button) => button.remove())
+  part.querySelectorAll('p, li, div').forEach((block) => block.append('\n\n'))
+  return (part.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim()
 }
