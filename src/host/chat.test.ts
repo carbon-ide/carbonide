@@ -36,7 +36,7 @@ import {
 } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
-import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
+import type { AdapterSessionContext, AgentAdapter, SteerResult } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
@@ -1582,7 +1582,8 @@ describe('switching the model of a thread', () => {
     const { start } = claude
     claude.start = async (context) => ({
       ...(await start(context)),
-      answerPermission: (requestId) => say(context, `Denied ${requestId}.`)
+      // As with the real agents, the reaction comes after the call returned.
+      answerPermission: (requestId) => queueMicrotask(() => say(context, `Denied ${requestId}.`))
     })
     const codex = reporting('codex', 1000)
     const { chat, send, waitFor } = await openChat([claude, codex])
@@ -1625,10 +1626,31 @@ describe('switching the model of a thread', () => {
     expect(prompt).not.toContain('Use spaces')
   })
 
-  it.each([
-    ['goes on with the same reply after a refused steer', null, /agent">\nOne two\n/],
-    ['starts a new reply when text came before the steer was refused', 'New', /agent">\nOne\n[\s\S]*agent">\nNew two\n/]
-  ])('%s', async (_name, meanwhile, expected) => {
+  const REFUSED: SteerResult = { ok: false, error: 'No.' }
+  it.each<[string, { results: SteerResult[]; meanwhile?: 'text' | 'tool' }, RegExp]>([
+    ['goes on with the same reply after a refused steer', { results: [REFUSED] }, /agent">\nOne two\n/],
+    [
+      'keeps the text from before and after a refusal in one reply',
+      { results: [REFUSED], meanwhile: 'text' },
+      /agent">\nOne and two\n/
+    ],
+    ['keeps one reply when two steers are refused in order', { results: [REFUSED, REFUSED] }, /agent">\nOne two\n/],
+    [
+      'keeps two replies apart when a tool call came before the refusal',
+      { results: [REFUSED], meanwhile: 'tool' },
+      /agent">\nOne\n<\/message>\s*<message from="agent">\n two\n/
+    ],
+    [
+      'starts a new reply after a steer that the agent took',
+      { results: [{ ok: true }] },
+      /agent">\nOne\n[\s\S]*user">\nSteer 0\n[\s\S]*agent">\n two\n/
+    ],
+    [
+      'starts a new reply after a steer without an answer',
+      { results: [{ ...REFUSED, unknown: true }] },
+      /agent">\nOne\n[\s\S]*user">\nSteer 0\n[\s\S]*agent">\n two\n/
+    ]
+  ])('%s', async (_name, { results, meanwhile }, expected) => {
     let finish: (() => void) | undefined
     const claude = vendor('claude', 'ready', async (context) => {
       say(context, 'One')
@@ -1638,14 +1660,17 @@ describe('switching the model of a thread', () => {
       say(context, ' two')
     })
     const { start } = claude
+    const settle: ((result: SteerResult) => void)[] = []
     claude.capabilities = () => ({ ...FAKE_CAPABILITIES, steer: true })
     claude.start = async (context) => ({
       ...(await start(context)),
-      steer: async () => {
-        if (meanwhile) {
-          say(context, meanwhile)
+      steer: () => {
+        if (meanwhile === 'text') {
+          say(context, ' and')
+        } else if (meanwhile === 'tool') {
+          context.emit({ type: 'tool', sessionId: context.sessionId, callId: 'c', name: 'Run', target: 'ls' })
         }
-        return { ok: false, error: 'No.' }
+        return new Promise((resolve) => settle.push(resolve))
       }
     })
     const codex = reporting('codex', 1000)
@@ -1653,8 +1678,13 @@ describe('switching the model of a thread', () => {
     await send('Build the page', { provider: 'claude' })
     await waitFor('text')
     const turnId = await until(() => chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.turn')?.turnId)
-    const steered = await chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt: 'Use tabs' })
-    expect(steered).toEqual({ ok: false, error: 'No.' })
+    // Every steer waits before the first one is answered.
+    const steers = results.map((_, index) => chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt: `Steer ${index}` }))
+    await until(() => settle.length === results.length || undefined)
+    for (const [index, result] of results.entries()) {
+      settle[index]?.(result)
+      await expect(steers[index]).resolves.toEqual(result)
+    }
     finish?.()
     await waitFor('session.ended')
 

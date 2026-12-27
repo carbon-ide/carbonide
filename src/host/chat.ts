@@ -371,12 +371,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return true
   }
 
-  /** The agent refused these messages. The `reply` that it wrote before them goes on, unless new text came since then. */
-  function takeBack(turn: Turn, refused: HistoryMessage[], reply: HistoryMessage | null): void {
-    const { chat } = turn
+  /** The agent refused these messages. */
+  function takeBack(chat: Chat, refused: HistoryMessage[]): void {
     chat.history = chat.history.filter((message) => !refused.includes(message))
-    if (reply && chat.history.at(-1) === reply) {
-      turn.reply = reply
+  }
+
+  /** The agent took a message of the user, so `reply`, which it was writing then, is over. A newer one goes on. */
+  function endReply(turn: Turn, reply: HistoryMessage | null): void {
+    if (turn.reply === reply) {
+      turn.reply = null
     }
   }
 
@@ -902,15 +905,16 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (!prepared.ok) {
         return prepared
       }
-      // A later session has to know this message too. The agent can react to it before the call returns.
+      // A later session has to know this message too. Until the agent takes it, new text goes on in the earlier reply.
       const visible = visibleMessage(request)
       const { reply } = turn
       chat.history.push(visible)
-      turn.reply = null
       const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments, request.messageId)
       // The agent may have a message without an answer, so a later session hears of it.
-      if (!result.ok && !result.unknown) {
-        takeBack(turn, [visible], reply)
+      if (result.ok || result.unknown) {
+        endReply(turn, reply)
+      } else {
+        takeBack(chat, [visible])
       }
       return result
     },
@@ -965,10 +969,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const { requestId } = request
       const noted = answerMessages(request, turn.questions.get(requestId))
       if (noted.length > 0) {
-        // The agent can react before the call returns, and its reaction comes after the answer.
         chat.history.push(...noted)
         turn.answers.set(requestId, noted)
-        turn.reply = null
       }
       const result =
         'decision' in request
@@ -976,9 +978,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           : answerQuestion(turn, sessionId, requestId, request.answer, request.files ?? [])
       if (result.ok) {
         turn.questions.delete(requestId)
-      } else if (noted.length > 0) {
+        if (noted.length > 0) {
+          endReply(turn, reply)
+        }
+      } else {
         // A refused answer never reached the agent.
-        takeBack(turn, noted, reply)
+        takeBack(chat, noted)
       }
       return result
     },
