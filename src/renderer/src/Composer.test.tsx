@@ -53,7 +53,15 @@ function Rail({ api, files, settings, root = ROOT }: RailProps) {
   return (
     <>
       <ChatTranscript chat={chat} files={files} bases={BASES} onPreview={setPreview} />
-      <Composer key={chat.activeId} chat={chat} files={files} settings={settings} onPreview={setPreview} />
+      <Composer
+        key={chat.activeId}
+        chat={chat}
+        files={files}
+        settings={settings}
+        optionsOpen
+        onToggleOptions={ignore}
+        onPreview={setPreview}
+      />
       <FilePreviewDialog files={files} path={preview} bases={BASES} onClose={() => setPreview(null)} />
     </>
   )

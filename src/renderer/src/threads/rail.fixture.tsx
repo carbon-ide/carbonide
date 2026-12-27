@@ -192,7 +192,7 @@ export type RailOptions = ThreadsOptions & {
   runs?: AgentRunSnapshot[]
   runErrors?: Record<string, RunMessage>
   copyQuestions?: Record<string, RunMessage>
-  /** Whether the tools of the open thread are shown, which most tests of them need. */
+  /** Whether the tools of the open thread and the options of its message are shown, which most tests of them need. */
   tools?: boolean
 }
 
@@ -244,6 +244,10 @@ export async function setupRail(
   const toolsButton = screen.queryByRole('button', { name: 'Thread tools' })
   if (tools && toolsButton) {
     fireEvent.click(toolsButton)
+  }
+  const optionsButton = screen.queryByRole('button', { name: 'More options' })
+  if (tools && optionsButton) {
+    fireEvent.click(optionsButton)
   }
   return {
     api: chat.api,

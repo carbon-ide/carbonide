@@ -977,8 +977,11 @@ export type ThreadPaneProps = {
   lost?: LostProject | null
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
-  /** Shown above the message, for the model of the thread. */
-  picker?: ReactNode
+  /** The open project, whose agents can be chosen for the thread. */
+  pickerRoot?: string | null
+  /** Shows what the message field offers less often. */
+  optionsOpen: boolean
+  onToggleOptions: () => void
   display: ToolDisplay
   onDisplayChange: (display: ToolDisplay) => void
   /** How the composer works. */
@@ -1008,7 +1011,9 @@ export function ThreadPane({
   chat,
   lost,
   models,
-  picker,
+  pickerRoot,
+  optionsOpen,
+  onToggleOptions,
   display,
   onDisplayChange,
   composer,
@@ -1180,7 +1185,6 @@ export function ThreadPane({
           ) : null}
         </div>
       ) : null}
-      {picker}
       <Composer
         // What the user recalls, or closes in a menu, belongs to one thread.
         key={`${thread?.id ?? 'none'}:composer`}
@@ -1188,6 +1192,9 @@ export function ThreadPane({
         files={files}
         settings={composer}
         models={models}
+        pickerRoot={pickerRoot}
+        optionsOpen={optionsOpen}
+        onToggleOptions={onToggleOptions}
         onPreview={preview}
       />
     </div>

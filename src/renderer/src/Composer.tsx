@@ -50,9 +50,10 @@ import {
 } from './draft'
 import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
+import { ModelNotices, ModelOptions, ModelSelects, UsageLine } from './ModelPicker'
 import { commentPlace, draftPrompt, sideCommand, takeReferences } from './threads/model'
 import { Button, IconButton, Select } from './ui'
-import { CloseIcon, FileIcon, FolderIcon, PlusIcon } from './ui/icons/Icon'
+import { ArrowUpIcon, CloseIcon, FileIcon, FolderIcon, PlusIcon, StopIcon } from './ui/icons/Icon'
 
 /**
  * A single full path. A network path is left out, because only looking at it can send a login to that server. Windows
@@ -135,12 +136,42 @@ function Chip({
   )
 }
 
+/** An arrow for the usual send, and words when the message goes to more than one place. */
+function SendButton({
+  label,
+  inWords,
+  secondary = false,
+  ...rest
+}: {
+  type: 'submit' | 'button'
+  label: string
+  inWords: boolean
+  secondary?: boolean
+  disabled: boolean
+  onClick?: () => void
+}): ReactElement {
+  return inWords ? (
+    <Button size="small" kind={secondary ? 'secondary' : 'primary'} {...rest}>
+      {label}
+    </Button>
+  ) : (
+    <IconButton label={label} title={label} variant="selected" {...rest}>
+      <ArrowUpIcon size={16} />
+    </IconButton>
+  )
+}
+
 export type ComposerProps = {
   chat: Chat
   files?: FilesApi
   settings?: ChatSettings
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
+  /** The open project, whose agents can be chosen. Null in a side chat, and while no project is open. */
+  pickerRoot?: string | null
+  /** Shows what is needed less often: attaching, drafts, other ways to send, and more about the model. */
+  optionsOpen: boolean
+  onToggleOptions: () => void
   onPreview?: (path: string) => void
 }
 
@@ -150,6 +181,9 @@ export function Composer({
   files: filesApi,
   settings = DEFAULT_CHAT_SETTINGS,
   models,
+  pickerRoot = null,
+  optionsOpen,
+  onToggleOptions,
   onPreview
 }: ComposerProps): ReactElement {
   const { state, root, loadCatalog, loadAgents, agent, mode, enabled, isSide } = chat
@@ -185,6 +219,8 @@ export function Composer({
   openRoot.current = root
   const inputId = useId()
   const menuId = useId()
+  const optionsId = useId()
+  const picker = pickerRoot === null ? undefined : models
 
   useEffect(() => {
     setStash(readStash(root))
@@ -645,13 +681,16 @@ export function Composer({
     ? 'Open a project to chat'
     : approval
       ? 'Decline and say what to do instead'
-      : (suggested ?? (isSide ? 'Ask anything' : 'Ask anything, or /side for a side chat'))
+      : (suggested ?? (isSide ? 'Ask a question' : 'Ask for a change'))
   const { threads = [] } = draft
   const hasChips = quote !== null || comments.length + draft.files.length + draft.chips.length + threads.length > 0
 
+  const sendsToOthers = others.length > 0
+
   return (
-    <>
+    <div className="chat-composer-area">
       <ChatQueue chat={chat} />
+      {picker ? <ModelNotices models={picker} /> : null}
       <form
         className="chat-composer"
         {...{ [REGION]: 'composer' }}
@@ -674,21 +713,6 @@ export function Composer({
           }
         }}
       >
-        {stashOpen ? (
-          <ul className="chat-composer__stash" aria-label="Stashed drafts">
-            {stash.map((entry) => (
-              <li key={entry.id} className="chat-composer__stashed">
-                <span className="chat-queue__text">{toMessage(entry.draft).prompt}</span>
-                <Button size="small" kind="ghost" onClick={() => restore(entry)}>
-                  Restore
-                </Button>
-                <Button size="small" kind="ghost" onClick={() => removeStashed(entry)}>
-                  Delete
-                </Button>
-              </li>
-            ))}
-          </ul>
-        ) : null}
         {citations.length > 0 ? (
           <ul className="chat-rail__files" aria-label="Cited in your message">
             {citations.map((citation, index) => (
@@ -791,7 +815,7 @@ export function Composer({
               ))}
             </ul>
           ) : null}
-          <label className="chat-composer__label" htmlFor={inputId}>
+          <label className="ui-visually-hidden" htmlFor={inputId}>
             {isSide ? `${sideLabel} message` : 'Message'}
           </label>
           <div className={`chat-composer__text${styled ? ' chat-composer__text--styled' : ''}`}>
@@ -846,21 +870,105 @@ export function Composer({
           </p>
         ) : null}
         <div className="chat-composer__bar">
-          <IconButton label="Attach files" disabled={!enabled || !filesApi} onClick={() => pick('files')}>
-            <PlusIcon size={16} />
-          </IconButton>
-          <IconButton label="Attach folder" disabled={!enabled || !filesApi} onClick={() => pick('folder')}>
-            <FolderIcon size={16} />
-          </IconButton>
+          <div className="chat-composer__selects">
+            {picker ? <ModelSelects chat={chat} models={picker} /> : null}
+            {enabled && agent ? (
+              <Select
+                className="chat-composer__permissions"
+                label={`${isSide ? `${sideLabel} permissions` : 'Permissions'} for ${agent.label}`}
+                disabled={status !== 'idle'}
+                value={mode ?? ''}
+                placeholder="Choose a permission mode"
+                options={permissionModeOptions(agent, chat.modeLimit)}
+                onValueChange={(value) => {
+                  const next = PERMISSION_MODES.find((entry) => entry === value)
+                  if (next) {
+                    chat.setMode(next)
+                  }
+                }}
+              />
+            ) : null}
+          </div>
+          <div className="chat-composer__send">
+            <IconButton
+              label="More options"
+              title="Attach files, stash the draft, and more"
+              aria-expanded={optionsOpen}
+              aria-controls={optionsId}
+              onClick={onToggleOptions}
+            >
+              <PlusIcon size={16} />
+            </IconButton>
+            {status === 'idle' ? (
+              <>
+                {chat.canStop ? (
+                  <Button size="small" kind="secondary" onClick={chat.stop}>
+                    Stop child threads
+                  </Button>
+                ) : null}
+                <SendButton
+                  type="submit"
+                  label={sendsToOthers ? `Send to ${others.length + 1} threads` : 'Send'}
+                  inWords={sendsToOthers}
+                  disabled={!ready}
+                />
+              </>
+            ) : (
+              <>
+                {approval ? (
+                  <Button type="submit" size="small" disabled={!ready || declining}>
+                    Decline and send
+                  </Button>
+                ) : null}
+                <IconButton
+                  label={status === 'stopping' ? 'Stopping' : 'Stop turn'}
+                  title={status === 'stopping' ? 'Stopping' : 'Stop turn'}
+                  variant={empty ? 'selected' : 'filled'}
+                  disabled={status === 'stopping'}
+                  onClick={chat.stop}
+                >
+                  <StopIcon size={12} />
+                </IconButton>
+                {empty ? null : (
+                  <SendButton
+                    type={approval ? 'button' : 'submit'}
+                    label={
+                      isSideQuestion
+                        ? 'Send'
+                        : sendsToOthers
+                          ? `${followUpLabel}, and send to ${threadCount}`
+                          : followUpLabel
+                    }
+                    // Next to Decline and send, an arrow alone would not say which one it is.
+                    inWords={sendsToOthers || approval !== undefined}
+                    secondary={approval !== undefined}
+                    disabled={!ready}
+                    onClick={approval ? () => send(settings.followUp) : undefined}
+                  />
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </form>
+      {caution ? <p className="chat-rail__weak">{caution}</p> : null}
+      <div id={optionsId} className="chat-composer__options" hidden={!optionsOpen}>
+        <div className="chat-rail__actions">
+          <Button size="small" kind="secondary" disabled={!enabled || !filesApi} onClick={() => pick('files')}>
+            Attach files
+          </Button>
+          <Button size="small" kind="secondary" disabled={!enabled || !filesApi} onClick={() => pick('folder')}>
+            Attach folder
+          </Button>
           {enabled && !unwritten ? (
-            <Button size="small" kind="ghost" disabled={reading} onClick={stashDraft}>
+            <Button size="small" kind="secondary" disabled={reading} onClick={stashDraft}>
               Stash
             </Button>
           ) : null}
           {stash.length > 0 ? (
             <Button
               size="small"
-              kind="ghost"
+              kind="secondary"
               aria-expanded={stashOpen}
               onClick={() => {
                 setStash(readStash(root))
@@ -870,79 +978,38 @@ export function Composer({
               Stashed ({stash.length})
             </Button>
           ) : null}
-          <span className="chat-composer__space" />
-          {status === 'idle' ? (
-            <>
-              <Button type="submit" size="small" disabled={!ready}>
-                {others.length > 0 ? `Send to ${others.length + 1} threads` : 'Send'}
-              </Button>
-              {chat.canStop ? (
-                <Button size="small" kind="secondary" onClick={chat.stop}>
-                  Stop child threads
-                </Button>
-              ) : null}
-            </>
-          ) : (
-            <>
-              {approval ? (
-                <Button type="submit" size="small" disabled={!ready || declining}>
-                  Decline and send
-                </Button>
-              ) : null}
-              {empty ? null : (
+          {enabled && !isSide
+            ? (['background', 'next'] as const).map((sendMode) => (
                 <Button
-                  type={approval ? 'button' : 'submit'}
+                  key={sendMode}
                   size="small"
-                  kind={approval ? 'secondary' : 'primary'}
-                  disabled={!ready}
-                  onClick={approval ? () => send(settings.followUp) : undefined}
+                  kind="secondary"
+                  disabled={!ready || (status !== 'idle' && !isSideQuestion)}
+                  onClick={() => send(settings.followUp, sendMode)}
                 >
-                  {isSideQuestion
-                    ? 'Send'
-                    : others.length > 0
-                      ? `${followUpLabel}, and send to ${threadCount}`
-                      : followUpLabel}
+                  {sendMode === 'background' ? 'Send in background' : 'Send and go to next'}
                 </Button>
-              )}
-              <Button size="small" kind="secondary" disabled={status === 'stopping'} onClick={chat.stop}>
-                {status === 'stopping' ? 'Stopping' : 'Stop turn'}
-              </Button>
-            </>
-          )}
+              ))
+            : null}
         </div>
-        {enabled && !isSide ? (
-          <div className="chat-rail__actions">
-            {(['background', 'next'] as const).map((sendMode) => (
-              <Button
-                key={sendMode}
-                size="small"
-                kind="ghost"
-                disabled={!ready || (status !== 'idle' && !isSideQuestion)}
-                onClick={() => send(settings.followUp, sendMode)}
-              >
-                {sendMode === 'background' ? 'Send in background' : 'Send and go to next'}
-              </Button>
+        {stashOpen ? (
+          <ul className="chat-composer__stash" aria-label="Stashed drafts">
+            {stash.map((entry) => (
+              <li key={entry.id} className="chat-composer__stashed">
+                <span className="chat-queue__text">{toMessage(entry.draft).prompt}</span>
+                <Button size="small" kind="ghost" onClick={() => restore(entry)}>
+                  Restore
+                </Button>
+                <Button size="small" kind="ghost" onClick={() => removeStashed(entry)}>
+                  Delete
+                </Button>
+              </li>
             ))}
-          </div>
+          </ul>
         ) : null}
-        {enabled && agent ? (
-          <Select
-            className="chat-composer__permissions"
-            label={`${isSide ? `${sideLabel} permissions` : 'Permissions'} for ${agent.label}`}
-            disabled={status !== 'idle'}
-            value={mode ?? ''}
-            placeholder="Choose a permission mode"
-            options={permissionModeOptions(agent, chat.modeLimit)}
-            onValueChange={(value) => {
-              const next = PERMISSION_MODES.find((entry) => entry === value)
-              if (next) {
-                chat.setMode(next)
-              }
-            }}
-          />
-        ) : null}
-        {caution ? <p className="chat-rail__weak">{caution}</p> : null}
-      </form>
-    </>
+        {picker && pickerRoot !== null ? <ModelOptions chat={chat} models={picker} root={pickerRoot} /> : null}
+      </div>
+      <UsageLine context={state.context} limits={picker?.limits ?? []} />
+    </div>
   )
 }

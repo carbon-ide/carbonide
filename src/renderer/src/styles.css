@@ -4665,9 +4665,7 @@ video.chat-media {
 
 .chat-queue {
   max-height: 240px;
-  padding: 10px 12px 0;
   overflow: auto;
-  border-top: 1px solid var(--color-border);
 }
 
 .chat-queue__paused {
@@ -4734,20 +4732,60 @@ video.chat-media {
   resize: vertical;
 }
 
+.chat-composer-area {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 9px 9px;
+}
+
 .chat-composer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
 }
 
-.chat-composer .ui-select {
-  width: 100%;
+.chat-composer:has(.chat-composer__input:focus) {
+  border-color: var(--color-function);
 }
 
-.chat-composer .ui-select__list {
-  top: auto;
-  bottom: 100%;
+.chat-composer > .chat-rail__files,
+.chat-composer > .chat-rail__actions,
+.chat-composer > .chat-composer__chips {
+  margin: 8px 10px 0;
+}
+
+.chat-composer > .chat-composer__hint,
+.chat-composer > .chat-composer__problem {
+  margin: 0 10px 8px;
+}
+
+.chat-composer-area > .chat-rail__weak {
+  margin: 0 3px;
+}
+
+/* A short window keeps the message in reach, and the options scroll. */
+.chat-composer__options:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 40vh;
+  padding: 0 3px;
+  overflow-y: auto;
+}
+
+.chat-composer__usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  justify-content: space-between;
+  padding: 0 3px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 18px;
 }
 
 .chat-composer__stash {
@@ -4776,11 +4814,11 @@ video.chat-media {
   align-items: center;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 2px 6px;
-  border: 1px solid var(--color-border);
+  padding: 2px 4px 2px 8px;
   border-radius: var(--radius-button);
+  background: var(--color-raised-background);
   color: var(--color-text);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .chat-chip__label {
@@ -5010,22 +5048,8 @@ video.chat-media {
   white-space: nowrap;
 }
 
-.chat-composer__label {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
 .chat-composer__text {
   position: relative;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: var(--color-card-background);
-}
-
-.chat-composer__text:focus-within {
-  border-color: var(--color-function);
 }
 
 /* The backdrop lies exactly behind the text, so both need the same box, font, and line breaks. */
@@ -5050,7 +5074,7 @@ video.chat-media {
 .chat-composer__input {
   position: relative;
   display: block;
-  min-height: 56px;
+  min-height: 74px;
   max-height: 240px;
   outline: none;
   overflow-y: auto;
@@ -5117,14 +5141,94 @@ video.chat-media {
 }
 
 .chat-composer__bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  padding: 5px 8px 5px 10px;
+  border-top: 1px solid var(--color-border);
 }
 
-.chat-composer__space {
-  flex: 1;
+.chat-composer__selects {
+  display: flex;
+  flex: 1 1 0;
+  gap: 14px;
+  align-items: center;
+  /* The names get shorter down to this, and then the buttons go to a line of their own. */
+  min-width: min(170px, 100%);
+}
+
+/* The lists open above the whole bar, so they have the same room in a narrow chat. */
+.chat-composer__selects .ui-select {
+  position: static;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+/* The value says what it is, so the label is only for a screen reader. */
+.chat-composer__selects .ui-select__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.chat-composer__selects .ui-select__trigger {
+  gap: 4px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  font-size: 11px;
+}
+
+.chat-composer__selects .ui-select__trigger:hover:not(:disabled):not(:focus-visible) {
+  background: transparent;
+  color: var(--color-function);
+}
+
+.chat-composer__selects .ui-select__trigger:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.chat-composer__selects .ui-select__value,
+.chat-composer__selects .ui-select__placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-composer__selects .ui-select__list {
+  z-index: 3;
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+}
+
+/* The vendors write an effort in small letters. */
+.chat-rail__effort .ui-select__value {
+  display: block;
+}
+
+.chat-rail__effort .ui-select__value::first-letter,
+.chat-rail__effort .ui-select__option::first-letter {
+  text-transform: uppercase;
+}
+
+.chat-composer__send {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .ui-dialog.file-preview {
@@ -5574,11 +5678,15 @@ button.diff__number:hover {
   min-width: 0;
 }
 
-.chat-rail__picker {
+.chat-rail__picker,
+.chat-rail__notices {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px 0;
+}
+
+.chat-rail__notices {
+  padding: 0 3px;
 }
 
 .chat-rail__selects {
@@ -5599,18 +5707,10 @@ button.diff__number:hover {
   white-space: nowrap;
 }
 
-/* The picker is at the bottom of the window, so its lists open upward. */
+/* The options scroll and would cut off a list that lies over them, so these lists take room of their own. */
 .chat-rail__selects .ui-select__list {
-  top: auto;
-  bottom: calc(100% - 14px);
-  min-width: 160px;
-  max-height: 280px;
-  overflow-y: auto;
-}
-
-.chat-rail__selects .ui-select:last-child:not(:first-child) .ui-select__list {
-  right: 0;
-  left: auto;
+  position: static;
+  max-height: 160px;
 }
 
 .chat-rail__hint {
@@ -5687,9 +5787,7 @@ button.diff__number:hover {
   flex-direction: column;
   gap: 10px;
   align-items: flex-start;
-  max-height: 260px;
   padding-top: 8px;
-  overflow-y: auto;
 }
 
 .chat-rail__others {

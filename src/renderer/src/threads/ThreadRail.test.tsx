@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { act as settle, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import { EMPTY_CAPABILITIES, PERMISSION_MODES } from '../../../shared/adapters'
 import { LARGE_PASTE_BYTES, MESSAGE_LIMIT, type FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { fileOf } from '../chat.fixtures'
@@ -214,6 +214,54 @@ describe('the thread list', () => {
     await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
     await rail.user.click(section('Working').getByText('New thread'))
     expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
+  })
+})
+
+describe('the message box', () => {
+  it('has the model, effort and mode next to Send, and the rest behind More options', async () => {
+    const options = async () => [
+      {
+        provider: 'claude' as const,
+        available: true,
+        capabilities: {
+          ...EMPTY_CAPABILITIES,
+          permissionModes: [...PERMISSION_MODES],
+          models: [{ id: 'opus', label: 'Opus 5.6', efforts: ['low', 'medium'], defaultEffort: 'medium' }]
+        },
+        login: { provider: 'claude' as const, state: 'ready' as const, hint: null }
+      }
+    ]
+    const rail = await setupRail('/tmp/one', memoryStore(), {
+      tools: false,
+      options,
+      agent: { provider: 'claude', label: 'Claude', permissionModes: [...PERMISSION_MODES], resume: true },
+      preferences: { lastChoice: { provider: 'claude', model: 'opus', effort: 'medium' } }
+    })
+    const box = within(screen.getByRole('form', { name: 'Composer' }))
+    expect(box.getByRole('combobox', { name: 'Model' })).toHaveTextContent('Opus 5.6')
+    expect(box.getByRole('combobox', { name: 'Effort' })).toHaveTextContent('medium')
+    expect(box.getByRole('combobox', { name: 'Permissions for Claude' })).toHaveTextContent('Supervised')
+    expect(box.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: 'Provider' })).not.toBeInTheDocument()
+    await rail.user.click(screen.getByRole('button', { name: 'More options' }))
+    for (const name of ['Attach files', 'Attach folder', 'Send in background', 'Send and go to next']) {
+      expect(screen.getByRole('button', { name })).toBeInTheDocument()
+    }
+    expect(screen.getByRole('combobox', { name: 'Provider' })).toBeInTheDocument()
+  })
+
+  it('shows Stop while the agent works, and how much of the context is used', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { tools: false })
+    expect(screen.queryByRole('group', { name: 'Usage' })).not.toBeInTheDocument()
+    const id = await rail.send('Work')
+    expect(screen.queryByRole('button', { name: 'Send' })).not.toBeInTheDocument()
+    rail.emit(id, { type: 'context-usage', usedTokens: 36_000, maxTokens: 200_000 })
+    const usage = within(screen.getByRole('group', { name: 'Usage' }))
+    expect(usage.getByText('Context 18% used')).toHaveAttribute('title', '36k of 200k tokens (18%)')
+    await rail.user.click(screen.getByRole('button', { name: 'Stop turn' }))
+    expect(rail.api.stop).toHaveBeenCalledWith(id)
   })
 })
 

@@ -722,6 +722,7 @@ describe('the model picker', () => {
     await pick('Model', 'Opus')
     expect(await screen.findByText('5 hours: 42% used')).toBeInTheDocument()
     expect(api.limits).toHaveBeenLastCalledWith({ provider: 'claude', model: 'opus' })
+    expect(screen.getByText('Plan 42% used')).toHaveAttribute('title', '5 hours: 42% used')
     const { chatId = '' } = (await send('Work')) ?? {}
     const asked = api.limits.mock.calls.length
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })

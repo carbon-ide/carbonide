@@ -16,7 +16,6 @@ import { SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
 import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
-import { ModelPicker } from '../ModelPicker'
 import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from '../RunReview'
@@ -161,7 +160,7 @@ export function ThreadRail({
     keys,
     manager
       ? {
-          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__picker')),
+          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__provider')),
           permissions: inView(() => openChoices('.chat-composer__permissions')),
           cite: inView(citeSelection),
           'new-thread': inView(() => manager.newThread()),
@@ -179,7 +178,8 @@ export function ThreadRail({
   }
 
   const [toolsOpen, setToolsOpen] = useState(false)
-  const [opened, setOpened] =useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
+  const [optionsOpen, setOptionsOpen] = useState(false)
+  const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -273,6 +273,8 @@ export function ThreadRail({
     display: view.toolDisplay,
     onDisplayChange: (toolDisplay: ChatViewPreferences['toolDisplay']) => onViewChange({ toolDisplay }),
     composer,
+    optionsOpen,
+    onToggleOptions: () => setOptionsOpen((open) => !open),
     files: api?.files,
     onPreview,
     onCopy,
@@ -303,7 +305,7 @@ export function ThreadRail({
             folder={folderOf(chat)}
             lost={open?.lost}
             models={models}
-            picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
+            pickerRoot={root}
           >
             {threadRuns.map((run) => reviewIn(chat, run))}
             {hiddenMessages}
