@@ -47,7 +47,9 @@ export function readHostOutput(host: {
     if (!stream) {
       return []
     }
-    const onData = (data: Buffer | string): void => keep(stream === host.stderr, Buffer.from(data))
+    // Read now, because Electron sets both streams of the host to null once it has reported the exit.
+    const isError = stream === host.stderr
+    const onData = (data: Buffer | string): void => keep(isError, Buffer.from(data))
     // A stream that breaks has no more output. Without a listener the error would end the main process.
     const onError = (): void => undefined
     const listen = (): void => {

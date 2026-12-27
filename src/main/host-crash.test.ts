@@ -52,6 +52,7 @@ function startHost(logsDir: string) {
         // As Electron does.
         host.stdout?.removeAllListeners('data')
         host.stderr?.removeAllListeners('data')
+        Object.assign(child, { stdout: null, stderr: null })
       })
       return Object.assign(child, {
         stdout: host.stdout,
@@ -136,6 +137,23 @@ describe('a host process that crashes', () => {
 })
 
 describe('the output of a host', () => {
+  it('still knows an error that arrives after the exit, when Electron has let go of the streams', async () => {
+    const stdout = new PassThrough()
+    const stderr = new PassThrough()
+    const host: { stdout: PassThrough | null; stderr: PassThrough | null } = { stdout, stderr }
+    const output = readHostOutput(host)
+    stderr.emit('data', Buffer.from('(node:1) Warning: old\n'))
+    const finished = output.finish()
+    stdout.removeAllListeners()
+    stderr.removeAllListeners()
+    Object.assign(host, { stdout: null, stderr: null })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    stderr.emit('data', Buffer.from('TypeError: no graph\n'))
+    stdout.emit('data', Buffer.from('Error: only printed\n'))
+    await finished
+    expect(output.lastError()).toBe('TypeError: no graph')
+  })
+
   it('keeps the last bytes of both streams together', () => {
     const stdout = new PassThrough()
     const stderr = new PassThrough()
