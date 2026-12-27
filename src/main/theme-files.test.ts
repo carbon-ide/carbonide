@@ -137,7 +137,9 @@ describe('changes of a theme file', () => {
 
   it.each([
     ['a wrong color', KELP.replace('#E2EFEA', 'red')],
-    ['no valid JSON', '{']
+    ['no valid JSON', '{'],
+    ['a wrong extends', KELP.replace('"type"', '"extends": "carbonide-drak",\n  "type"')],
+    ['itself as its base', KELP.replace('"type"', '"extends": "kelp",\n  "type"')]
   ])('saves a theme whose base has %s', (_, broken) => {
     const deep = KELP.replace('"type"', '"extends": "kelp",\n  "type"')
     const { files, text } = setup({ 'kelp.json': broken, 'deep.json': deep })

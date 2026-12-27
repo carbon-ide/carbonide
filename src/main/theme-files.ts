@@ -132,8 +132,8 @@ export function createThemeFiles(options: {
       // A base that is there but broken is no fault of this theme, so it counts as one that works.
       return file?.ok ? file.theme : { ...parsed.theme, extends: defaultTheme(parsed.theme.type).id }
     })
-    if (!resolved.ok) {
-      return failure(`${resolved.culprit}.json: ${resolved.reason}`)
+    if (!resolved.ok && resolved.culprit === id) {
+      return failure(`${found.fileName}: ${resolved.reason}`)
     }
     if (Buffer.byteLength(text) > MAX_THEME_BYTES) {
       return failure(`${found.fileName} would be larger than ${MAX_THEME_BYTES / 1024} KB.`)
