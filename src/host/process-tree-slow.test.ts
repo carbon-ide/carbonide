@@ -3,9 +3,13 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onAgentProcesses, startAgentProcess } from './adapters/agent-process'
 import { attachHarnessChild } from './adapters/child'
-import { endProcesses, LONGEST_LIST_MS, processTree, type ProcessRoot } from './process-tree'
+import { endProcesses, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot } from './process-tree'
 
 type Listed = (error: Error | null, stdout: string) => void
+type ListOptions = { timeout: number; env: NodeJS.ProcessEnv }
+
+/** The time zone that each list and each look was made in. */
+let listZones: Array<string | undefined> = []
 
 /** How long each list takes, in order. The last one counts for all later lists. */
 let listTimes: number[] = []
@@ -23,7 +27,8 @@ let taskkillFailsAfter: number | null = null
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   // Stands in for ps, with the timeout of the real execFile.
-  execFile: ((_command: string, args: string[], { timeout }: { timeout: number }, done: Listed) => {
+  execFile: ((_command: string, args: string[], { timeout, env }: ListOptions, done: Listed) => {
+    listZones.push(env.TZ)
     if (args.includes('-p') || args.some((arg) => arg.includes('-Filter'))) {
       if (checkTime === 0) {
         queueMicrotask(() => done(null, checked ?? listed))
@@ -556,6 +561,15 @@ describe('ending processes where the list is made by a program', () => {
     expect(roots.at(-1)).toEqual(root)
     child.emit('exit', 0)
     expect(roots.at(-1)).toEqual({ ...root, ended: true })
+  })
+
+  it('reads every start in the same time zone, so it stays the same when the zone of the computer changes', async () => {
+    listed = [OTHER, SERVER].join('\n')
+    listTimes = [50]
+    listZones = []
+    await startOf(501)
+    await result(endProcesses(TARGET, 1500))
+    expect(new Set(listZones)).toEqual(new Set(['UTC']))
   })
 
   it('gives up on a list that never comes', async () => {

@@ -189,7 +189,8 @@ function listProcesses(
           killSignal: 'SIGKILL',
           maxBuffer: MAX_LIST_BYTES,
           windowsHide: true,
-          env: { ...process.env, LC_ALL: 'C' }
+          // ps shows each start in local time, so without a fixed zone a start would change with the zone of the computer.
+          env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }
         },
         (error, stdout) => {
           if (error?.killed && error.code !== 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
