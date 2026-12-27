@@ -611,6 +611,41 @@ describe('what keeps an agent from seeing the text', () => {
   })
 })
 
+describe('why an agent cannot write briefs', () => {
+  it('is that git ignores the skills or the briefs, once runs use a worktree', async () => {
+    const root = project({ '.gitignore': '.carbon/\n' })
+    git(root, 'init', '-q', '-b', 'main')
+    await add(root)
+    // Without commits, a run copies the whole folder.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    commitAll(root)
+    expect((await checkSkills(root)).askRefusal).toContain(`Git ignores ${INITIALIZE}, `)
+
+    put(root, '.gitignore', '.carbon/briefs/\n')
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores .carbon/briefs,')
+    put(root, '.gitignore', '.claude/\n')
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+  })
+
+  it('is that a needed file is missing and Carbonide may not add it', async () => {
+    const root = project()
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    await add(root)
+    putVersion(root, SKILLS_VERSION + 1)
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    unlinkSync(join(root, INITIALIZE))
+    const { askRefusal } = await checkSkills(root)
+    expect(askRefusal).toContain(`An agent needs ${INITIALIZE} to`)
+    expect(askRefusal).toContain('newer Carbonide')
+  })
+
+  it.skipIf(!LINKS)('is that AGENTS.md is a link to a skill that is not there', async () => {
+    const root = project()
+    symlinkSync(UPDATE, join(root, AGENTS))
+    expect((await checkSkills(root)).askRefusal).toContain('Change the link first.')
+  })
+})
+
 describe('an AGENTS.md that is almost too large to read', () => {
   const LIMIT = 1024 * 1024
   const ADDED = `\n${POINTER_BLOCK}\n`.length

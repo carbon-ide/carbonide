@@ -4,6 +4,7 @@ import {
   accessSync,
   chmodSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   readlinkSync,
@@ -17,6 +18,7 @@ import {
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import {
   GIT_UNREADABLE,
+  NEEDED_SKILL_FILES,
   approvalsOf,
   type SkillApproval,
   type SkillFileChange,
@@ -25,7 +27,8 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../../shared/skills'
-import { gitIgnoredPaths, gitLinkAsFile, type GitLink, type GitLinkAnswer } from '../briefs/git'
+import { BRIEFS_DIR } from '../briefs/format'
+import { gitIgnoredPaths, gitLinkAsFile, gitRunsUseWorktree, type GitLink, type GitLinkAnswer } from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
@@ -51,7 +54,9 @@ const MAX_AGENTS_BYTES = 1024 * 1024
 const CODEX_MAX_BYTES = 32 * 1024
 /** As many links in a row as Linux follows. */
 const MAX_LINKS = 40
-const NEVER_EDITED = ['claude.md', 'claude.local.md']
+/** Stands for any brief when git is asked what it ignores. */
+const BRIEF_PROBE = `${BRIEFS_DIR}/files/probe.ts.json`
+const NEVER_EDITED =['claude.md', 'claude.local.md']
 
 type Agents = {
   /** Below the project root. For a link this is the file it leads to. */
@@ -122,23 +127,47 @@ export function checkSkills(root: string, linkInGit: GitLinkAnswer): SkillsState
     return { root, folder, version: SKILLS_VERSION, ...nothing, notices: [GIT_UNREADABLE], gitError: GIT_UNREADABLE }
   }
   const { agents, refusal, addRefusal, notices, ...state } = inspect(root, linkInGit)
-  return { root, folder, version: SKILLS_VERSION, ...state, notices }
+  const absent = NEEDED_SKILL_FILES.filter(
+    (path) => !existsSync(join(root, path)) && !state.changes.some((change) => change.path === path)
+  )
+  const askRefusal =
+    absent.length === 0
+      ? {}
+      : { askRefusal: [`An agent needs ${absent.join(', ')} to write briefs, and Carbonide cannot add that.`, ...notices].join(' ') }
+  return { root, folder, version: SKILLS_VERSION, ...state, notices, ...askRefusal }
 }
 
-/** Asks git in the folder that was checked, also when the project path leads to another one by now. */
+/**
+ * Completes the state with what git ignores: a notice, and the reason why agents cannot write briefs. Asks git in the
+ * folder that was checked, also when the project path leads to another one by now.
+ */
 export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState> {
   const { folder, removals, changes, notices } = state
-  const paths = [...new Set([...removals, ...changes].map(({ path }) => path))]
-  if (paths.length === 0) {
+  if (state.gitError) {
     return state
   }
+  const texts = new Set([...removals, ...changes].map(({ path }) => path))
+  const needed = [...NEEDED_SKILL_FILES, BRIEF_PROBE]
+  const paths = [...new Set([...texts, ...needed])]
   const key = JSON.stringify([folder, ...paths])
   const ignored = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
-  if (ignored.length === 0) {
-    return state
+  const ignoredTexts = ignored.filter((path) => texts.has(path))
+  const result =
+    ignoredTexts.length === 0
+      ? state
+      : {
+          ...state,
+          notices: [
+            ...notices,
+            `Git ignores ${ignoredTexts.join(', ')}, so teammates and isolated agent runs will not get this text.`
+          ]
+        }
+  const lost = ignored.filter((path) => needed.includes(path)).map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
+  if (state.askRefusal || lost.length === 0 || !(await gitRunsUseWorktree(folder))) {
+    return result
   }
-  const notice = `Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`
-  return { ...state, notices: [...notices, notice] }
+  const askRefusal = `Git ignores ${lost.join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
+  return { ...result, askRefusal }
 }
 
 /** Whether the user saw exactly these changes, for files that are still what they were then. */

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
+  NEEDED_SKILL_FILES,
   SKILLS_CHECK_FAILED,
-  SKILL_PATHS,
   approvalsOf,
   type SkillsApi,
   type SkillsCheck,
@@ -20,13 +20,15 @@ export type Skills = {
   /** Looks at the files again, because git or an agent can have changed them. */
   refresh: () => void
   ask: (kind: SkillsDialogKind) => void
-  /** Whether the project has the files that an agent needs to write briefs. If not, it offers to add them. */
+  /**
+   * Whether an agent will have the files that it needs to write briefs. If not, it offers to add them, or shows why that
+   * would not help.
+   */
   ensure: () => Promise<boolean>
   confirm: () => void
   cancel: () => void
 }
 
-const NEEDED_FILES: string[] = [SKILL_PATHS.initialize, SKILL_PATHS.update, SKILL_PATHS.script]
 const PASTE_HINT = 'Choose "Add brief skills" in the command palette to see the text to paste.'
 
 /**
@@ -153,7 +155,12 @@ export function useSkills(
     if (!next) {
       return false
     }
-    if (next.changes.some(({ path, action }) => action === 'create' && NEEDED_FILES.includes(path))) {
+    if (next.askRefusal) {
+      fail(next.askRefusal)
+      report(next.askRefusal)
+      return false
+    }
+    if (next.changes.some(({ path, action }) => action === 'create' && NEEDED_SKILL_FILES.includes(path))) {
       setAsking({ kind: 'offer', state: next })
       return false
     }

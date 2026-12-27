@@ -444,6 +444,13 @@ describe('SkillsDialog', () => {
     expect(result.current.asking?.kind).toBe('offer')
     expect(api.add).not.toHaveBeenCalled()
 
+    // Adding the files would not help, so it does not offer that.
+    act(() => result.current.cancel())
+    api.check.mockResolvedValue({ ...MISSING, ask: false, askRefusal: 'Git ignores .carbon/briefs.' })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(result.current.asking).toBeNull()
+    expect(fail).toHaveBeenLastCalledWith('Git ignores .carbon/briefs.')
+
     api.check.mockResolvedValue({ error: 'Open the project again.' })
     await act(async () => expect(await result.current.ensure()).toBe(false))
     expect(fail).toHaveBeenLastCalledWith('Open the project again.')
