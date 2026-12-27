@@ -12,17 +12,19 @@ export function RunErrorText({
   text,
   // Dismiss is the action that removes an accepted run, so this button must not read the same.
   button = 'Hide error',
+  disabled = false,
   onClick
 }: {
   text: string
   button?: string
+  disabled?: boolean
   onClick: () => void
 }): ReactElement {
   return (
     <>
       <p className="product-shell__error">{text}</p>
       <div className="product-shell__run-actions">
-        <Button kind="secondary" size="small" onClick={onClick}>
+        <Button kind="secondary" size="small" disabled={disabled} onClick={onClick}>
           {button}
         </Button>
       </div>
@@ -45,8 +47,8 @@ export function RunReview({
   busy: boolean
   /** Why the last action on the run failed. */
   error: string | undefined
-  /** Why Accept was refused while the editor has text that is not saved. */
-  unsaved: { text: string; onDiscard: () => void } | undefined
+  /** Why Accept was refused while the editor has text that is not saved. That text must stay while a request has it. */
+  unsaved: { text: string; isPending: boolean; onDiscard: () => void } | undefined
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
   onHideError: () => void
@@ -90,7 +92,12 @@ export function RunReview({
         </ul>
       ) : null}
       {unsaved ? (
-        <RunErrorText text={unsaved.text} button="Discard unsaved text" onClick={unsaved.onDiscard} />
+        <RunErrorText
+          text={unsaved.text}
+          button="Discard unsaved text"
+          disabled={unsaved.isPending}
+          onClick={unsaved.onDiscard}
+        />
       ) : error ? (
         <RunErrorText text={error} onClick={onHideError} />
       ) : null}

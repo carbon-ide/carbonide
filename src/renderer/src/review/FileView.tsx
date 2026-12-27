@@ -4,7 +4,7 @@ import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
 import { Button } from '../ui'
 import { CommentForm } from './CommentForm'
 import { ConflictPanel, PendingNote } from './ConflictPanel'
-import { useFileDrafts, type FileDraft, type FileDrafts } from './drafts'
+import { isDraftChanged, sendChoice, useFileDrafts, type FileDraft, type FileDrafts } from './drafts'
 import { fromEditor, hasCrlf, toEditor } from './lineEnds'
 import { preview } from './previews'
 import { useLoaded } from './useLoaded'
@@ -94,13 +94,11 @@ export function FileView({
   onRename: (path: string) => void
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
-  const draft = useFileDrafts(drafts, (all) => all.get(runId, path))
   /** An earlier view of this file can also have sent the request. */
-  const isPending = useFileDrafts(drafts, (all) => all.isPending(runId, path))
+  const { draft, isPending, error } = useFileDrafts(drafts, (all) => all.entry(runId, path))
   const readOnly = isPending || locked
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const { value: result } = useLoaded(() => workspace.read({ runId, path }), JSON.stringify([runId, path]), version)
   const file = result?.ok ? result.file : null
   const isMissing = result?.ok === false && result.missing === true
@@ -120,11 +118,14 @@ export function FileView({
   }, [file, onRename, path])
 
   const current = file?.text === undefined ? null : toEditor(file.text)
-  const isChanged = draft !== null && draft.text !== draft.before
+  const isChanged = draft !== null && isDraftChanged(draft)
   // Also without a text, because the agent can write content that is not text.
   const isStale = draft !== null && file !== null && file.hash !== draft.base
-  /** Nothing of the user would be lost, so the new text can take the place of the old one. */
-  const canFollow = isStale && (!isChanged || current === draft.text)
+  /**
+   * Nothing of the user would be lost, so the new text can take the place of the old one. Not while the user merges,
+   * because the panel would close as soon as both texts are equal for a moment.
+   */
+  const canFollow = isStale && (!isChanged || (current === draft.text && !draft.isMerge))
   // Before the browser paints, so the old editor is never on screen together with the new file.
   useLayoutEffect(() => {
     // Not during a request, because the draft must still be the same when that fails.
@@ -144,10 +145,10 @@ export function FileView({
       : null
 
   const save = (): void => {
-    if (draft && runId !== null && isChanged && !readOnly) {
+    const base = draft?.base ?? null
+    if (draft && base !== null && runId !== null && isChanged && !readOnly) {
       const text = fromEditor(draft.text, draft.crlf)
-      setError(null)
-      void drafts.send(runId, path, true, () => workspace.save({ runId, path, text, base: draft.base })).then(setError)
+      void drafts.send(runId, path, true, () => workspace.save({ runId, path, text, base }))
     }
   }
 
@@ -172,7 +173,11 @@ export function FileView({
         ) : null}
         {draft ? (
           <>
-            <Button size="small" disabled={readOnly || !isChanged || conflict !== null} onClick={save}>
+            <Button
+              size="small"
+              disabled={readOnly || !isChanged || draft.base === null || conflict !== null}
+              onClick={save}
+            >
               Save
             </Button>
             <Button size="small" kind="secondary" disabled={isPending} onClick={() => changeDraft(null)}>
@@ -199,7 +204,7 @@ export function FileView({
           onClose={() => setCommenting(false)}
         />
       ) : null}
-      {error ? (
+      {error && !conflict ? (
         <p className="chat-rail__item chat-rail__item--error" role="alert">
           {error}
         </p>
@@ -212,17 +217,14 @@ export function FileView({
           {result.error}
         </p>
       ) : null}
-      {conflict && runId !== null ? (
+      {draft && conflict && runId !== null ? (
         <ConflictPanel
           conflict={conflict}
           isPending={isPending}
+          error={error}
           locked={locked}
-          onKeep={(keep, text) => {
-            setError(null)
-            void drafts
-              .send(runId, path, true, () => workspace.resolve({ runId, path, keep, text, hash: conflict.hash }))
-              .then(setError)
-          }}
+          onChange={(text) => changeDraft({ ...draft, text, isMerge: true })}
+          onKeep={(keep) => sendChoice({ drafts, workspace, runId }, conflict, keep, true)}
         />
       ) : draft ? (
         <textarea

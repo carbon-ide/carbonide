@@ -11,7 +11,7 @@ import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../Cha
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import { createFileDrafts } from '../review/drafts'
+import { createFileDrafts, useFileDrafts } from '../review/drafts'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
@@ -152,6 +152,10 @@ export function ThreadRail({
   const [drafts] = useState(createFileDrafts)
   /** The files whose text was not saved at the last Accept, which was then not sent to the host. */
   const [refused, setRefused] = useState<{ runId: string; files: string[] } | null>(null)
+  const isRefusedPending = useFileDrafts(
+    drafts,
+    (all) => refused?.files.some((path) => all.entry(refused.runId, path).isPending) ?? false
+  )
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -188,6 +192,7 @@ export function ThreadRail({
         refused?.runId === run.id
           ? {
               text: `The editor has text that is not saved in ${refused.files.join(', ')}. Save it in the editor or discard it, then accept again.`,
+              isPending: isRefusedPending,
               onDiscard: () => {
                 // Only the files that the message names, because the user can have typed in another one since then.
                 drafts.drop(run.id, refused.files)

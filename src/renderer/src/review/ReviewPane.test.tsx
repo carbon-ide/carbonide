@@ -329,13 +329,38 @@ describe('the files of a run', () => {
   })
 
   it.each(['refuses', 'is gone'])('gives the draft back to a file that is opened again when the host %s', async (reason) => {
-    const { user, workspace, click, editor, answer } = await saveAndReopen()
+    const { user, workspace, click, editor, pane, answer } = await saveAndReopen()
+    await click('All files')
     await (reason === 'is gone' ? answer.fail() : answer.give({ ok: false, error: 'It could not be saved.' }))
+    await click('app/page.tsx', pane())
+    const error = reason === 'is gone' ? 'The host did not answer.' : 'It could not be saved.'
+    expect(screen.getByText(error)).toBeInTheDocument()
     expect(screen.queryByText(ON_ITS_WAY)).not.toBeInTheDocument()
     expect(editor()).toHaveValue('one\nmine')
     await user.type(editor(), '!')
+    expect(screen.getByText(error)).toBeInTheDocument()
+    holdAnswer<'save'>(workspace.save)
     await click('Save')
     expect(workspace.save.mock.lastCall?.[0]).toMatchObject({ text: 'one\nmine!', base: 'h1' })
+    expect(screen.queryByText(error)).not.toBeInTheDocument()
+  })
+
+  it('does not discard an unsaved text from the run card while its save is on its way', async () => {
+    const { user, workspace, click, editor } = await setupEditor()
+    const discard = () => screen.getByRole('button', { name: 'Discard unsaved text' })
+    await user.type(editor(), 'mine')
+    await click('Accept')
+    const answer = holdAnswer<'save'>(workspace.save)
+    await click('Save')
+    expect(discard()).toBeDisabled()
+    await user.click(discard())
+    expect(editor()).toHaveValue('one\nmine')
+
+    await answer.give({ ok: false, error: 'It could not be saved.' })
+    expect(discard()).toBeEnabled()
+    await user.click(discard())
+    expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
+    expect(screen.queryByText('It could not be saved.')).not.toBeInTheDocument()
   })
 
   it('keeps a text that is not saved while another thread is open', async () => {
@@ -446,7 +471,7 @@ describe('a file that the user and the agent both changed', () => {
   })
 
   /** Changes the text in the choice, keeps it, and opens the file again before the answer arrives. */
-  async function keepAndReopen(inChoice: string) {
+  async function keepAndReopen(inChoice: string, merged: string) {
     const rail = await setupEditor()
     const { user, workspace, id, emit, send, click, editor, pane } = rail
     await user.type(editor(), 'mine')
@@ -464,7 +489,7 @@ describe('a file that the user and the agent both changed', () => {
     await click('app/page.tsx', pane())
     expect(screen.getByText(ON_ITS_WAY)).toBeInTheDocument()
     await user.type(editor(), 'late')
-    expect(editor()).toHaveValue('one\nmine')
+    expect(editor()).toHaveValue(merged)
     return { ...rail, answer, read }
   }
 
@@ -472,7 +497,7 @@ describe('a file that the user and the agent both changed', () => {
     ['another text', '!', 'one\nmine!', 'h3'],
     ['the original text', '{Backspace>4/}', 'one\n', 'h1']
   ])('only shows the text of a file that is opened again during the choice, and then the text on disk: %s', async (_name, keys, kept, hash) => {
-    const { workspace, click, pane, runAction, answer, read } = await keepAndReopen(keys)
+    const { workspace, click, pane, runAction, answer, read } = await keepAndReopen(keys, kept)
     expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: kept, hash: 'h2' })
     const saved = { ok: true, file: textFile(kept, hash) } as const
     workspace.read.mockResolvedValue(saved)
@@ -488,22 +513,78 @@ describe('a file that the user and the agent both changed', () => {
   })
 
   it.each([
-    ['another text', '!'],
-    ['the original text', '{Backspace>4/}']
-  ])('gives the draft back to a file that is opened again when the choice fails: %s', async (_name, keys) => {
-    const { user, workspace, answer, read } = await keepAndReopen(keys)
+    ['another text', '!', 'one\nmine!'],
+    ['the original text', '{Backspace>4/}', 'one\n']
+  ])('gives the merged text back to a file that is opened again when the choice fails: %s', async (_name, keys, merged) => {
+    const { user, workspace, click, pane, answer, read } = await keepAndReopen(keys, merged)
     const agent = { ok: true, file: textFile('agent\n', 'h2') } as const
     workspace.read.mockResolvedValue(agent)
     await read.give(agent)
     const mine = () => versions().getByRole('textbox', { name: 'Your text' })
     expect(versions().getByText(ON_ITS_WAY)).toBeInTheDocument()
     await user.type(mine(), 'late')
-    expect(mine()).toHaveValue('one\nmine')
+    expect(mine()).toHaveValue(merged)
 
+    await click('All files')
     await answer.fail()
+    await click('app/page.tsx', pane())
+    expect(versions().getByText('The host did not answer.')).toBeInTheDocument()
     expect(screen.queryByText(ON_ITS_WAY)).not.toBeInTheDocument()
     await user.type(mine(), ' more')
-    expect(mine()).toHaveValue('one\nmine more')
+    expect(mine()).toHaveValue(`${merged} more`)
+  })
+
+  it('says that the file changed again when a choice comes too late, and keeps the merged text', async () => {
+    const { workspace, click, pane, answer, read } = await keepAndReopen('!', 'one\nmine!')
+    await click('All files')
+    const newer = { ok: true, file: textFile('newer\n', 'h3') } as const
+    workspace.read.mockResolvedValue(newer)
+    await read.give(newer)
+    await answer.give({ ok: false, conflict: { path: 'app/page.tsx', mine: 'one\nmine!', agent: 'newer\n', hash: 'h3' } })
+    await click('app/page.tsx', pane())
+    expect(versions().getByText(/^The file changed again/)).toBeInTheDocument()
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine!')
+    expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('newer\n')
+  })
+
+  it('keeps the error of one lost edit when the choice about another one works', async () => {
+    const { workspace, click } = await setup()
+    const lost = (path: string) => ({ path, mine: 'mine\n', agent: 'agent\n', hash: 'h2' })
+    const panel = (path: string) => within(screen.getByRole('region', { name: `Two versions of ${path}` }))
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [lost('a.ts'), lost('b.ts')] })
+    await click('Open changes')
+    const first = holdAnswer<'resolve'>(workspace.resolve)
+    await click('Keep my text', panel('a.ts'))
+    const second = holdAnswer<'resolve'>(workspace.resolve)
+    await click('Keep my text', panel('b.ts'))
+    await first.give({ ok: false, error: 'Your text cannot be saved there.' })
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [lost('a.ts')] })
+    await second.give({ ok: true })
+    expect(screen.queryByRole('region', { name: 'Two versions of b.ts' })).not.toBeInTheDocument()
+    expect(panel('a.ts').getByText('Your text cannot be saved there.')).toBeInTheDocument()
+
+    holdAnswer<'resolve'>(workspace.resolve)
+    await click('Keep the text of the agent', panel('a.ts'))
+    expect(screen.queryByText('Your text cannot be saved there.')).not.toBeInTheDocument()
+  })
+
+  it('keeps the merged text of a lost edit and the error when the pane is closed before the choice fails', async () => {
+    const { user, workspace, click, runAction } = await setup()
+    const conflict = { path: 'app/page.tsx', mine: 'a\r\nb\r\n', agent: 'agent\n', hash: 'h2' }
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
+    await click('Open changes')
+    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'c')
+    const answer = holdAnswer<'resolve'>(workspace.resolve)
+    await click('Keep my text', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ text: 'a\r\nb\r\nc' })
+    await click('Close changes and files')
+    await answer.give({ ok: false, error: 'The file could not be saved.' })
+    // The text is only in the draft, so Accept must not lose it.
+    await click('Accept')
+    expect(runAction).not.toHaveBeenCalled()
+    await click('Open changes')
+    expect(versions().getByText('The file could not be saved.')).toBeInTheDocument()
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('a\nb\nc')
   })
 
   it('locks the editor during the choice about an earlier save, and keeps the newer text in it', async () => {
@@ -514,6 +595,9 @@ describe('a file that the user and the agent both changed', () => {
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     await click('app/page.tsx:2')
     const answer = holdAnswer<'resolve'>(workspace.resolve)
+    // Typing here would replace the newer text in the editor.
+    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'late')
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\n')
     await click('Keep my text', versions())
     await user.type(editor(), 'late')
     expect(editor()).toHaveValue('one\nnewer')

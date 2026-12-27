@@ -6,9 +6,10 @@ import { Button, IconButton, SearchField, Tabs } from '../ui'
 import { XCircleIcon } from '../ui/icons/Icon'
 import { ChangesView, type ReviewTurn } from './ChangesView'
 import { ConflictPanel } from './ConflictPanel'
-import { useFileDrafts, type FileDrafts } from './drafts'
+import { isDraftChanged, sendChoice, useFileDrafts, type FileDrafts } from './drafts'
 import type { FilePlace } from './fileLinks'
 import { FileView } from './FileView'
+import { fromEditor, hasCrlf, toEditor } from './lineEnds'
 import { useLoaded } from './useLoaded'
 
 const MAX_LISTED = 200
@@ -68,28 +69,40 @@ function LostEdit({
   runId,
   conflict,
   drafts,
-  locked,
-  onError
+  locked
 }: {
   workspace: WorkspaceApi
   runId: string
   conflict: EditConflict
   drafts: FileDrafts
   locked: boolean
-  onError: (error: string | null) => void
 }): ReactElement {
-  const { path, hash } = conflict
-  const isPending = useFileDrafts(drafts, (all) => all.isPending(runId, path))
+  const { path } = conflict
+  const { draft, isPending, error } = useFileDrafts(drafts, (all) => all.entry(runId, path))
+  const before = toEditor(conflict.mine)
+  /** The draft goes on from the lost text, so it is the text of the user here too. */
+  const own = draft?.before === before ? draft : null
+  /** Another text in the editor would be lost if this panel wrote to the draft. */
+  const hasOther = draft !== null && !own && isDraftChanged(draft)
+  const shown = own ? { ...conflict, mine: fromEditor(own.text, own.crlf) } : conflict
   return (
     <ConflictPanel
-      conflict={conflict}
+      conflict={shown}
       isPending={isPending}
+      error={error}
       locked={locked}
-      onKeep={(keep, text) => {
-        onError(null)
-        // This is about the saved text. A newer one in the editor stays, and the user is asked about it on its own.
-        void drafts.send(runId, path, false, () => workspace.resolve({ runId, path, keep, text, hash })).then(onError)
-      }}
+      onChange={
+        hasOther
+          ? undefined
+          : (text) =>
+              drafts.set(runId, path, {
+                ...(own ?? { before, base: null, crlf: hasCrlf(conflict.mine) }),
+                text,
+                isMerge: true
+              })
+      }
+      // Any other text in the editor stays, and the user is asked about it on its own.
+      onKeep={(keep) => sendChoice({ drafts, workspace, runId }, shown, keep, own !== null)}
     />
   )
 }
@@ -126,7 +139,6 @@ export function ReviewPane({
 }): ReactElement {
   const [tab, setTab] = useState(target.file || runId === null ? 'files' : 'changes')
   const [file, setFile] = useState<FilePlace | null>(target.file ?? null)
-  const [error, setError] = useState<string | null>(null)
   /** Also counts what the user saved, here or in an earlier pane. */
   const saved = useFileDrafts(drafts, (all) => all.version())
   const seen = useMemo(() => ({ version, saved }), [version, saved])
@@ -158,22 +170,16 @@ export function ReviewPane({
         </IconButton>
       </div>
       <div className="review__body">
-        {error ? (
-          <p className="chat-rail__item chat-rail__item--error" role="alert">
-            {error}
-          </p>
-        ) : null}
         {lost?.ok && runId !== null
           ? lost.conflicts.map((conflict) => (
               <LostEdit
-                // Without the hash, so a text that the user typed stays when the agent changes the file again.
+                // Without the hash, so the text area keeps the focus when the agent changes the file again.
                 key={JSON.stringify([runId, conflict.path])}
                 workspace={workspace}
                 runId={runId}
                 conflict={conflict}
                 drafts={drafts}
                 locked={locked}
-                onError={setError}
               />
             ))
           : null}
