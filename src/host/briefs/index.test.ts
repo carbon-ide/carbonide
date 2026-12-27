@@ -1574,9 +1574,15 @@ exec '${real}' "$@"
     const before = read(root, briefFile(GREET_PATH))
     const index = await open(root, 400)
 
-    git(root, 'switch', '-q', 'without')
-    await index.reload()
-    git(root, 'switch', '-q', 'main')
+    // The clock stands still until the code is back, or a slow machine could use up the delay before that.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    try {
+      git(root, 'switch', '-q', 'without')
+      await index.reload()
+      git(root, 'switch', '-q', 'main')
+    } finally {
+      clock.mockRestore()
+    }
     await index.reload()
     await new Promise((resolve) => setTimeout(resolve, 600))
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
