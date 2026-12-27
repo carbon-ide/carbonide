@@ -162,4 +162,15 @@ describe('sharing', () => {
     })
     expect(text('deep.json')).toBe(deep)
   })
+
+  it('says why a copy cannot be made, or would be too large to read', () => {
+    const start = '{"name":"Deep","type":"dark","extends":"kelp","note":'
+    const { files } = setup({
+      'kelp.json': KELP,
+      'nested.json': `${start}${'['.repeat(101)}${']'.repeat(101)}}`,
+      'large.json': `${start}"${'x'.repeat(MAX_THEME_BYTES - start.length - 3)}"}`
+    })
+    expect(files.shared('nested')).toMatchObject({ error: expect.stringContaining('cannot be filled in') as string })
+    expect(files.shared('large')).toMatchObject({ error: expect.stringContaining('larger than 64 KB') as string })
+  })
 })

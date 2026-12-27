@@ -217,8 +217,17 @@ export function createThemeFiles(options: {
         return failure(`${id}.json does not work yet, so it cannot be shared.`)
       }
       const missing = THEME_COLORS.filter((name) => !parsed.theme.colors[name])
-      const filled = missing.reduce((text, name) => setThemeColor(text, name, theme.colors[name]), file.text)
-      return { ...file, text: setJsonText(filled, ['extends'], defaultTheme(parsed.theme.type).id) }
+      let text: string
+      try {
+        const filled = missing.reduce((filling, name) => setThemeColor(filling, name, theme.colors[name]), file.text)
+        text = setJsonText(filled, ['extends'], defaultTheme(parsed.theme.type).id)
+      } catch {
+        // `JSON.parse` reads deeper brackets than the code that changes the text.
+        return failure(`${id}.json cannot be shared, because the colors of its base cannot be filled in.`)
+      }
+      return Buffer.byteLength(text) > MAX_THEME_BYTES
+        ? failure(`The copy of ${id}.json would be larger than ${MAX_THEME_BYTES / 1024} KB.`)
+        : { ...file, text }
     }
   }
 }
