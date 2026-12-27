@@ -16,7 +16,8 @@ describe('persist', () => {
       windowBounds: null,
       chat: DEFAULT_CHAT_PREFERENCES,
       chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
-      permissionModes: {}
+      permissionModes: {},
+      delegateApprovals: {}
     })
   })
 
@@ -29,7 +30,8 @@ describe('persist', () => {
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
       chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
       chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
-      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } }
+      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } },
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
     }
     writeSettings(dir, settings)
 

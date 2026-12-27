@@ -220,10 +220,14 @@ export function useModelChoices({
   }, [api, root, provider, model, key, reportsLimits, idle])
 
   const { choose: chooseForThread, follow } = chat
+  const { customModels } = preferences
   // Before the paint, so the rail never shows the permission modes of another agent than the picked one.
   useLayoutEffect(() => {
-    follow({ provider: provider ?? null, agents: readyAgents(adapters ?? []) })
-  }, [adapters, follow, provider])
+    const models = readyVendors(adapters ?? []).flatMap((adapter) =>
+      modelsOf(adapter, customModels).map(({ id, label }) => ({ provider: adapter.provider, model: id, label }))
+    )
+    follow({ provider: provider ?? null, agents: readyAgents(adapters ?? []), models })
+  }, [adapters, customModels, follow, provider])
 
   const choose = useCallback(
     (next: ModelChoice) => {

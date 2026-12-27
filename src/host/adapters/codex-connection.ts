@@ -2,7 +2,14 @@ import type { ChildProcess } from 'node:child_process'
 import { taskkill } from '../process-tree'
 import { CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS, TERM_GRACE_MS } from '../stop-times'
 import { startAgentProcess, type AgentProcess } from './agent-process'
-import { envForVendor, resolveVendorCommand, windowsShimCommand } from './login'
+import {
+  envForVendor,
+  isBlockedCommand,
+  isMissingCommand,
+  missingHint,
+  resolveVendorCommand,
+  windowsShimCommand
+} from './login'
 
 const REQUEST_TIMEOUT_MS = 30_000
 const METHOD_NOT_FOUND = -32601
@@ -261,8 +268,8 @@ export async function connectCodex(
   })
   child.on('error', (error: NodeJS.ErrnoException) => {
     exited(
-      error.code === 'ENOENT'
-        ? new CodexMissingError('Install Codex and run `codex login`, then try again.')
+      isMissingCommand(error)
+        ? new CodexMissingError(missingHint('codex', isBlockedCommand(error)))
         : new Error('Codex could not be started.')
     )
   })

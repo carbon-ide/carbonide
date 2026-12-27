@@ -20,6 +20,8 @@ export type ContainedFileOptions = {
   maxBytes?: number
   /** Refuses a path that is a link itself, also when it leads to a file inside the root. */
   refuseLink?: boolean
+  /** UTF-8 when it is left out. `latin1` keeps every byte, so the text can be written back unchanged. */
+  encoding?: 'utf8' | 'latin1'
 }
 
 type Refusal =
@@ -39,7 +41,7 @@ export function readContainedFile(
 ): ContainedRead {
   return useContainedFile<ContainedRead>(root, absolutePath, options, (fd, size) => ({
     status: 'ok',
-    text: readOpenedFile(fd, size)
+    text: readOpenedFile(fd, size).toString(options.encoding ?? 'utf8')
   }))
 }
 
@@ -194,7 +196,7 @@ function locateOpenedFile(
   return openedFileStillNamed(fd, opened, realPath) ? 'inside' : 'changed'
 }
 
-function readOpenedFile(fd: number, size: number): string {
+function readOpenedFile(fd: number, size: number): Buffer {
   const buffer = Buffer.alloc(size)
   let offset = 0
   while (offset < size) {
@@ -204,5 +206,5 @@ function readOpenedFile(fd: number, size: number): string {
     }
     offset += bytes
   }
-  return buffer.subarray(0, offset).toString('utf8')
+  return buffer.subarray(0, offset)
 }

@@ -2,10 +2,20 @@ import { useState, type DragEvent, type ReactElement } from 'react'
 import { isDraft, type Thread } from '../../../shared/threads'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
 import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
-import { hasBusySide, sideStatusOf, statusOf, threadSections, type ThreadManager, type ThreadsState } from './manager'
+import {
+  hasBusyChild,
+  hasBusySide,
+  listStatusOf,
+  threadSections,
+  urgentSideOf,
+  type ThreadManager,
+  type ThreadsState
+} from './manager'
 import {
   STATUS_LABELS,
+  canResumeAtReset,
   matchThread,
+  sideName,
   snoozePresets,
   threadAgent,
   threadTitle,
@@ -27,11 +37,30 @@ export function formatTime(time: number): string {
   return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function SnoozeChoices({ onSnooze }: { onSnooze: (until: number) => void }): ReactElement {
+function SnoozeChoices({
+  resumesAt,
+  onKeepStopped,
+  onSnooze
+}: {
+  /** When the thread goes on by itself, also while it is snoozed. Null when it does not. */
+  resumesAt: number | null
+  onKeepStopped: () => void
+  onSnooze: (until: number) => void
+}): ReactElement {
   const [custom, setCustom] = useState('')
   const until = custom ? new Date(custom).getTime() : Number.NaN
   return (
     <div className="thread-list__choices" role="group" aria-label="Snooze">
+      {resumesAt !== null ? (
+        <>
+          <p className="thread-list__hint">
+            {`A snoozed thread still resumes when its usage limit resets on ${formatTime(resumesAt)}.`}
+          </p>
+          <Button size="small" kind="secondary" onClick={onKeepStopped}>
+            Do not resume at reset
+          </Button>
+        </>
+      ) : null}
       {snoozePresets(Date.now()).map((preset) => (
         <Button key={preset.label} size="small" kind="secondary" onClick={() => onSnooze(preset.until)}>
           {preset.label}
@@ -54,6 +83,7 @@ function ThreadActions({
   thread,
   section,
   sideBusy,
+  childBusy,
   pinnedOrder,
   manager,
   onCopy,
@@ -61,8 +91,10 @@ function ThreadActions({
 }: {
   thread: Thread
   section: ThreadSection
-  /** A side chat of the thread runs or waits for the user. */
+  /** A side chat or a child thread runs or waits for the user. */
   sideBusy: boolean
+  /** One of them is a child thread. */
+  childBusy: boolean
   pinnedOrder: string[]
   manager: ThreadManager
   onCopy: (text: string) => void
@@ -99,7 +131,9 @@ function ThreadActions({
         ? action('Reopen', () => manager.reopen(id))
         : null}
       {/* A turn that still runs would bring the thread right back. */}
-      {section === 'Settled' || section === 'Archived' ? null : action('Settle', () => manager.settle(id), thread.running)}
+      {section === 'Settled' || section === 'Archived'
+        ? null
+        : action('Settle', () => manager.settle(id), thread.running || childBusy)}
       {section === 'Archived' ? null : (
         <Button size="small" kind="ghost" aria-expanded={panel === 'snooze'} onClick={() => setPanel(panel === 'snooze' ? null : 'snooze')}>
           Snooze…
@@ -113,6 +147,8 @@ function ThreadActions({
       {action('Copy reference', () => onCopy(manager.reference(id)))}
       {panel === 'snooze' ? (
         <SnoozeChoices
+          resumesAt={thread.limit?.resume && canResumeAtReset(thread) ? thread.limit.resetsAt : null}
+          onKeepStopped={() => manager.setResumeAtReset(id, false)}
           onSnooze={(until) => {
             manager.snooze(id, until)
             onDone()
@@ -187,8 +223,8 @@ export function ThreadList({
 
   const row = (thread: Thread, section: ThreadSection, excerpt: string | null): ReactElement => {
     const title = threadTitle(thread)
-    const status = statusOf(state, thread)
-    const sideStatus = sideStatusOf(state, thread)
+    const status = listStatusOf(state, thread)
+    const urgent = urgentSideOf(state, thread)
     const showsActions = actionsFor === thread.id
     return (
       <li
@@ -217,9 +253,9 @@ export function ThreadList({
               <span className={`thread-list__status thread-list__status--${status}`}>
                 {isDraft(thread) ? 'Draft' : STATUS_LABELS[status]}
               </span>
-              {sideStatus ? (
-                <span className={`thread-list__status thread-list__status--${sideStatus}`}>
-                  {`Side chat: ${STATUS_LABELS[sideStatus]}`}
+              {urgent ? (
+                <span className={`thread-list__status thread-list__status--${urgent.status}`}>
+                  {`${sideName(urgent.side)}: ${STATUS_LABELS[urgent.status]}`}
                 </span>
               ) : null}
               <span>{threadAgent(thread)}</span>
@@ -240,6 +276,7 @@ export function ThreadList({
             thread={thread}
             section={section}
             sideBusy={hasBusySide(state, thread)}
+            childBusy={hasBusyChild(state, thread)}
             pinnedOrder={pinnedOrder}
             manager={manager}
             onCopy={onCopy}

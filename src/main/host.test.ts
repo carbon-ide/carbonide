@@ -383,16 +383,19 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
-    const reply = (type: 'project.opened' | 'project.state'): void => {
+    const reply = (type: 'project.opened' | 'project.state', canonicalRoot: string): void => {
       const { request } = port2.sent.at(-1) as { request: { id: string } }
-      port2.emit('message', { data: { id: request.id, type, ...project } })
+      port2.emit('message', { data: { id: request.id, type, canonicalRoot, ...project } })
     }
+    expect(runtime.openedFolder(project.root)).toBeNull()
     const opened = runtime.openProject(project.root)
-    reply('project.opened')
+    reply('project.opened', '/tmp/one')
     await expect(opened).resolves.toEqual({ ok: true, ...project })
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/one')
     const current = runtime.getProject()
-    reply('project.state')
+    reply('project.state', '/tmp/two')
     await expect(current).resolves.toEqual(project)
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
   })
 
   it('reopens the active project after the host restarts', async () => {
@@ -858,7 +861,7 @@ describe('createHostRuntime', () => {
     await expect(rejected).resolves.toEqual({ ok: false, error: 'That agent run is not available.' })
   })
 
-  describe('an accept or discard that takes long or loses its host', () => {
+  describe('a request that takes long or loses its host', () => {
     type Sent = { request: { id: string; type: string } }
 
     function startHost(): { runtime: ReturnType<typeof createHostRuntime>; children: FakeChild[]; ports: FakePort[] } {
@@ -893,6 +896,32 @@ describe('createHostRuntime', () => {
         expect(settled).not.toHaveBeenCalled()
         reply(ports[0], action === 'accept' ? { type: 'agent-run.accepted', run: null, changed: [] } : { type: 'agent-run.discarded' })
         await expect(result).resolves.toEqual({ ok: true, run: null })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it.each(['check', 'add', 'remove'] as const)('waits for a skills %s for as long as the host works on it', async (action) => {
+      vi.useFakeTimers()
+      try {
+        const { runtime, ports } = startHost()
+        const root = '/tmp/mini-next'
+        const folder = '/work/mini-next'
+        const changes = [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1' }]
+        const done = { ok: true, changed: ['AGENTS.md'] }
+        const work = [{ root, folder, changes }, { type: 'skills.done', result: done }, done] as const
+        const [start, sent, answer, expected] = {
+          check: [() => runtime.checkSkills(root), { root }, { type: 'skills.state', state: null }, null] as const,
+          add: [() => runtime.addSkills(root, folder, changes), ...work] as const,
+          remove: [() => runtime.removeSkills(root, folder, changes), ...work] as const
+        }[action]
+        const settled = vi.fn()
+        const result = Promise.resolve<unknown>(start()).finally(settled)
+        expect((ports[0]?.sent.at(-1) as Sent).request).toEqual({ id: expect.any(String), type: `skills.${action}`, ...sent })
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+        expect(settled).not.toHaveBeenCalled()
+        reply(ports[0], answer)
+        await expect(result).resolves.toEqual(expected)
       } finally {
         vi.useRealTimers()
       }

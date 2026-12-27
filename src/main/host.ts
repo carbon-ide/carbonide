@@ -22,6 +22,7 @@ import {
   type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
+  type ChatSendResult,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -35,6 +36,14 @@ import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
 import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
+import {
+  SKILLS_CHECK_FAILED,
+  type SkillApproval,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
@@ -60,6 +69,8 @@ export type HostRuntime = {
     onLateOpen?: (root: string) => void
   ) => Promise<HostOpenResult>
   getProject: () => Promise<ProjectSnapshot>
+  /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
+  openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
@@ -67,6 +78,12 @@ export type HostRuntime = {
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
+  /** Null when that project is not open. */
+  checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
+  /** Refused when `folder` is not the folder that is open, or when `changes` is not what there is to do. */
+  addSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
+  /** Refused for the same reasons as `addSkills`. */
+  removeSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
@@ -80,7 +97,7 @@ export type HostRuntime = {
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
@@ -130,6 +147,8 @@ export function createHostRuntime(options: {
   let restarting: Promise<void> | null = null
   let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false }
   let openRoot: string | null = null
+  /** Where each opened path led at that time, by path. */
+  const openedFolders = new Map<string, string>()
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
   const lateOpens = new Map<string, (root: string) => void>()
@@ -254,6 +273,9 @@ export function createHostRuntime(options: {
 
     if (typeof envelope.id === 'string') {
       const answer = envelope as HostResponse
+      if ((answer.type === 'project.opened' || answer.type === 'project.state') && answer.root && answer.canonicalRoot) {
+        openedFolders.set(answer.root, answer.canonicalRoot)
+      }
       if (answer.type === 'agent-run.state') {
         lastRuns = answer.runs
       }
@@ -379,7 +401,7 @@ export function createHostRuntime(options: {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.') || type.startsWith('chat.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.') || type.startsWith('skills.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -424,9 +446,16 @@ export function createHostRuntime(options: {
     return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
   }
 
-  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatSendResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  async function changeSkills(payload: SkillsHostRequest): Promise<SkillsResult> {
+    const response = await request({ ...payload, id: randomUUID() })
+    return response.type === 'skills.done'
+      ? response.result
+      : { ok: false, changed: [], error: 'The host could not change the files.' }
   }
 
   function stopChat(chatId: string): Promise<ChatResult> {
@@ -608,6 +637,7 @@ export function createHostRuntime(options: {
     },
     openProject,
     getProject: readProject,
+    openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
     },
@@ -631,6 +661,12 @@ export function createHostRuntime(options: {
     onBriefsUpdated: (listener) => {
       briefsUpdatedListeners.add(listener)
     },
+    checkSkills: async (root) => {
+      const response = await request({ id: randomUUID(), type: 'skills.check', root })
+      return response.type === 'skills.state' ? response.state : { error: SKILLS_CHECK_FAILED }
+    },
+    addSkills: (root, folder, changes) => changeSkills({ type: 'skills.add', root, folder, changes }),
+    removeSkills: (root, folder, changes) => changeSkills({ type: 'skills.remove', root, folder, changes }),
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })
       if (response.type === 'agent-run.started') {

@@ -1,9 +1,20 @@
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
-import { detectAllVendorLogins, detectVendorLogin, resolveVendorCommand, windowsShimCommand } from './login'
+import {
+  detectAllVendorLogins,
+  detectVendorLogin,
+  resolveVendorCommand,
+  runVendorCommand,
+  windowsShimCommand
+} from './login'
 import type { CommandResult, CommandRunner } from './types'
+
+const { spawn } = vi.hoisted(() => ({ spawn: vi.fn() }))
+
+vi.mock('node:child_process', async (original) => ({ ...(await original<object>()), spawn }))
 
 function result(partial: Partial<CommandResult>): CommandResult {
   return {
@@ -101,6 +112,22 @@ describe('detectVendorLogin', () => {
     await expect(detectVendorLogin('codex', { env: {}, run })).resolves.toMatchObject({
       provider: 'codex',
       state: 'unavailable'
+    })
+  })
+
+  it.each([
+    ['ENOENT', /^Install Codex/],
+    ['EACCES', /^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/]
+  ])('gives the hint for a status command that fails with %s', async (code, hint) => {
+    spawn.mockImplementationOnce(() => {
+      const child = new EventEmitter()
+      process.nextTick(() => child.emit('error', Object.assign(new Error(code), { code })))
+      return child
+    })
+    await expect(detectVendorLogin('codex', { env: {}, run: runVendorCommand })).resolves.toEqual({
+      provider: 'codex',
+      state: 'unavailable',
+      hint: expect.stringMatching(hint)
     })
   })
 

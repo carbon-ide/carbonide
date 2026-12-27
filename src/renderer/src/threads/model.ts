@@ -1,4 +1,10 @@
-import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  PROVIDER_LABELS,
+  linkedThreadIntro,
+  type ChatMessage,
+  type ModelChoice
+} from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
   isDraft,
@@ -107,6 +113,24 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
   return last && isPrompt(last) && last.text === prompt && !hasWork(items.slice(at))
     ? withoutAttempts(items.slice(0, at), prompt)
     : items
+}
+
+/**
+ * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it is offered as before
+ * the message again, in place of the parts of it that did not fit. What did not go with the message stays. The items
+ * alone do not show `began`, because a question or a step of a plan adds none.
+ */
+export function settleRest(thread: Thread, began: boolean): Thread {
+  const { sentRest, leftOut, running } = thread
+  if (!sentRest || (running && !began)) {
+    return thread
+  }
+  const settled = { ...thread, sentRest: undefined }
+  if (began) {
+    return settled
+  }
+  const others = (leftOut ?? []).filter(({ id }) => !sentRest.some((entry) => entry.id === id))
+  return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
@@ -270,7 +294,7 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
     if (item.kind === 'agent' || item.kind === 'plan') {
       return [{ from: 'agent', text: item.text }]
     }
-    return item.kind === 'side' ? [sideResult(item.text)] : []
+    return item.kind === 'side' ? [sideResult(item.text, item.delegated)] : []
   })
 }
 
@@ -285,8 +309,14 @@ export function historyOf(thread: Thread): ChatMessage[] {
   ]
 }
 
-export function sideResult(text: string): ChatMessage {
-  return { from: 'context', text: `The user added this result of a side chat:\n${text}` }
+export function sideResult(text: string, delegated?: true): ChatMessage {
+  const source = delegated ? 'child thread' : 'side chat'
+  return { from: 'context', text: `The user added this result of a ${source}:\n${text}` }
+}
+
+/** What a thread that belongs to another one is called. */
+export function sideName({ delegated }: Pick<Thread, 'delegated'>): string {
+  return delegated ? 'Child thread' : 'Side chat'
 }
 
 /**
@@ -294,9 +324,9 @@ export function sideResult(text: string): ChatMessage {
  * message of this conversation.
  */
 export function linkedThread(thread: Thread): ChatMessage[] {
-  const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  const speakers = { ...LINKED_SPEAKERS, context: '' }
   return [
-    { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), sourceId: thread.id },
     ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }

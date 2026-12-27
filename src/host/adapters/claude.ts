@@ -15,7 +15,10 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isAdapterEffort,
+  trustedServers,
+  vendorServers,
   type AdapterCapabilities,
+  type AdapterMcpServers,
   type AdapterQuestionOption,
   type AdapterUsagePause,
   type AdapterUsageWindow,
@@ -28,7 +31,8 @@ import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
-import { detectVendorLogin, envForVendor } from './login'
+import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterRewindRequest,
   AdapterSessionContext,
@@ -55,6 +59,8 @@ type Conversation = {
   checkpoints: Array<{ id: string; keep: string | null }>
   /** The last answers came from a model that the user chose. Claude keeps it on resume unless another one is named. */
   modelChosen: boolean
+  /** What the subagents wrote last. Claude can resume one in a later turn, where the chat adds to the same entry. */
+  lastWritten: LastWritten
 }
 
 type Ask = { requestId: string; settle: (answer: string | null) => void }
@@ -128,6 +134,9 @@ function windowByName(name: string): number {
 
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
+const VERSION_TIMEOUT_MS = 4000
+/** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
+const MCP_SERVERS_SINCE = [2, 1, 326] as const
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -235,6 +244,17 @@ function readQuestions(input: Record<string, unknown>): ClaudeQuestion[] {
   )
 }
 
+/** Claude can look tools up only when it needs them. It must know from the start that it can delegate. */
+function claudeServers(servers: AdapterMcpServers): Options['mcpServers'] {
+  const trusted = trustedServers(servers)
+  return Object.fromEntries(
+    Object.entries(vendorServers(servers) ?? {}).map(([name, server]) => [
+      name,
+      trusted.includes(name) ? { ...server, alwaysLoad: true } : server
+    ])
+  )
+}
+
 export function createClaudeAdapter(
   options: {
     env?: NodeJS.ProcessEnv
@@ -313,9 +333,32 @@ export function createClaudeAdapter(
     }
   }
 
+  /** The SDK's own binary is new enough. The one that the user installed can be older. Null when it says no version. */
+  async function takesMcpServers(): Promise<boolean | null> {
+    const binary = resolveBinary(env)
+    if (binary?.source !== 'path') {
+      return true
+    }
+    const { stdout } = await (options.run ?? runVendorCommand)(binary.path, ['--version'], {
+      timeoutMs: VERSION_TIMEOUT_MS,
+      env: envForVendor('claude', env)
+    })
+    const version = /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number)
+    if (!version) {
+      return null
+    }
+    const at = MCP_SERVERS_SINCE.findIndex((part, index) => part !== version[index])
+    return at === -1 || version[at]! > MCP_SERVERS_SINCE[at]!
+  }
+
   /** Records what Claude says it supports. */
   async function probe(): Promise<void> {
-    capabilities = await withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.')
+    const [declared, mcpServers] = await Promise.all([
+      withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.'),
+      takesMcpServers()
+    ])
+    // Without a version the last answer stays, because a session that has servers cannot go on without the support.
+    capabilities = { ...declared, mcpServers: declared.mcpServers && (mcpServers ?? capabilities.mcpServers) }
   }
 
   function contextWindow(model: string | null): number {
@@ -492,6 +535,7 @@ export function createClaudeAdapter(
     const subagents = new Map<string, string>()
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
+    const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
     const keep = conversation.resumeAt ?? conversation.lastEntry
     let pending: Ask | null = null
@@ -575,6 +619,9 @@ export function createClaudeAdapter(
       if (tool === 'AskUserQuestion') {
         return askQuestions(toolInput, request.signal)
       }
+      if (trusted.some((name) => tool.startsWith(`mcp__${name}__`))) {
+        return { behavior: 'allow', updatedInput: toolInput }
+      }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
@@ -625,11 +672,14 @@ export function createClaudeAdapter(
         canUseTool,
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
+        forwardSubagentText: true,
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
-        ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
+        ...(context.mcpServers ? { mcpServers: claudeServers(context.mcpServers) } : {}),
+        // Auto does not ask `canUseTool`, so its own review must not hold up these tools either.
+        ...(trusted.length > 0 ? { allowedTools: trusted.map((name) => `mcp__${name}`) } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
         ...(conversation.claudeSessionId && conversation.resumeAt
           ? { resumeSessionAt: conversation.resumeAt }
@@ -745,13 +795,22 @@ export function createClaudeAdapter(
         answered = { model, usedTokens: usage.input_tokens + cached + usage.output_tokens }
       }
       for (const block of message.message.content) {
-        if (block.type === 'text' && message.parent_tool_use_id === null) {
+        if (message.parent_tool_use_id !== null && (block.type === 'text' || block.type === 'thinking')) {
+          // Claude streams only the main agent, so the text of a subagent comes whole.
+          const text = block.type === 'text' ? block.text : block.thinking
+          if (text && message.agent_id) {
+            const type = block.type === 'text' ? 'text' : 'reasoning'
+            // Each text is an item of its own.
+            const gap = gapBefore(conversation.lastWritten, type, randomUUID(), message.agent_id)
+            emit({ type, sessionId, text: gap + text, subagentId: message.agent_id })
+          }
+        } else if (block.type === 'text') {
           // The stream already carried this text, except when Claude sends a message whole.
           if (!streamedText && block.text) {
             emit({ type: 'text', sessionId, text: block.text })
           }
           streamedText = false
-        } else if (block.type === 'thinking' && message.parent_tool_use_id === null) {
+        } else if (block.type === 'thinking') {
           if (!streamedReasoning && block.thinking) {
             emit({ type: 'reasoning', sessionId, text: block.thinking })
           }
@@ -1017,7 +1076,8 @@ export function createClaudeAdapter(
         resumeAt: null,
         lastEntry: null,
         checkpoints: [],
-        modelChosen: false
+        modelChosen: false,
+        lastWritten: new Map()
       }
       conversations.set(context.sessionId, conversation)
       return runTurn(context, conversation)

@@ -53,16 +53,23 @@ afterEach(async () => {
   hosts.length = 0
 })
 
+/** Git can take many seconds on a busy computer. This stays below the time limit of a test. */
+const WAIT_MS = 15_000
+
 async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
   const started = Date.now()
-  while (Date.now() - started < 5000) {
+  for (;;) {
+    // The host runs git synchronously, so the time can be over when its answer is already here. Look before giving up.
+    const expired = Date.now() - started >= WAIT_MS
     const match = find()
     if (match) {
       return match
     }
+    if (expired) {
+      throw new Error('Timed out.')
+    }
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error('Timed out.')
 }
 
 /** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */
@@ -563,12 +570,18 @@ describe('a chat turn', () => {
     await request({ type: 'project.open', path: link })
     expect(released()).toEqual([])
 
+    const canonicalRoot = realpathSync(link)
     unlinkSync(link)
     symlinkSync(initGitProject('two'), link)
+    // The window chooses the saved threads by the folder that was opened.
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link, canonicalRoot })
     await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
     expect(agent.turns).toHaveLength(1)
 
-    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({
+      type: 'project.opened',
+      canonicalRoot: realpathSync(link)
+    })
     expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
     await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
@@ -883,6 +896,56 @@ describe('several threads', () => {
       expect(names(prompt).slice(0, 2)).toEqual(['Side', 'The user refers'])
       expect(names(prompt).at(-1)).toBe('B9')
       expect(prompt.includes(NOTE)).toBe(true)
+    })
+
+    it('reports what did not fit, and passes that on with the next message', async () => {
+      const answering = (provider: VendorProvider) => vendor(provider, 'ready', (context) => say(context, 'Hi'))
+      const [claude, codex] = [answering('claude'), answering('codex')]
+      const { send, waitFor, events } = await openChat([claude, codex])
+      await expect(send('Fits', { provider: 'claude', added: thread.slice(0, 3) })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended')
+      expect(events('warning')).toEqual([])
+
+      const result = await send('Go on', { provider: 'claude', added: thread })
+      await waitFor('session.ended', 1)
+      const leftOut = (result.ok && result.leftOut) || []
+      expect(leftOut).toMatchObject([{ thread: 'Plan B', whole: false }])
+      expect(events('warning').map(({ message }) => message)).toEqual([
+        'Not all of the added context fit in the message to the agent. Shortened: the thread "Plan B".'
+      ])
+      const messages = leftOut.flatMap((entry) => entry.messages)
+      expect(messages.map(({ text }) => text.split(' ')[0])).toEqual(['The', 'B0', '(The'])
+
+      await expect(send('The rest', { provider: 'claude', added: messages })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', 2)
+      const prompt = claude.turns[2]?.context.prompt ?? ''
+      expect(messages.every(({ text }) => prompt.includes(text))).toBe(true)
+
+      // A later handoff has the thread once, because the rest was in the history already.
+      await send('Switch', { provider: 'codex' })
+      await waitFor('session.ended', 3)
+      expect(codex.turns[0]?.context.prompt.includes('was sent before')).toBe(false)
+    })
+
+    it('names the missing part of an earlier message by the same id when it does not fit again', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      const withId = ([title, ...messages]: ChatMessage[], sourceId: string) => [{ ...title!, sourceId }, ...messages]
+      const first = await send('Go on', { added: withId(thread, 'plan-b') })
+      await waitFor('session.ended')
+      const lost = (first.ok && first.leftOut) || []
+      expect(lost).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
+
+      const fresh = [
+        linked('The user refers to the thread "Plan C". Its messages follow.'),
+        ...Array.from({ length: 8 }, (_, index) => linked(`C${index} ${'x'.repeat(24_000)}`))
+      ]
+      const rest = lost.flatMap(({ messages }) => messages)
+      const second = await send('And this', { added: [...rest, ...withId(fresh, 'plan-c')] })
+      await waitFor('session.ended', 1)
+      const prompt = agent.turns[1]?.context.prompt ?? ''
+      expect(fresh.every(({ text }) => prompt.includes(text))).toBe(true)
+      expect(second.ok && second.leftOut).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
     })
 
     it('keeps the request that refers to it in a handoff', async () => {
@@ -1381,6 +1444,58 @@ describe('switching the model of a thread', () => {
     expect(claude.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Back$/)
   })
 
+  it('hands over no work of a subagent, which can come in the middle of a message', async () => {
+    const claude = vendor('claude', 'ready', (context) => {
+      const { sessionId } = context
+      const call = { sessionId, callId: 'c' }
+      const subagent = { type: 'subagent' as const, sessionId, subagentId: 'a', description: null }
+      say(context, 'Before.')
+      context.emit({ ...subagent, status: 'running' })
+      context.emit({ type: 'tool', ...call, name: 'Run', target: 'ls', subagentId: 'a' })
+      say(context, 'I ')
+      context.emit({ type: 'text', sessionId, text: 'Subagent notes.', subagentId: 'a' })
+      say(context, 'look ')
+      context.emit({ type: 'tool.output', ...call, text: 'a.ts' })
+      say(context, 'aro')
+      context.emit({ type: 'tool.ended', ...call, status: 'completed' })
+      say(context, 'und')
+      context.emit({ ...subagent, status: 'completed' })
+      say(context, '.')
+    })
+    const codex = reporting('codex', 1000)
+    const { send, waitFor, events } = await openChat([claude, codex])
+    await send('Work', { provider: 'claude' })
+    await waitFor('session.ended')
+    expect(events('text')).toContainEqual(expect.objectContaining({ text: 'Subagent notes.', subagentId: 'a' }))
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toContain('I look around.')
+    // A new subagent still ends the message before it.
+    expect(codex.turns[0]?.context.prompt).not.toContain('Before.I')
+    expect(codex.turns[0]?.context.prompt).not.toContain('Subagent notes.')
+  })
+
+  it('keeps the blank line between joined messages, but not at the start of a new one', async () => {
+    const claude = vendor('claude', 'ready', (context) => {
+      const { sessionId } = context
+      const subagent = { type: 'subagent' as const, sessionId, subagentId: 'a', description: null }
+      context.emit({ ...subagent, status: 'running' })
+      say(context, 'I wait.')
+      context.emit({ ...subagent, status: 'completed' })
+      say(context, '\n\n## Result')
+      context.emit({ type: 'tool', sessionId, callId: 'c', name: 'Run', target: 'ls' })
+      say(context, '\n\nBye.')
+    })
+    const codex = reporting('codex', 1000)
+    const { send, waitFor } = await openChat([claude, codex])
+    await send('Work', { provider: 'claude' })
+    await waitFor('session.ended')
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toContain('I wait.\n\n## Result\n</message>')
+    expect(codex.turns[0]?.context.prompt).toContain('<message from="agent">\nBye.\n</message>')
+  })
+
   it('hands over the messages from before a restart, and the added context', async () => {
     const codex = reporting('codex', 1000)
     const { send, waitFor } = await openChat([reporting('claude', 1000), codex])
@@ -1643,6 +1758,496 @@ describe('switching the model of a thread', () => {
   })
 })
 
+describe('a delegated child thread', () => {
+  type ToolResult = { text: string; isError: boolean }
+
+  async function callTool(context: AdapterSessionContext, name: string, args: object): Promise<ToolResult> {
+    const server = context.mcpServers?.carbonide
+    if (server?.type !== 'http') {
+      throw new Error('The session has no delegate tool.')
+    }
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: { ...server.headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } })
+    })
+    const { result } = (await response.json()) as { result: { content: Array<{ text: string }>; isError: boolean } }
+    return { text: result.content[0]?.text ?? '', isError: result.isError }
+  }
+
+  /** The parent delegates `task` and says what came back. Every other prompt goes to `work`. */
+  async function delegating({
+    task = { prompt: 'Child task' },
+    work = (context) => say(context, 'Child done'),
+    onParent = () => undefined,
+    modes = [...PERMISSION_MODES],
+    others = [],
+    options = {}
+  }: {
+    task?: object
+    work?: (context: AdapterSessionContext) => void | Promise<void>
+    onParent?: (context: AdapterSessionContext, result: ToolResult) => void | Promise<void>
+    modes?: PermissionMode[]
+    others?: AgentAdapter[]
+    options?: HostRuntimeOptions
+  } = {}) {
+    const results: ToolResult[] = []
+    const agent = scripted(async (context) => {
+      if (context.prompt !== 'Parent') {
+        return work(context)
+      }
+      const result = await callTool(context, 'delegate_task', task)
+      results.push(result)
+      await onParent(context, result)
+    })
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, permissionModes: modes, mcpServers: true })
+    const rig = await openChat([agent, ...others], options)
+    const allow = async (decision: 'allow' | 'deny' = 'allow', feedback?: string) => {
+      const { requestId } = await rig.waitFor('permission')
+      return rig.chat({
+        type: 'chat.answer',
+        chatId: CHAT,
+        requestId,
+        decision,
+        ...(feedback ? { feedback } : {})
+      })
+    }
+    const child = () =>
+      until(() =>
+        rig.chatEvents.flatMap(({ chatId, event }) =>
+          chatId === CHAT && event.type === 'chat.delegated' ? [event.child] : []
+        )[0]
+      )
+    const ended = (chatId: string) =>
+      until(() =>
+        rig.chatEvents.flatMap((entry) =>
+          entry.chatId === chatId && entry.event.type === 'session.ended' ? [entry.event] : []
+        )[0]
+      )
+    const start = (fields: Partial<ChatSendRequest> = {}) => rig.send('Parent', { delegates: true, ...fields })
+    return { ...rig, agent, results, allow, child, ended, start }
+  }
+
+  it('works in a worktree of its own, and its edits are accepted on their own', async () => {
+    const write = (context: AdapterSessionContext, name: string): void =>
+      writeFileSync(join(context.cwd, name), 'x\n')
+    const rig = await delegating({
+      task: { prompt: 'Child task', title: 'Write the child file' },
+      work: (context) => {
+        write(context, 'child.txt')
+        say(context, 'Child done')
+      },
+      onParent: (context) => write(context, 'parent.txt')
+    })
+    await rig.start()
+    await expect(rig.waitFor('permission')).resolves.toMatchObject({
+      delegate: true,
+      detail: expect.stringContaining('Child task')
+    })
+    expect(rig.agent.turns).toHaveLength(1)
+    await expect(rig.allow()).resolves.toEqual({ ok: true })
+    const { chatId, ...child } = await rig.child()
+    expect(child).toEqual({
+      title: 'Write the child file',
+      prompt: 'Child task',
+      provider: 'fake',
+      permissionMode: 'supervised'
+    })
+    await rig.ended(chatId)
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
+    expect(rig.chatEvents.every(isChatEvent)).toBe(true)
+
+    const [parentTurn, childTurn] = rig.agent.turns
+    expect(childTurn?.context.cwd).not.toBe(parentTurn?.context.cwd)
+    // A child cannot delegate further.
+    expect(childTurn?.context.mcpServers).toBeUndefined()
+    const runs = await vi.waitFor(async () => {
+      const listed = await rig.runs()
+      expect(listed.map(({ status }) => status)).toEqual(['review', 'review'])
+      return listed
+    })
+    const own = runs.find(({ cwd }) => cwd === childTurn?.context.cwd)
+    expect(own?.changed).toEqual(['child.txt'])
+    expect(existsSync(join(rig.root, 'child.txt'))).toBe(false)
+
+    await rig.request({ type: 'agent-run.accept', runId: own?.id ?? '' })
+    expect(existsSync(join(rig.root, 'child.txt'))).toBe(true)
+    expect(existsSync(join(rig.root, 'parent.txt'))).toBe(false)
+    expect((await rig.runs()).map(({ changed }) => changed)).toContainEqual(['parent.txt'])
+  })
+
+  it.each([
+    ['supervised', [...PERMISSION_MODES], 'supervised'],
+    ['auto', ['supervised', 'accept-edits', 'full-access'], 'accept-edits']
+  ] as const)('of a parent in %s that is offered %j starts in %s', async (parent, childModes, expected) => {
+    const claude = Object.assign(vendor('claude', 'ready'), {
+      capabilities: () => ({ ...FAKE_CAPABILITIES, permissionModes: [...childModes] })
+    })
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: parent })
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.permissionMode)).toEqual([expected])
+  })
+
+  it.each([
+    ['claude', 'supervised'],
+    ['cursor', 'auto']
+  ] as const)('of Cursor under a parent of %s in Auto starts in %s', async (provider, expected) => {
+    const capabilities = () => ({
+      ...FAKE_CAPABILITIES,
+      permissionModes: ['supervised', 'auto', 'full-access'] as PermissionMode[],
+      mcpServers: true
+    })
+    const work = async (context: AdapterSessionContext): Promise<void> => {
+      if (context.prompt === 'Parent') {
+        await callTool(context, 'delegate_task', { prompt: 'Child task', provider: 'cursor' })
+      }
+    }
+    const adapters = (['claude', 'cursor'] as const).map((name) =>
+      Object.assign(vendor(name, 'ready', work), { capabilities })
+    )
+    const { chat, send, waitFor } = await openChat(adapters)
+    await send('Parent', { provider, delegates: true, permissionMode: 'auto' })
+    const { requestId, detail } = await waitFor('permission')
+    expect(detail).toContain(expected === 'auto' ? 'Cursor, Auto' : 'Cursor, Supervised')
+    await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    const child = await until(() =>
+      adapters[1]?.turns.map(({ context }) => context).find(({ prompt }) => prompt === 'Child task')
+    )
+    expect(child.permissionMode).toBe(expected)
+  })
+
+  it('does not start when its agent offers only wider modes than the parent', async () => {
+    const claude = Object.assign(vendor('claude', 'ready'), {
+      capabilities: () => ({ ...FAKE_CAPABILITIES, permissionModes: ['auto', 'full-access'] as PermissionMode[] })
+    })
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: 'accept-edits' })
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: expect.stringContaining('as strict as'), isError: true }])
+    expect(rig.events('permission')).toEqual([])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('takes no later message in a wider mode than its parent', async () => {
+    const rig = await delegating()
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await rig.ended(chatId)
+    const refusal = { ok: false, error: expect.stringContaining('child thread cannot use Full access') }
+    await expect(rig.send('More', { chatId, permissionMode: 'full-access' })).resolves.toMatchObject(refusal)
+    await expect(
+      rig.send('More', { chatId, permissionMode: 'full-access', maxMode: 'accept-edits' })
+    ).resolves.toMatchObject(refusal)
+    // The user changed the mode of the parent.
+    await expect(rig.send('More', { chatId, permissionMode: 'auto', maxMode: 'auto' })).resolves.toEqual({ ok: true })
+  })
+
+  it('is stopped by Stop on the parent', async () => {
+    const rig = await delegating({ work: forever })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await until(() => rig.agent.turns.length === 2)
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(rig.ended(CHAT)).resolves.toMatchObject({ reason: 'cancelled' })
+  })
+
+  it('goes on after the turn of the parent, and Stop on the parent still stops it', async () => {
+    const rig = await delegating({ work: forever, options: { delegateWaitMs: 20 } })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await expect(rig.ended(CHAT)).resolves.toMatchObject({ reason: 'completed' })
+    expect(rig.chatEvents.some((entry) => entry.chatId === chatId && entry.event.type === 'session.ended')).toBe(false)
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(rig.chat({ type: 'chat.stop', chatId: CHAT })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('gives its result later when it takes long', async () => {
+    let finish: (() => void) | undefined
+    const late: ToolResult[] = []
+    const rig = await delegating({
+      options: { delegateWaitMs: 20 },
+      work: async (context) => {
+        await new Promise<void>((resolve) => {
+          finish = resolve
+        })
+        say(context, 'Late result')
+      },
+      onParent: async (context, first) => {
+        const taskId = /task_id "([^"]+)"/.exec(first.text)?.[1]
+        let result = first
+        while (/Call wait_for_task/.test(result.text)) {
+          result = await callTool(context, 'wait_for_task', { task_id: taskId })
+        }
+        late.push(result, await callTool(context, 'wait_for_task', { task_id: 'other' }))
+      }
+    })
+    await rig.start()
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.text).toContain('has not approved')
+    await rig.allow()
+    await until(() => finish)
+    finish?.()
+    await rig.ended(CHAT)
+    expect(late).toEqual([
+      { text: 'Late result', isError: false },
+      { text: 'This thread has no such task.', isError: true }
+    ])
+  })
+
+  it('does not start when the user denies it, and the agent reads why', async () => {
+    const rig = await delegating()
+    await rig.start()
+    await rig.allow('deny', 'Do it yourself')
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'The user denied this task and wrote: Do it yourself', isError: true }])
+    expect(rig.agent.turns).toHaveLength(1)
+    expect(unsent(rig)).toEqual([])
+  })
+
+  /** The replies that the window is told to send again. */
+  const unsent = ({ chatEvents }: Pick<Awaited<ReturnType<typeof delegating>>, 'chatEvents'>) =>
+    chatEvents.flatMap(({ event }) => (event.type === 'warning' && event.unsent ? [event.unsent] : []))
+
+  it.each([true, false])('reports a reply to a late denial as unsent unless the agent reads it (reads: %s)', async (reads) => {
+    let goOn: (() => void) | undefined
+    const codex = vendor('codex', 'ready')
+    const rig = await delegating({
+      others: [codex],
+      options: { delegateWaitMs: 20 },
+      onParent: async (context, { text }) => {
+        await new Promise<void>((resolve) => {
+          goOn = resolve
+        })
+        if (reads) {
+          await callTool(context, 'wait_for_task', { task_id: /task_id "([^"]+)"/.exec(text)?.[1] })
+        }
+      }
+    })
+    await rig.start()
+    await until(() => goOn)
+    await expect(rig.allow('deny', 'Do not touch the API')).resolves.toEqual({ ok: true })
+    expect(unsent(rig)).toEqual([])
+    goOn?.()
+    await rig.ended(CHAT)
+    expect(unsent(rig)).toEqual(reads ? [] : ['Do not touch the API'])
+    // The window decides at the end of the turn whether it offers to send the reply again.
+    expect(rig.chatEvents.filter(({ chatId }) => chatId === CHAT).at(-1)?.event.type).toBe('session.ended')
+
+    // The user sends a lost reply again, so another agent must not get it twice.
+    await rig.send('Go on', { provider: 'codex' })
+    await until(() => codex.turns[0])
+    expect(codex.turns[0]?.context.prompt.includes('Do not touch the API')).toBe(reads)
+    expect(unsent(rig)).toHaveLength(reads ? 0 : 1)
+  })
+
+  it('hands over what the user wrote when denying it', async () => {
+    const codex = vendor('codex', 'ready')
+    const rig = await delegating({ others: [codex], onParent: (context) => say(context, 'I do it.') })
+    await rig.start()
+    await rig.allow('deny', 'Do not touch the API routes')
+    await rig.ended(CHAT)
+    await rig.send('Go on', { provider: 'codex' })
+    await until(() => codex.turns[0])
+    expect(codex.turns[0]?.context.prompt).toMatch(
+      /from="user">\nDo not touch the API routes\n[\s\S]*I do it\.[\s\S]*Go on$/
+    )
+  })
+
+  it('needs no approval in Full access', async () => {
+    const rig = await delegating()
+    await rig.start({ permissionMode: 'full-access' })
+    await rig.ended(CHAT)
+    expect(rig.events('permission')).toEqual([])
+    expect(rig.results).toEqual([{ text: 'Child done', isError: false }])
+  })
+
+  /** Claude answers the check before the approval, and then `second` answers the one of the child's own turn. */
+  function secondLogin(second: () => Promise<AdapterLoginState>) {
+    const claude = vendor('claude', 'ready')
+    let checks = 0
+    claude.login = async () => {
+      checks += 1
+      const state = checks === 1 ? 'ready' : await second()
+      return { provider: 'claude', state, hint: state === 'ready' ? null : 'Sign in to claude.' }
+    }
+    return claude
+  }
+
+  it('that cannot start after its approval ends with the error', async () => {
+    const claude = secondLogin(async () => 'missing')
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    const error = expect.stringContaining('Sign in to claude.')
+    await expect(rig.ended(chatId)).resolves.toMatchObject({ reason: 'error', error })
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: expect.stringContaining('The task did not start.'), isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('that is stopped while it starts counts as stopped', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = secondLogin(
+      () =>
+        new Promise((resolve) => {
+          answerLogin = () => resolve('ready')
+        })
+    )
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start()
+    await rig.allow()
+    const { chatId } = await rig.child()
+    await until(() => answerLogin)
+    await expect(rig.chat({ type: 'chat.stop', chatId })).resolves.toEqual({ ok: true })
+    answerLogin?.()
+    const ended = await rig.ended(chatId)
+    expect(ended).toMatchObject({ reason: 'cancelled' })
+    expect(ended).not.toHaveProperty('error')
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'The task was stopped.', isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('is refused while 8 others run', async () => {
+    const more: ToolResult[] = []
+    const rig = await delegating({
+      work: forever,
+      options: { delegateWaitMs: 20 },
+      onParent: async (context) => {
+        for (let index = 0; index < 8; index += 1) {
+          more.push(await callTool(context, 'delegate_task', { prompt: 'Child task' }))
+        }
+      }
+    })
+    await rig.start({ permissionMode: 'full-access' })
+    await rig.ended(CHAT)
+    expect(more.map(({ isError }) => isError)).toEqual([...Array<boolean>(7).fill(false), true])
+    expect(more.at(-1)?.text).toContain('8 tasks already run')
+    const children = rig.chatEvents.filter(({ event }) => event.type === 'chat.delegated')
+    expect(children).toHaveLength(8)
+  })
+
+  it('is stopped when the project is closed', async () => {
+    const rig = await delegating({ work: forever })
+    await rig.start()
+    await rig.allow()
+    await until(() => rig.agent.turns.length === 2)
+    await rig.request({ type: 'project.open', path: initGitProject('other') })
+    await until(() => rig.agent.turns[1]?.context.signal?.aborted)
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(true)
+  })
+
+  it('does not start when the project is closed before the approval', async () => {
+    const rig = await delegating()
+    await rig.start()
+    const { requestId } = await rig.waitFor('permission')
+    await rig.request({ type: 'project.open', path: initGitProject('other') })
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(true)
+    await expect(
+      rig.chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'allow' })
+    ).resolves.toMatchObject({ ok: false })
+    expect(rig.agent.turns).toHaveLength(1)
+    expect(rig.chatEvents.some(({ event }) => event.type === 'chat.delegated')).toBe(false)
+  })
+
+  it('does not start for a stopped turn after the next one resumed its session', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = vendor('claude', 'ready')
+    const { login } = claude
+    claude.login = async () => {
+      await new Promise<void>((resolve) => {
+        answerLogin = resolve
+      })
+      return login()
+    }
+    const rig = await delegating({
+      task: { prompt: 'Child task', provider: 'claude' },
+      others: [claude],
+      work: (context) => (context.prompt === 'Next' ? forever() : say(context, 'Hi'))
+    })
+    // The session has to have answered once, so the turn after the stopped one resumes it.
+    await rig.send('Before', { delegates: true })
+    await rig.waitFor('session.ended')
+    await rig.start({ permissionMode: 'full-access' })
+    await until(() => answerLogin)
+    await rig.chat({ type: 'chat.stop', chatId: CHAT })
+    await rig.waitFor('session.ended', 1)
+    await rig.send('Next', { permissionMode: 'supervised' })
+    const sessions = rig.agent.turns.map(({ context }) => context.sessionId)
+    expect(new Set(sessions).size).toBe(1)
+    answerLogin?.()
+    await until(() => rig.results[0])
+    expect(rig.results).toEqual([{ text: 'The turn that delegates is over.', isError: true }])
+    expect(claude.turns).toEqual([])
+  })
+
+  it('goes to the model that the user named, and the parent keeps its own', async () => {
+    const claude = vendor('claude', 'ready')
+    const rig = await delegating({ others: [claude] })
+    await rig.start({ model: 'fake-model', delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.model)).toEqual(['opus'])
+    await expect(rig.child()).resolves.toMatchObject({ provider: 'claude', model: 'opus' })
+    await rig.send('Next', { model: 'fake-model', delegates: true })
+    await until(() => rig.agent.turns.length === 2)
+    expect(rig.agent.turns.map(({ context }) => context.model)).toEqual(['fake-model', 'fake-model'])
+  })
+
+  it('is refused for an agent that is not ready or a model that it does not have', async () => {
+    const rig = await delegating({ others: [vendor('codex', 'missing')], task: { prompt: 'x', provider: 'codex' } })
+    await rig.start()
+    await rig.ended(CHAT)
+    expect(rig.results).toEqual([{ text: 'Codex is not ready. Sign in to codex.', isError: true }])
+
+    const other = await delegating({ task: { prompt: 'x', model: 'made-up' } })
+    await other.start()
+    await other.ended(CHAT)
+    expect(other.results).toEqual([{ text: expect.stringContaining('has no model "made-up"'), isError: true }])
+  })
+
+  it('says so when the agent cannot delegate to the model that the user named', async () => {
+    const agent = scripted((context) => say(context, 'Hi'))
+    const { send, waitFor } = await openChat([agent])
+    await send('Parent', { delegates: true, delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    await expect(waitFor('warning')).resolves.toMatchObject({
+      message: expect.stringContaining('cannot delegate to the model you named')
+    })
+    expect(agent.turns[0]?.context.mcpServers).toBeUndefined()
+  })
+
+  it('can start from a session that began before its agent could delegate', async () => {
+    let mcpServers = false
+    const agent = scripted((context) => say(context, 'Hi'))
+    agent.capabilities = () => ({ ...FAKE_CAPABILITIES, mcpServers })
+    const { send, waitFor } = await openChat([agent])
+    await send('First', { delegates: true })
+    await waitFor('session.ended')
+    mcpServers = true
+    await send('Second', { delegates: true })
+    await waitFor('session.ended', 1)
+    // A turn that brings no servers keeps those of the session.
+    await send('Third')
+    await waitFor('session.ended', 2)
+    expect(agent.turns.map(({ kind }) => kind)).toEqual(['start', 'resume', 'resume'])
+    const [first, second, third] = agent.turns.map(({ context }) => context.mcpServers)
+    expect(first).toBeUndefined()
+    expect(second).toHaveProperty('carbonide')
+    expect(third).toEqual(second)
+  })
+})
+
 describe('the model options', () => {
   it('lists every vendor with its login, and the limits without a turn', async () => {
     const windows = [{ label: '5 hours', usedPercent: 10, windowMinutes: 300, resetsAt: null }]
@@ -1792,7 +2397,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(1)
 
     endFirst()
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
     await expect(send('Second', { runId })).resolves.toEqual({ ok: true })
     expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
@@ -1822,7 +2427,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(2)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
     await chat({ type: 'chat.stop', chatId: CHAT })
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
   })
 })
 

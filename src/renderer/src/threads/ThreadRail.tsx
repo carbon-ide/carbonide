@@ -2,14 +2,14 @@ import { useCallback, useEffect, useState, type ReactElement } from 'react'
 import type { AgentRunSnapshot, CarbonideApi, ChatViewPreferences } from '../../../shared/ipc'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
 import type { Chat } from '../chat'
-import { ChatAnnouncer, ThreadPane, useEscapeToStop } from '../ChatRail'
+import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../ChatRail'
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { chatState } from './manager'
+import { chatState, statusOf, visiblePanes } from './manager'
 import { choiceOf } from './model'
 import { ThreadList } from './ThreadList'
 import type { OpenThreads } from './useThreads'
@@ -100,7 +100,13 @@ export function ThreadRail({
   const state = open?.state ?? null
   const manager = open?.manager ?? null
   const thread = state?.threads.find((entry) => entry.id === state.openId) ?? null
-  const side = state?.threads.find((entry) => entry.id === state.sideId) ?? null
+  const panes = state && visiblePanes(state)
+  const wide = panes?.wide === true
+  const subagent = panes?.subagent ?? null
+  /** The side chat or child thread on screen. An open subagent takes its place. */
+  const besideThread = panes?.side ?? null
+  /** The status of the subagent's thread while that thread, with its requests, is not on screen. */
+  const hiddenStatus = state && subagent && panes?.main !== subagent.thread ? statusOf(state, subagent.thread) : null
 
   const threadId = thread?.id ?? null
   const choose = useCallback<Chat['choose']>(
@@ -112,8 +118,8 @@ export function ThreadRail({
     [manager, threadId]
   )
   const follow = useCallback<Chat['follow']>((target) => manager?.follow(target), [manager])
-  // Escape stops one turn at a time. The side chat was opened last, so it goes first.
-  const running = [side, thread].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
+  // Escape stops one turn at a time, and only one on screen. The side chat was opened last, so it goes first.
+  const running = [panes?.side, panes?.main].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
   useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
   const chat: Chat = {
     activeId: threadId,
@@ -150,12 +156,13 @@ export function ThreadRail({
   // Without a manager no other thread can be opened, so only the side chat on screen still shows its own run.
   const elsewhere = new Set(
     state?.threads.flatMap((entry) =>
-      entry !== thread && entry.runId && (manager || entry === side) ? [entry.runId] : []
+      entry !== thread && entry.runId && (manager || entry === besideThread) ? [entry.runId] : []
     )
   )
   const threadRuns = runs.filter((run) => !elsewhere.has(run.id))
-  const sideRuns = side ? runs.filter((run) => run.id === side.runId) : []
-  const reviewed = new Set([...threadRuns, ...sideRuns].map((run) => run.id))
+  const besideRuns = besideThread ? runs.filter((run) => run.id === besideThread.runId) : []
+  // What is open in the main view hides the thread, and the reviews in it.
+  const reviewed = new Set([...(wide ? [] : threadRuns), ...besideRuns].map((run) => run.id))
   /** The errors and questions of runs whose review is not on screen, also because another thread has it. */
   const hiddenRunMessages = [
     ...Object.values(runErrors).map((message) => ({ ...message, kind: 'error', hide: onHideRunError })),
@@ -169,6 +176,22 @@ export function ThreadRail({
     pathOf,
     onCopy
   }
+  const listToggle = manager ? (
+    <IconButton
+      label={listHidden ? 'Show thread list' : 'Hide thread list'}
+      onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
+    >
+      <SidebarIcon size={16} />
+    </IconButton>
+  ) : null
+  const hiddenMessages = hiddenRunMessages.map(({ kind, run, text, hide }) => (
+    <div key={`${kind}:${run.id}`} className="product-shell__run">
+      <p className="product-shell__run-project">
+        Agent run {run.id} in {run.projectRoot}
+      </p>
+      <RunErrorText text={text} onHide={() => hide(run.id)} />
+    </div>
+  ))
 
   return (
     <aside className="product-shell__chat" aria-label="Chat">
@@ -186,36 +209,35 @@ export function ThreadRail({
           />
         </>
       ) : null}
-      <ThreadPane
-        {...pane}
-        thread={thread}
-        lost={open?.lost}
-        models={models}
-        picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
-        lead={
-          manager ? (
-            <IconButton
-              label={listHidden ? 'Show thread list' : 'Hide thread list'}
-              onClick={() => savePreferences((saved) => ({ ...saved, listHidden: !listHidden }))}
-            >
-              <SidebarIcon size={16} />
-            </IconButton>
-          ) : null
-        }
-      >
-        {threadRuns.map(review)}
-        {hiddenRunMessages.map(({ kind, run, text, hide }) => (
-          <div key={`${kind}:${run.id}`} className="product-shell__run">
-            <p className="product-shell__run-project">
-              Agent run {run.id} in {run.projectRoot}
-            </p>
-            <RunErrorText text={text} onHide={() => hide(run.id)} />
-          </div>
-        ))}
-      </ThreadPane>
-      {side ? (
-        <ThreadPane {...pane} thread={side}>
-          {sideRuns.map(review)}
+      {wide ? null : (
+        <ThreadPane
+          {...pane}
+          thread={thread}
+          lost={open?.lost}
+          models={models}
+          picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
+          lead={listToggle}
+        >
+          {threadRuns.map(review)}
+          {hiddenMessages}
+        </ThreadPane>
+      )}
+      {subagent ? (
+        <SubagentPane
+          key={`${subagent.thread.id} ${subagent.item.id}`}
+          subagent={subagent.item}
+          thread={subagent.thread}
+          waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
+          manager={manager}
+          wide={wide}
+          lead={wide ? listToggle : null}
+        >
+          {wide ? hiddenMessages : null}
+        </SubagentPane>
+      ) : besideThread ? (
+        <ThreadPane {...pane} thread={besideThread} wide={wide} lead={wide ? listToggle : null}>
+          {besideRuns.map(review)}
+          {wide ? hiddenMessages : null}
         </ThreadPane>
       ) : null}
       <ChatAnnouncer state={state} preferences={view} />
