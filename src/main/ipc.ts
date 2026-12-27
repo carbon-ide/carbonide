@@ -10,7 +10,6 @@ import {
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
-  isThemeName,
   parseChatPreferences,
   parseChatSettings,
   readChatView,
@@ -36,6 +35,7 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
@@ -43,12 +43,14 @@ import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
+  themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
 }
 
@@ -250,9 +252,7 @@ export function registerIpc(context: IpcContext): void {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
     const { theme, chat, chatView, permissionMode, delegateApproval } = raw
-    if (isThemeName(theme)) {
-      nextPatch.theme = theme
-    }
+    nextPatch.theme = parseThemeSettings(theme)
     nextPatch.composer = parseChatSettings(raw.composer)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
@@ -270,7 +270,14 @@ export function registerIpc(context: IpcContext): void {
         nextPatch.delegateApproval = { root, folder }
       }
     }
-    return updateSettings(context.userDataDir, nextPatch)
+    const saved = updateSettings(context.userDataDir, nextPatch)
+    context.themes.settingsChanged()
+    return saved
+  })
+
+  ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
+    // The page waits for this, so it never paints with other colors first.
+    event.returnValue = context.themes.state()
   })
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {

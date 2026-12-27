@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
@@ -67,6 +68,10 @@ export function createCarbonideApi(): CarbonideApi {
     settings: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
       set: (patch: SettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.settingsSet, patch)
+    },
+    theme: {
+      current: () => ipcRenderer.sendSync(IPC_CHANNELS.themeCurrent) as ThemeState,
+      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener)
     },
     agentRun: {
       start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),

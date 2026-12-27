@@ -45,6 +45,21 @@ describe('exposeCarbonideApi', () => {
     expect(expose).not.toHaveBeenCalled()
   })
 
+  it('reads the theme before the first paint and listens for later ones', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { theme } = createCarbonideApi()
+
+    vi.mocked(ipcRenderer.sendSync).mockReturnValueOnce('state')
+    expect(theme.current()).toBe('state')
+    expect(ipcRenderer.sendSync).toHaveBeenLastCalledWith(IPC_CHANNELS.themeCurrent)
+
+    const stop = theme.onUpdated(vi.fn())
+    expect(ipcRenderer.on).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
+    stop()
+    expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

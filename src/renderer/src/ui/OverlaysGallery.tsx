@@ -25,7 +25,7 @@ export function OverlaysGallery(): ReactElement {
     <section className="forms-gallery overlays-gallery" aria-labelledby="overlays-gallery-title">
       <h1 id="overlays-gallery-title">A4.F4 — Overlays</h1>
       <p className="forms-gallery__lead">
-        Tooltip · Dialog · Command Palette — Phosphor 16 · Switzer · graphite
+        Tooltip · Dialog · Command Palette — icons 16
       </p>
 
       <section className="forms-gallery__section">
