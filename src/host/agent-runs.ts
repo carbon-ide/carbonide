@@ -45,6 +45,7 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
+import { readContainedFile } from './contained-file'
 import { canMergeLines, countChangedLines } from './merge'
 import {
   canonicalPath,
@@ -54,6 +55,7 @@ import {
   exactEntry,
   flushFolder,
   folderIdentity,
+  hashContent,
   hashFile,
   isFolderIdentity,
   isInside,
@@ -1580,27 +1582,36 @@ const MAX_COUNT_BYTES = 1024 * 1024
 const MAX_COUNTED_CHANGES = 1000
 const countedLines = new WeakMap<RunRecord, Map<string, ChangedLines | null>>()
 
-function countLines(startPath: string | null, agentPath: string | null): ChangedLines | null {
-  try {
-    const [start, agent] = [startPath, agentPath].map((path) => {
-      if (path === null) {
-        return Buffer.alloc(0)
-      }
-      const stat = lstatSync(path)
-      return stat.isFile() && stat.size <= MAX_COUNT_BYTES ? readFileSync(path) : null
-    })
-    if (!start || !agent || !canMergeLines(start) || !canMergeLines(agent)) {
-      return null
-    }
-    const count = countChangedLines(start, agent)
-    return count && { added: count.added, removed: count.total - count.added }
-  } catch {
-    // A run saved by an older version has no starting files.
-    return null
+/**
+ * The version of a file that has this hash, or an empty one without a hash. Null when it is too large to count.
+ * Undefined when the file is another version by now, or when its path leads out of `root`.
+ */
+function readVersion(root: string, path: string, hash: string | undefined): Buffer | null | undefined {
+  if (hash === undefined) {
+    return Buffer.alloc(0)
   }
+  const file = join(root, path)
+  const read = readContainedFile(root, file, { maxBytes: MAX_COUNT_BYTES, refuseLink: true, encoding: 'latin1' })
+  if (read.status !== 'ok') {
+    return read.status === 'too-large' ? null : undefined
+  }
+  const content = Buffer.from(read.text, 'latin1')
+  const mode = lstatSync(file, { throwIfNoEntry: false })?.mode
+  return mode !== undefined && hashContent(content, mode) === hash ? content : undefined
 }
 
-/** The changes with their line counts, for as far as they can be counted. */
+function countLines(start: Buffer, agent: Buffer): ChangedLines | null {
+  if (!canMergeLines(start) || !canMergeLines(agent)) {
+    return null
+  }
+  const count = countChangedLines(start, agent)
+  return count && { added: count.added, removed: count.total - count.added }
+}
+
+/**
+ * The changes with their line counts, for as far as they can be counted. The copy can change after the review was saved,
+ * so only the reviewed version of a file is counted.
+ */
 function withLines(
   record: RunRecord,
   runDir: string,
@@ -1610,11 +1621,17 @@ function withLines(
   const counted = countedLines.get(record) ?? new Map<string, ChangedLines | null>()
   countedLines.set(record, counted)
   return changes.map((change) => {
-    const { path, kind } = change
+    const { path } = change
     const key = JSON.stringify([path, record.snapshot[path], reviewed[path]])
     if (!counted.has(key) && counted.size < MAX_COUNTED_CHANGES) {
-      const startPath = kind === 'added' ? null : join(startCopyRoot(runDir), path)
-      counted.set(key, countLines(startPath, kind === 'deleted' ? null : join(record.cwd, path)))
+      // A run saved by an older version has no starting files.
+      const start = readVersion(startCopyRoot(runDir), path, record.snapshot[path])
+      const agent = start && readVersion(record.cwd, path, reviewed[path])
+      if (start === null || agent === null) {
+        counted.set(key, null)
+      } else if (start && agent) {
+        counted.set(key, countLines(start, agent))
+      }
     }
     const lines = counted.get(key)
     return lines ? { ...change, lines } : change

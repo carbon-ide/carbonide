@@ -900,6 +900,32 @@ describe('the review list', () => {
     ])
   })
 
+  it('counts only the reviewed version of a file that was changed later', () => {
+    const run = startRun(newProject({ 'a.txt': 'base\n' }))
+    change(run.cwd, { 'a.txt': 'base\nreviewed\n' })
+    stopRun(run)
+    change(run.cwd, { 'a.txt': 'base\nlater\nextra\n' })
+    run.host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited' }])
+    change(run.cwd, { 'a.txt': 'base\nreviewed\n' })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited', lines: { added: 1, removed: 0 } }])
+  })
+
+  it('counts no file that a link leads to outside the copy', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const run = startRun(newProject({ 'lib/a.txt': 'base\n' }))
+    change(run.cwd, { 'lib/a.txt': 'base\nreviewed\n' })
+    stopRun(run)
+    // The same contents, so only the place of the file is wrong.
+    const outside = newProject({ 'a.txt': 'base\nreviewed\n' })
+    change(run.cwd, { lib: null })
+    symlinkSync(outside, join(run.cwd, 'lib'), 'junction')
+    run.host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'lib/a.txt', kind: 'edited' }])
+  })
+
   it.each([true, false])('names new files in tool folders before the only copy is deleted (git: %s)', (useGit) => {
     const project = newProject({ 'a.txt': START, '.vercel/kept.json': '{}\n' }, { git: useGit })
     const run = startRun(project)
