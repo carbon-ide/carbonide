@@ -433,6 +433,23 @@ describe('recent projects', () => {
     expect(openedText(new Date(2025, 5, 10).getTime(), now)).toBe('Opened Jun 10, 2025')
     expect(openedText(null, now)).toBe('Opened earlier')
   })
+
+  it.each([
+    ['starts', [2026, 2, 28]],
+    ['ends', [2026, 9, 24]]
+  ] as const)('count whole days when summer time %s in London', (_name, [year, month, day]) => {
+    vi.stubEnv('TZ', 'Europe/London')
+    try {
+      const at = (days: number): number => new Date(year, month, day + days, 9).getTime()
+      // Proves that the time zone is used: the night between these days has 23 or 25 hours.
+      expect(at(1) - at(0)).not.toBe(24 * 60 * 60 * 1000)
+      expect(openedText(at(0), at(0))).toBe('Opened today')
+      expect(openedText(at(0), at(1))).toBe('Opened yesterday')
+      expect(openedText(at(0), at(2))).toBe('Opened Saturday')
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })
 
 describe('the agents', () => {

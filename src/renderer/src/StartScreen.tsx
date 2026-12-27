@@ -94,8 +94,8 @@ const DAY = 24 * 60 * 60 * 1000
 
 function dayOf(time: number): number {
   const date = new Date(time)
-  // Noon, so a change of the clock does not move the day.
-  return Math.round(new Date(date.getFullYear(), date.getMonth(), date.getDate(), 12).getTime() / DAY)
+  // The local date as a day in UTC, where a change of the clock cannot make a day shorter or longer.
+  return Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / DAY
 }
 
 export function openedText(openedAt: number | null, now: number): string {
