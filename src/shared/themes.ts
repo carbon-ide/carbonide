@@ -203,9 +203,10 @@ function longHex(value: string): string {
   return `#${digits.length === 3 ? [...digits].map((digit) => digit + digit).join('') : digits}`
 }
 
-const MAX_NAME_LENGTH = 100
+export const MAX_NAME_LENGTH = 100
 
-function isPlainName(value: unknown): value is string {
+/** Whether a text can be the name or the id of a theme. Other ids are not saved as a choice. */
+export function isPlainName(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.trim().length > 0 &&
@@ -230,7 +231,7 @@ export function parseThemeSettings(value: unknown): Partial<ThemeSettings> {
 }
 
 /** A wrong value as it is shown in a message, without line breaks and not longer than a line. */
-function shown(value: unknown): string {
+export function shown(value: unknown): string {
   const text = (JSON.stringify(value) ?? 'nothing').replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '\uFFFD')
   return text.length > 60 ? `${text.slice(0, 60)}…` : text
 }

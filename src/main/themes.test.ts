@@ -3,7 +3,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
-import { BUILT_IN_THEMES, CARBONIDE_DARK, type ThemeMode, type ThemeState } from '../shared/themes'
+import {
+  BUILT_IN_THEMES,
+  CARBONIDE_DARK,
+  parseThemeSettings,
+  type ThemeMode,
+  type ThemeState
+} from '../shared/themes'
 import { readSettings, settingsPath, updateSettings } from './persist'
 import { createThemeReader, createThemes, MAX_THEME_BYTES, themesFolder, type SystemTheme, type Themes } from './themes'
 
@@ -160,6 +166,25 @@ describe('createThemeReader', () => {
     expect(problems).toEqual([
       'Graphite.json: a theme of Carbonide already has this name. Rename the file.',
       'bad.json: a theme must be a JSON object in { }.'
+    ])
+  })
+
+  it('offers only themes that can be saved as the choice, and names the other files', () => {
+    const { dir } = userFolder({
+      'a\u200Db.json': KELP,
+      [`${'x'.repeat(101)}.json`]: KELP,
+      [`${'y'.repeat(100)}.json`]: KELP,
+      'Größe 1.json': KELP
+    })
+    const { themes, problems } = createThemeReader(themesFolder(dir))()
+    const ids = themes.slice(BUILT_IN_THEMES.length).map(({ id }) => id)
+    expect(ids).toEqual(['Größe 1', 'y'.repeat(100)])
+    for (const id of ids) {
+      expect(parseThemeSettings({ dark: id })).toEqual({ dark: id })
+    }
+    expect(problems).toEqual([
+      expect.stringMatching(/^"a\uFFFDb\.json": the file name must have 1 to 100 characters/),
+      expect.stringMatching(/^"x{59}…: the file name must have 1 to 100 characters/)
     ])
   })
 

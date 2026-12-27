@@ -5,8 +5,11 @@ import { readContainedFile } from '../host/contained-file'
 import {
   BUILT_IN_THEMES,
   defaultTheme,
+  isPlainName,
+  MAX_NAME_LENGTH,
   parseThemeFile,
   resolveTheme,
+  shown,
   type Theme,
   type ThemeFile,
   type ThemeMode,
@@ -65,6 +68,12 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
       const id = fileName.slice(0, -'.json'.length)
       if (BUILT_IN_THEMES.some((theme) => theme.id === id.toLowerCase())) {
         problems.push(`${fileName}: a theme of Carbonide already has this name. Rename the file.`)
+        continue
+      }
+      if (!isPlainName(id)) {
+        problems.push(
+          `${shown(fileName)}: the file name must have 1 to ${MAX_NAME_LENGTH} characters before ".json", and none that are invisible. Rename the file.`
+        )
         continue
       }
       const read = readContainedFile(folder, join(folder, fileName), { maxBytes: MAX_THEME_BYTES })
