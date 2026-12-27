@@ -84,6 +84,27 @@ describe('a reference to another thread', () => {
     expect(said(main)).toEqual(['Added in between', 'Side'])
     expect(said(null)).toEqual(['Main', 'Added in between', 'Side'])
   })
+
+  it('keeps the context of a side chat of a child thread that was saved without message ids', () => {
+    const main = withMessageIds(newThread({ now: NOW, items: [{ kind: 'user', text: 'Main' }] }))
+    // The parent of such a side chat is the main thread, but its context is the conversation of the child thread.
+    const side = withMessageIds({
+      ...newThread({ now: NOW, items: [{ kind: 'user', text: 'Side' }] }),
+      parentId: main.id,
+      context: [
+        { from: 'user', text: 'Main' },
+        { from: 'agent', text: 'Main' },
+        { from: 'user', text: 'Child task' },
+        { from: 'agent', text: 'Child answer' }
+      ]
+    })
+    expect(linkedThread(side, main).slice(1).map(({ text }) => text)).toEqual([
+      'The agent wrote in that thread:\nMain',
+      'The user wrote in that thread:\nChild task',
+      'The agent wrote in that thread:\nChild answer',
+      'The user wrote in that thread:\nSide'
+    ])
+  })
 })
 
 describe('time', () => {
