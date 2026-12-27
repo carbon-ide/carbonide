@@ -1324,6 +1324,8 @@ body,
 }
 
 .ui-tree-item {
+  /* Keeps hidden text in its row. Otherwise it can lie below the window and make the whole page scroll. */
+  position: relative;
   display: flex;
   flex: 1 0 auto;
   gap: 6px;

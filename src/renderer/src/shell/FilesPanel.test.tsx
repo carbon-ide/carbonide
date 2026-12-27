@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, expect, it, vi } from 'vitest'
@@ -61,6 +65,22 @@ it('opens a file with the keyboard that took the place of a folder', async () =>
   await user.keyboard('{Enter}')
   expect(preview).toHaveBeenCalledExactlyOnceWith({ path: 'pkg', bases: ['/copies/1'] })
   expect(folder).toHaveAttribute('aria-expanded', 'true')
+})
+
+it('keeps the hidden text of a closed folder in its row, so it cannot make the page scroll', async () => {
+  const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
+  const style = document.createElement('style')
+  style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
+  document.head.append(style)
+  try {
+    const { user } = await setup({ files: ['pkg/', 'pkg/a.ts'] }, { 'pkg/a.ts': [{ runId: 'run', cwd: '/copies/1' }] })
+    await user.click(screen.getByRole('treeitem', { name: 'pkg' }))
+    const text = screen.getByText('has changes')
+    expect(getComputedStyle(text).position).toBe('absolute')
+    expect(getComputedStyle(text.closest('.ui-tree-item')!).position).toBe('relative')
+  } finally {
+    style.remove()
+  }
 })
 
 it('has a row for each run that changed a file, and says which version it shows', async () => {
