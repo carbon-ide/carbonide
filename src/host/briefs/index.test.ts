@@ -1893,6 +1893,19 @@ describe('git operations', () => {
     }
   })
 
+  it('shows a brief as current when git fails but a version seen before has the same code', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+    vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'carbonide-no-git-')))
+    put(root, GREET_PATH, CHANGED)
+    await index.refresh()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'Says hi' })
+  })
+
   it('still sees an operation when git cannot run', async () => {
     const root = conflicted()
     expect(() => git(root, 'merge', 'other')).toThrow()

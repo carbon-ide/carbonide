@@ -491,14 +491,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         source.status === 'ok' &&
         sameCode(version, hashesOf(path, source.id, source.text), node.symbol)
       const key = brief ? versionKey(path, brief.inputHash) : ''
-      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () =>
-        isSame(old.committed.get(key))
-      )
+      // When git failed, that does not prove that this code changed. A version seen before can still tell.
+      const version = (): SourceFileHashes | undefined =>
+        old.committed.get(key) ?? (old.unknown.has(key) ? knownHashes(key) : undefined)
+      const status = briefStatus(brief, source.status === 'ok' ? source.id : null, () => isSame(version()))
       let markStatus: MarkPlace['status'] = !brief && isBlocked(stored, target) ? 'unknown' : status
-      if (brief && status === 'stale' && old.unknown.has(key)) {
-        // Git failed, which does not prove that this code changed. A version seen before can still tell.
-        const version = knownHashes(key)
-        markStatus = !version ? 'unknown' : isSame(version) ? 'current' : 'stale'
+      if (brief && status === 'stale' && old.unknown.has(key) && !version()) {
+        markStatus = 'unknown'
       }
       if (source.status === 'unreadable') {
         markStatus = 'unreadable'
