@@ -377,6 +377,29 @@ describe('createHostRuntime', () => {
       }
     })
 
+    it('passes on nothing more from a host that is being replaced', async () => {
+      const { runtime, children, ports } = setup()
+      const events: ChatEvent[] = []
+      runtime.onChatEvent((event) => events.push(event))
+      const emit = (port: FakePort | undefined, event: object): void => {
+        const payload = { chatId: 'chat-1', event }
+        port?.emit('message', { data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } } })
+      }
+      emit(ports[0], { type: 'session.started', sessionId: 'old', provider: 'fake', cwd: '/tmp/run' })
+      const restarting = runtime.restart()
+      const cancelled = { type: 'session.ended', sessionId: 'old', reason: 'cancelled' }
+      const types = ['session.started', 'session.ended', 'warning']
+      emit(ports[0], cancelled)
+      expect(events.map(({ event }) => event.type)).toEqual(types)
+
+      children[0]?.emit('exit', 0)
+      await restarting
+      emit(ports[0], cancelled)
+      expect(events.map(({ event }) => event.type)).toEqual(types)
+      emit(ports[1], { type: 'session.started', sessionId: 'new', provider: 'fake', cwd: '/tmp/run' })
+      expect(events.at(-1)?.event).toMatchObject({ type: 'session.started', sessionId: 'new' })
+    })
+
     it('gives up a restart when the app closes', async () => {
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       const { runtime, children, finish } = setup()

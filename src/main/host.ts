@@ -418,7 +418,10 @@ export function createHostRuntime(options: {
     child = nextChild
     port = channel.port2
     port.on('message', (event) => {
-      handleHostMessage(event.data)
+      // A host that was let go of can still end its turns, but the window has already been told that they ended.
+      if (port === channel.port2) {
+        handleHostMessage(event.data)
+      }
     })
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
