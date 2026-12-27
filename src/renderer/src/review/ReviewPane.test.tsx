@@ -217,6 +217,25 @@ describe('the files of a run', () => {
     expect(pane().queryByText('one')).not.toBeInTheDocument()
   })
 
+  it('draws only the lines around the wanted one of a long file, and more when asked', async () => {
+    const { workspace, id, emit, send, click, pane } = await setup()
+    await send('Where?')
+    emit(id, { type: 'text', text: 'See `app/long.txt:5000`.' })
+    const text = Array.from({ length: 9000 }, (_, index) => `row ${index + 1}\n`).join('')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile(text, { path: 'app/long.txt' }) })
+    await click('`app/long.txt:5000`')
+    const body = pane().getByText('row 5000').closest('.diff__body')!
+    const rows = () => [...body.querySelectorAll('.diff__text')].map((row) => row.textContent)
+    const ends = () => [rows()[0], rows().at(-1), rows().length]
+    expect(pane().getByText('row 5000').closest('.is-current')).not.toBeNull()
+    expect(ends()).toEqual(['row 4001', 'row 6000', 2000])
+    await click('Show 2000 more lines')
+    expect(ends()).toEqual(['row 4001', 'row 8000', 4000])
+    expect(pane().getByRole('button', { name: 'Show 1000 more lines' })).toBeInTheDocument()
+    await click('Show 2000 earlier lines')
+    expect(ends()).toEqual(['row 2001', 'row 8000', 6000])
+  })
+
   it('opens from the preview of a link without a line, but not for a file outside of the project', async () => {
     const { files, workspace, id, emit, send, click, pane } = await setup()
     await send('Where else?')

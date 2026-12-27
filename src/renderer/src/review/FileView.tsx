@@ -6,7 +6,14 @@ import { CommentForm } from './CommentForm'
 import { preview } from './previews'
 import { useLoaded } from './useLoaded'
 
+/** How many lines are drawn at first, and how many each button adds. A file can have a million short lines. */
 const MAX_LINES = 2000
+
+/** The lines to draw first: the start of the file, or the lines around the wanted one. */
+function windowAround(wanted: number | null, count: number): { from: number; to: number } {
+  const from = Math.max(0, Math.min((wanted ?? 0) - MAX_LINES / 2, count - MAX_LINES))
+  return { from, to: from + MAX_LINES }
+}
 
 function Source({
   path,
@@ -21,17 +28,25 @@ function Source({
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
   const lines = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n'), [text])
-  const [full, setFull] = useState(wanted !== null && wanted > MAX_LINES)
+  const [range, setRange] = useState(() => windowAround(wanted, lines.length))
   const [commenting, setCommenting] = useState<number | null>(null)
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     body.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'center' })
   }, [wanted])
-  const shown = full ? lines : lines.slice(0, MAX_LINES)
+  // The agent can make the file shorter, and then the range can start after its end.
+  const from = Math.min(range.from, windowAround(lines.length, lines.length).from)
+  const shown = lines.slice(from, range.to)
+  const after = lines.length - from - shown.length
   return (
     <div className="diff__body" ref={body}>
+      {from > 0 ? (
+        <Button size="small" kind="secondary" onClick={() => setRange({ ...range, from: Math.max(0, from - MAX_LINES) })}>
+          {`Show ${Math.min(from, MAX_LINES)} earlier lines`}
+        </Button>
+      ) : null}
       {shown.map((code, index) => {
-        const number = index + 1
+        const number = from + index + 1
         return (
           <div key={number}>
             <div className={number === wanted ? 'diff__cell is-current' : 'diff__cell'}>
@@ -55,9 +70,9 @@ function Source({
           </div>
         )
       })}
-      {shown.length < lines.length ? (
-        <Button size="small" kind="secondary" onClick={() => setFull(true)}>
-          {`Show ${lines.length - shown.length} more lines`}
+      {after > 0 ? (
+        <Button size="small" kind="secondary" onClick={() => setRange({ ...range, to: range.to + MAX_LINES })}>
+          {`Show ${Math.min(after, MAX_LINES)} more lines`}
         </Button>
       ) : null}
     </div>
