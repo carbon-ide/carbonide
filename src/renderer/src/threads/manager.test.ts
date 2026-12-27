@@ -230,15 +230,18 @@ describe('the thread list', () => {
 })
 
 describe('a request for briefs', () => {
-  const BUSY =
-    'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
-
   it('goes to an idle open thread at once, and is not queued while the agent works', async () => {
     const { manager, api, emit, get, talk } = await setup()
     const id = await talk('Work', null)
     manager.setDraft(id, { text: 'Half a thought' })
-    expect(manager.askForBriefs('Write these briefs', false)).toBe(false)
-    expect(texts(get(id).items).at(-1)).toBe(BUSY)
+    // A side chat in the main view hides the thread that the request is for.
+    manager.startSide(id, {})
+    manager.setWide(true)
+    expect(manager.getState().wide).toBe(true)
+    const { items } = get(id)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('busy')
+    expect(manager.getState().wide).toBe(false)
+    expect(get(id).items).toEqual(items)
     emit(id, { type: 'session.ended', reason: 'completed' })
     await vi.advanceTimersByTimeAsync(0)
     expect(api.send).toHaveBeenCalledOnce()
@@ -260,8 +263,9 @@ describe('a request for briefs', () => {
     emit(id, { type: 'session.ended', reason: 'cancelled' })
     await vi.advanceTimersByTimeAsync(0)
     expect(get(id).running).toBe(false)
-    expect(manager.askForBriefs('Write these briefs', false)).toBe(false)
-    expect(texts(get(id).items).at(-1)).toBe(BUSY)
+    const { items } = get(id)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('busy')
+    expect(get(id).items).toEqual(items)
     expect(manager.getState().live[id]?.queue.map((entry) => entry.draft.text)).toEqual(['Next'])
     expect(api.send).toHaveBeenCalledOnce()
   })

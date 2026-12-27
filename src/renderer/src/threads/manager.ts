@@ -1841,10 +1841,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   /**
    * Sends a request for briefs to the open thread or to a new one. What the user is writing stays where it is. The
-   * request never waits in the queue. Returns false when nothing was sent. When the thread is busy or has no permission
-   * mode, a note in it says so.
+   * request never waits in the queue. Returns false when nothing was sent, and 'busy' when that is because the thread
+   * works or has messages that wait. The caller shows that reason, because a note would split the reply that the agent
+   * is writing. Without a permission mode, a note in the thread says so.
    */
-  function askForBriefs(prompt: string, startNew: boolean): boolean {
+  function askForBriefs(prompt: string, startNew: boolean): boolean | 'busy' {
     if (disposed || (!startNew && !hasSession())) {
       return false
     }
@@ -1859,11 +1860,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const draft: Draft = { ...EMPTY_MESSAGE, text: prompt }
     open(thread.id)
     if (thread.running || chatState(state, thread).queue.length > 0) {
-      note(
-        thread.id,
-        'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
-      )
-      return false
+      return 'busy'
     }
     if (!effectiveMode(wantedMode(thread), recipientOf(senderOf(thread), draft).taker)) {
       note(thread.id, 'The request for briefs was not sent. Choose a permission mode first, then ask again.')

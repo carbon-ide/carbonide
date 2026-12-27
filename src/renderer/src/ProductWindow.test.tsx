@@ -1215,16 +1215,28 @@ describe('ProductWindow', () => {
       expect(panel).toBeVisible()
     })
 
-    it('opens a closed chat that is busy, which says why nothing was sent', async () => {
+    it('opens a closed chat that is busy, and says why nothing was sent until a request is sent', async () => {
       const { user, chat } = await openWithAgent()
       await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
       await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
       await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
       await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      const reason = /was not sent, because this chat is busy/
+      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
       const panel = document.getElementById('chat-panel')!
-      expect(await within(panel).findByText(/was not sent, because this chat is busy/)).toBeVisible()
-      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
+      expect(panel).toBeVisible()
+      expect(within(panel).queryByText(reason)).not.toBeInTheDocument()
       expect(chat.send).toHaveBeenCalledOnce()
+
+      const { chatId } = chat.send.mock.calls[0]![0]
+      act(() => {
+        for (const [listener] of chat.onEvent.mock.calls) {
+          listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+        }
+      })
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
+      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
     })
 
     it('sends to the open chat, and leaves out what git brought in the meantime', async () => {

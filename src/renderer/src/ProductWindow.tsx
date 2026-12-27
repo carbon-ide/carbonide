@@ -77,6 +77,9 @@ const PANEL_COMMANDS: Array<{ panel: Panel; name: string; shortcut: string }> = 
 
 const PALETTE_COMMAND = 'palette'
 
+const CHAT_BUSY =
+  'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
+
 const MAP_TAB = 'map'
 const SETTINGS_TAB = 'settings'
 const THEME_TAB = 'theme:'
@@ -684,9 +687,14 @@ export function ProductWindow(): ReactElement {
       pushLine(reason)
       return
     }
-    // The chat shows the request, or says why it was not sent.
     openPanel('right', true)
-    manager.askForBriefs(request.prompt, startNew)
+    const sent = manager.askForBriefs(request.prompt, startNew)
+    if (sent === 'busy') {
+      setError(CHAT_BUSY)
+      pushLine(CHAT_BUSY)
+    } else if (sent) {
+      setShownError((current) => (current?.text === CHAT_BUSY ? null : current))
+    }
   }
 
   const askForBriefs = async (ids: string[]): Promise<void> => {
