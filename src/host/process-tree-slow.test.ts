@@ -531,6 +531,17 @@ describe('ending processes where the list is made by a program', () => {
     await result(ending)
   })
 
+  it('sends nothing more to a root that was killed on its own when a list that was begun before still shows it', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listed = ['4 0 500', '501 4 1000'].join('\n')
+    // The look begins at 2 seconds and ends at 2.3 seconds.
+    listTimes = [3000]
+    checkTime = 300
+    const root = { pid: 501, startedAt: 1000, started: '1000' }
+    await result(endProcesses({ roots: [root], tags: [] }, 4000))
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGKILL']])
+  })
+
   it('reports the start of an agent from the list, and its end while something below it still runs', async () => {
     listed = [OTHER, SERVER, WORKER].join('\n')
     listTimes = [50]

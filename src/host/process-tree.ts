@@ -354,8 +354,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   /** When SIGKILL replaces SIGTERM. Set once, so a later round does not start with SIGTERM again. */
   let killFrom: number | null = null
   /**
-   * The processes that got SIGKILL: the starts of each number, undefined when it was not known. None gets a second
-   * one, because another process can have the number by then. A list that was begun before can still show the process
+   * The processes that got SIGKILL: the starts of each number, undefined when it was not known. None gets another
+   * signal, because another process can have the number by then. A list that was begun before can still show the process
    * that is gone. A different start shows a later process of the target, which gets its own SIGKILL.
    */
   const killed = new Map<number, (string | undefined)[]>()
@@ -394,12 +394,16 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return found
   }
 
-  function kill(pid: number, started: string | undefined): void {
+  function wasKilled(pid: number, started: string | undefined): boolean {
     const starts = killed.get(pid) ?? []
     // Without both starts, nothing tells the process that was killed from a later one.
     const comparable = started !== undefined && !starts.includes(undefined)
-    if (starts.length === 0 || (comparable && !starts.includes(started))) {
-      killed.set(pid, [...starts, started])
+    return starts.length > 0 && (!comparable || starts.includes(started))
+  }
+
+  function kill(pid: number, started: string | undefined): void {
+    if (!wasKilled(pid, started)) {
+      killed.set(pid, [...(killed.get(pid) ?? []), started])
       signal(pid, 'SIGKILL')
     }
   }
@@ -443,7 +447,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     const id = `${pid} ${started}`
     if (force) {
       kill(pid, started)
-    } else if (!asked.has(id)) {
+    } else if (!asked.has(id) && !wasKilled(pid, started)) {
       asked.add(id)
       signal(pid, 'SIGTERM')
     }
