@@ -13,7 +13,7 @@ import {
 } from '../shared/shell'
 import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { FRAME_SCHEME } from '../shared/visual'
-import { frameResponse, isAllowedFrameUrl } from './frames'
+import { frameResponse, isAllowedFrameUrl, NETWORK_SWITCHES } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { createMcpSignIn } from './mcp-login'
@@ -29,7 +29,10 @@ if (!singleInstance) {
   app.quit()
 }
 
-// Electron takes this only before it is ready.
+// Electron takes these only before it is ready.
+for (const [name, value] of NETWORK_SWITCHES) {
+  app.commandLine.appendSwitch(name, value)
+}
 protocol.registerSchemesAsPrivileged([{ scheme: FRAME_SCHEME, privileges: { standard: true, secure: true } }])
 
 let quitting = false

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FRAME_SCHEME, FRAME_URL } from '../shared/visual'
-import { frameResponse, isAllowedFrameUrl } from './frames'
+import { frameResponse, isAllowedFrameUrl, NETWORK_SWITCHES } from './frames'
 import { createMainWindowOptions } from './window'
 
 function policyOf(text: string): Record<string, string> {
@@ -48,6 +48,22 @@ describe('the page that shows HTML of an agent', () => {
     const policy = policyOf(/content="(default-src[^"]*)"/.exec(html)?.[1] ?? '')
     expect(policy['frame-src']).toBe(`'self' blob: ${FRAME_SCHEME}:`)
     expect(policy['script-src']).toBe("'self'")
+  })
+})
+
+describe('the network of the window', () => {
+  it('finds no other computer, because the policy of a page does not cover WebRTC', () => {
+    const switches = new Map(NETWORK_SWITCHES)
+    expect(switches.get('host-resolver-rules')?.split(', ')).toEqual([
+      'MAP * ~NOTFOUND',
+      // `npm run dev` serves the renderer from here.
+      'EXCLUDE localhost',
+      'EXCLUDE 127.0.0.1',
+      'EXCLUDE ::1',
+      'EXCLUDE [::1]'
+    ])
+    // A proxy would look the names up itself.
+    expect(switches.has('no-proxy-server')).toBe(true)
   })
 })
 
