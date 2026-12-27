@@ -18,7 +18,8 @@ import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { FilesResult } from '../shared/chat'
-import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
+import { DEFAULT_SETTINGS, IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
+import { CARBONIDE_DARK } from '../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
@@ -48,6 +49,10 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
   return {
     userDataDir: dir,
     getWindow: () => null,
+    themes: {
+      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
+      settingsChanged: vi.fn()
+    },
     host: {
       start: () => undefined,
       stop: async () => undefined,
@@ -278,14 +283,26 @@ describe('settings IPC', () => {
     settingsSet?.({}, { chat })
     expect(readSettings(dir).chat).toEqual(chat)
 
-    settingsSet?.({}, { theme: 'docs', chat: 'damaged' })
-    expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat })
+    settingsSet?.({}, { theme: { light: 'docs', dark: 7 }, chat: 'damaged' })
+    expect(readSettings(dir)).toMatchObject({ theme: { ...DEFAULT_SETTINGS.theme, light: 'docs' }, chat })
     settingsSet?.({}, null)
     expect(readSettings(dir).chat).toEqual(chat)
 
     settingsSet?.({}, { chat: { ...chat, lastChoice: { provider: 'gone' }, customModels: [null, ...chat.customModels] } })
     const { lastChoice: _damaged, ...rest } = chat
     expect(readSettings(dir).chat).toEqual(rest)
+  })
+
+  it('answers with the current theme at once, and tells the themes about a new choice', () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-settings-ipc-')), vi.fn())
+    handlers.clear()
+    registerIpc(context)
+    const event: { returnValue?: unknown } = {}
+    handlers.get(IPC_CHANNELS.themeCurrent)?.(event)
+    expect(event.returnValue).toEqual(context.themes.state())
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: { mode: 'light' } })
+    expect(readSettings(context.userDataDir).theme.mode).toBe('light')
+    expect(context.themes.settingsChanged).toHaveBeenCalledOnce()
   })
 })
 
@@ -754,8 +771,8 @@ describe('threads IPC', () => {
     handlers.clear()
     registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: { listHidden: true } })
-    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: 'docs' })
-    expect(readSettings(dir)).toMatchObject({ theme: 'docs', chat: { listHidden: true, listWidth: 220 } })
+    handlers.get(IPC_CHANNELS.settingsSet)?.({}, { theme: { mode: 'light' } })
+    expect(readSettings(dir)).toMatchObject({ theme: { mode: 'light' }, chat: { listHidden: true, listWidth: 220 } })
     // A damaged patch does not reset what is saved.
     handlers.get(IPC_CHANNELS.settingsSet)?.({}, { chat: [] })
     expect(readSettings(dir).chat.listHidden).toBe(true)

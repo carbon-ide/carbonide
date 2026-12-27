@@ -37,7 +37,7 @@ import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
 import { shownMedia, textParts } from './transcriptText'
 import { Button, Checkbox, Field, IconButton, Select, dialogJustClosed } from './ui'
-import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
+import { CaretDownIcon, CloseIcon, CopyIcon } from './ui/icons/Icon'
 
 function PermissionCard({
   ask,
@@ -552,7 +552,7 @@ export function SubagentPane({
           <>
             <PlaceButton wide={wide} manager={manager} />
             <IconButton label="Close subagent" onClick={() => manager.closeSubagent()}>
-              <XCircleIcon size={16} />
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}
@@ -912,7 +912,7 @@ export function ThreadPane({
           <>
             <PlaceButton wide={wide} manager={manager} />
             <IconButton label={`Close ${name.toLowerCase()}`} onClick={() => manager.closeSide()}>
-              <XCircleIcon size={16} />
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}
