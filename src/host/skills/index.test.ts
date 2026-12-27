@@ -23,7 +23,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SkillsResult } from '../../shared/skills'
 import { loadProjectInstructions } from '../adapters/instructions'
 import { canCreateSymlink } from '../agent-runs.fixtures'
-import { commitAll, git, makeProject, put } from '../briefs/testkit'
+import { commitAll, git, interruptGit, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
 import * as skills from './index'
@@ -43,6 +43,7 @@ const LINKS = canCreateSymlink()
 const folders: string[] = []
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   disk.before = null
   disk.resolve = null
   for (const folder of folders.splice(0)) {
@@ -638,6 +639,17 @@ describe('why an agent cannot write briefs', () => {
     const { askRefusal } = await checkSkills(root)
     expect(askRefusal).toContain(`An agent needs ${INITIALIZE} to`)
     expect(askRefusal).toContain('newer Carbonide')
+  })
+
+  it.skipIf(process.platform === 'win32')('is that git could not tell what the copy would have', async () => {
+    const root = project({ '.gitignore': '.carbon/\n' })
+    await add(root)
+    commitAll(root)
+    for (const pattern of ['*"check-ignore -z"*', '*show-prefix*']) {
+      interruptGit(pattern, 1, 'kill -9 $$')
+      expect((await checkSkills(root)).askRefusal).toContain('Git could not tell')
+      expect((await checkSkills(root)).askRefusal).toContain('Git ignores')
+    }
   })
 
   it.skipIf(!LINKS)('is that AGENTS.md is a link to a skill that is not there', async () => {

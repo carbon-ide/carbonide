@@ -388,15 +388,21 @@ function isBelowLink(root: string, path: string, known: Map<string, boolean>): b
 
 /**
  * Whether an agent run gets a git worktree, which leaves out what git ignores. Without commits, or when git ignores the
- * project folder itself, a run copies the whole folder instead. `agent-runs.ts` decides that by the same rules.
+ * project folder itself, a run copies the whole folder instead. `agent-runs.ts` decides that by the same rules. Null when
+ * the project uses git and git could not tell.
  */
-export async function gitRunsUseWorktree(root: string): Promise<boolean> {
-  // Fails when there are no commits.
-  const prefix = firstLine(await runGit(root, ['rev-parse', '--show-prefix', 'HEAD']))?.split(/\r?\n/)[0]
+export async function gitRunsUseWorktree(root: string): Promise<boolean | null> {
+  const result = await runGit(root, ['rev-parse', '--show-prefix', '--verify', '--quiet', 'HEAD'])
+  const prefix = firstLine(result)?.split(/\r?\n/)[0]
   if (prefix === undefined) {
-    return false
+    // Git answers 1 when there are no commits.
+    return result.code === 1 || result.noRepository || !hasGitEntry(root) ? false : null
   }
-  return prefix === '' || (await gitIgnoredPaths(root, ['package.json'])).ignored.length === 0
+  if (prefix === '') {
+    return true
+  }
+  const { ignored, failed } = await gitIgnoredPaths(root, ['package.json'])
+  return ignored.length > 0 ? false : failed ? null : true
 }
 
 /** The top folder of the checkout. Null when git could not tell. */

@@ -30,6 +30,7 @@ import {
   commitAll,
   git,
   heapUsed,
+  interruptGit,
   makeProject,
   put,
   waitFor,
@@ -113,26 +114,6 @@ function ignoredIds(index: BriefIndex): string[] {
 
 function read(root: string, path: string): string {
   return readFileSync(join(root, path), 'utf8')
-}
-
-/** Puts a git first in PATH that runs a shell script before command number `turn` that fits the pattern. */
-function interruptGit(pattern: string, turn: number, script: string): void {
-  const path = process.env.PATH ?? ''
-  const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
-  const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
-  put(
-    tools,
-    'git',
-    `#!/bin/sh
-case "$*" in ${pattern})
-  echo >> '${tools}/turns'
-  if [ $(wc -l < '${tools}/turns') -eq ${turn} ]; then ${script}; fi;;
-esac
-exec '${real}' "$@"
-`
-  )
-  chmodSync(join(tools, 'git'), 0o755)
-  vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
 }
 
 describe('saving briefs', () => {
@@ -531,6 +512,28 @@ describe('marking briefs', () => {
     const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
     expect(ignoredIds(index)).toEqual([])
     await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+  })
+
+  it.skipIf(process.platform === 'win32')('asks again later when git could not tell whether runs use a worktree', async () => {
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    interruptGit('*show-prefix*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(ignoredIds(index)).toEqual([])
+    await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+  })
+
+  it.skipIf(process.platform === 'win32')('marks no card when git could not tell whether it ignores the whole project', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    put(top, '.gitignore', 'sandbox/\n')
+    put(top, 'sandbox/app/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(top, 'sandbox/app/app/page.tsx', 'export default function Page() { return null }\n')
+    commitAll(top)
+    // The second of these questions is the one about `package.json`.
+    interruptGit('*"check-ignore -z"*', 2, 'kill -9 $$')
+    const index = await open(join(top, 'sandbox/app'))
+    expect(index.snapshot()?.briefs['file:app/page.tsx']).toBeDefined()
+    expect(ignoredIds(index)).toEqual([])
   })
 
   it('never lists .carbon files in the inventory', () => {

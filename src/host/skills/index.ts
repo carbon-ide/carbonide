@@ -100,7 +100,10 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
 const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
 
-const runningLinks = new Map<string, Promise<GitLinkAnswer>>()
+const COPY_UNKNOWN =
+  'Git could not tell whether the copy that an agent works in would have the brief skills. Check that git works here, then ask again.'
+
+const runningLinks =new Map<string, Promise<GitLinkAnswer>>()
 const runningIgnored = new Map<string, Promise<IgnoredPaths>>()
 
 /** Joins the same question to git while that still runs, so checks do not pile up processes when git hangs. */
@@ -155,15 +158,41 @@ function leadsOutside(top: string, full: string): boolean {
   }
 }
 
-/** The needed files that an agent's copy lacks, because a run leaves out links that lead out of what it copies. */
-async function neededOutside(folder: string): Promise<string[]> {
+/**
+ * Why the copy that an agent works in would lack the skills, or lose the new briefs. Null when it would not. `answer` is
+ * what git said about the needed files. It always has `failed` set for a project without git, where that is no problem.
+ */
+async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): Promise<string | null> {
+  const lost = ignored
+    .filter((path) => path === BRIEF_PROBE || NEEDED_SKILL_FILES.includes(path))
+    .map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
   const outside = (top: string): string[] => NEEDED_SKILL_FILES.filter((path) => leadsOutside(top, join(folder, path)))
-  const found = outside(folder)
-  if (found.length === 0 || !(await gitRunsUseWorktree(folder))) {
-    return found
+  let left = outside(folder)
+  if (lost.length === 0 && left.length === 0 && !failed) {
+    return null
   }
-  // A worktree has the whole repository, so a link to another folder of it still works there.
-  return outside((await gitTopFolder(folder)) ?? folder)
+  const useWorktree = await gitRunsUseWorktree(folder)
+  if (useWorktree === null) {
+    return COPY_UNKNOWN
+  }
+  if (useWorktree && left.length > 0) {
+    const top = await gitTopFolder(folder)
+    if (top === null) {
+      return COPY_UNKNOWN
+    }
+    // A worktree has the whole repository, so a link to another folder of it still works there.
+    left = outside(top)
+  }
+  if (left.length > 0) {
+    return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
+  }
+  if (!useWorktree) {
+    return null
+  }
+  if (lost.length > 0) {
+    return `Git ignores ${lost.join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
+  }
+  return failed ? COPY_UNKNOWN : null
 }
 
 /**
@@ -176,11 +205,10 @@ export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState>
     return state
   }
   const texts = new Set([...removals, ...changes].map(({ path }) => path))
-  const needed = [...NEEDED_SKILL_FILES, BRIEF_PROBE]
-  const paths = [...new Set([...texts, ...needed])]
+  const paths = [...new Set([...texts, ...NEEDED_SKILL_FILES, BRIEF_PROBE])]
   const key = JSON.stringify([folder, ...paths])
-  const { ignored } = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
-  const ignoredTexts = ignored.filter((path) => texts.has(path))
+  const answer = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
+  const ignoredTexts = answer.ignored.filter((path) => texts.has(path))
   const result =
     ignoredTexts.length === 0
       ? state
@@ -194,17 +222,8 @@ export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState>
   if (state.askRefusal) {
     return result
   }
-  const outside = await neededOutside(folder)
-  if (outside.length > 0) {
-    const askRefusal = `An agent needs ${outside.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
-    return { ...result, askRefusal }
-  }
-  const lost = ignored.filter((path) => needed.includes(path)).map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
-  if (lost.length === 0 || !(await gitRunsUseWorktree(folder))) {
-    return result
-  }
-  const askRefusal = `Git ignores ${lost.join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
-  return { ...result, askRefusal }
+  const askRefusal = await copyRefusal(folder, answer)
+  return askRefusal === null ? result : { ...result, askRefusal }
 }
 
 /** Whether the user saw exactly these changes, for files that are still what they were then. */

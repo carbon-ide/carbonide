@@ -51,8 +51,9 @@ describe('whether agent runs use a worktree', () => {
     }
     host.discard(started.run.id)
     const answer = await gitRunsUseWorktree(root)
-    expect(answer).toBe(started.run.isolation === 'worktree')
-    return answer
+    const isWorktree = started.run.isolation === 'worktree'
+    expect(answer).toBe(isWorktree)
+    return isWorktree
   }
 
   function subfolder(path: string, ignore: string): { top: string; root: string } {
@@ -63,6 +64,13 @@ describe('whether agent runs use a worktree', () => {
     commitAll(top)
     return { top, root: join(top, path) }
   }
+
+  it('is not so without a repository, or without commits', async () => {
+    const root = makeProject()
+    expect(await usesWorktree(root)).toBe(false)
+    git(root, 'init', '-q', '-b', 'main')
+    expect(await usesWorktree(root)).toBe(false)
+  })
 
   it('is so for a normal folder of the repository, also when git ignores files in it', async () => {
     const { root } = subfolder('packages/web', 'next-env.d.ts\n')
