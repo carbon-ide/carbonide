@@ -62,12 +62,16 @@ describe('lineInProject', () => {
     expect(lineInProject(link, BASES)).toEqual({ path, line })
   })
 
-  it.each(['`app/page.tsx`', '`../other/page.tsx:2`', '/runs/running/page.tsx:2', '/runs/run/../two/page.tsx:2'])(
-    'leaves %s to the preview',
-    (link) => {
-      expect(lineInProject(link, BASES)).toBeNull()
-    }
-  )
+  it.each([
+    '`app/page.tsx`',
+    '`../other/page.tsx:2`',
+    '/runs/running/page.tsx:2',
+    '/runs/run/../two/page.tsx:2',
+    // Another folder on a disk that tells upper and lower case apart.
+    '/runs/Run/app/page.tsx:2'
+  ])('leaves %s to the preview', (link) => {
+    expect(lineInProject(link, BASES)).toBeNull()
+  })
 })
 
 describe('parseCsv', () => {

@@ -86,7 +86,11 @@ export function lineInProject(link: string, bases: string[]): { path: string; li
     return null
   }
   const { path, line } = place
-  const comparable = (name: string): string => name.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const comparable = (name: string): string => {
+    const slashed = name.replace(/\\/g, '/').replace(/\/+$/, '')
+    // Only Windows takes two names that differ in case for the same file.
+    return /^[a-z]:/i.test(slashed) ? slashed.toLowerCase() : slashed
+  }
   const named = comparable(path)
   const isAbsolute = /^(?:\/|~|[a-z]:)/.test(named)
   const isInside = !isAbsolute || bases.some((base) => named.startsWith(`${comparable(base)}/`))
