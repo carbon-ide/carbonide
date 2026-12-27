@@ -70,7 +70,16 @@ describe('saveAttachment', () => {
     expect(safeFileName('../../etc/passwd')).toBe('passwd')
     expect(safeFileName('..\\..\\a:b.txt')).toBe('a_b.txt')
     expect(safeFileName('..')).toBe('attachment')
-    expect(safeFileName(`${'a'.repeat(400)}.md`)).toHaveLength(123)
+    expect(safeFileName(`${'a'.repeat(400)}.md`)).toHaveLength(200)
+  })
+
+  it('saves a long name that takes several bytes for each character', async () => {
+    const { files, errors } = await saveAttachment(tempDir(), `${'图'.repeat(90)}.png`, new Uint8Array([1]))
+    expect(errors).toEqual([])
+    // 65 characters of 3 bytes and the extension take 199 bytes.
+    expect(files).toMatchObject([{ kind: 'image', name: `${'图'.repeat(65)}.png` }])
+    // One emoji is two units of a string and 4 bytes.
+    expect(safeFileName(`${'😀'.repeat(90)}.png`)).toBe(`${'😀'.repeat(49)}.png`)
   })
 
   it.each(['\n', '\u007f', '\u0092', '\u2028', '\u2029'])('saves a name with the control character %j', async (sign) => {

@@ -13,10 +13,25 @@ import {
 } from '../shared/chat'
 
 const KEEP_MS = 30 * 24 * 60 * 60 * 1000
-const MAX_NAME = 120
+/** Linux allows at most 255 bytes for a file name. */
+const MAX_NAME_BYTES = 200
 
 function savedDir(userDataDir: string): string {
   return join(userDataDir, 'chat-attachments')
+}
+
+/** The start of the text that fits into the limit, without cutting a character. */
+function cutToBytes(text: string, limit: number): string {
+  let bytes = 0
+  let end = 0
+  for (const character of text) {
+    bytes += Buffer.byteLength(character)
+    if (bytes > limit) {
+      break
+    }
+    end += character.length
+  }
+  return text.slice(0, end)
 }
 
 /** A name that every system accepts, without a way out of its folder. */
@@ -25,7 +40,8 @@ export function safeFileName(name: string): string {
     .replace(/[<>:"/\\|?*]/g, '_')
     .replace(/^\.+|[. ]+$/g, '')
   const extension = /\.[A-Za-z0-9]{1,10}$/.exec(cleaned)?.[0] ?? ''
-  return cleaned.slice(0, cleaned.length - extension.length).slice(0, MAX_NAME) + extension || 'attachment'
+  const stem = cleaned.slice(0, cleaned.length - extension.length)
+  return cutToBytes(stem, MAX_NAME_BYTES - extension.length) + extension || 'attachment'
 }
 
 async function describeFile(path: string): Promise<ChatFile | string> {
