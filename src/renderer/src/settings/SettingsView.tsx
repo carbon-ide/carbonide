@@ -133,7 +133,8 @@ export function SettingsView({
       .catch(() => ({ ok: false, error: 'The themes folder could not be opened.' }) as const)
     setThemeProblem(opened.ok ? null : opened.error)
   }
-  const ownThemes = [theme.light, theme.dark].flatMap(
+  // A theme that changed its type can be saved as both choices.
+  const ownThemes = [...new Set([theme.light, theme.dark])].flatMap(
     (id) => themes?.themes.find((entry) => entry.id === id && !isBuiltInTheme(id)) ?? []
   )
   const view = (title: string, name: 'announceMessages' | 'announceSteps' | 'titleStatus', words: string): Setting => ({

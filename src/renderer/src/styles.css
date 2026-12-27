@@ -2805,6 +2805,8 @@ body,
 }
 
 .settings-view__main {
+  /* Keeps hidden text in the part that scrolls. Otherwise it can lie below the window and make the whole page scroll. */
+  position: relative;
   flex: 1;
   min-width: 0;
   padding: 28px 32px;
@@ -2924,6 +2926,12 @@ body,
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.setting__body .ui-field,
+.setting__body .ui-select {
+  width: 100%;
+  max-width: 320px;
 }
 
 .setting__row + .setting__body:not(:empty) {

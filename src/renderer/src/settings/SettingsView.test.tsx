@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
@@ -103,6 +107,29 @@ describe('SettingsView', () => {
     expect(props.onSave).toHaveBeenLastCalledWith({ appearance: { font: 'Spline Sans Mono' } })
     await user.click(screen.getByRole('button', { name: 'Reset the panel sizes' }))
     expect(props.onResetPanels).toHaveBeenCalledOnce()
+  })
+
+  it('offers to edit a theme once when it is saved as both choices', () => {
+    show({ settings: { ...DEFAULT_SETTINGS, theme: { ...DEFAULT_SETTINGS.theme, light: 'kelp', dark: 'kelp' } } })
+    expect(screen.getAllByRole('button', { name: 'Edit Kelp' })).toHaveLength(1)
+  })
+
+  it('keeps hidden text in the part that scrolls, and lets the fields shrink', async () => {
+    const styles = join(dirname(fileURLToPath(import.meta.url)), '../styles.css')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
+    document.head.append(style)
+    try {
+      const { user } = show()
+      const [help] = screen.getAllByText(/^The arrow keys preview a theme/)
+      expect(getComputedStyle(help!).position).toBe('absolute')
+      expect(getComputedStyle(help!.closest('.settings-view__main')!).position).toBe('relative')
+      await user.click(screen.getByRole('button', { name: 'Threads' }))
+      const field = getComputedStyle(screen.getByLabelText('Title model').closest('.ui-field')!)
+      expect([field.width, field.maxWidth]).toEqual(['100%', '320px'])
+    } finally {
+      style.remove()
+    }
   })
 
   it('offers to edit only a theme of the user, and says why a theme was not made', async () => {
