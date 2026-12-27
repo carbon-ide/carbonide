@@ -52,10 +52,15 @@ const MAX_ROWS = 12
 /** A message about the run takes about this many rows. */
 const MESSAGE_ROWS = 4
 
+/** All of an open card but the rows: its border, head, brief and foot, and the space above and below the diff. */
+const OPEN_FRAME = 2 + 34 + 27 + 47 + 12
+/** A line that is too wide brings a scrollbar at the bottom, which must not take the room of the last row. */
+const SCROLLBAR = 15
+
 /** The height of a card with its diff. It grows with the change up to a limit, and the diff then scrolls. */
 export function openHeight(rows: number, hasMessage: boolean, hasRuns: boolean): number {
   const shown = Math.min(MAX_ROWS, Math.max(2, rows) + (hasMessage ? MESSAGE_ROWS : 0) + (hasRuns ? 1 : 0))
-  return 34 + 34 + shown * ROW_HEIGHT + 12 + 48
+  return OPEN_FRAME + shown * ROW_HEIGHT + SCROLLBAR
 }
 
 export function Code({ parts }: { parts: CodePart[] }): ReactElement {
