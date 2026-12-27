@@ -232,6 +232,8 @@ export type ThreadManagerOptions = {
   onLimit: () => OnLimit
   hasTitleModel: () => boolean
   notice: (text: string) => void
+  /** The chat is closed at first, so a saved thread that opens is not read yet. `setHidden` changes it later. */
+  hidden: boolean
   /** Gets the skills that the host left out, each time the catalog of the project is read. */
   onLeftOut?: (root: string, skills: LeftOutSkill[]) => void
   /** The host forgot the chats, because another folder was opened. It can be behind the same path. */
@@ -488,7 +490,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /** What the user sent from the composer, oldest first. */
   let history: Draft[] = []
   /** The chat is closed, so the user sees none of the threads. */
-  let hidden = false
+  let hidden = options.hidden
   /** The threads whose text field gets the focus when it is next on screen. */
   const wantsFocus = new Set<string>()
   /** Counts the reads of the catalog, so a slow one does not replace a newer one. */

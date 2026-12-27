@@ -57,8 +57,8 @@ export function useThreads(
   const reopening = useRef(false)
   /** The threads of the manager that was disposed last. */
   const last = useRef<typeof left>(null)
-  const latest = useRef({ preferences, notice, folder, defaultMode, delegates, onLeftOut })
-  latest.current = { preferences, notice, folder, defaultMode, delegates, onLeftOut }
+  const latest = useRef({ preferences, notice, hidden, folder, defaultMode, delegates, onLeftOut })
+  latest.current = { preferences, notice, hidden, folder, defaultMode, delegates, onLeftOut }
   if (folder && root !== null && (root !== knownFolder.root || !matchesFolder(folder, knownFolder.folder))) {
     setKnownFolder({ root, folder })
     if (knownFolder.folder && root === knownFolder.root) {
@@ -88,6 +88,8 @@ export function useThreads(
         return Boolean(endpoint.trim() && model.trim())
       },
       notice: (text) => latest.current.notice(text),
+      // The saved threads can be there before the effect below runs for this manager.
+      hidden: latest.current.hidden,
       onLeftOut: (from, skills) => latest.current.onLeftOut?.(from, skills),
       onReleased: () => setReleased((count) => count + 1)
     })
@@ -103,7 +105,7 @@ export function useThreads(
     }
   }, [api, root, released, replaced])
 
-  // Also while the saved threads are read, because the one that opens then is not on screen either.
+  // Also while the saved threads are read, because the chat can be closed or opened before they are there.
   useLayoutEffect(() => manager?.setHidden(hidden), [manager, hidden])
 
   const retry = useCallback(() => {
