@@ -39,6 +39,7 @@ describe('fileLinks', () => {
     'Go to [the part](#install)',
     'See [src/app/page.tsx](//203.0.113.5/share/page.tsx) and [a](<\\\\host\\share\\a.ts>)',
     'See [a](/\\host/share/a.ts), [b](\\/host/share/b.ts) and [c](%5C%5Chost/share/c.ts)',
+    'See [a](%2F%2Fhost/share/a.ts)',
     'See [a](file:////host/share/a.ts) and `//host/share/a.ts:3`',
     'So const r = handlers[event.type](payload) runs',
     'Use `handlers[type](src/a.ts)` or ``a ` [b](c/d.ts)`` or `require(a.ts`',
@@ -56,6 +57,8 @@ describe('lineInProject', () => {
   it.each([
     ['`app/page.tsx:2`', 'app/page.tsx', 2],
     ['[page](app/page.tsx#L3-L9)', 'app/page.tsx', 3],
+    ['[notes](docs/notes%23draft.md#L3)', 'docs/notes#draft.md', 3],
+    ['[page](app/%40modal/page.tsx:12)', 'app/@modal/page.tsx', 12],
     ['/runs/run/app/page.tsx:4', '/runs/run/app/page.tsx', 4],
     ['`c:/work/shop/app/page.tsx:5`', 'c:/work/shop/app/page.tsx', 5]
   ])('finds the line in %s', (link, path, line) => {

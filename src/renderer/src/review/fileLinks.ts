@@ -46,7 +46,8 @@ function placeOf(target: string, label?: string): FilePlace | null {
   const at = line ?? hashLine
   if (label !== undefined) {
     try {
-      path = decodeURI(path)
+      // The line is gone by now, so an escaped `#` is part of the name.
+      path = decodeURIComponent(path)
     } catch {
       // A name with a percent sign of its own.
     }
