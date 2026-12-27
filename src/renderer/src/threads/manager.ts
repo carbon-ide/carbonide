@@ -638,6 +638,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     )
   }
 
+  /** What brings a thread back when the user goes on in it. Its parent stays where it is. */
+  function broughtBack(): Pick<Thread, 'activeAt' | 'settledAt' | 'snoozedUntil' | 'archivedAt'> {
+    return { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null }
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
     set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
   }
@@ -979,12 +984,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       {
         ...(chosen ? choiceFields(chosen) : {}),
         title: thread.title || titleFrom(prompt),
-        activeAt: now(),
+        ...broughtBack(),
         unread: byItself && thread.unread,
-        settledAt: null,
-        // Only a message from the user brings a snoozed thread back.
-        snoozedUntil: byItself ? thread.snoozedUntil : null,
-        archivedAt: null,
+        // Only a message from the user brings a snoozed thread back. A queued one did that when it was written.
+        ...(byItself ? { snoozedUntil: thread.snoozedUntil } : {}),
         // A later change of the project's default is for new threads. While no agent is known, Supervised is only for
         // this message, so the thread keeps the mode that the user wants.
         mode: { value: taker && mode ? mode : wanted, folder },
@@ -1106,7 +1109,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         items: [...current.items, ...(unused ? [unused] : []), item],
         split: true
       }),
-      { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null }
+      broughtBack()
     )
     request(
       id,
@@ -1149,7 +1152,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else if (followUp === 'steer' && !hasUndelivered(thread) && takesSteer(senderOf(thread), draft)) {
       steer(id, entry)
     } else {
-      updateChat(id, (current) => ({ ...current, queue: [...current.queue, entry] }))
+      updateChat(
+        id,
+        (current) => {
+          const startedId = current.sending.find(({ item }) => item === current.starting)?.id
+          return {
+            ...current,
+            queue: [...current.queue, entry],
+            // A pause that holds nothing back any more must not hold back this message. After Stop, it must.
+            paused: current.status === 'stopping' ? current.paused : staysPaused(current, startedId)
+          }
+        },
+        broughtBack()
+      )
     }
   }
 
@@ -1166,10 +1181,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     if (status === 'idle') {
       const [next] = queue
-      // The user is done with a thread that is settled or archived, so only a message sent now goes on there.
-      const isOver = [thread, find(thread.parentId)].some((entry) => entry && (entry.settledAt ?? entry.archivedAt) !== null)
       // One that is still on its way can come back to its place, so the ones after it wait.
-      const isDue = next && (urgent.includes(next.id) || (!paused && !isOver && !awaitsSteer(current)))
+      const isDue = next && (urgent.includes(next.id) || (!paused && !awaitsSteer(current)))
       if (next && isDue && editing !== next.id && sending.length === 0) {
         post(id, next.draft, { ...modelFor(senderOf(thread), next.draft), queuedId: next.id })
       }
@@ -1609,15 +1622,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
         })
       })
     apply(change, limitOf)
+    if (done) {
+      pauseQueues(id)
+    }
     undoable(label, () => {
       apply({ pinned, settledAt, snoozedUntil, archivedAt }, (entry) => stopped.get(entry.limit) ?? entry.limit)
-      advanceWithSides(id)
     })
   }
 
-  /** The user goes on with a thread that was settled or archived, and its queue and those of its side chats waited. */
-  function advanceWithSides(id: string): void {
-    state.threads.filter((entry) => entry.id === id || entry.parentId === id).forEach((entry) => advance(entry.id))
+  /**
+   * The thread is settled or archived now, so what waits in its queue and in those of its side chats and child threads
+   * needs Resume or Send now, as after Stop.
+   */
+  function pauseQueues(id: string): void {
+    for (const thread of state.threads.filter((entry) => entry.id === id || entry.parentId === id)) {
+      if (staysPaused({ ...chatState(state, thread), paused: true })) {
+        setLive(thread.id, { paused: true })
+      }
+    }
   }
 
   /**
@@ -1738,7 +1760,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       )
     )
     if (swept.some((thread, index) => thread !== state.threads[index])) {
+      const settled = swept.filter(({ settledAt }, index) => settledAt !== null && state.threads[index]?.settledAt === null)
       set({ threads: swept })
+      settled.forEach(({ id }) => pauseQueues(id))
     }
     resumeReset(asks)
   }
@@ -1976,6 +2000,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       advance(id)
     },
     resumeQueue: (id: string): void => {
+      update(id, (thread) => ({ ...thread, ...broughtBack() }))
       setLive(id, { paused: false })
       advance(id)
     },
@@ -2282,10 +2307,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       place(id, 'Archived', { archivedAt: now(), snoozedUntil: null, pinned: null })
     },
     /** Back to the active threads. The week of inactivity starts again. */
-    reopen: (id: string): void => {
-      update(id, (thread) => ({ ...thread, settledAt: null, snoozedUntil: null, archivedAt: null, activeAt: now() }))
-      advanceWithSides(id)
-    },
+    reopen: (id: string) =>
+      update(id, (thread) => ({ ...thread, settledAt: null, snoozedUntil: null, archivedAt: null, activeAt: now() })),
     setNeverSettle: (id: string, neverSettle: boolean) => update(id, (thread) => ({ ...thread, neverSettle })),
 
     /** Puts a pinned thread before another one, or last. */

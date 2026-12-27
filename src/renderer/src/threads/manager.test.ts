@@ -227,6 +227,115 @@ describe('the thread list', () => {
   })
 })
 
+describe('the queue of a thread that is settled, archived or snoozed', () => {
+  /** A thread with a side chat that works. `write` sends a follow-up, which waits in the queue while a turn runs. */
+  const withSide = async () => {
+    const rail = await setup()
+    const id = await rail.talk('Work')
+    rail.manager.startSide(id, { text: 'Why?' })
+    const side = rail.manager.getState().sideId ?? ''
+    await vi.advanceTimersByTimeAsync(0)
+    const write = (to: string, text: string): void => {
+      rail.manager.setDraft(to, { text })
+      rail.manager.submit(to)
+    }
+    const queue = (of: string) => {
+      const { queue: entries = [], paused } = rail.manager.getState().live[of] ?? {}
+      return { texts: entries.map(({ draft }) => draft.text), paused }
+    }
+    const end = async (of: string): Promise<void> => {
+      rail.emit(of, { type: 'session.ended', reason: 'completed' })
+      await vi.advanceTimersByTimeAsync(0)
+    }
+    const sent = () => rail.api.send.mock.calls.map(([{ prompt }]) => prompt)
+    return { ...rail, id, side, write, queue, end, sent }
+  }
+
+  it.each(['settle', 'archive'] as const)('is paused in a side chat on %s, also after an undo, until Resume', async (action) => {
+    const { manager, get, id, side, write, queue, end, sent } = await withSide()
+    write(side, 'And then?')
+    expect(queue(side).paused).toBe(false)
+    manager[action](id)
+    expect(queue(side)).toEqual({ texts: ['And then?'], paused: true })
+    await end(side)
+    manager.undo()
+    expect(get(id)).toMatchObject({ settledAt: null, archivedAt: null })
+    expect(queue(side)).toEqual({ texts: ['And then?'], paused: true })
+    expect(sent()).toEqual(['Work', 'Why?'])
+    manager.resumeQueue(side)
+    expect(sent()).toEqual(['Work', 'Why?', 'And then?'])
+  })
+
+  it.each(['settle', 'archive'] as const)('goes on with Resume after %s, which brings only that thread back', async (action) => {
+    const { manager, get, section, id, side, write, queue, end, sent } = await withSide()
+    write(id, 'Go on')
+    await vi.advanceTimersByTimeAsync(0)
+    write(id, 'Next')
+    write(side, 'And then?')
+    manager[action](id)
+    await end(id)
+    await end(side)
+    expect([queue(id).paused, queue(side).paused]).toEqual([true, true])
+    expect(sent()).toEqual(['Work', 'Why?', 'Go on'])
+
+    manager.resumeQueue(side)
+    expect(sent().at(-1)).toBe('And then?')
+    expect(get(id).settledAt ?? get(id).archivedAt).not.toBeNull()
+    manager.resumeQueue(id)
+    expect(sent().at(-1)).toBe('Next')
+    expect(section(id)).toBe('Working')
+  })
+
+  it('sends a follow-up in a side chat when its turn ends, although the parent was settled before', async () => {
+    const { manager, get, id, side, write, queue, end, sent } = await withSide()
+    manager.settle(id)
+    write(side, 'And then?')
+    expect(queue(side)).toEqual({ texts: ['And then?'], paused: false })
+    await end(side)
+    expect(sent()).toEqual(['Work', 'Why?', 'And then?'])
+    expect(get(id).settledAt).not.toBeNull()
+  })
+
+  it('holds a later message back only while an older one waits', async () => {
+    const { manager, id, side, write, queue } = await withSide()
+    write(side, 'First')
+    manager.settle(id)
+    write(side, 'Second')
+    expect(queue(side)).toEqual({ texts: ['First', 'Second'], paused: true })
+    for (const entry of manager.getState().live[side]?.queue ?? []) {
+      manager.removeQueued(side, entry.id)
+    }
+    write(side, 'Third')
+    expect(queue(side)).toEqual({ texts: ['Third'], paused: false })
+  })
+
+  it.each(['snooze', 'settle', 'archive'] as const)('brings the thread back after %s when a message is queued', async (action) => {
+    const { manager, section, id, write, end, sent } = await withSide()
+    write(id, 'Go on')
+    await vi.advanceTimersByTimeAsync(0)
+    manager[action](id, Date.now() + HOUR)
+    write(id, 'Next')
+    expect(section(id)).toBe('Working')
+    await end(id)
+    expect(sent().at(-1)).toBe('Next')
+    await end(id)
+    expect(section(id)).toBe('Active')
+  })
+
+  it('is paused too when the thread settles by itself', async () => {
+    const { manager, section, id, side, write, queue, end } = await withSide()
+    write(side, 'And then?')
+    // The open message is not sent, so the side chat is idle with a queue.
+    manager.editQueued(side, manager.getState().live[side]?.queue[0]?.id ?? '')
+    await end(side)
+    expect(queue(side).paused).toBe(false)
+    vi.setSystemTime(Date.now() + 7 * 24 * HOUR)
+    manager.sweep()
+    expect(section(id)).toBe('Settled')
+    expect(queue(side)).toEqual({ texts: ['And then?'], paused: true })
+  })
+})
+
 describe('a restart', () => {
   it('restores the list, the open thread and the run of each thread', async () => {
     const before = await setup()
