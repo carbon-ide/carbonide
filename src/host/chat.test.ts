@@ -313,6 +313,74 @@ describe('a chat turn', () => {
     expect(readFileSync(join(root, PAGE), 'utf8')).toContain('two')
   })
 
+  it('asks for a Next.js app in a new project, which opens again after its first accept', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"next":"16.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const { request, send, waitFor, runs } = await openChat([agent], {}, root)
+    await expect(send('Build a recipe box')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    await send('Add a search')
+    await waitFor('session.ended', 1)
+    const prompts = agent.turns.map(({ context }) => context.prompt)
+    expect(prompts[0]).toMatch(/^Build a recipe box\n\n<carbonide_note>\n.*Next\.js app/)
+    // The session knows it by now.
+    expect(prompts[1]).toBe('Add a search')
+
+    const runId = (await runs())[0]?.id ?? ''
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({ type: 'agent-run.accepted' })
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    await send('Add a footer')
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.context.prompt).not.toContain('carbonide_note')
+  })
+
+  it('does not ask for a Next.js app again when the saved run of a new project has one', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"next":"16.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-'))
+    const before = await openChat([agent], { runsDir }, root)
+    await before.send('Build a recipe box')
+    await before.waitFor('session.ended')
+    const runId = (await until(async () => (await before.runs())[0]))?.id ?? ''
+    await before.host.stop()
+
+    const after = await openChat([agent], { runsDir }, root)
+    await expect(after.send('Make the header blue', { runId })).resolves.toEqual({ ok: true })
+    await after.waitFor('session.ended')
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(agent.turns[1]?.context.prompt).toBe('Make the header blue')
+  })
+
+  it('asks for a Next.js app in the first message that is not a command', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"vite":"8.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const { send, waitFor } = await openChat([agent], {}, root)
+    const messages = ['/plan Build a recipe box', '/home/me/spec.md describes the app. Build it.', 'Add a search']
+    for (const [index, message] of messages.entries()) {
+      await expect(send(message)).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', index)
+    }
+    const [command, path, later] = agent.turns.map(({ context }) => context.prompt)
+    expect(command).toBe(messages[0])
+    expect(agent.turns[1]?.kind).toBe('resume')
+    // A path is not a command. The agent already chose something else in its copy, so it still has to know.
+    expect(path).toMatch(/^\/home\/me\/spec\.md describes the app\. Build it\.\n\n<carbonide_note>\n.*Next\.js app/)
+    expect(later).toBe(messages[2])
+  })
+
   it('goes on with the same session and folder, and starts a new one after an accept', async () => {
     let turn = 0
     const agent = scripted((context) => {

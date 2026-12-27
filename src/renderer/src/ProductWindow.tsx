@@ -24,7 +24,7 @@ import type { ChatPreferences } from '../../shared/threads'
 import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
-import type { RunAction, RunMessage } from './RunReview'
+import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
@@ -32,11 +32,12 @@ import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/co
 import { FilesPanel } from './shell/FilesPanel'
 import { changesToReview, folderName } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
-import { usePanels } from './shell/panels'
+import { usePanels, type FittedPanel } from './shell/panels'
 import { StatusBar } from './shell/StatusBar'
 import { TitleBar } from './shell/TitleBar'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
+import { connectedAgent, StartScreen, useAgentList, type FirstMessage } from './StartScreen'
 import { statusOf, threadSections, threadToStop } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
@@ -114,6 +115,15 @@ export function ProductWindow(): ReactElement {
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
+  /**
+   * The host said once which project is open, or that none is. It can be slow to answer while it opens the last project,
+   * and a start screen would then go away with what the user typed or started there.
+   */
+  const [projectKnown, setProjectKnown] = useState<'asking' | 'slow' | 'known'>('asking')
+  /** A project was open in this window. When it is lost, its threads stay on screen, so the start screen does not come. */
+  const [hadProject, setHadProject] = useState(false)
+  /** The message that a new project starts with, until its threads can take it. */
+  const [firstMessage, setFirstMessage] = useState<(FirstMessage & { root: string }) | null>(null)
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [branch, setBranch] = useState<string | null>(null)
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
@@ -123,7 +133,7 @@ export function ProductWindow(): ReactElement {
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
-  /** The tabs next to the map, which is always there. */
+  /** The tabs next to the first one, which is always there and has the map or the start screen. */
   const [openTabs, setOpenTabs] = useState<string[]>([])
   const [tab, setTab] = useState(MAP_TAB)
   const [settingsFocus, setSettingsFocus] = useState(0)
@@ -166,6 +176,9 @@ export function ProductWindow(): ReactElement {
   const showProject = useCallback((root: string | null) => {
     currentProject.current = root
     setProjectRoot(root)
+    if (root !== null) {
+      setHadProject(true)
+    }
   }, [])
 
   const pushLine = useCallback((text: string) => {
@@ -356,6 +369,7 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(snapshot.folder ?? null)
       setBranch(snapshot.branch ?? null)
     }
+    setProjectKnown((current) => (snapshot.unknown && current !== 'known' ? 'slow' : 'known'))
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
     if (snapshot.unknown) {
@@ -555,6 +569,19 @@ export function ProductWindow(): ReactElement {
     [api, showOpened]
   )
 
+  const showCreated = useCallback(
+    (result: ProjectOpenResult, first?: FirstMessage) => {
+      if (result.ok && first) {
+        setFirstMessage({ ...first, root: result.root })
+      }
+      return showOpened(result)
+    },
+    [showOpened]
+  )
+
+  const starting = projectRoot === null && !hadProject
+  const agentList = useAgentList(api?.chat, starting && projectKnown === 'known')
+
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
@@ -589,8 +616,15 @@ export function ProductWindow(): ReactElement {
       .catch(() => pushLine('The sizes of the panels could not be saved.'))
   }
   const panels = usePanels(projectRoot, projectRoot === null ? undefined : settings.panels[projectRoot], savePanels)
-  const { left, right, bottom } = panels.shown
-  const openPanel = panels.setOpen
+  // The start screen has the whole window. The panels come back as they were with the project.
+  const shownPanel = (panel: Panel): FittedPanel =>
+    starting ? { ...panels.shown[panel], open: false } : panels.shown[panel]
+  const [left, right, bottom] = [shownPanel('left'), shownPanel('right'), shownPanel('bottom')]
+  const openPanel = (panel: Panel, open: boolean): void => {
+    if (!starting) {
+      panels.setOpen(panel, open)
+    }
+  }
   const allowDelegates = (allowed: boolean): void => {
     if (projectRoot && projectFolder) {
       void saveSettings({ delegateApproval: { root: projectRoot, folder: allowed ? projectFolder : null } })
@@ -606,6 +640,30 @@ export function ProductWindow(): ReactElement {
     onLeftOut: reportLeftOut
   })
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+
+  // The threads of a new project are read first, so its message waits for them.
+  const firstManager = threads?.manager ?? null
+  const setPanelOpen = panels.setOpen
+  useEffect(() => {
+    if (!firstMessage || (projectRoot === firstMessage.root && firstManager?.root !== projectRoot)) {
+      return
+    }
+    setFirstMessage(null)
+    if (!firstManager || projectRoot !== firstMessage.root) {
+      // Another project was opened in the meantime.
+      return
+    }
+    const { text, choice, supervised } = firstMessage
+    firstManager.newThread()
+    const id = firstManager.getState().openId
+    if (id !== null) {
+      firstManager.editMessage(id, (draft) => ({ ...draft, text }))
+      if (supervised) {
+        firstManager.submit(id, { picked: choice })
+      }
+    }
+    setPanelOpen('right', true)
+  }, [firstManager, firstMessage, projectRoot, setPanelOpen])
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -672,6 +730,9 @@ export function ProductWindow(): ReactElement {
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
+
+  /** The errors of runs that are not in the list any more. */
+  const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
 
   const stuck = Object.values(runErrors).find(({ restartToken }) => restartToken !== undefined)
 
@@ -796,14 +857,29 @@ export function ProductWindow(): ReactElement {
     },
     ...PANEL_COMMANDS.map(({ panel, name, shortcut }) => ({
       id: `panel:${panel}`,
-      title: `${panels.shown[panel].open ? 'Hide' : 'Show'} ${name}`,
+      title: `${shownPanel(panel).open ? 'Hide' : 'Show'} ${name}`,
       shortcut,
       group: 'View',
       menu: 'View' as const,
+      disabled: starting,
       run: () => panels.toggle(panel)
     })),
-    { id: 'files', title: 'Go to files', group: 'View', menu: 'View', run: () => showSidebar('files') },
-    { id: 'threads', title: 'Go to threads', group: 'View', menu: 'View', run: () => showSidebar('threads') },
+    {
+      id: 'files',
+      title: 'Go to files',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('files')
+    },
+    {
+      id: 'threads',
+      title: 'Go to threads',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('threads')
+    },
     ...EDIT_COMMANDS.map(({ action, title, shortcut }) => ({
       id: `edit:${action}`,
       title,
@@ -895,8 +971,54 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  /** The start screen has no tab bar until another tab is open. */
+  const startAlone = starting && openTabs.length === 0
+  /** The start screen says itself what went wrong. */
+  const startShown = starting && projectKnown === 'known' && tab === MAP_TAB
+  const start =
+    projectKnown === 'known' ? (
+      <StartScreen
+        api={api}
+        error={error}
+        runs={agentRuns}
+        agents={agentList}
+        preferences={settings.chat}
+        savePreferences={savePreferences}
+        sendKey={keys.send}
+        takesFocus={startAlone}
+        onOpenFolder={openProject}
+        onOpenRecent={openRecent}
+        onOpened={showCreated}
+        onRecents={setRecents}
+      >
+        {agentRuns.length > 0 || goneRunErrors.length > 0 ? (
+          <details className="start-screen__runs">
+            <summary className="start-screen__heading">Agent runs ({agentRuns.length})</summary>
+            {agentRuns.map((run) => (
+              <RunReview
+                key={run.id}
+                run={run}
+                busy={busyRunIds.includes(run.id)}
+                error={runErrors[run.id]?.text}
+                question={copyQuestions[run.id]?.text}
+                canAccept={false}
+                onHideError={() => clearRunError(run.id)}
+                onAction={(action, copyQuestionShown) => runAction(run, action, copyQuestionShown)}
+              />
+            ))}
+            {goneRunErrors.map(({ run, text }) => (
+              <HiddenRunMessage key={run.id} run={run} text={text} onHide={() => clearRunError(run.id)} />
+            ))}
+          </details>
+        ) : null}
+      </StartScreen>
+    ) : projectKnown === 'slow' ? (
+      <EmptyState title="Still loading" description="The last project can take a while to open." />
+    ) : null
   const map = projectRoot ? (
-    mapShown ? (
+    mapShown && graph.graph.nodes.length === 0 ? (
+      <EmptyState title="No files yet" description="The map shows the project as soon as it has code." />
+    ) : mapShown ? (
       <GraphCanvas
         snapshot={graph}
         briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
@@ -1011,7 +1133,7 @@ export function ProductWindow(): ReactElement {
         status={titleStatusOf(threads?.state ?? null, settings.chatView)}
         project={projectName}
         searches={manager ? 'find a thread or run a command' : 'run a command'}
-        shown={{ left: left.open, bottom: bottom.open, right: right.open }}
+        shown={starting ? null : { left: left.open, bottom: bottom.open, right: right.open }}
         onToggle={panels.toggle}
         onOpenPalette={() => setPaletteOpen(true)}
       />
@@ -1059,15 +1181,18 @@ export function ProductWindow(): ReactElement {
         </section>
         {left.open ? <PanelEdge panel="left" label="Resize sidebar" controls="sidebar" panels={panels} /> : null}
         <div className="product-shell__middle">
-          <section className="shell-panel product-shell__center" aria-label="Canvas">
+          {/* One section for both, so a tab stays as it is when a project opens. */}
+          <section className="shell-panel product-shell__center" aria-label={starting ? 'Start' : 'Canvas'}>
             <Tabs
-              className="product-shell__tabs"
+              className={startAlone ? 'product-shell__tabs product-shell__tabs--alone' : 'product-shell__tabs'}
               label="Open tabs"
               value={tab}
               onValueChange={setTab}
               keepPanels
               items={[
-                { id: MAP_TAB, label: 'map', icon: <MapIcon size={16} />, panel: map },
+                starting
+                  ? { id: MAP_TAB, label: 'start', panel: start }
+                  : { id: MAP_TAB, label: 'map', icon: <MapIcon size={16} />, panel: map },
                 ...openTabs.map((id) => ({
                   id,
                   label: id === SETTINGS_TAB ? 'settings' : `${themeOf(id)}.json`,
@@ -1076,7 +1201,7 @@ export function ProductWindow(): ReactElement {
                 }))
               ]}
             />
-            {error ? <p className="product-shell__error">{error}</p> : null}
+            {error && !startShown ? <p className="product-shell__error">{error}</p> : null}
             {tab === MAP_TAB && projectRoot && graph && graphError ? (
               <p className="product-shell__error">{graphError}</p>
             ) : null}
@@ -1136,7 +1261,7 @@ export function ProductWindow(): ReactElement {
         waiting={waitingThreads}
         changes={changes.size}
         work={work}
-        agent={agent?.label ?? null}
+        agent={starting ? connectedAgent(agentList, settings.chat) : (agent?.label ?? null)}
         heartbeat={heartbeat?.count ?? null}
       />
       {/* These speak and stay in reach also while the chat is closed. */}

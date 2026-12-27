@@ -18,6 +18,7 @@ import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createNewProjects } from './new-projects'
 import { readSettings, updateSettings } from './persist'
 import { createQuit } from './quit'
 import { reopenWindowOnSecondInstance } from './second-instance'
@@ -54,6 +55,9 @@ function themes(): Themes {
   return openThemes
 }
 
+/** Stops a project that is still being created, and removes what it created. */
+let cancelNewProject = async (): Promise<void> => undefined
+
 const unsavedTheme = createUnsavedTheme({
   show: (question) =>
     mainWindow ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question),
@@ -63,10 +67,18 @@ const quit = createQuit({
   mayQuit: unsavedTheme.mayQuit,
   stop: () => {
     void openThemes?.close()
-    return host.stop()
+    return Promise.allSettled([host.stop(), cancelNewProject()])
   },
   quit: () => app.quit()
 })
+
+/** The page that waited for this work is gone, with the text that it had. */
+function pageGone(): void {
+  unsavedTheme.set(false)
+  host.stopAllChats()
+  void cancelNewProject()
+}
+
 let relaunching = false
 
 function reopenWindow(): void {
@@ -191,11 +203,7 @@ function createWindow(): void {
     }
   })
 
-  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
-  const pageGone = (): void => {
-    unsavedTheme.set(false)
-    host.stopAllChats()
-  }
+  // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
   webContents.on('did-navigate', pageGone)
   webContents.on('render-process-gone', pageGone)
   mainWindow.on('closed', () => {
@@ -266,8 +274,15 @@ app.whenReady().then(() => {
   })
 
   const userDataDir = app.getPath('userData')
+  const newProjects = createNewProjects({
+    userDataDir,
+    home: app.getPath('home'),
+    samplePath: join(app.getAppPath(), 'fixtures/mini-next')
+  })
+  cancelNewProject = newProjects.cancel
   const context: IpcContext = {
     userDataDir,
+    newProjects,
     host,
     themes: themes(),
     onUnsavedTheme: unsavedTheme.set,
