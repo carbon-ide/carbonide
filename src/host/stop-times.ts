@@ -30,6 +30,11 @@ export const CODEX_EXIT_GRACE_MS = 2000
 /** How long a harness may take to end by itself after a cancel, and then after SIGTERM. */
 export const HARNESS_CANCEL_GRACE_MS = 4000
 export const HARNESS_KILL_GRACE_MS = 2000
+/**
+ * How long a stop waits at most for the list of what the agent has started. Shorter than the wait for SIGKILL of every
+ * agent, so SIGTERM still comes first.
+ */
+export const REMEMBER_WAIT_MS = 1000
 /** How long the processes that an agent left behind get between SIGTERM and SIGKILL. */
 export const TERM_GRACE_MS = 1000
 /** How long a process may take to be gone once it was killed. */
