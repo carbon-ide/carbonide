@@ -26,10 +26,18 @@ function stubbornProgram(pidFile: string): string {
     eval(announce)`
 }
 
+/**
+ * A killed process keeps its number as a zombie until its parent reads the exit code. For one that lost its parent that
+ * is up to init, which can take a moment. It does nothing any more, so it does not count, as in the process list.
+ */
 export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0)
-    return true
+    if (process.platform !== 'linux') {
+      return true
+    }
+    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1')
+    return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))
   } catch {
     return false
   }
