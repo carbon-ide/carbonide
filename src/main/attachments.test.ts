@@ -118,7 +118,8 @@ describe('describeFiles', () => {
       await expect(describeFiles([join(dir, 'local.png')])).resolves.toMatchObject({ files: [{ size: 1 }], errors: [] })
     })
 
-    it('is not assumed behind as many links as Linux follows, but behind one more', async () => {
+    // The temp folder of macOS is behind a link itself, so the count would be off there.
+    it.runIf(platform === 'linux')('is not assumed behind as many links as Linux follows, but behind one more', async () => {
       const dir = tempDir()
       writeFileSync(join(dir, 'link-0'), 'x')
       for (let link = 1; link <= 41; link += 1) {
