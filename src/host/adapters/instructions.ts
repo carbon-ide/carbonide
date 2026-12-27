@@ -7,7 +7,9 @@ import { skillHeader, type SkillHeader } from './skill-header'
 const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
 /** Carbonide's own skills. No vendor looks in this folder, so the session is told where they are. */
-const SKILL_FILES = ['.carbon/skills/initialize/SKILL.md', '.carbon/skills/update/SKILL.md'] as const
+const INITIALIZE_FILE = '.carbon/skills/initialize/SKILL.md'
+const UPDATE_FILE = '.carbon/skills/update/SKILL.md'
+const SKILL_FILES = [INITIALIZE_FILE, UPDATE_FILE] as const
 const MAX_FILE_BYTES = 256_000
 const MAX_FILES = 32
 
@@ -72,6 +74,7 @@ export function readSkillHeader(root: string, path: string): SkillHeader | null 
 /**
  * Says when to use a skill and where it is. The agent reads the full text only when it needs it. A hidden skill is named
  * as turned off, because `AGENTS.md` and the rule file that Carbonide adds to a project still send every agent to it.
+ * `initialize` takes its rules and its script from `update`, so while it is on, it may still read that file.
  */
 function loadSkillPointer(root: string, path: string, hiddenSkills: HiddenSkill[]): InstructionFile | null {
   const header = readSkillHeader(root, path)
@@ -79,8 +82,13 @@ function loadSkillPointer(root: string, path: string, hiddenSkills: HiddenSkill[
     return null
   }
   if (isHidden(join(root, path), hiddenSkills)) {
-    const text = `The user turned the skill "${header.name}" off. Do not read or follow ${path}, also when another instruction file tells you to.`
-    return { path, text }
+    const off = `The user turned the skill "${header.name}" off.`
+    const initialize = path === UPDATE_FILE ? readSkillHeader(root, INITIALIZE_FILE) : null
+    if (initialize && !isHidden(join(root, INITIALIZE_FILE), hiddenSkills)) {
+      const text = `${off} Do not use it, also when another instruction file tells you to. Read ${path} only while you use the skill "${initialize.name}", which needs its rules and its script.`
+      return { path, text }
+    }
+    return { path, text: `${off} Do not read or follow ${path}, also when another instruction file tells you to.` }
   }
   const title = `Skill "${header.name}"${header.description ? `: ${header.description}` : '.'}`
   return { path, text: `${title}\nRead ${path} before you use this skill.` }

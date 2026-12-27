@@ -441,11 +441,16 @@ describe('the MCP servers and hidden skills from the settings', () => {
     expect(told(0)).toEqual([use('initialize'), use('update')])
     await send('Two', { hiddenSkills: ['update'] })
     await ended(2)
-    const off = expect.stringContaining('Do not read or follow .carbon/skills/update/SKILL.md')
-    expect(told(1)).toEqual([use('initialize'), off])
-    await send('Three', { hiddenSkills: [] })
+    // The other skill takes its rules from this file.
+    const only = expect.stringMatching(/Do not use it, .* Read \.carbon\/skills\/update\/SKILL\.md only .* "initialize"/)
+    expect(told(1)).toEqual([use('initialize'), only])
+    const off = (name: string) => expect.stringContaining(`Do not read or follow .carbon/skills/${name}/SKILL.md`)
+    await send('Three', { hiddenSkills: ['initialize', 'update'] })
     await ended(3)
-    expect(told(2)).toEqual([use('initialize'), use('update')])
+    expect(told(2)).toEqual([off('initialize'), off('update')])
+    await send('Four', { hiddenSkills: [] })
+    await ended(4)
+    expect(told(3)).toEqual([use('initialize'), use('update')])
   })
 
   it('restart no agent when only a login was renewed', async () => {
