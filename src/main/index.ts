@@ -1,10 +1,20 @@
-import { app, BrowserWindow, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  nativeTheme,
+  protocol,
+  safeStorage,
+  shell,
+  type MessageBoxSyncOptions
+} from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
+  APP_NAME,
   isAllowedRendererUrl,
   launchTokenMatches,
   rendererLaunchProbeUrl,
@@ -19,6 +29,7 @@ import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } 
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
+import { createQuit } from './quit'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions, showTextSize } from './window'
@@ -52,14 +63,26 @@ function themes(): Themes {
   return openThemes
 }
 
-let quitting = false
+const quit = createQuit({
+  closeWindow: () => {
+    // It can be gone as soon as it is asked to close.
+    const window = mainWindow
+    window?.close()
+    return window !== null
+  },
+  stop: () => {
+    void openThemes?.close()
+    return host.stop()
+  },
+  quit: () => app.quit()
+})
 let relaunching = false
 
 function reopenWindow(): void {
   reopenWindowOnSecondInstance({
     getWindow: () => mainWindow,
     createWindow,
-    isQuitting: () => quitting,
+    isQuitting: quit.isQuitting,
     relaunch: () => {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
@@ -180,6 +203,28 @@ function createWindow(): void {
   mainWindow.on('closed', () => {
     mainWindow = null
     host.stopAllChats()
+    quit.windowClosed()
+  })
+
+  // The page asks to stay while the text of a theme is not saved. Electron would keep it open without a word.
+  webContents.on('will-prevent-unload', (event) => {
+    const options: MessageBoxSyncOptions = {
+      type: 'warning',
+      title: APP_NAME,
+      message: 'Leave without saving?',
+      detail:
+        'The text of a theme file is not a working theme yet, or another app changed the file. Closing or reloading the window loses what you wrote.',
+      buttons: ['Leave anyway', 'Cancel'],
+      defaultId: 1,
+      cancelId: 1
+    }
+    const answer = mainWindow ? dialog.showMessageBoxSync(mainWindow, options) : 0
+    if (answer === 0) {
+      // This lets the page go.
+      event.preventDefault()
+    } else {
+      quit.cancel()
+    }
   })
 
   // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
@@ -277,18 +322,4 @@ app.on('window-all-closed', () => {
   }
 })
 
-let hostStopped = false
-
-app.on('before-quit', (event) => {
-  quitting = true
-  if (hostStopped) {
-    return
-  }
-  // Wait for the host, so an agent does not keep editing after the app is gone.
-  event.preventDefault()
-  void openThemes?.close()
-  void host.stop().finally(() => {
-    hostStopped = true
-    app.quit()
-  })
-})
+app.on('before-quit', quit.beforeQuit)

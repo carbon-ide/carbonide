@@ -192,6 +192,17 @@ export function ProductWindow(): ReactElement {
     }
   }, [paletteOpen, refreshSkills])
 
+  // Closing and reloading the window ask first, like closing the tab does. The main process shows the question.
+  const losesThemeText = unsavedThemes.length > 0
+  useEffect(() => {
+    if (!losesThemeText) {
+      return
+    }
+    const stay = (event: BeforeUnloadEvent): void => event.preventDefault()
+    window.addEventListener('beforeunload', stay)
+    return () => window.removeEventListener('beforeunload', stay)
+  }, [losesThemeText])
+
   const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
   const savePreferences = useCallback(

@@ -382,7 +382,11 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('tab', { name: 'kelp.json' }))
       await user.click(screen.getByRole('button', { name: 'Use this theme' }))
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { dark: 'kelp' } })
+      // False when the page asks to stay.
+      const leaves = (): boolean => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      expect(leaves()).toBe(true)
       await user.type(field, 'x')
+      expect(leaves()).toBe(false)
       await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
       const question = within(screen.getByRole('dialog', { name: 'Close without saving?' }))
       await user.click(question.getByRole('button', { name: 'Cancel' }))
@@ -390,6 +394,7 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
       await user.click(screen.getByRole('button', { name: 'Close anyway' }))
       expect(screen.queryByRole('tab', { name: 'kelp.json' })).not.toBeInTheDocument()
+      expect(leaves()).toBe(true)
       expect(worn()).toBe(CARBONIDE_DARK.colors.text)
     } finally {
       stop()
