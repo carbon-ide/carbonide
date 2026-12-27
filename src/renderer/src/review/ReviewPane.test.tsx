@@ -742,6 +742,14 @@ describe('a file that the user and the agent both changed', () => {
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     await click('Open changes')
+    expect(versions().getByRole('alert')).toHaveTextContent(
+      'Your choice removes the other text. To mix them, first copy what you need from it, then keep one and edit the file.'
+    )
+    // Read-only and not disabled, so both texts can be selected and copied.
+    for (const name of ['Your text', 'Text of the agent']) {
+      expect(versions().getByRole('textbox', { name })).toBeEnabled()
+      expect(versions().getByRole('textbox', { name })).toHaveAttribute('readonly')
+    }
     await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'both')
     expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\n')
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })

@@ -42,7 +42,7 @@ export function ConflictPanel({
           ? `You changed ${path}, and the agent deleted it. Choose what to keep.`
           : agent === null
             ? `You and the agent both changed ${path}. The new content of the agent is not text, so it cannot be shown. Choose what to keep.`
-            : `You and the agent both changed ${path}. Choose which text to keep.${onChange ? ' You can edit yours first.' : ' To mix them, keep one and then edit the file.'}`}
+            : `You and the agent both changed ${path}. Choose which text to keep.${onChange ? ' You can edit yours first.' : ' Your choice removes the other text. To mix them, first copy what you need from it, then keep one and edit the file.'}`}
       </p>
       {error ? (
         <p className="chat-rail__item chat-rail__item--error" role="alert">
