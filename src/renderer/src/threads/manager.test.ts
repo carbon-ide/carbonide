@@ -227,6 +227,51 @@ describe('the thread list', () => {
   })
 })
 
+describe('a request for briefs', () => {
+  it('goes to the open thread, and waits there while the agent works', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    const id = await talk('Work', null)
+    manager.setDraft(id, { text: 'Half a thought' })
+    expect(manager.askForBriefs('Write these briefs', false)).toBe(true)
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(manager.getState().live[id]?.queue.map((entry) => entry.draft.text)).toEqual(['Write these briefs'])
+
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, prompt: 'Write these briefs' })
+    expect(get(id).draft.text).toBe('Half a thought')
+    expect(get(id).title).toBe('Work')
+  })
+
+  it('needs a yes for a new thread, keeps the text of a draft, and gives the title model nothing', async () => {
+    const { manager, api, get, openId, store } = await setup({ titleModel: true })
+    const draft = openId()
+    manager.setDraft(draft, { text: 'Not sent yet' })
+    expect(manager.hasSession()).toBe(false)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe(false)
+    expect(api.send).not.toHaveBeenCalled()
+
+    expect(manager.askForBriefs('Write these briefs', true)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(openId()).not.toBe(draft)
+    expect(get(draft).draft.text).toBe('Not sent yet')
+    expect(get(openId()).title).toBe('Update briefs')
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(store.title).not.toHaveBeenCalled()
+    expect(manager.hasSession()).toBe(true)
+  })
+
+  it('is not sent before the user chose a mode, or after the project closed', async () => {
+    const { manager, api, get, openId } = await setup({ agent: { ...CLAUDE, permissionModes: ['full-access'] } })
+    expect(manager.askForBriefs('Write these briefs', true)).toBe(false)
+    expect(texts(get(openId()).items)).toEqual([expect.stringContaining('Choose a permission mode first')])
+    manager.dispose()
+    expect(manager.askForBriefs('Write these briefs', true)).toBe(false)
+    expect(api.send).not.toHaveBeenCalled()
+  })
+})
+
 describe('the queue of a thread that is settled, archived or snoozed', () => {
   /** A thread with a side chat that works. `write` sends a follow-up, which waits in the queue while a turn runs. */
   const withSide = async () => {

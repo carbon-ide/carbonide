@@ -16,6 +16,8 @@ export type BriefRequest = {
   covered: number
   /** Names what this request asks for. Passed as `asked` to the next one, they go last there. */
   keys: string[]
+  /** Like `keys`, for everything that needs a brief, also what does not fit in this request. */
+  pending: string[]
   prompt: string
 }
 
@@ -114,6 +116,7 @@ export function briefRequest(
     count: total(fitting),
     covered: total(chosen),
     keys: chosen.map(({ key }) => key),
+    pending: ordered.map(({ key }) => key),
     prompt: `${intro()}\n\n${chosen.map(({ line }) => line).join('\n')}`
   }
 }

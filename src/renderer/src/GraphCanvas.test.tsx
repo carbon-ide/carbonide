@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OnNodeDrag } from '@xyflow/react'
 import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile } from '../../shared/ipc'
-import { GraphCanvas } from './GraphCanvas'
+import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import type { CarbonFlowNode } from './CarbonNode'
 
 let dragStop: OnNodeDrag<CarbonFlowNode> | undefined
@@ -581,6 +581,69 @@ describe('briefs on cards', () => {
     render(canvas(briefsOf({ 'cap:pages': { status: 'current', line: markup } })))
     await waitFor(() => expect(line('cap:pages')?.textContent).toBe(markup))
     expect(card('cap:pages').querySelector('img, b')).toBeNull()
+  })
+
+  describe('actions', () => {
+    const MISSING: NodeBrief = { status: 'missing', line: null }
+    const actions = (canAsk = true) => ({ canAsk, ask: vi.fn<BriefActions['ask']>(), confirm: vi.fn<BriefActions['confirm']>() })
+    const withActions = (briefs: BriefSnapshot, briefActions: BriefActions) => (
+      <div style={{ width: 800, height: 600 }}>
+        <GraphCanvas
+          snapshot={graphWithDoc(null)}
+          briefs={briefs}
+          briefActions={briefActions}
+          layout={LAYOUT}
+          onLayoutChange={vi.fn()}
+        />
+      </div>
+    )
+
+    it('counts the whole project on the app canvas, and only what is there on another one', async () => {
+      const does = actions()
+      const page = { 'route:/': MISSING, 'file:app/page.tsx': MISSING, [PAGE]: MISSING }
+      const { rerender } = render(withActions(briefsOf({ ...page, 'cap:api': MISSING, 'file:lib/greet.ts': MISSING }), does))
+      // The route and its file have one brief.
+      fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 4 briefs' }))
+      expect(does.ask).toHaveBeenLastCalledWith({ scope: 'canvas', ids: expect.arrayContaining(['cap:api', PAGE]) })
+      expect(screen.queryByRole('button', { name: /this brief/ })).not.toBeInTheDocument()
+
+      await openPageFile()
+      expect(screen.getByRole('button', { name: 'Ask agent to update 2 briefs' })).toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: 'Ask agent for this brief' }))
+      expect(does.ask).toHaveBeenLastCalledWith({ scope: 'card', ids: ['file:app/page.tsx'] })
+
+      rerender(withActions(briefsOf({}), does))
+      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+    })
+
+    it('puts the focused card first', async () => {
+      const does = actions()
+      render(withActions(briefsOf({ [PAGE]: MISSING }), does))
+      await openPageFile()
+      fireEvent.click(screen.getByText('Page'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' }))
+      expect(does.ask.mock.lastCall?.[0].ids[0]).toBe(PAGE)
+    })
+
+    it("offers Still correct for a stale line, also a person's and without an agent, but asks for neither", async () => {
+      const does = actions(false)
+      const mine: NodeBrief = { status: 'stale', line: 'My words', edited: true }
+      const { rerender } = render(withActions(briefsOf({ 'file:app/page.tsx': mine }), does))
+      await openPageFile()
+      fireEvent.click(screen.getByRole('button', { name: 'Still correct' }))
+      expect(does.confirm).toHaveBeenCalledExactlyOnceWith('file:app/page.tsx', 'My words')
+      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+      rerender(withActions(briefsOf({ 'file:app/page.tsx': mine }), actions()))
+      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+      rerender(withActions(briefsOf({ 'file:app/page.tsx': { ...mine, edited: undefined } }), actions()))
+      expect(screen.getByRole('button', { name: 'Ask agent to update this brief' })).toBeEnabled()
+    })
+
+    it('waits while git changes the files', async () => {
+      render(withActions({ ...briefsOf({ 'cap:pages': MISSING }), settled: false }, actions()))
+      expect(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' })).toBeDisabled()
+    })
   })
 
   it('adds no strip and no longer text for a focused node', async () => {

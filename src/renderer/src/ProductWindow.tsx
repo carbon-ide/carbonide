@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
 import type { LeftOutSkill } from '../../shared/chat'
+import { briefRequest } from '../../shared/brief-request'
+import type { BriefConfirmResult } from '../../shared/briefs'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -20,12 +22,12 @@ import {
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
-import { GraphCanvas } from './GraphCanvas'
+import { GraphCanvas, type BriefAsk } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
-import { threadSections } from './threads/manager'
+import { threadSections, type ThreadManager } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { useThreads } from './threads/useThreads'
@@ -513,6 +515,89 @@ export function ProductWindow(): ReactElement {
     onLeftOut: reportLeftOut
   })
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+  /** The same as `threads.manager`, for answers that arrive after a later render. */
+  const currentManager = useRef<ThreadManager | null>(null)
+  currentManager.current = threads?.manager ?? null
+  /** The ask that waits for the user to say yes to a new chat. */
+  const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ask: BriefAsk } | null>(null)
+  const checkingBriefAsk = useRef(false)
+  /** What this window asked an agent for in the open project. The next ask for a canvas starts with the others. */
+  const askedBriefs = useRef(new Set<string>())
+
+  useEffect(
+    () => () => {
+      setBriefStart(null)
+      askedBriefs.current.clear()
+    },
+    [projectRoot]
+  )
+
+  // A brief that arrived is done. If it goes out of date later, it is like one that nobody asked for.
+  useEffect(() => {
+    const map = graphRef.current
+    if (askedBriefs.current.size === 0 || !map || !briefs?.settled || briefs.root !== map.root) {
+      return
+    }
+    const cards = [...map.graph.groups, ...map.graph.nodes].map((card) => card.id)
+    const pending = new Set(briefRequest(map.graph, briefs.briefs, cards)?.pending)
+    askedBriefs.current = new Set([...askedBriefs.current].filter((key) => pending.has(key)))
+  }, [briefs])
+
+  /** Makes the request from the newest briefs, because an agent or git can have brought some since the click. */
+  const sendBriefAsk = (manager: ThreadManager, { scope, ids }: BriefAsk, startNew: boolean): void => {
+    const map = graphRef.current
+    const known = newestBriefs.current
+    if (map?.root !== manager.root || known?.root !== map.root || known.hostId !== map.hostId || !known.settled) {
+      pushLine('The briefs are being read again. Ask again in a moment.')
+      return
+    }
+    const request = briefRequest(map.graph, known.briefs, ids, scope === 'canvas' ? askedBriefs.current : undefined)
+    if (!request) {
+      pushLine('The briefs were updated in the meantime, so there is nothing to ask for.')
+      return
+    }
+    if (manager.askForBriefs(request.prompt, startNew)) {
+      request.keys.forEach((key) => askedBriefs.current.add(key))
+    }
+  }
+
+  const askForBriefs = async (ask: BriefAsk): Promise<void> => {
+    const manager = currentManager.current
+    if (!manager || checkingBriefAsk.current) {
+      return
+    }
+    checkingBriefAsk.current = true
+    try {
+      const ready = await skills.ensure()
+      // The user can have opened another project while the files were checked.
+      if (!ready || currentManager.current !== manager || currentProject.current !== manager.root) {
+        return
+      }
+      if (manager.hasSession()) {
+        sendBriefAsk(manager, ask, false)
+      } else {
+        setBriefStart({ manager, ask })
+      }
+    } finally {
+      checkingBriefAsk.current = false
+    }
+  }
+
+  const confirmBrief = async (id: string, line: string): Promise<void> => {
+    const root = currentProject.current
+    if (!api || !root) {
+      return
+    }
+    setError(null)
+    const result = await api.briefs
+      .confirm(root, id, line)
+      .catch((): BriefConfirmResult => ({ ok: false, error: 'The host did not answer.' }))
+    if (!result.ok && currentProject.current === root) {
+      setError(result.error)
+      pushLine(result.error)
+    }
+  }
+
   const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
 
   const saveLayout = useCallback(
@@ -722,6 +807,11 @@ export function ProductWindow(): ReactElement {
               <GraphCanvas
                 snapshot={graph}
                 briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
+                briefActions={{
+                  canAsk: agent !== null,
+                  ask: (ask) => void askForBriefs(ask),
+                  confirm: (id, line) => void confirmBrief(id, line)
+                }}
                 layout={layout}
                 layoutEpoch={layoutEpoch}
                 onLayoutChange={saveLayout}
@@ -811,6 +901,19 @@ export function ProductWindow(): ReactElement {
         onSelect={onCommand}
       />
       <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen} />
+      <Dialog
+        open={briefStart !== null && briefStart.manager === threads?.manager && !paletteOpen && !settingsOpen}
+        title="Start a chat for the briefs?"
+        description="No conversation is open. A new one asks your agent to write the briefs in its own copy of the project. You accept or discard them before this project changes."
+        confirmLabel="Start chat"
+        confirmKind="primary"
+        onConfirm={() => {
+          if (briefStart) {
+            sendBriefAsk(briefStart.manager, briefStart.ask, true)
+          }
+        }}
+        onOpenChange={() => setBriefStart(null)}
+      />
       <Dialog
         open={settingsOpen}
         title="Settings"

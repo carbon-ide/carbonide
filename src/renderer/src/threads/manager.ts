@@ -1751,6 +1751,42 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return thread ? effectiveMode(wantedMode(thread), agentOf(id)) : 'supervised'
   }
 
+  /** Whether the open thread has a conversation. A draft has none yet, also when the user is writing in it. */
+  function hasSession(): boolean {
+    const thread = find(state.openId)
+    return thread !== undefined && !isDraft(thread)
+  }
+
+  /**
+   * Sends a request for briefs to the open thread, where it waits while the agent is busy, or to a new thread. What the
+   * user is writing stays where it is. Returns false when nothing was sent.
+   */
+  function askForBriefs(prompt: string, startNew: boolean): boolean {
+    if (disposed || (!startNew && !hasSession())) {
+      return false
+    }
+    const shown = find(state.openId)
+    if (startNew && !(shown && isUnused(state.threads, shown))) {
+      openDraft()
+    }
+    const thread = find(state.openId)
+    if (!thread) {
+      return false
+    }
+    const draft: Draft = { ...EMPTY_MESSAGE, text: prompt }
+    open(thread.id)
+    if (!effectiveMode(wantedMode(thread), recipientOf(senderOf(thread), draft).taker)) {
+      note(thread.id, 'The request for briefs was not sent. Choose a permission mode first, then ask again.')
+      return false
+    }
+    if (isDraft(thread)) {
+      // A fixed title is not sent to the title model.
+      update(thread.id, (current) => ({ ...current, title: 'Update briefs', titleFixed: true }))
+    }
+    dispatch(thread.id, draft, 'queue')
+    return true
+  }
+
   function editMessage(id: string, change: (draft: Draft) => Draft): void {
     update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...threadDraftOf(change(draftOf(thread.draft))) } }))
   }
@@ -1896,6 +1932,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     open,
     newThread: openDraft,
+    hasSession,
+    askForBriefs,
 
     setDraft: (id: string, change: Partial<ThreadDraft>) =>
       update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),

@@ -9,8 +9,11 @@ import {
   type NodeMouseHandler,
   type OnNodeDrag
 } from '@xyflow/react'
-import { useCallback, useEffect, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { MAX_REQUEST_FILES, briefRequest, type BriefRequest } from '../../shared/brief-request'
+import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
+import { canvasCards, focusedCard } from './briefScope'
 import { CarbonNode, type CarbonFlowNode } from './CarbonNode'
 import { cardContent, sameContent } from './cardContent'
 import { Scene } from './scene'
@@ -21,10 +24,22 @@ const nodeTypes = { carbon: CarbonNode }
 const NODE_WIDTH = 200
 const NODE_HEIGHT = 92
 
+/** What an ask for briefs is about: one card, or everything on the canvas. */
+export type BriefAsk = { scope: 'card' | 'canvas'; ids: string[] }
+
+export type BriefActions = {
+  /** False while no agent is ready. The briefs then only keep their marks. */
+  canAsk: boolean
+  ask: (ask: BriefAsk) => void
+  /** The user says that the out-of-date line still fits. */
+  confirm: (id: string, line: string) => void
+}
+
 type GraphCanvasProps = {
   snapshot: GraphSnapshot
   /** The briefs of the project in `snapshot`, or null until they arrive. */
   briefs?: BriefSnapshot | null
+  briefActions?: BriefActions
   layout: LayoutFile
   layoutEpoch?: number
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
@@ -75,6 +90,7 @@ function sceneEdges(scene: Scene): Edge[] {
 function GraphCanvasInner({
   snapshot,
   briefs = null,
+  briefActions,
   layout,
   layoutEpoch = 0,
   onLayoutChange
@@ -256,6 +272,24 @@ function GraphCanvasInner({
   }, [persist, requestFit, selectedId, syncFlow])
 
   const crumbs = sceneRef.current.crumbs()
+  const shownGraph = sceneRef.current.graph
+  const canvas = sceneRef.current.canvasKey()
+  // A drag renders often, and none of this changes then.
+  const pending = useMemo(() => {
+    if (!briefs) {
+      return null
+    }
+    const visible = sceneRef.current.visibleIds()
+    const focused = focusedCard(canvas, visible, selectedId)
+    const ids = canvasCards(shownGraph, canvas, visible, focused)
+    return {
+      focused,
+      brief: focused === null ? undefined : briefs.briefs[focused],
+      ids,
+      ofCard: focused === null ? null : briefRequest(shownGraph, briefs.briefs, [focused]),
+      ofCanvas: briefRequest(shownGraph, briefs.briefs, ids)
+    }
+  }, [briefs, canvas, selectedId, shownGraph])
 
   return (
     <div className="graph-canvas">
@@ -277,6 +311,9 @@ function GraphCanvasInner({
                   }
           }))}
         />
+        {briefActions && pending ? (
+          <BriefButtons actions={briefActions} pending={pending} settled={briefs?.settled === true} />
+        ) : null}
         <Button kind="ghost" size="small" disabled={!canReset} onClick={resetLayout}>
           Reset layout
         </Button>
@@ -298,6 +335,67 @@ function GraphCanvasInner({
           elementsSelectable
         />
       </div>
+    </div>
+  )
+}
+
+type PendingBriefs = {
+  focused: string | null
+  brief: NodeBrief | undefined
+  ids: string[]
+  ofCard: BriefRequest | null
+  ofCanvas: BriefRequest | null
+}
+
+/** `settled` is false while git changes the files, when a brief can look out of date for a moment. */
+function BriefButtons({
+  actions,
+  pending: { focused, brief, ids, ofCard, ofCanvas },
+  settled
+}: {
+  actions: BriefActions
+  pending: PendingBriefs
+  settled: boolean
+}): ReactElement {
+  const line = brief?.status === 'stale' && !brief.blocked ? brief.line : null
+  return (
+    <div className="graph-canvas__actions">
+      {focused !== null && line !== null ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          title="Keeps the brief as it is and drops its mark"
+          onClick={() => actions.confirm(focused, line)}
+        >
+          Still correct
+        </Button>
+      ) : null}
+      {actions.canAsk && focused !== null && ofCard ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          onClick={() => actions.ask({ scope: 'card', ids: [focused] })}
+        >
+          {brief?.status === 'stale' ? 'Ask agent to update this brief' : 'Ask agent for this brief'}
+        </Button>
+      ) : null}
+      {actions.canAsk && ofCanvas ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          title={
+            ofCanvas.covered < ofCanvas.count
+              ? `One request covers up to ${MAX_REQUEST_FILES} files. Ask again for the next ones.`
+              : undefined
+          }
+          onClick={() => actions.ask({ scope: 'canvas', ids })}
+        >
+          {`Ask agent to update ${ofCanvas.count} ${ofCanvas.count === 1 ? 'brief' : 'briefs'}`}
+        </Button>
+      ) : null}
     </div>
   )
 }

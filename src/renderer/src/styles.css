@@ -1948,6 +1948,14 @@ body,
   flex-shrink: 0;
 }
 
+.graph-canvas__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .graph-canvas__flow {
   flex: 1;
   min-height: 0;
