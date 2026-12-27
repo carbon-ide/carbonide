@@ -1,10 +1,26 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
+import { MAX_CATALOG_FILES, type ChatCatalog } from '../../../shared/chat'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { FilePreviewDialog } from '../FilePreview'
 import { Tree, type TreeNode } from '../ui'
 import { changeText, fileTree, folderName, openByDefault, type ChangedFile, type FileNode } from './fileTree'
 
 type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'files' | 'project' | 'graph'>
+
+type Listing = {
+  files: string[]
+  /** There are more files than the list can hold. */
+  full: boolean
+  /** The folders that could not be read. What they had before stays in the list. */
+  unreadable: string[]
+}
+
+function listingOf({ files, full = false, unreadable = [] }: ChatCatalog, before: Listing | null): Listing {
+  const kept = (before?.files ?? []).filter((path) =>
+    unreadable.some((folder) => path !== folder && path.startsWith(folder))
+  )
+  return { files: [...files, ...kept], full, unreadable }
+}
 
 /**
  * The files of the project, read again when something in it changes. Null until they are read. After a failed read the
@@ -14,8 +30,8 @@ function useProjectFiles(
   api: FilesPanelApi | undefined,
   root: string,
   visible: boolean
-): { files: string[] | null; failed: boolean } {
-  const [files, setFiles] = useState<string[] | null>(null)
+): { listing: Listing | null; failed: boolean } {
+  const [listing, setListing] = useState<Listing | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     if (!api || !visible) {
@@ -36,8 +52,12 @@ function useProjectFiles(
         try {
           const catalog = await api.chat.catalog(root)
           if (!stopped) {
-            setFiles(catalog.files)
-            setFailed(false)
+            // Without the top folder there is no list at all.
+            const isRead = !catalog.unreadable?.includes('')
+            if (isRead) {
+              setListing((before) => listingOf(catalog, before))
+            }
+            setFailed(!isRead)
           }
         } catch {
           if (!stopped) {
@@ -59,7 +79,15 @@ function useProjectFiles(
       window.removeEventListener('focus', update)
     }
   }, [api, root, visible])
-  return { files, failed }
+  return { listing, failed }
+}
+
+const MAX_NAMED_FOLDERS = 3
+
+function unreadableText(folders: string[]): string {
+  const more = folders.length - MAX_NAMED_FOLDERS
+  const names = folders.slice(0, MAX_NAMED_FOLDERS).join(', ')
+  return `Could not be read: ${names}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 function treeNodes(nodes: FileNode[], open: ReadonlySet<string>): TreeNode[] {
@@ -93,7 +121,8 @@ export function FilesPanel({
   /** A list that nobody sees is not read. */
   visible: boolean
 }): ReactElement {
-  const { files, failed } = useProjectFiles(api, root, visible)
+  const { listing, failed } = useProjectFiles(api, root, visible)
+  const files = listing?.files ?? null
   /** The folders that the user opened or closed. The others follow the default, also when a change arrives. */
   const [chosen, setChosen] = useState<Record<string, boolean>>({})
   const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
@@ -121,6 +150,14 @@ export function FilesPanel({
       {failed ? (
         <p className="sidebar__empty" role="alert">
           The files of the project could not be read.
+        </p>
+      ) : null}
+      {listing && listing.unreadable.length > 0 ? (
+        <p className="sidebar__empty">{unreadableText(listing.unreadable)}</p>
+      ) : null}
+      {listing?.full ? (
+        <p className="sidebar__empty">
+          {`The list ends at ${MAX_CATALOG_FILES.toLocaleString('en-US')} files and folders, so some can be missing.`}
         </p>
       ) : null}
       {files === null && !failed ? <p className="sidebar__empty">Reading the files</p> : null}

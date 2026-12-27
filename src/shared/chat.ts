@@ -290,8 +290,19 @@ export type ChatSkill = {
 /** A skill that no message can use. The reason names its path and is safe to show. */
 export type LeftOutSkill = { name: string; reason: string }
 
+/** The files and folders of a project that are listed at most. */
+export const MAX_CATALOG_FILES = 10_000
+
 /** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
-export type ChatCatalog = { files: string[]; skills: ChatSkill[]; leftOut?: LeftOutSkill[] }
+export type ChatCatalog = {
+  files: string[]
+  skills: ChatSkill[]
+  leftOut?: LeftOutSkill[]
+  /** The list ends at `MAX_CATALOG_FILES`, so files can be missing. */
+  full?: boolean
+  /** The folders whose contents could not be read. An empty path is the project itself. */
+  unreadable?: string[]
+}
 
 export type ChatApi = {
   /** Every vendor with its models and login. Asks the vendors again each time, which can take some seconds. */

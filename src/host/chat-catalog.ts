@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import {
+  MAX_CATALOG_FILES,
   pathProblem,
   replaceControlCharacters,
   type ChatCatalog,
@@ -11,22 +12,25 @@ import {
 } from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
 import { readSkillHeader } from './adapters/instructions'
-import { containedPath } from './contained-file'
+import { containedPath, isMissingError } from './contained-file'
 import { RUN_SKIP_DIRS } from './run-files'
 
-const MAX_FILES = 10_000
-
 /** The files and folders of a project, nearest first, so a very large project still lists its top folders. */
-async function projectFiles(root: string): Promise<string[]> {
+async function projectFiles(root: string): Promise<Required<Pick<ChatCatalog, 'files' | 'full' | 'unreadable'>>> {
   const found: string[] = []
+  const unreadable: string[] = []
   let level = ['']
-  while (level.length > 0 && found.length < MAX_FILES) {
+  while (level.length > 0 && found.length < MAX_CATALOG_FILES) {
     const next: string[] = []
     for (const folder of level) {
       let entries: Dirent[]
       try {
         entries = await readdir(join(root, folder), { withFileTypes: true })
-      } catch {
+      } catch (error) {
+        // A folder can be deleted during the read. The project itself should be there.
+        if (folder === '' || !isMissingError(error)) {
+          unreadable.push(folder)
+        }
         continue
       }
       for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : 1))) {
@@ -37,13 +41,13 @@ async function projectFiles(root: string): Promise<string[]> {
           found.push(`${folder}${entry.name}`)
         }
       }
-      if (found.length >= MAX_FILES) {
+      if (found.length >= MAX_CATALOG_FILES) {
         break
       }
     }
     level = next
   }
-  return found.slice(0, MAX_FILES)
+  return { files: found.slice(0, MAX_CATALOG_FILES), full: found.length >= MAX_CATALOG_FILES, unreadable }
 }
 
 /** The file is there, but a link leads to it from inside `root`. */
@@ -106,5 +110,5 @@ export async function readChatCatalog(root: string, home: string = homedir()): P
       skills.set(skill.name, skill)
     }
   }
-  return { files: await projectFiles(root), skills: [...skills.values()], leftOut }
+  return { ...(await projectFiles(root)), skills: [...skills.values()], leftOut }
 }
