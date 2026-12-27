@@ -75,8 +75,11 @@ export type HostRuntime = {
    * Stops the host with all of its agents and starts a new one. Unlike after a crash, the new one only starts once every
    * process is known to be gone, because the user asks for this to unblock a run. When the processes cannot be listed
    * at all, the end of the host itself has to do. Resolves after that.
+   *
+   * `restartToken` comes from the action that offered the restart. If its host has been replaced since then, the agent
+   * went with it, so the host that runs now goes on with its work.
    */
-  restart: () => Promise<void>
+  restart: (restartToken: string) => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
   /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
   openProject: (
@@ -378,8 +381,8 @@ export function createHostRuntime(options: {
     noteForgottenChats()
   }
 
-  function restart(): Promise<void> {
-    if (child && !stopped) {
+  function restart(restartToken: string): Promise<void> {
+    if (child && !stopped && restartToken === processes.tag) {
       const [ending, left] = [child, processes]
       release()
       restarting = stopHost(ending, left).then(async (first) => {
@@ -587,7 +590,7 @@ export function createHostRuntime(options: {
           ok: false,
           error,
           ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
-          ...(asksToRestart ? { asksToRestart: true } : {}),
+          ...(asksToRestart ? { restartToken: processes.tag } : {}),
           ...(discardToken ? { discardToken } : {})
         }
       }
@@ -784,7 +787,7 @@ export function createHostRuntime(options: {
       }
       if (response.type === 'agent-run.rejected') {
         const { error, asksToRestart } = response
-        return { ok: false, error, ...(asksToRestart ? { asksToRestart } : {}) }
+        return { ok: false, error, ...(asksToRestart ? { restartToken: processes.tag } : {}) }
       }
       return { ok: false, error: 'The host could not stop the agent run.' }
     },

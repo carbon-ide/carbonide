@@ -223,8 +223,11 @@ export type CarbonideApi = {
     onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => () => void
     /** A line for the console about the background process, for example why it crashed. */
     onNotice: (listener: (text: string) => void) => () => void
-    /** Ends the background process with every agent, and starts a new one once all of them are gone. */
-    restart: () => Promise<void>
+    /**
+     * Ends the background process that `restartToken` names with every agent, and starts a new one once all of them are
+     * gone. Ends nothing when another one has replaced it already.
+     */
+    restart: (restartToken: string) => Promise<void>
   }
   project: {
     open: () => Promise<ProjectOpenResult>

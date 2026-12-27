@@ -68,6 +68,7 @@ describe('the agents of a real host process', () => {
   async function startAgent() {
     const stubborn = writeStubborn()
     const hosts: ChildProcess[] = []
+    const tags: string[] = []
     const ports: Array<EventEmitter & { postMessage: (message: unknown) => void }> = []
     /** What still ran at the moment that each host was started. */
     const runningAtFork: number[][] = []
@@ -83,6 +84,7 @@ describe('the agents of a real host process', () => {
         return { port1: {} as never, port2: port as never }
       },
       fork: (tag) => {
+        tags.push(tag)
         runningAtFork.push(pids.filter(isRunning))
         const host = fork(join(outDir, 'host.mjs'), [], {
           execArgv: ['--require', join(outDir, 'utility-process.cjs')],
@@ -128,7 +130,7 @@ describe('the agents of a real host process', () => {
     })
     pids = await stubborn.started()
     expect(pids.filter(isRunning)).toHaveLength(2)
-    return { runtime, hosts, pids, runningAtFork }
+    return { runtime, hosts, tags, pids, runningAtFork }
   }
 
   it('are gone before the host exits when the app closes', async () => {
@@ -156,10 +158,10 @@ describe('the agents of a real host process', () => {
   })
 
   it('are gone before the next host starts when the user asks for a restart', async () => {
-    const { runtime, hosts, runningAtFork } = await startAgent()
+    const { runtime, hosts, tags, runningAtFork } = await startAgent()
     const notice = vi.fn()
     runtime.onNotice(notice)
-    await runtime.restart()
+    await runtime.restart(tags[0] ?? '')
     expect(hosts).toHaveLength(2)
     expect(runningAtFork[1]).toEqual([])
     await runtime.heartbeat()

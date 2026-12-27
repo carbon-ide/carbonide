@@ -93,7 +93,12 @@ export function registerIpc(context: IpcContext): void {
     return context.host.heartbeat()
   })
 
-  ipcMain.handle(IPC_CHANNELS.hostRestart, () => context.host.restart())
+  ipcMain.handle(IPC_CHANNELS.hostRestart, async (_event, restartToken: unknown) => {
+    if (typeof restartToken !== 'string') {
+      throw new Error('A restart must name the background process.')
+    }
+    await context.host.restart(restartToken)
+  })
 
   ipcMain.handle(IPC_CHANNELS.projectOpen, async () => {
     const window = context.getWindow()

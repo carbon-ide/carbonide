@@ -353,11 +353,11 @@ describe('createHostRuntime', () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const { runtime, children, endProcesses, finish } = setup()
+        const { runtime, children, tags, endProcesses, finish } = setup()
         const notices: string[] = []
         runtime.onNotice((text) => notices.push(text))
         const restarted = vi.fn()
-        void runtime.restart().then(restarted)
+        void runtime.restart(tags[0] ?? '').then(restarted)
         expect(children[0]?.posted.at(-1)?.message).toEqual({ type: HOST_MESSAGE.shutdown })
         children[0]?.emit('exit', 1)
         for (const round of [1, 2, 3]) {
@@ -381,8 +381,8 @@ describe('createHostRuntime', () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const { runtime, children, endProcesses, finish } = setup()
-        void runtime.restart()
+        const { runtime, children, tags, endProcesses, finish } = setup()
+        void runtime.restart(tags[0] ?? '')
         children[0]?.emit('exit', 1)
         for (let round = 0; round < 5; round += 1) {
           await vi.advanceTimersByTimeAsync(1000)
@@ -409,12 +409,12 @@ describe('createHostRuntime', () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const { runtime, children, finish } = setup()
+        const { runtime, children, tags, finish } = setup()
         const notices: string[] = []
         runtime.onNotice((text) => notices.push(text))
         // The host does not react to the kill at first.
         vi.spyOn(children[0] as FakeChild, 'kill').mockReturnValue(true)
-        void runtime.restart()
+        void runtime.restart(tags[0] ?? '')
         await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
         finish('unknown')
         await vi.advanceTimersByTimeAsync(1000)
@@ -434,7 +434,7 @@ describe('createHostRuntime', () => {
     })
 
     it('passes on nothing more from a host that is being replaced', async () => {
-      const { runtime, children, ports } = setup()
+      const { runtime, children, ports, tags } = setup()
       const events: ChatEvent[] = []
       runtime.onChatEvent((event) => events.push(event))
       const emit = (port: FakePort | undefined, event: object): void => {
@@ -442,7 +442,7 @@ describe('createHostRuntime', () => {
         port?.emit('message', { data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } } })
       }
       emit(ports[0], { type: 'session.started', sessionId: 'old', provider: 'fake', cwd: '/tmp/run' })
-      const restarting = runtime.restart()
+      const restarting = runtime.restart(tags[0] ?? '')
       const cancelled = { type: 'session.ended', sessionId: 'old', reason: 'cancelled' }
       const types = ['session.started', 'session.ended', 'warning']
       emit(ports[0], cancelled)
@@ -458,8 +458,8 @@ describe('createHostRuntime', () => {
 
     it('gives up a restart when the app closes', async () => {
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      const { runtime, children, finish } = setup()
-      void runtime.restart()
+      const { runtime, children, tags, finish } = setup()
+      void runtime.restart(tags[0] ?? '')
       children[0]?.emit('exit', 1)
       await new Promise((resolve) => setTimeout(resolve, 0))
       const stopping = runtime.stop()
@@ -469,15 +469,34 @@ describe('createHostRuntime', () => {
       report.mockRestore()
     })
 
-    it('passes on that only a restart ends the agent of a run', async () => {
-      const { runtime, ports } = setup()
-      const answer = { ok: false, error: 'It did not stop.', asksToRestart: true }
+    it('does not stop a newer host for a restart that an earlier one offered', async () => {
+      const { runtime, children, tags, finish } = setup()
+      const offered = tags[0] ?? ''
+      children[0]?.emit('exit', 1)
+      // The replacement is on its way already, so the restart waits for it.
+      const restarted = vi.fn()
+      const restarting = runtime.restart(offered).then(restarted)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(restarted).not.toHaveBeenCalled()
+      finish('gone')
+      await restarting
+      expect(children).toHaveLength(2)
+
+      await runtime.restart(offered)
+      expect(children).toHaveLength(2)
+      expect(children[1]?.posted.map(({ message }) => message)).not.toContainEqual({ type: HOST_MESSAGE.shutdown })
+    })
+
+    it('passes on that only a restart ends the agent of a run, and names the host', async () => {
+      const { runtime, ports, tags } = setup()
+      const error = 'It did not stop.'
       for (const act of ['stopAgentRun', 'acceptAgentRun', 'discardAgentRun'] as const) {
         const acted = runtime[act]('run-1')
         const { request } = ports[0]?.sent.at(-1) as { request: { id: string } }
-        const { ok: _ok, ...rejected } = answer
-        ports[0]?.emit('message', { data: { id: request.id, type: 'agent-run.rejected', ...rejected } })
-        await expect(acted).resolves.toEqual(answer)
+        ports[0]?.emit('message', {
+          data: { id: request.id, type: 'agent-run.rejected', error, asksToRestart: true }
+        })
+        await expect(acted).resolves.toEqual({ ok: false, error, restartToken: tags[0] })
       }
     })
 
