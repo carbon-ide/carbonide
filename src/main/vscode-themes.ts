@@ -338,13 +338,16 @@ export function extensionFolders(platform = process.platform, home = homedir(), 
   ]
 }
 
+/** Compares the numbers in names as numbers, so version 1.10 comes after 1.9. */
+const byVersion = new Intl.Collator('en', { numeric: true })
+
 function folderNames(folder: string): string[] {
   try {
     const removed = readJson(folder, join(folder, '.obsolete'))
     const obsolete = removed.ok && isRecord(removed.value) ? removed.value : {}
     return readdirSync(folder)
       .filter((name) => !name.startsWith('.') && !obsolete[name])
-      .sort()
+      .sort(byVersion.compare)
   } catch {
     // This VS Code is not installed.
     return []

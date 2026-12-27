@@ -178,6 +178,18 @@ describe('createVsCodeThemes', () => {
     expect(themes.find('nord')).toBeUndefined()
   })
 
+  it('takes the later of two versions, also when its number has more digits', () => {
+    const themes = [{ label: 'Nord', path: './nord.json' }]
+    const extensions = folderWith({
+      'p.nord-1.9.0/package.json': extension({ contributes: { themes } }),
+      'p.nord-1.10.0/package.json': extension({ contributes: { themes } })
+    })
+    const found = createVsCodeThemes([extensions])
+    const list = found.list()
+    expect(list).toHaveLength(1)
+    expect(found.find(list[0]?.key ?? '')?.root).toBe(join(extensions, 'p.nord-1.10.0'))
+  })
+
   it('looks in the folders of VS Code for each system', () => {
     expect(extensionFolders('linux', '/home/me', {})).toContain(join('/home/me', '.vscode', 'extensions'))
     expect(extensionFolders('darwin', '/Users/me', {}).join()).toContain('Visual Studio Code.app')
