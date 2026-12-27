@@ -670,8 +670,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /** Saves the files before the agent gets the message. Without it the turn still runs, but cannot be reverted. */
-  function saveCheckpoint(runId: string): { id: string | null; problem: string | null } {
-    const run = agentRuns.workspace(runId)
+  function saveCheckpoint(root: string, runId: string): { id: string | null; problem: string | null } {
+    const run = agentRuns.workspace(runId, root)
     if (!run) {
       return { id: null, problem: null }
     }
@@ -769,7 +769,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const visible = visibleMessage(
       original && !resuming && !recorded ? { ...request, prompt: `${original}\n\n${request.prompt}` } : request
     )
-    const checkpoint = saveCheckpoint(run.id)
+    const checkpoint = saveCheckpoint(chat.root, run.id)
     turn.sessionId = sessionId
     turn.runId = run.id
     turn.checkpointId = checkpoint.id
@@ -902,7 +902,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!runId || !checkpointId) {
       return failed('The files were not saved before this message, so they cannot be reverted.')
     }
-    const run = belongsTo(root, runId) ? agentRuns.workspace(runId) : null
+    const run = belongsTo(root, runId) ? agentRuns.workspace(runId, root) : null
     if (!run) {
       return failed('The edits of this message were already accepted or discarded, so its files cannot be reverted.')
     }

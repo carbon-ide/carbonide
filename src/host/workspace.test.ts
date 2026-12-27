@@ -36,6 +36,23 @@ describe('the list of files', () => {
   })
 })
 
+it('shows the changes of a run after its project was moved', () => {
+  const project = initGitProject('one')
+  const { host, id: runId, cwd, checkpoints } = openCheckpoints(project)
+  writeFileSync(join(cwd, PAGE), 'new\n')
+  const moved = `${project}-moved`
+  renameSync(project, moved)
+  const { handle } = createWorkspaceHost({
+    agentRuns: host,
+    checkpoints,
+    projectRoot: () => moved,
+    openedRoot: () => moved
+  })
+  expect(handle({ method: 'history', request: { runId } })).toMatchObject({ ok: true, commits: [{ title: 'init' }] })
+  const diff = handle({ method: 'diff', request: { runId, scope: { type: 'uncommitted' } } })
+  expect(diff).toMatchObject({ ok: true, files: [{ path: PAGE, status: 'edited' }] })
+})
+
 describe('a file outside the folder of a run', () => {
   it('opens from the rest of the copy and from the open project', () => {
     const repository = initGitProject('one')

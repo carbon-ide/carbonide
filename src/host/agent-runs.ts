@@ -126,8 +126,8 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
-  /** Null when the run is not listed or its copy is gone. */
-  workspace: (runId: string) => RunWorkspace | null
+  /** Null when the run is not listed or its copy is gone. With the open folder, git also works after a move, as in `stop`. */
+  workspace: (runId: string, openRoot?: string | null) => RunWorkspace | null
   /** Why the run waits until going back to a message with its files works, or null. */
   unfinishedRestore: (runId: string) => string | null
   /** Reads the edits again after the user put back the files of a run that is ready for review. */
@@ -2278,10 +2278,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
-    workspace: (runId) => {
+    workspace: (runId, openRoot = null) => {
       const record = runs.get(runId)
       if (!record || !existsSync(record.cwd)) {
         return null
+      }
+      if (openRoot && relationTo(record, openRoot) === 'moved') {
+        repairWorktree(record, canonicalPath(openRoot))
       }
       const prefix = worktreePrefix(record)
       const folder = copyFolder(record)

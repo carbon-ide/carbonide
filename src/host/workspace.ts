@@ -127,7 +127,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
   /** The run, but only for the project it belongs to. */
   function runFor(runId: string): RunWorkspace | null {
     const root = projectRoot()
-    return root !== null && agentRuns.relation(runId, root) !== 'other' ? agentRuns.workspace(runId) : null
+    return root !== null && agentRuns.relation(runId, root) !== 'other' ? agentRuns.workspace(runId, root) : null
   }
 
   /**
