@@ -220,11 +220,14 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
   if (left.length > 0) {
     return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
   }
+  // No run copies what is in these folders now. A worktree has what is committed there, but that can be older, so one rule
+  // counts for every kind of copy.
+  const inToolFolder = behindLink((full) => relative(folder, full).split(sep).some((name) => RUN_SKIP_DIRS.has(name)))
+  if (inToolFolder.length > 0) {
+    return `An agent needs ${inToolFolder.join(', ')} to write briefs, but a link leads from there into a folder that belongs to a tool, such as node_modules, and the copy that an agent works in can lack the files in such folders. Put the files in the project instead of the link, then ask again.`
+  }
   if (!useWorktree) {
-    const skipped = behindLink((full) => relative(folder, full).split(sep).some((name) => RUN_SKIP_DIRS.has(name)))
-    return skipped.length === 0
-      ? null
-      : `An agent needs ${skipped.join(', ')} to write briefs, but a link leads from there into a folder that belongs to a tool, such as node_modules, and the copy that an agent works in leaves out such folders. Put the files in the project instead of the link, then ask again.`
+    return null
   }
   let linksFailed = false
   if (linked.length > 0) {

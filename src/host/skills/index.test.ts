@@ -763,10 +763,10 @@ describe('why an agent cannot write briefs', () => {
     renameSync(join(top, 'packages/skills/update'), join(top, 'packages/update'))
     symlinkSync('../../packages/update', join(top, 'node_modules/@acme/update'))
     symlinkSync('../../node_modules/@acme/update', join(top, 'packages/skills/update'))
-    expect(await askRefusal('../../../packages/skills')).toContain('Git ignores ../../node_modules/@acme/update, so')
+    expect(await askRefusal('../../../packages/skills')).toContain('into a folder that belongs to a tool, ')
   })
 
-  it.skipIf(!LINKS)('is that a link leads into a tool folder that a copy of the whole project leaves out', async () => {
+  it.skipIf(!LINKS)('is that a link leads into a tool folder, with commits and without', async () => {
     const root = project()
     await add(root)
     mkdirSync(join(root, 'node_modules/@acme'), { recursive: true })
@@ -786,6 +786,14 @@ describe('why an agent cannot write briefs', () => {
     expect(inCopy()).toBe(false)
     git(root, 'init', '-q', '-b', 'main')
     // Without commits, a run still copies the whole folder.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    git(root, 'add', '.carbon', 'package.json')
+    git(root, 'commit', '-q', '-m', 'Without the tool folder')
+    // Git does not ignore the folder, but a worktree does not get it either.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    expect(inCopy()).toBe(false)
+    commitAll(root)
+    // Also refused when it is committed, because a run would not get later changes in it.
     expect((await checkSkills(root)).askRefusal).toEqual(refusal)
 
     // A link in the tool folder does not matter when the files are really in the project.
