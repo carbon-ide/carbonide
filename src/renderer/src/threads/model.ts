@@ -334,20 +334,27 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   })
 }
 
-/**
- * The messages of a thread for its own next session, which also has to know the threads that the user referred to. A
- * message that the agent may not have got is left out, because only the user can send it again. One that was sent again
- * is in the transcript a second time.
- */
-export function historyOf(thread: Thread): ChatMessage[] {
-  const items = thread.items.filter((item) => !(item.kind === 'user' && item.delivery))
+/** Everything that was said in a thread, with the threads that the user referred to. */
+function allMessages({ context, items }: Pick<Thread, 'context' | 'items'>): ChatMessage[] {
   return [
-    ...thread.context,
+    ...context,
     ...items.flatMap((item) => [
       ...messagesOf([item]),
       ...('linked' in item ? (item.linked ?? []) : []).map((message): ChatMessage => ({ ...message, linked: true }))
     ])
   ]
+}
+
+/**
+ * The messages of a thread for its own next session, which also has to know the threads that the user referred to. A
+ * message that started a turn is left out when the agent may not have got it, because only the user can send it again.
+ * One that joined a running turn stays, because the agent may have followed it in what it wrote next. One that was sent
+ * again is in the transcript a second time.
+ */
+export function historyOf({ context, items }: Thread): ChatMessage[] {
+  const isLeftOut = (item: ThreadItem): boolean =>
+    item.kind === 'user' && (item.delivery === 'resent' || (item.delivery === 'unknown' && !item.messageId))
+  return allMessages({ context, items: items.filter((item) => !isLeftOut(item)) })
 }
 
 export function sideResult(text: string, delegated?: true): ChatMessage {
@@ -384,7 +391,8 @@ export function goesOnFrom(
  */
 export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
-  const read = reader ? historyOf(reader) : []
+  // What the history of the reader leaves out counts too, so it cannot come back through a copy in `thread`.
+  const read = reader ? allMessages(reader) : []
   const known = new Set(read.flatMap(({ id }) => id ?? []))
   // A context that was saved before messages had ids can only be compared by its text. It can also come from a thread
   // in between, which the reader does not have.
