@@ -30,6 +30,16 @@ vi.mock('node:child_process', async (original) => {
   }
 })
 
+// A busy computer can take longer for a real list than a stop waits for it, and then nothing connects the server to its
+// agent. These tests are about the wait itself, so its limits are long. process-tree-slow.test.ts checks the real one.
+vi.mock('../stop-times', async (original) => ({
+  ...(await original<typeof import('../stop-times')>()),
+  REMEMBER_WAIT_MS: 15_000,
+  // Codex gets SIGTERM after the first, also without a list. The second limits the lists after its exit.
+  CODEX_EXIT_GRACE_MS: 15_000,
+  EXIT_WAIT_MS: 15_000
+}))
+
 const cleanUp: Array<() => void> = []
 
 afterEach(() => {

@@ -26,7 +26,7 @@ import { Button, Checkbox, Field, Select } from './ui'
 const VENDOR_DEFAULT = ''
 
 /** Names the entry that sends no model. The Cursor SDK reads no model from a configuration and takes its automatic one. */
-function ownSettingLabel(provider: AdapterProvider): string {
+export function ownSettingLabel(provider: AdapterProvider): string {
   return provider === 'cursor' ? 'Automatic' : `Set in ${providerLabel(provider)}`
 }
 
@@ -36,7 +36,7 @@ function choiceLabel({ provider, model }: ModelChoice, { adapters, preferences }
   return [providerLabel(provider), listed?.label ?? model].filter(Boolean).join(' ')
 }
 
-function notReadyText({ provider, available, login }: AdapterDescriptor): string {
+export function notReadyText({ provider, available, login }: AdapterDescriptor): string {
   const label = providerLabel(provider)
   if (login?.state === 'ready') {
     return available

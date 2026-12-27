@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { CloneProgress } from '../shared/start'
 import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 
@@ -51,6 +52,20 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.projectGet),
       recents: () => ipcRenderer.invoke(IPC_CHANNELS.recentsGet),
       onChanged: (listener) => subscribe<ProjectChangedEvent>(IPC_CHANNELS.projectChanged, listener)
+    },
+    start: {
+      recents: () => ipcRenderer.invoke(IPC_CHANNELS.startRecents),
+      forget: (path) => ipcRenderer.invoke(IPC_CHANNELS.startForget, path),
+      folder: () => ipcRenderer.invoke(IPC_CHANNELS.startFolder),
+      pickFolder: () => ipcRenderer.invoke(IPC_CHANNELS.startPickFolder),
+      plan: (name) => ipcRenderer.invoke(IPC_CHANNELS.startPlan, name),
+      create: (path) => ipcRenderer.invoke(IPC_CHANNELS.startCreate, path),
+      clone: (address, path) => ipcRenderer.invoke(IPC_CHANNELS.startClone, address, path),
+      cancelClone: () => ipcRenderer.invoke(IPC_CHANNELS.startCancelClone),
+      onCloneProgress: (listener) => subscribe<CloneProgress>(IPC_CHANNELS.startCloneProgress, listener),
+      sample: () => ipcRenderer.invoke(IPC_CHANNELS.startSample),
+      // Only a file that the user dropped has a path, so the page cannot name a folder by itself.
+      openDropped: (file) => ipcRenderer.invoke(IPC_CHANNELS.startOpenDropped, webUtils.getPathForFile(file))
     },
     graph: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
