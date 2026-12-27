@@ -38,7 +38,7 @@ function openWith(files: Record<string, string> = {}) {
     read: (path: string) => readFileSync(join(cwd, path), 'utf8'),
     has: (path: string) => existsSync(join(cwd, path)),
     /** What a restore left next to the isolated copy. */
-    leftovers: () => readdirSync(workspace().runDir).filter((name) => name.startsWith('restore-'))
+    leftovers: () => readdirSync(workspace().runDir).filter((name) => /^(restore|unused)-/.test(name))
   }
 }
 
