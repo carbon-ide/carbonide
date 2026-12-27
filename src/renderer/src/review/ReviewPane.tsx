@@ -70,6 +70,7 @@ export function ReviewPane({
   version,
   view,
   drafts,
+  locked,
   onViewChange,
   onComment,
   onClose
@@ -84,6 +85,8 @@ export function ReviewPane({
   version: unknown
   view: DiffViewPreferences
   drafts: Map<string, FileDraft>
+  /** Nothing can be edited, because the run is being accepted. */
+  locked: boolean
   onViewChange: (change: Partial<DiffViewPreferences>) => void
   onComment: (comment: ReviewComment) => void
   onClose: () => void
@@ -135,7 +138,7 @@ export function ReviewPane({
                 // Without the hash, so a text that the user typed stays when the agent changes the file again.
                 key={JSON.stringify([runId, conflict.path])}
                 conflict={conflict}
-                busy={resolving}
+                busy={resolving || locked}
                 onKeep={(keep, text) => {
                   setResolving(true)
                   setError(null)
@@ -183,6 +186,7 @@ export function ReviewPane({
               line={file.line}
               version={seen}
               drafts={drafts}
+              locked={locked}
               onRename={onRename}
               onSaved={onSaved}
               onComment={onComment}

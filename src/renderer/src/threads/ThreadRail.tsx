@@ -315,6 +315,8 @@ export function ThreadRail({
           version={reviewVersion}
           view={diffView}
           drafts={drafts}
+          // Accept looked for unsaved text when it started. This also holds during Stop and Discard, which does no harm.
+          locked={reviewRun !== undefined && busyRunIds.includes(reviewRun.id)}
           onViewChange={onDiffViewChange}
           onComment={(comment) => manager.comment(reviewed.id, comment)}
           onClose={() => setOpened(null)}

@@ -355,6 +355,22 @@ describe('the files of a run', () => {
     expect(runAction).toHaveBeenCalledOnce()
   })
 
+  it('takes no text while Accept is on its way, and takes it again when that fails', async () => {
+    const { user, workspace, click, editor, setBusyRuns } = await setupEditor()
+    await click('Accept')
+    await setBusyRuns(['run'])
+    await user.type(editor(), 'late')
+    expect(editor()).toHaveValue('one\n')
+    await click('Stop editing')
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+
+    await setBusyRuns([])
+    await click('Edit')
+    await user.type(editor(), 'more')
+    await click('Save')
+    expect(workspace.save.mock.lastCall?.[0]).toMatchObject({ text: 'one\nmore' })
+  })
+
   it('accepts while the editor is open without a change', async () => {
     const { click, runAction } = await setupEditor()
     await click('Accept')

@@ -117,6 +117,7 @@ function Rail({
   initialView,
   options,
   runs,
+  busyRunIds,
   runErrors,
   copyQuestions,
   onRunAction,
@@ -129,6 +130,7 @@ function Rail({
   initialView: ChatViewPreferences
   options: ThreadsOptions
   runs: AgentRunSnapshot[]
+  busyRunIds: string[]
   runErrors: Record<string, RunMessage>
   copyQuestions: Record<string, RunMessage>
   onRunAction: (run: AgentRunSnapshot, action: RunAction) => void
@@ -152,7 +154,7 @@ function Rail({
         diffView={diffView}
         onDiffViewChange={(change) => setDiffView((current) => ({ ...current, ...change }))}
         runs={runs}
-        busyRunIds={[]}
+        busyRunIds={busyRunIds}
         runErrors={runErrors}
         copyQuestions={copyQuestions}
         onHideRunError={() => undefined}
@@ -205,7 +207,9 @@ export async function setupRail(
     files: { pathOf: (file) => `/files/${file.name}` },
     workspace
   }
-  const rail = (shown: string | null) => (
+  let shown = root
+  let busyRunIds: string[] = []
+  const rail = () => (
     <Rail
       api={api}
       root={shown}
@@ -214,6 +218,7 @@ export async function setupRail(
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
       options={threadsOptions}
       runs={runs}
+      busyRunIds={busyRunIds}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
       onRunAction={runAction}
@@ -222,7 +227,7 @@ export async function setupRail(
       }}
     />
   )
-  const view = render(rail(root))
+  const view = render(rail())
   // The saved threads are read first.
   await act(async () => undefined)
   return {
@@ -235,7 +240,15 @@ export async function setupRail(
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
     preferences: () => saved,
-    open: (next: string | null) => act(async () => view.rerender(rail(next))),
+    open: (next: string | null) => {
+      shown = next
+      return act(async () => view.rerender(rail()))
+    },
+    /** The runs with an action that the host did not answer yet. */
+    setBusyRuns: (ids: string[]) => {
+      busyRunIds = ids
+      return act(async () => view.rerender(rail()))
+    },
     publish: (event: ChatEvent) => act(() => chat.publish(event)),
     emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
     send: async (text: string): Promise<string> => {

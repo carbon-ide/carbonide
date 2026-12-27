@@ -102,6 +102,7 @@ export function FileView({
   line,
   version,
   drafts,
+  locked,
   onRename,
   onSaved,
   onComment
@@ -115,6 +116,8 @@ export function FileView({
   version: unknown
   /** Keeps the texts that are not saved while another file or thread is open. A new map resets the open editor. */
   drafts: Map<string, FileDraft>
+  /** The run is being accepted, so a text that is typed now could not be saved any more. */
+  locked: boolean
   /** The same file has another, shorter path. */
   onRename: (path: string) => void
   onSaved: () => void
@@ -197,7 +200,7 @@ export function FileView({
       })
   }
   const save = (): void => {
-    if (draft && runId !== null && isChanged && !busy) {
+    if (draft && runId !== null && isChanged && !busy && !locked) {
       change(workspace.save({ runId, path, text: fromEditor(draft.text, draft.crlf), base: draft.base }))
     }
   }
@@ -223,7 +226,7 @@ export function FileView({
         ) : null}
         {draft ? (
           <>
-            <Button size="small" disabled={busy || !isChanged || conflict !== null} onClick={save}>
+            <Button size="small" disabled={busy || locked || !isChanged || conflict !== null} onClick={save}>
               Save
             </Button>
             <Button size="small" kind="secondary" disabled={busy} onClick={() => changeDraft(null)}>
@@ -234,6 +237,7 @@ export function FileView({
           <Button
             size="small"
             kind="secondary"
+            disabled={locked}
             onClick={() =>
               changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text ?? '') })
             }
@@ -264,7 +268,7 @@ export function FileView({
       {conflict && runId !== null ? (
         <ConflictPanel
           conflict={conflict}
-          busy={busy}
+          busy={busy || locked}
           onKeep={(keep, text) => change(workspace.resolve({ runId, path, keep, text, hash: conflict.hash }))}
         />
       ) : draft ? (
@@ -272,7 +276,7 @@ export function FileView({
           className="review__input review__input--code review__editor"
           aria-label={`Text of ${path}`}
           spellCheck={false}
-          readOnly={busy}
+          readOnly={busy || locked}
           value={draft.text}
           onChange={(event) => changeDraft({ ...draft, text: event.target.value })}
           onKeyDown={(event) => {
