@@ -3,13 +3,16 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onAgentProcesses, startAgentProcess } from './adapters/agent-process'
 import { attachHarnessChild } from './adapters/child'
-import { endProcesses, LONGEST_LIST_MS, processTree } from './process-tree'
+import { endProcesses, LONGEST_LIST_MS, processTree, type ProcessRoot } from './process-tree'
 
 type Listed = (error: Error | null, stdout: string) => void
 
 /** How long each list takes, in order. The last one counts for all later lists. */
 let listTimes: number[] = []
 let listed = ''
+/** How long a look at single numbers takes, and what it shows when that is not `listed`. */
+let checkTime = 0
+let checked: string | null = null
 /** The number of the program that makes the list. */
 let listerPid = 999_999
 /** The arguments of each taskkill. */
@@ -20,7 +23,15 @@ let taskkillFailsAfter: number | null = null
 vi.mock('node:child_process', async (original) => ({
   ...(await original<typeof import('node:child_process')>()),
   // Stands in for ps, with the timeout of the real execFile.
-  execFile: ((_command: string, _args: string[], { timeout }: { timeout: number }, done: Listed) => {
+  execFile: ((_command: string, args: string[], { timeout }: { timeout: number }, done: Listed) => {
+    if (args.includes('-p') || args.some((arg) => arg.includes('-Filter'))) {
+      if (checkTime === 0) {
+        queueMicrotask(() => done(null, checked ?? listed))
+      } else {
+        setTimeout(() => done(Object.assign(new Error('timed out'), { killed: true }), ''), timeout)
+      }
+      return { pid: listerPid }
+    }
     const time = (listTimes.length > 1 ? listTimes.shift() : listTimes[0]) ?? 0
     setTimeout(
       () =>
@@ -55,6 +66,8 @@ describe('ending processes where the list is made by a program', () => {
   beforeEach(() => {
     vi.useFakeTimers()
     listerPid = 999_999
+    checkTime = 0
+    checked = null
     taskkills = []
     taskkillFailsAfter = null
     Object.defineProperty(process, 'platform', { value: 'darwin' })
@@ -280,14 +293,14 @@ describe('ending processes where the list is made by a program', () => {
 
   // Only the list on Windows has start times, so each platform tells in its own way that the root is still in the list.
   it.each([
-    ['win32', ['4 0 500', '501 4 1000', '502 501 2000']],
-    ['darwin', [OTHER, SERVER, WORKER]]
-  ])('ends what a root started when it ends during the list, but sends nothing to its number, on %s', async (name, lines) => {
+    ['win32', '1000', ['4 0 500', '501 4 1000', '502 501 2000']],
+    ['darwin', 'Fri Dec 26 10:00:01 2026', [OTHER, SERVER, WORKER]]
+  ])('ends what a root started when it ends during the list, but sends nothing to its number, on %s', async (name, started, lines) => {
     Object.defineProperty(process, 'platform', { value: name })
     listed = lines.join('\n')
     listTimes = [1000]
     taskkillFailsAfter = 10
-    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const root = { pid: 501, startedAt: 1000, started, ended: false, held: true }
     const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
     await vi.advanceTimersByTimeAsync(500)
     root.ended = true
@@ -303,7 +316,7 @@ describe('ending processes where the list is made by a program', () => {
     vi.setSystemTime(now)
     listed = ['4 0 500', ...later].join('\n')
     listTimes = [1000]
-    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const root = { pid: 501, startedAt: 1000, started: '1000', ended: false, held: true }
     const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
     await vi.advanceTimersByTimeAsync(100)
     root.ended = true
@@ -323,7 +336,7 @@ describe('ending processes where the list is made by a program', () => {
       }
       return true
     })
-    const root = { pid: 501, startedAt: 1000, ended: false, held: true }
+    const root = { pid: 501, startedAt: 1000, started: '1000', ended: false, held: true }
     const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
     await vi.advanceTimersByTimeAsync(100)
     root.ended = true
@@ -417,7 +430,7 @@ describe('ending processes where the list is made by a program', () => {
 
   it('sends nothing more to a number that was killed while its start was not known', async () => {
     listTimes = [Infinity]
-    const tree = processTree(() => TARGET)
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 0, held: true }], tags: [] }))
     await expect(result(tree.end(1500))).resolves.toBe('running')
     listed = [OTHER, SERVER].join('\n')
     listTimes = [50]
@@ -437,6 +450,52 @@ describe('ending processes where the list is made by a program', () => {
       await vi.advanceTimersByTimeAsync(1)
       expect(kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
     }
+  })
+
+  it.each([
+    ['the number has another start by then', 0, LEFTOVER.replace('10:00:02', '10:05:00')],
+    ['the start cannot be checked in time', Infinity, null]
+  ])('does not send the SIGKILL that is due during a slow list when %s', async (_name, time, shown) => {
+    listed = [OTHER, LEFTOVER].join('\n')
+    listTimes = [100, 3000, 100]
+    checkTime = time
+    checked = shown
+    const tree = processTree(() => ({ roots: [{ pid: 501, startedAt: 0, ended: true }], tags: [] }))
+    const ending = tree.end(5000)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM']])
+    // The next list shows the recorded start, so the process is killed from that list.
+    await vi.advanceTimersByTimeAsync(200)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
+    await result(ending)
+  })
+
+  it.each([
+    ['kills a root of another process whose number still has the reported start', '10:00:01', [[501, 'SIGKILL']]],
+    ['sends nothing to the number of such a root when it has another start', '10:05:00', []]
+  ])('%s, although there is no list', async (_name, time, signals) => {
+    listed = ''
+    listTimes = [50]
+    checked = SERVER.replace('10:00:01', time)
+    const root = { pid: 501, startedAt: 0, started: 'Fri Dec 26 10:00:01 2026' }
+    await expect(result(endProcesses({ roots: [root], tags: [] }, 1500))).resolves.toBe('unknown')
+    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+  })
+
+  it('reports the start of an agent from the list, and its end while something below it still runs', async () => {
+    listed = [OTHER, SERVER, WORKER].join('\n')
+    listTimes = [50]
+    let roots: ProcessRoot[] = []
+    onAgentProcesses((reported) => {
+      roots = reported
+    })
+    const child = Object.assign(new EventEmitter(), { pid: 501 })
+    startAgentProcess('agent', [], {}, () => child as unknown as ChildProcess)
+    await vi.advanceTimersByTimeAsync(0)
+    const root = { pid: 501, startedAt: expect.any(Number), started: 'Fri Dec 26 10:00:01 2026' }
+    expect(roots.at(-1)).toEqual(root)
+    child.emit('exit', 0)
+    expect(roots.at(-1)).toEqual({ ...root, ended: true })
   })
 
   it('gives up on a list that never comes', async () => {

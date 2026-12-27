@@ -129,7 +129,11 @@ type HostProcesses = {
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
   const root = value as ProcessRoot | null | undefined
-  return typeof root?.pid === 'number' && typeof root.startedAt === 'number'
+  return (
+    typeof root?.pid === 'number' &&
+    typeof root.startedAt === 'number' &&
+    (root.started === undefined || typeof root.started === 'string')
+  )
 }
 
 export function createHostRuntime(options: {

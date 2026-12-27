@@ -71,6 +71,27 @@ describe('selectProcesses', () => {
     expect(select(entries, [{ ...root, held }])).toEqual(selected)
   })
 
+  it.each([{}, { ended: true }])('never takes a process with another start than the reported one: %o', (fields) => {
+    const reported = { ...root, started: 'start-10', ...fields }
+    expect(select([entry(10, 1, { started: 'later' }), entry(11, 10)], [reported])).toEqual([])
+    // The root itself. Once it has ended, only what it started is left to signal.
+    expect(select([entry(10, 1), entry(11, 10)], [reported])).toEqual('ended' in fields ? [11] : [10, 11])
+  })
+
+  it.each([
+    ['still runs', false, [10, 11]],
+    ['is gone', true, [11]]
+  ])('compares starts of the Windows list without slack when the parent %s', (_name, ended, selected) => {
+    const windows = (pid: number, startedAt: number): ProcessEntry =>
+      entry(pid, pid === 10 ? 1 : 10, { group: null, started: String(startedAt), startedAt })
+    const children = [windows(11, 5000), windows(12, 4999)]
+    const listed = ended ? children : [windows(10, 5000), ...children]
+    // The clock of Node differs a little from the one of the list.
+    const reported = { pid: 10, startedAt: 5400, ended }
+    expect(select(listed, [{ ...reported, started: '5000' }])).toEqual(selected)
+    expect(select(children, [reported])).toEqual([11, 12])
+  })
+
   it.each([
     ['whose end nobody reported', {}, undefined],
     ['that has ended', { ended: true, held: true }, undefined],

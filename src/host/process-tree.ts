@@ -10,8 +10,10 @@ export const AGENT_TAG = 'CARBONIDE_AGENT_TAG'
 
 export type ProcessRoot = {
   pid: number
-  /** When it was started, in milliseconds. */
+  /** When it was started, in milliseconds by the clock of Node. Only used until `started` is known. */
   startedAt: number
+  /** Its start as the process list shows it. Together with the number this is the identity of the process. */
+  started?: string
   /** It is known to be gone, so another process can have its number by now. */
   ended?: boolean
   /**
@@ -19,12 +21,6 @@ export type ProcessRoot = {
    * until the exit is reported. Never sent to another process, which has no such handle.
    */
   held?: boolean
-}
-
-/** A root as it was for one list. */
-type ListedRoot = ProcessRoot & {
-  /** Set when the root ended while the list was made: when the list was begun. The root still had its number then. */
-  ranAt?: number
 }
 
 export type ProcessTarget = {
@@ -70,10 +66,10 @@ function hasTag(pid: string, tags: string[]): boolean {
   }
 }
 
-function listFromProc(tags: string[]): ProcessEntry[] | null {
+function listFromProc(tags: string[], pids?: number[]): ProcessEntry[] | null {
   let names: string[]
   try {
-    names = readdirSync('/proc')
+    names = pids?.map(String) ?? readdirSync('/proc')
   } catch {
     return null
   }
@@ -126,13 +122,16 @@ export function parsePs(output: string, tags: string[]): ProcessEntry[] {
   })
 }
 
-const WINDOWS_LIST = [
-  'Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate',
-  'Where-Object CreationDate',
-  'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }'
-].join(' | ')
+function windowsList(pids?: number[]): string {
+  const filter = pids ? ` -Filter "${pids.map((pid) => `ProcessId=${pid}`).join(' OR ')}"` : ''
+  return [
+    `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate${filter}`,
+    'Where-Object CreationDate',
+    'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }'
+  ].join(' | ')
+}
 
-/** Reads the lines of `WINDOWS_LIST`: number, parent, start time. */
+/** Reads the lines of `windowsList`: number, parent, start time. */
 export function parseWindowsList(output: string): ProcessEntry[] {
   return output.split('\n').flatMap((line) => {
     const match = /^\s*(\d+) (\d+) (\d+)\s*$/.exec(line)
@@ -155,16 +154,23 @@ function systemProgram(...path: string[]): string {
   return join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', ...path)
 }
 
-/** Every running process, `late` when the time was too short for the list, or null when they cannot be listed. */
-function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
+/**
+ * Every running process, or only those with the numbers in `pids`. `late` when the time was too short for the list, or
+ * null when nothing can be listed.
+ */
+function listProcesses(
+  tags: string[],
+  timeoutMs: number,
+  pids?: number[]
+): Promise<ProcessEntry[] | 'late' | null> {
   if (process.platform === 'linux') {
-    return Promise.resolve(listFromProc(tags))
+    return Promise.resolve(listFromProc(tags, pids))
   }
   const windows = process.platform === 'win32'
   const command = windows ? systemProgram('WindowsPowerShell', 'v1.0', 'powershell.exe') : '/bin/ps'
   const args = windows
-    ? ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_LIST]
-    : ['-A', '-E', '-ww', '-o', 'pid=,ppid=,pgid=,stat=,lstart=,command=']
+    ? ['-NoProfile', '-NonInteractive', '-Command', windowsList(pids)]
+    : [...(pids ? ['-p', pids.join(',')] : ['-A']), '-E', '-ww', '-o', 'pid=,ppid=,pgid=,stat=,lstart=,command=']
   return new Promise((resolve) => {
     try {
       const lister = execFile(
@@ -199,41 +205,56 @@ function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[
   })
 }
 
+/** The starts that the process list shows for these numbers now. Leaves out what is gone or cannot be read in time. */
+async function startsOf(pids: number[], timeoutMs: number): Promise<Map<number, string>> {
+  const entries = pids.length > 0 ? await listProcesses([], timeoutMs, pids) : null
+  return new Map(Array.isArray(entries) ? entries.map(({ pid, started }) => [pid, started]) : [])
+}
+
+/** The start that the process list shows for this number. Undefined when it cannot be read. */
+export async function startOf(pid: number): Promise<string | undefined> {
+  return (await startsOf([pid], LIST_TIMEOUT_MS)).get(pid)
+}
+
+/**
+ * The earliest start that something below the root can have, on Windows. Starts of the list are compared as they are.
+ * The slack is only for a start that comes from the clock of Node.
+ */
+function earliestBelow({ started, startedAt }: ProcessRoot): number {
+  return started === undefined ? startedAt - CLOCK_SLACK_MS : Number(started)
+}
+
 /**
  * The processes of the target: its roots, all that carry a tag, and everything below or in the group of those.
  * `known` holds the start of each process that an earlier list showed to belong to the target, by number.
  */
 export function selectProcesses(
   entries: ProcessEntry[],
-  roots: ListedRoot[],
+  roots: ProcessRoot[],
   known: ReadonlyMap<number, string> = new Map(),
   self = process.pid
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
-  // Once another process has the number of one that ended, that process is not part of the target any more. A start that
-  // differs from the known one shows the same, also when nobody has reported the end of the root. So does a start
-  // on Windows that is clearly later than the root's, unless the root is held and so still has its number. For a root
-  // that ended while the list was made, the start time alone tells: a later program started after the list was begun.
-  function isReused(root: ListedRoot): boolean {
+  /** Another process has the number of the root by now, so it is not part of the target. */
+  function isReused(root: ProcessRoot): boolean {
     const entry = byPid.get(root.pid)
-    if (!entry) {
+    if (!entry || (root.held && !root.ended)) {
       return false
     }
-    const { started, startedAt } = entry
-    if (root.ranAt !== undefined && startedAt !== null) {
-      return startedAt > root.ranAt
+    if (root.started !== undefined) {
+      return entry.started !== root.started
     }
-    const endedBefore = root.ended && root.ranAt === undefined
-    const later = !root.held && startedAt !== null && startedAt > root.startedAt + REUSED_AFTER_MS
-    return endedBefore || later || (known.get(root.pid) ?? started) !== started
+    // Its start was never read, so only what else is known about the root tells.
+    const later = entry.startedAt !== null && entry.startedAt > root.startedAt + REUSED_AFTER_MS
+    return root.ended || later || (known.get(root.pid) ?? entry.started) !== entry.started
   }
   const usable = new Map(roots.flatMap((root) => (isReused(root) ? [] : [[root.pid, root] as const])))
   const reused = roots.filter(isReused)
-  // The entry of a root that ended while the list was made leads to what it started, but gets no signal itself, because
-  // another process can have its number by now. This does not apply when a running root has that number.
+  // A list can still show a root that ended while it was made. That leads to what the root started, but the root gets no
+  // signal itself, because another process can have its number by now. A running root with that number does get one.
   const running = new Set(roots.flatMap(({ pid, ended }) => (ended ? [] : [pid])))
   const justEnded = new Set(
-    [...usable.values()].flatMap(({ pid, ranAt }) => (ranAt !== undefined && !running.has(pid) ? [pid] : []))
+    [...usable.values()].flatMap(({ pid, ended }) => (ended && !running.has(pid) ? [pid] : []))
   )
   const earlier = new Set(
     [...known].flatMap(([pid, started]) => ((byPid.get(pid)?.started ?? started) === started ? [pid] : []))
@@ -246,15 +267,15 @@ export function selectProcesses(
   }
 
   /**
-   * A root started it before a later program got the number of that root. Both starts come from the same list, so they
-   * are compared without slack. Without the start times nothing tells the two apart.
+   * A root started it before a later program got the number of that root. Without the start times nothing tells the two
+   * apart.
    */
   function isBelowReused({ parent, startedAt }: ProcessEntry): boolean {
     const laterStart = byPid.get(parent)?.startedAt
     if (startedAt === null || laterStart == null || startedAt >= laterStart) {
       return false
     }
-    return reused.some((root) => root.pid === parent && startedAt >= root.startedAt - CLOCK_SLACK_MS)
+    return reused.some((root) => root.pid === parent && startedAt >= earliestBelow(root))
   }
 
   function isBelow({ parent, startedAt }: ProcessEntry): boolean {
@@ -262,8 +283,8 @@ export function selectProcesses(
     if (!root && !selected.has(parent)) {
       return false
     }
-    const parentStart = byPid.has(parent) ? byPid.get(parent)?.startedAt : root?.startedAt
-    return startedAt === null || parentStart == null || startedAt >= parentStart - CLOCK_SLACK_MS
+    const parentStart = byPid.get(parent)?.startedAt ?? (root ? earliestBelow(root) : null)
+    return startedAt === null || parentStart === null || startedAt >= parentStart
   }
 
   let before = -1
@@ -342,20 +363,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   }
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
-    const begun = target()
-    const begunAt = Date.now()
-    // By number and start, because an ended root and a running one can have the same number.
-    const id = ({ pid, startedAt }: ProcessRoot): string => `${pid} ${startedAt}`
-    const endedBefore = new Set(begun.roots.filter(({ ended }) => ended).map(id))
-    const entries = await listProcesses(begun.tags, timeoutMs)
+    const entries = await listProcesses(target().tags, timeoutMs)
     if (!entries || entries === 'late') {
       return entries
     }
-    // The target is read again, because a root can end while the list is made.
-    const listedRoots = target().roots.map((root) =>
-      root.ended && !endedBefore.has(id(root)) ? { ...root, ranAt: begunAt } : root
-    )
-    const found = selectProcesses(entries, listedRoots, known)
+    // The roots are read after the list, because one can end while it is made.
+    const found = selectProcesses(entries, target().roots, known)
     found.forEach(({ pid, started }) => known.set(pid, started))
     leftover = found.length > 0
     return found
@@ -371,10 +384,20 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  function killLast(): void {
+  /** Without a new list, a number is only killed when a look at it alone still shows the recorded start. */
+  async function killChecked(due: Array<{ pid: number; started: string }>, timeoutMs: number): Promise<void> {
+    const starts = await startsOf(
+      due.map(({ pid }) => pid),
+      timeoutMs
+    )
+    // The next list finds what could not be checked in time.
+    due.filter(({ pid, started }) => starts.get(pid) === started).forEach(({ pid, started }) => kill(pid, started))
+  }
+
+  function killLast(timeoutMs: number): Promise<void> {
     const due = last
     last = []
-    due.forEach(({ pid, started }) => kill(pid, started))
+    return killChecked(due, timeoutMs)
   }
 
   function stop({ pid, started }: ProcessEntry, force: boolean): void {
@@ -389,6 +412,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
 
   async function end(timeoutMs: number, { force = false, callsAgain = false } = {}): Promise<EndResult> {
     const deadline = Date.now() + timeoutMs
+    const timeLeft = (): number => Math.max(1, deadline - Date.now())
+    let killing: Promise<unknown> = Promise.resolve()
     if (force) {
       killFrom = 0
     }
@@ -404,21 +429,28 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       const listing = find(deadline - Date.now())
       // A slow list must not hold back a SIGKILL that is due.
       const timer =
-        killFrom !== null && last.length > 0 ? setTimeout(killLast, Math.max(0, killFrom - Date.now())) : undefined
+        killFrom !== null && last.length > 0
+          ? setTimeout(
+              () => {
+                killing = Promise.all([killing, killLast(timeLeft())])
+              },
+              Math.max(0, killFrom - Date.now())
+            )
+          : undefined
       const found = await listing
       clearTimeout(timer)
       if (!found || found === 'late') {
         const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
-        if (!waits) {
-          killLast()
-        }
-        // Without a list, only a held root is sure to still have its number on Windows. The others get nothing, not
-        // even taskkill above, so after a host crash an agent can go on when there is no list.
-        liveRoots()
-          .filter(({ held }) => held || process.platform !== 'win32')
-          .forEach(({ pid }) => kill(pid, known.get(pid)))
+        // Without a list, only a held root is sure to still have its number. The others are checked. That needs a list
+        // of its own on Windows and macOS, so after a host crash an agent can go on when there is none.
+        const live = liveRoots().map((root) => ({ ...root, started: root.started ?? known.get(root.pid) }))
+        live.filter(({ held }) => held).forEach(({ pid, started }) => kill(pid, started))
+        const recorded = live.flatMap(({ pid, started, held }) =>
+          held || started === undefined ? [] : [{ pid, started }]
+        )
+        await Promise.all([killing, waits ? undefined : killLast(timeLeft()), killChecked(recorded, timeLeft())])
         return result
       }
       if (found.length === 0) {
@@ -432,6 +464,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       last = untilKill <= 0 || process.platform === 'win32' ? [] : found
       const left = deadline - Date.now()
       if (left <= 0) {
+        await killing
         return 'running'
       }
       const wait = Math.min(pause, left, untilKill > 0 ? untilKill : pause)

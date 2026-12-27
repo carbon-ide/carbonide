@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { AGENT_TAG, LONGEST_LIST_MS, processTree, type ProcessRoot } from '../process-tree'
+import { AGENT_TAG, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot } from '../process-tree'
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
@@ -33,7 +33,10 @@ function changed(): void {
   }
 }
 
-/** Reports the agent processes each time one starts or is gone. The main process needs them if this host crashes. */
+/**
+ * Reports the agent processes each time one starts, ends or is gone, or its start is read from the process list. The
+ * main process needs them if this host crashes.
+ */
 export function onAgentProcesses(listener: (roots: ProcessRoot[]) => void): void {
   listeners.add(listener)
 }
@@ -65,6 +68,8 @@ export function startAgentProcess(
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => {
       root.ended = true
+      // Another process can get the number from now on, also while something below the root still runs.
+      changed()
       resolve()
     })
   })
@@ -116,6 +121,13 @@ export function startAgentProcess(
   }
   running.set(agent, root)
   changed()
+  void startOf(root.pid).then((started) => {
+    // Until the exit is reported, no other process can have the number.
+    if (started !== undefined && !root.ended) {
+      root.started = started
+      changed()
+    }
+  })
   return agent
 }
 

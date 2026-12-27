@@ -39,11 +39,10 @@ describe('host entry', () => {
       })
     )
     await import('./index')
-    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
-      type: HOST_MESSAGE.processes,
-      host: { pid: process.pid, startedAt: expect.any(Number) },
-      agents: []
-    })
+    const host = { pid: process.pid, startedAt: expect.any(Number), started: expect.any(String) }
+    await vi.waitFor(() =>
+      expect(postMessage).toHaveBeenLastCalledWith({ type: HOST_MESSAGE.processes, host, agents: [] })
+    )
 
     const port = {}
     receive({ data: { type: 'carbonide.host.port' }, ports: [port] })

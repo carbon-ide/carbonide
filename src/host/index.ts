@@ -1,6 +1,6 @@
 import { HOST_MESSAGE } from '../shared/ipc'
 import { onAgentProcesses } from './adapters/agent-process'
-import { endProcesses, HOST_TAG, type ProcessRoot } from './process-tree'
+import { endProcesses, HOST_TAG, startOf, type ProcessRoot } from './process-tree'
 import { createHostRuntime, type HostPort } from './runtime'
 import { SHUTDOWN_CANCEL_MS, SHUTDOWN_END_MS } from './stop-times'
 
@@ -9,8 +9,10 @@ const runtime = createHostRuntime(runsDir ? { runsDir } : {})
 const hostTag = process.env[HOST_TAG]
 const self: ProcessRoot = { pid: process.pid, startedAt: Date.now() - process.uptime() * 1000 }
 
+let agents: ProcessRoot[] = []
+
 /** The main process ends these if this host crashes or hangs. */
-function reportProcesses(agents: ProcessRoot[]): void {
+function reportProcesses(): void {
   process.parentPort?.postMessage({ type: HOST_MESSAGE.processes, host: self, agents })
 }
 
@@ -27,7 +29,10 @@ async function shutDown(): Promise<void> {
   process.exit(left === 'gone' ? 0 : 1)
 }
 
-onAgentProcesses(reportProcesses)
+onAgentProcesses((roots) => {
+  agents = roots
+  reportProcesses()
+})
 
 process.parentPort?.on('message', (event) => {
   if (event.data?.type === HOST_MESSAGE.shutdown) {
@@ -40,4 +45,8 @@ process.parentPort?.on('message', (event) => {
   }
 })
 
-reportProcesses([])
+reportProcesses()
+void startOf(self.pid).then((started) => {
+  self.started = started
+  reportProcesses()
+})
