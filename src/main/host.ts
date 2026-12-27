@@ -34,8 +34,14 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
-import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
+import {
+  HOST_TAG,
+  LONGEST_LIST_MS,
+  type EndResult,
+  type ProcessRoot,
+  type ProcessTarget
+} from '../host/process-tree'
+import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { crashLine, readHostOutput, writeCrashFile, type HostOutput } from './host-crash'
 import {
   SKILLS_CHECK_FAILED,
@@ -67,7 +73,8 @@ export type HostRuntime = {
   stop: () => Promise<void>
   /**
    * Stops the host with all of its agents and starts a new one. Unlike after a crash, the new one only starts once every
-   * process is known to be gone, because the user asks for this to unblock a run. Resolves after that.
+   * process is known to be gone, because the user asks for this to unblock a run. When the processes cannot be listed
+   * at all, the end of the host itself has to do. Resolves after that.
    */
   restart: () => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
@@ -131,6 +138,8 @@ const HOST_RESTART_TRIES = 3
 const RESTART_PAUSE_MS = 1000
 const RESTART_WAITS =
   'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying.'
+const RESTART_UNSURE =
+  'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
 /** What a host started, as it last reported it. */
 type HostProcesses = {
@@ -319,10 +328,10 @@ export function createHostRuntime(options: {
     }
   }
 
-  /** An agent runs on when its host is gone, so it is ended here. Returns whether all are known to be gone. */
-  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<boolean> {
+  /** An agent runs on when its host is gone, so it is ended here. */
+  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<EndResult> {
     if (!options.endProcesses) {
-      return true
+      return 'gone'
     }
     // The host is a child of this process, which holds it until its exit is reported. That can happen during the call.
     const host = left.host
@@ -343,7 +352,7 @@ export function createHostRuntime(options: {
     if (result !== 'gone') {
       console.error('Carbonide could not confirm that every agent of the last host has ended.')
     }
-    return result === 'gone'
+    return result
   }
 
   function notice(text: string): void {
@@ -373,13 +382,20 @@ export function createHostRuntime(options: {
     if (child && !stopped) {
       const [ending, left] = [child, processes]
       release()
-      restarting = stopHost(ending, left).then(async (gone) => {
-        for (let ended = gone, told = false; !ended && !stopped; told = true) {
-          if (!told) {
-            notice(RESTART_WAITS)
-          }
+      restarting = stopHost(ending, left).then(async (first) => {
+        let result = first
+        // Without a process list, the end of the host itself is all that can be known.
+        const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exited)
+        if (!canStart() && !stopped) {
+          notice(RESTART_WAITS)
+        }
+        // Each round has more time, for a computer that is slow to list its processes.
+        for (let round = CRASH_END_MS; !canStart() && !stopped; round = Math.min(round * 2, LONGEST_LIST_MS)) {
           await new Promise((resolve) => setTimeout(resolve, RESTART_PAUSE_MS))
-          ended = await endLeftovers(left, CRASH_END_MS)
+          result = await endLeftovers(left, round)
+        }
+        if (result === 'unknown' && !stopped) {
+          notice(RESTART_UNSURE)
         }
         startNext()
       })
@@ -448,8 +464,8 @@ export function createHostRuntime(options: {
     })
   }
 
-  /** Returns whether the host and everything that it started are known to be gone. */
-  async function stopHost(ending: HostChild, left: HostProcesses): Promise<boolean> {
+  /** Returns what is known about the end of the host and of everything that it started. */
+  async function stopHost(ending: HostChild, left: HostProcesses): Promise<EndResult> {
     const code = await new Promise<number | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), HOST_STOP_TIMEOUT_MS)
       ending.on('exit', (exitCode) => {
@@ -459,11 +475,21 @@ export function createHostRuntime(options: {
       ending.postMessage({ type: HOST_MESSAGE.shutdown })
     })
     // A host exits with 0 only when it saw that all of its processes are gone.
-    const gone = code === 0 || (await endLeftovers(left, LEFTOVER_END_MS))
+    const result = code === 0 ? 'gone' : await endLeftovers(left, LEFTOVER_END_MS)
     if (code === null) {
       ending.kill()
     }
-    return gone
+    return result
+  }
+
+  /** A later round of a restart can take longer than closing the app may take. */
+  async function atMostCloseLimit(work: Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, CLOSE_LIMIT_MS)
+    })
+    await Promise.race([work, limit])
+    clearTimeout(timer)
   }
 
   function timeoutFor(type: HostRequest['type']): number | null {
@@ -694,7 +720,7 @@ export function createHostRuntime(options: {
       if (ending) {
         stopping = stopHost(ending, processes).then(() => undefined)
       } else if (restarting) {
-        stopping = restarting
+        stopping = atMostCloseLimit(restarting)
       }
       return stopping
     },

@@ -3,8 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
-import { HOST_TAG, type ProcessTarget } from '../host/process-tree'
-import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
+import { HOST_TAG, LONGEST_LIST_MS, type EndResult, type ProcessTarget } from '../host/process-tree'
+import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { createHostRuntime, type HostChild } from './host'
 
 class FakePort extends EventEmitter {
@@ -276,10 +276,10 @@ describe('createHostRuntime', () => {
       const children: FakeChild[] = []
       const ports: FakePort[] = []
       const tags: string[] = []
-      let finish: (result: 'gone' | 'running') => void = () => undefined
+      let finish: (result: EndResult) => void = () => undefined
       const endProcesses = vi.fn(
         (_target: ProcessTarget, _timeoutMs: number) =>
-          new Promise<'gone' | 'running'>((resolve) => {
+          new Promise<EndResult>((resolve) => {
             finish = resolve
           })
       )
@@ -299,7 +299,7 @@ describe('createHostRuntime', () => {
       })
       runtime.start()
       children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [agent, { pid: 'none' }] })
-      return { runtime, children, ports, tags, endProcesses, finish: (result: 'gone' | 'running') => finish(result) }
+      return { runtime, children, ports, tags, endProcesses, finish: (result: EndResult) => finish(result) }
     }
 
     it('ends them after a crash, and only then starts the next host and answers', async () => {
@@ -371,6 +371,62 @@ describe('createHostRuntime', () => {
         expect(restarted).toHaveBeenCalledOnce()
         // It is not a crash, so the only line says why the restart takes long.
         expect(notices).toEqual([expect.stringContaining('It keeps trying')])
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('gives each round of a restart more time, and still closes in time during a long one', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, endProcesses, finish } = setup()
+        void runtime.restart()
+        children[0]?.emit('exit', 1)
+        for (let round = 0; round < 5; round += 1) {
+          await vi.advanceTimersByTimeAsync(1000)
+          finish('running')
+        }
+        await vi.advanceTimersByTimeAsync(1000)
+        const times = endProcesses.mock.calls.map(([, timeoutMs]) => timeoutMs)
+        expect(times).toEqual([LEFTOVER_END_MS, CRASH_END_MS, 8000, 16_000, LONGEST_LIST_MS, LONGEST_LIST_MS])
+
+        const stopped = vi.fn()
+        void runtime.stop().then(stopped)
+        await vi.advanceTimersByTimeAsync(CLOSE_LIMIT_MS)
+        expect(stopped).toHaveBeenCalledOnce()
+        finish('gone')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(children).toHaveLength(1)
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('starts the next host without a process list only once the last one has ended, and says so', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, finish } = setup()
+        const notices: string[] = []
+        runtime.onNotice((text) => notices.push(text))
+        // The host does not react to the kill at first.
+        vi.spyOn(children[0] as FakeChild, 'kill').mockReturnValue(true)
+        void runtime.restart()
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
+        finish('unknown')
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(children).toHaveLength(1)
+        children[0]?.emit('exit', 1)
+        finish('unknown')
+        await vi.advanceTimersByTimeAsync(0)
+        expect(children).toHaveLength(2)
+        expect(notices).toEqual([
+          expect.stringContaining('It keeps trying'),
+          expect.stringContaining('could not list the running processes')
+        ])
       } finally {
         report.mockRestore()
         vi.useRealTimers()
