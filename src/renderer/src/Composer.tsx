@@ -281,45 +281,46 @@ export function Composer({
     })
   }
 
-  /** Turns references to other threads into chips. Returns false when the text has none. */
-  const pasteReferences = (text: string): boolean => {
-    const { text: rest, threads } = takeReferences(text, chat.findThread)
-    if (threads.length === 0) {
+  /** Saves a paste that is too large for the message as a file. Returns false for any other one. */
+  const attachLarge = (text: string, { value, start, end }: Selection & { value: string }): boolean => {
+    const bytes = new TextEncoder().encode(text)
+    const fits = bytes.byteLength < LARGE_PASTE_BYTES && value.length - (end - start) + text.length <= MESSAGE_LIMIT
+    if (!filesApi || fits) {
       return false
     }
-    setDraft((current) => withThreads(current, threads))
-    // What is left of the text goes on in the line that the reference was in.
-    insertText(rest.replace(/\r\n|\r|\n/g, ' '))
+    void reads(async () => {
+      const saved = await filesApi.save('pasted-text.txt', bytes)
+      return () => addFiles(saved)
+    })
     return true
   }
 
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>): void => {
-    if (pasteReferences(event.clipboardData.getData('text/plain'))) {
+    const { selectionStart, selectionEnd, value } = event.currentTarget
+    const at = { value, start: selectionStart, end: selectionEnd }
+    // References to other threads become chips.
+    const { text, threads } = takeReferences(event.clipboardData.getData('text/plain'), chat.findThread)
+    if (threads.length > 0) {
       event.preventDefault()
+      setDraft((current) => withThreads(current, threads))
+      if (!attachLarge(text, at)) {
+        // The text field has only this kind of line break, and the cursor is counted in its text.
+        insertText(text.replace(/\r\n?/g, '\n'))
+      }
       return
     }
     if (!filesApi) {
       return
     }
     const pasted = [...event.clipboardData.files]
-    const text = event.clipboardData.getData('text/plain')
     // A spreadsheet copies its cells as text and also as a picture. The text is what the user means.
     if (pasted.length > 0 && (!text || pasted.some((file) => filesApi.pathFor(file)))) {
       event.preventDefault()
       attach(pasted)
       return
     }
-    const { selectionStart, selectionEnd, value } = event.currentTarget
-    const bytes = new TextEncoder().encode(text)
-    if (
-      bytes.byteLength >= LARGE_PASTE_BYTES ||
-      value.length - (selectionEnd - selectionStart) + text.length > MESSAGE_LIMIT
-    ) {
+    if (attachLarge(text, at)) {
       event.preventDefault()
-      void reads(async () => {
-        const saved = await filesApi.save('pasted-text.txt', bytes)
-        return () => addFiles(saved)
-      })
       return
     }
     const path = text.trim()
@@ -331,7 +332,7 @@ export function Composer({
         return () =>
           folder.length > 0
             ? addFiles({ files: folder, errors: [] })
-            : insertText(text, { value, start: selectionStart, end: selectionEnd })
+            : insertText(text, at)
       })
     }
   }

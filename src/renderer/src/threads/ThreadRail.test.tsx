@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { act as settle, createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
-import type { FilesResult } from '../../../shared/chat'
+import { LARGE_PASTE_BYTES, type FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
@@ -439,7 +439,7 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
-  it('pastes line breaks next to a thread reference as spaces, so the next paste lands at the cursor', async () => {
+  it('keeps the line breaks next to a thread reference, and the next paste lands at the cursor', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'Alpha')
     await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
@@ -447,11 +447,23 @@ describe('the open thread', () => {
     await rail.user.type(message, 'Compare with B')
     message.setSelectionRange(8, 8)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) one\ntwo\r\nthree`)
-    expect(message).toHaveValue('Compare one two threewith B')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith B')
     expect([message.selectionStart, message.selectionEnd]).toEqual([21, 21])
     message.setSelectionRange(27, 27)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) end`)
-    expect(message).toHaveValue('Compare one two threewith Bend')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith Bend')
+  })
+
+  it('attaches a large text that has a thread reference as a file', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    await rail.user.click(screen.getByLabelText('Message'))
+    const rest = 'x'.repeat(LARGE_PASTE_BYTES)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) ${rest}`)
+    expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
   it('cuts a long chip label, so its remove button stays in view', async () => {

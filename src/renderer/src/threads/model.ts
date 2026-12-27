@@ -352,7 +352,9 @@ export function takeReferences(
     if (!thread) {
       return reference
     }
-    threads.push({ id, title: threadTitle(thread) })
+    if (!threads.some((link) => link.id === id)) {
+      threads.push({ id, title: threadTitle(thread) })
+    }
     return ''
   })
   return { text: threads.length > 0 ? rest.trim() : text, threads }

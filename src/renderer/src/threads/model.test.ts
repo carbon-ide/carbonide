@@ -96,7 +96,8 @@ describe('composer text', () => {
       text: 'See',
       threads: [{ id: thread.id, title: 'Fix [login]' }]
     })
-    const unknown = ' [x](carbonide://thread/nobody) '
+    expect(takeReferences(`${reference} ${reference}`, find).threads).toHaveLength(1)
+    const unknown =' [x](carbonide://thread/nobody) '
     expect(takeReferences(unknown, find)).toEqual({ text: unknown, threads: [] })
   })
 })
