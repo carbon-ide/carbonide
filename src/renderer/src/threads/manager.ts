@@ -217,6 +217,25 @@ function savedRecovery({ items }: Thread): Recovery | null {
     : { prompt: last.text, earlier }
 }
 
+/** The message is in the draft again, so neither the transcript nor a retry has it too. */
+function withoutLastPrompt(chat: ChatState): ChatState {
+  const at = chat.items.findLastIndex(isPrompt)
+  return { ...chat, items: chat.items.filter((_, index) => index !== at), recovery: null }
+}
+
+/** Puts an earlier message back into the draft. What the user already wrote for the next message stays. */
+function joinDrafts(before: ThreadDraft, typed: ThreadDraft): ThreadDraft {
+  const known = new Set(before.threads.map((link) => link.id))
+  return {
+    text: [before.text, typed.text].filter((part) => part.trim()).join('\n\n'),
+    quote: before.quote ?? typed.quote,
+    files: [...new Set([...before.files, ...typed.files])],
+    threads: [...before.threads, ...typed.threads.filter((link) => !known.has(link.id))],
+    citations: [...new Set([...(before.citations ?? []), ...(typed.citations ?? [])])],
+    comments: [...(before.comments ?? []), ...(typed.comments ?? [])]
+  }
+}
+
 function savedItem<Item extends ThreadItem>(item: Item): Item {
   if (item.kind === 'subagent') {
     return item.items ? { ...item, items: item.items.map(savedItem) } : item
@@ -552,10 +571,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
-  function request(work: Promise<ChatResult>, refused: (error: string) => void, accepted: () => void = () => undefined): void {
+  function request(
+    work: Promise<ChatResult>,
+    refused: (error: string, keepMessage: boolean) => void,
+    accepted: () => void = () => undefined
+  ): void {
     work.then(
-      (result) => !disposed && (result.ok ? accepted() : refused(result.error)),
-      () => !disposed && refused('The host did not answer.')
+      (result) => !disposed && (result.ok ? accepted() : refused(result.error, result.keepMessage === true)),
+      () => !disposed && refused('The host did not answer.', false)
     )
   }
 
@@ -671,14 +694,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(delegates ? { delegates } : {}),
         ...(delegateTo.length > 0 ? { delegateTo } : {})
       }),
-      (error) => {
+      (error, keepMessage) => {
+        const refused = find(id)
         // The end of the turn can arrive as an event first. It already said why, and the user can have gone on since.
-        if (find(id)?.running && turns.get(id) === turn) {
+        if (refused?.running && turns.get(id) === turn) {
           const stopped = state.live[id]?.stopping === true
-          updateChat(id, (current) => refuseTurn(current, error), {
-            unread: !stopped && !isSeen(id),
-            ...(stopped ? {} : { snoozedUntil: null })
-          })
+          const kept = keepMessage ? draft : undefined
+          updateChat(
+            id,
+            (current) => {
+              const ended = refuseTurn(current, error)
+              return kept ? withoutLastPrompt(ended) : ended
+            },
+            {
+              unread: !stopped && !isSeen(id),
+              ...(stopped ? {} : { snoozedUntil: null }),
+              ...(kept ? { draft: joinDrafts(kept, refused.draft) } : {})
+            }
+          )
         }
         if (atReset) {
           // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
@@ -1291,7 +1324,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
       resumedAtReset.delete(id)
       const { text, files = [], threads: links = [] } = message
       const before = message.draft ?? { ...EMPTY_DRAFT, text, files, threads: links }
-      const known = new Set(before.threads.map((link) => link.id))
       // The agent got these results with a message that is gone now, or not at all.
       const pending = kept
         .slice(kept.findLastIndex(isPrompt) + 1)
@@ -1303,15 +1335,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         limit: null,
         activeAt: now(),
         title: kept.length === 0 && !current.titleFixed ? '' : current.title,
-        // What the user already wrote for the next message stays.
-        draft: {
-          text: [before.text, typed.text].filter((part) => part.trim()).join('\n\n'),
-          quote: before.quote ?? typed.quote,
-          files: [...new Set([...before.files, ...typed.files])],
-          threads: [...before.threads, ...typed.threads.filter((link) => !known.has(link.id))],
-          citations: [...new Set([...(before.citations ?? []), ...(typed.citations ?? [])])],
-          comments: [...(before.comments ?? []), ...(typed.comments ?? [])]
-        }
+        draft: joinDrafts(before, typed)
       }))
       setLive(id, { ...NOT_LIVE, hostAgent: state.live[id]?.hostAgent ?? null })
       findAgent(id)

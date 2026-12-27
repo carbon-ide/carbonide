@@ -556,6 +556,28 @@ describe('sending', () => {
     expect(get(id).running).toBe(false)
   })
 
+  it('puts a message back into the draft when something else has to be done before it can be sent', async () => {
+    const { manager, api, get, talk } = await setup()
+    const id = await talk('First')
+    const before = get(id).items
+    let refuse: (() => void) | undefined
+    api.send.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          refuse = () => resolve({ ok: false, error: 'Go back first.', keepMessage: true })
+        })
+    )
+    manager.setDraft(id, { text: 'Second', files: ['/a.png'] })
+    manager.send(id)
+    manager.setDraft(id, { text: 'Typed since' })
+    refuse?.()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).draft).toMatchObject({ text: 'Second\n\nTyped since', files: ['/a.png'] })
+    expect(get(id).items).toEqual([...before, { kind: 'error', text: 'Go back first.' }])
+    expect(get(id).running).toBe(false)
+    expect(manager.getState().live[id]?.recovery).toBeNull()
+  })
+
   it('sends the files and thread references again when it retries a message that the agent did not get', async () => {
     const { manager, api, talk, openId } = await setup()
     const other = await talk('Pick a color', 'Blue.')

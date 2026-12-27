@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { createAgentRunHost } from './agent-runs'
-import { commitAll, initGitProject } from './agent-runs.fixtures'
+import { commitAll, git, initGitProject } from './agent-runs.fixtures'
+import { CHAT, openChat, say, scripted } from './chat.fixtures'
 import { openCheckpoints } from './checkpoints.fixtures'
 
 const disk = vi.hoisted(() => ({
@@ -59,12 +60,17 @@ afterEach(freeDisk)
 
 const paths = ['a.txt', 'lib/b.txt']
 
-/** A run of a project with two files to edit. */
-function openTwoFiles() {
+/** A project with two files to edit. */
+function initTwoFiles(): string {
   const project = initGitProject('one')
   mkdirSync(join(project, 'lib'))
   paths.forEach((path) => writeFileSync(join(project, path), 'earlier\n'))
   commitAll(project)
+  return project
+}
+
+function openTwoFiles() {
+  const project = initTwoFiles()
   return { project, ...openCheckpoints(project) }
 }
 
@@ -104,7 +110,7 @@ function refuseMoves(cwd: string): void {
   }
 }
 
-const REFUSAL = 'Accept is refused until you go back to a message again'
+const REFUSAL = 'Accept and new messages are refused until you go back to a message again'
 const refused = { ok: false, error: expect.stringContaining(REFUSAL) }
 
 it('says where each file is kept when a failed restore cannot be undone, and refuses Accept', () => {
@@ -150,6 +156,54 @@ it('accepts again after a later restore that worked, and keeps the files of the 
   expect(readFileSync(join(cwd, 'a.txt'), 'utf8')).toBe('earlier\n')
   expect(readFileSync(keptAt('a.txt'), 'utf8')).toBe('newer a.txt\n')
   expect(accept()).toMatchObject({ ok: true, changed: [] })
+})
+
+it('refuses a new message like Accept until a restore works, and saves no checkpoint for it', async () => {
+  const project = initTwoFiles()
+  const agent = scripted((context) => {
+    say(context, 'Done')
+    paths.forEach((path) => writeFileSync(join(context.cwd, path), `newer ${path}\n`))
+  })
+  const { send, request, runs, waitFor, chatEvents } = await openChat([agent], {}, project)
+  expect(await send('First')).toEqual({ ok: true })
+  await waitFor('session.ended')
+  const { id: runId, cwd } = (await runs())[0]!
+  const started = chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.started')
+  const checkpointId = started?.type === 'chat.started' ? started.checkpointId : undefined
+  const rewind = async () => {
+    const answer = await request({
+      type: 'chat.rewind',
+      chatId: CHAT,
+      root: project,
+      runId,
+      checkpointId,
+      history: [],
+      revertFiles: true
+    })
+    return answer.type === 'chat.rewound' ? answer.result : null
+  }
+  const accept = () => request({ type: 'agent-run.accept', runId })
+  const refs = () => git(project, ['for-each-ref', '--format=%(refname) %(objectname)', 'refs/carbonide'])
+  const saved = refs()
+  expect(saved).toContain(checkpointId)
+
+  refuseMoves(cwd)
+  expect(await rewind()).toMatchObject(refused)
+  freeDisk()
+  const accepted = await accept()
+  const error = accepted.type === 'agent-run.rejected' ? accepted.error : ''
+  expect(error).toContain(REFUSAL)
+  expect(await send('Second', { runId })).toEqual({ ok: false, error, keepMessage: true })
+  expect(refs()).toBe(saved)
+  expect(agent.turns).toHaveLength(1)
+
+  expect(await rewind()).toMatchObject({ ok: true })
+  expect(await send('Second', { runId })).toEqual({ ok: true })
+  await waitFor('session.ended', 1)
+  await runs()
+  expect(agent.turns).toHaveLength(2)
+  expect(await accept()).toMatchObject({ type: 'agent-run.accepted' })
+  expect(paths.map((path) => readFileSync(join(project, path), 'utf8'))).toEqual(paths.map((path) => `newer ${path}\n`))
 })
 
 it('discards a run with files that could not be put back', () => {

@@ -446,7 +446,8 @@ export function createCheckpoints(): Checkpoints {
       const changes = trackChanges(run)
       try {
         applyCheckpoint(run, id, commit, changes)
-        // All files are as the checkpoint has them, so an earlier restore that failed does not matter any more.
+        // All files are as the checkpoint has them, so an earlier restore that failed does not matter any more. While a
+        // mark exists the run takes no message, so the checkpoint is older than that restore and lacks none of its files.
         removeMarks(run.runDir)
         changes.forget()
         return { ok: true }
@@ -494,7 +495,7 @@ const TAKEN = 'taken'
 /** Is in the folder of a restore until it worked or was undone, so it also stays when the app is killed in between. */
 const MARK = 'unfinished'
 const UNFINISHED =
-  'Accept is refused until you go back to a message again with its files and that works. Discard also ends this, but deletes the kept files.'
+  'Accept and new messages are refused until you go back to a message again with its files and that works. Discard also ends this, but deletes the kept files.'
 
 function restoreFolders(runDir: string): string[] {
   return readdirSync(runDir)
@@ -512,7 +513,10 @@ function removeMarks(runDir: string): void {
   }
 }
 
-/** Why Accept has to wait, or null. The isolated copy can have missing or older files after an unfinished restore. */
+/**
+ * Why Accept and new messages have to wait, or null. The isolated copy can have missing or older files after an
+ * unfinished restore.
+ */
 export function unfinishedRestore(runDir: string): string | null {
   const folders = restoreFolders(runDir).filter((folder) => existsSync(join(folder, MARK)))
   if (folders.length === 0) {

@@ -106,8 +106,13 @@ export type AgentRunHost = {
   ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   /** With the open folder, a run whose project was moved there can still read its git data. */
   stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
-  /** Sets a reviewed run back to running, so an agent can go on in the same folder. A `finished` run never can. */
-  resume: (runId: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string; finished: boolean }
+  /**
+   * Sets a reviewed run back to running, so an agent can go on in the same folder. A `finished` run never can. One with
+   * an unfinished restore cannot until that is over, and `keepMessage` then keeps the message for later.
+   */
+  resume: (
+    runId: string
+  ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string; finished: boolean; keepMessage?: true }
   /** True only when a reviewed run certainly holds nothing new, also outside the opened folder and in ignored files. */
   unchanged: (runId: string) => boolean
   list: () => AgentRunSnapshot[]
@@ -2151,6 +2156,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           error: `The folder that the agent works in is missing: ${record.cwd}. Put it back and try again, or discard the run to go on without its edits.`,
           finished: false
         }
+      }
+      // A checkpoint of an incomplete copy would lack the same files, and going back to it would look like a repair.
+      const unfinished = unfinishedRestore(runDirFor(runsDir, record))
+      if (unfinished !== null) {
+        return { ok: false, error: unfinished, finished: false, keepMessage: true }
       }
       if (record.status === 'running') {
         return { ok: true, run: snapshotOf(record) }

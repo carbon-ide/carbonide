@@ -422,7 +422,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     chat: Chat,
     openedRoot: string,
     savedRunId: string | undefined
-  ): { ok: true; id: string; cwd: string; reused: boolean } | { ok: false; error: string } {
+  ): { ok: true; id: string; cwd: string; reused: boolean } | Extract<ChatResult, { ok: false }> {
     // Two chats must never edit the same copy.
     const taken = [...chats.values()].some((other) => other !== chat && other.session?.runId === savedRunId)
     const previous = chat.session?.runId ?? (taken ? undefined : savedRunId)
@@ -439,7 +439,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       if (!reopened.finished) {
         // The run still has the earlier edits, so the chat keeps it and the user can try again.
-        return failed(reopened.error)
+        return { ...failed(reopened.error), ...(reopened.keepMessage ? { keepMessage: true } : {}) }
       }
     }
     const started = agentRuns.start(chat.root, openedRoot)
@@ -465,7 +465,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     permissionMode: PermissionMode,
     turn: Turn,
     mcpServers: AdapterMcpServers | undefined
-  ): ({ ok: true } & Started) | { ok: false; error: string } {
+  ): ({ ok: true } & Started) | Extract<ChatResult, { ok: false }> {
     const { chat } = turn
     if (turn.cancelled) {
       return failed(STOPPED)

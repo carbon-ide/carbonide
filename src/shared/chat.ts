@@ -135,7 +135,14 @@ export function answerText({ secret }: { secret?: boolean }, answer: string): st
   return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
 }
 
-export type ChatResult = { ok: true } | { ok: false; error: string }
+export type ChatResult =
+  | { ok: true }
+  | {
+      ok: false
+      error: string
+      /** The user has to do something else before the message can be sent, so it goes back to the composer. */
+      keepMessage?: true
+    }
 
 /** The agent of a chat, or the one its first turn would use. */
 export type ChatAgent = {
