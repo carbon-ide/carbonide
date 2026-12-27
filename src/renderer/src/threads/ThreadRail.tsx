@@ -173,6 +173,7 @@ export function ThreadRail({
       busy={busyRunIds.includes(run.id)}
       error={runErrors[run.id]?.text}
       question={copyQuestions[run.id]?.text}
+      canAccept={root !== null}
       onHideError={() => onHideRunError(run.id)}
       onComment={
         of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined

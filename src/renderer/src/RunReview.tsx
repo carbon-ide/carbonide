@@ -41,7 +41,7 @@ export function RunReview({
   busy,
   error,
   question,
-  canAccept = true,
+  canAccept,
   onHideError,
   onComment,
   onAction
@@ -53,7 +53,7 @@ export function RunReview({
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
   /** False while no project is open, because the host accepts a run only into its open project. */
-  canAccept?: boolean
+  canAccept: boolean
   onHideError: () => void
   /** Takes a comment on a changed file. Absent when no agent on screen knows the changes. */
   onComment?: (path: string, comment: string) => void
