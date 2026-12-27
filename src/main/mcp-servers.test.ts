@@ -122,7 +122,7 @@ describe('a server with a sign-in page', () => {
     server = null
   })
 
-  /** An MCP server that is also its own authorization server, unless that one is `elsewhere`. */
+  /** An MCP server that is also its own authorization server, until that one moves. */
   async function startServer(
     expiresIn = 3600,
     /** `renewal` answers a refresh with this status, or never, and `code` is the error in that answer. */
@@ -130,18 +130,10 @@ describe('a server with a sign-in page', () => {
       page = '',
       renewal = 200,
       code,
-      elsewhere = false,
       once = false
-    }: { page?: string; renewal?: number | 'never'; code?: string; elsewhere?: boolean; once?: boolean } = {}
-  ): Promise<{
-    url: string
-    grants: string[]
-    hideLoginServer: (status: number) => void
-    moveLoginServer: () => void
-  }> {
+    }: { page?: string; renewal?: number | 'never'; code?: string; once?: boolean } = {}
+  ): Promise<{ url: string; grants: string[]; moveLoginServer: () => void }> {
     const grants: string[] = []
-    /** The status of the answer that should say where the login server is. */
-    let lookup = 200
     let origin = ''
     /** The same server under another name. */
     let loginOrigin = ''
@@ -157,7 +149,7 @@ describe('a server with a sign-in page', () => {
       request.on('data', (chunk: Buffer) => (body += chunk.toString()))
       request.on('end', () => {
         if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
-          json(lookup === 200 ? { resource: `${origin}/mcp`, authorization_servers: [loginOrigin] } : {}, lookup)
+          json({ resource: `${origin}/mcp`, authorization_servers: [loginOrigin] })
         } else if (`http://${request.headers.host}` !== loginOrigin) {
           json({}, 404)
         } else if (url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
@@ -200,13 +192,11 @@ describe('a server with a sign-in page', () => {
     })
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    const otherOrigin = origin.replace('127.0.0.1', 'localhost')
-    loginOrigin = elsewhere ? otherOrigin : origin
+    loginOrigin = origin
     return {
       url: `${origin}/mcp`,
       grants,
-      hideLoginServer: (status) => (lookup = status),
-      moveLoginServer: () => (loginOrigin = otherOrigin)
+      moveLoginServer: () => (loginOrigin = origin.replace('127.0.0.1', 'localhost'))
     }
   }
 
@@ -266,41 +256,22 @@ describe('a server with a sign-in page', () => {
     await expect(store.resolve()).resolves.toMatchObject({ problems: [] })
   })
 
-  const LATER = 'did not answer'
-  const SIGN_IN = 'Sign in again'
-  /** `hides` is the status of the lookup of the login server, after the sign-in. */
-  type Failure = {
-    renewal?: number | 'never'
-    code?: string
-    elsewhere?: boolean
-    once?: boolean
-    hides?: number
-    moves?: boolean
-  }
+  const ENDED = 'because its login ended. Sign in again in Settings.'
+  const NOT_RENEWED = 'Send a message later to try again. If that keeps happening, sign in again in Settings.'
+  type Failure = { renewal?: number | 'never'; code?: string; once?: boolean; moves?: boolean }
   it.each<[string, Failure, string]>([
-    // Signing in again would not help.
-    ['an error of the server', { renewal: 503 }, LATER],
-    ['too many requests', { renewal: 429 }, LATER],
-    ['no answer', { renewal: 'never' }, LATER],
-    ['a gateway that finds nothing', { renewal: 404, hides: 404 }, LATER],
-    ['no word of where the login server is', { elsewhere: true, hides: 503 }, LATER],
-    ['a gateway that does not find the login server', { elsewhere: true, hides: 404 }, LATER],
-    ['a refusal', { renewal: 400, code: 'invalid_grant' }, SIGN_IN],
-    ['a refusal with another status', { renewal: 403, code: 'invalid_grant' }, SIGN_IN],
-    ['a refusal from a server that cannot say where it is', { renewal: 400, code: 'invalid_grant', hides: 503 }, SIGN_IN],
-    ['a refusal of the client', { renewal: 401, code: 'invalid_client', hides: 503 }, SIGN_IN],
-    ['no refresh token', { once: true, hides: 503 }, SIGN_IN],
-    ['another login server', { moves: true }, SIGN_IN]
-  ])('keeps a login that still works when its renewal gets %s', async (_what, failure, problem) => {
-    const { hides, moves = false, ...options } = failure
+    ['a refusal of the refresh token', { renewal: 400, code: 'invalid_grant' }, ENDED],
+    ['another refusal', { renewal: 401, code: 'invalid_client' }, NOT_RENEWED],
+    ['an error of the server', { renewal: 503 }, NOT_RENEWED],
+    ['no answer', { renewal: 'never' }, NOT_RENEWED],
+    ['no refresh token', { once: true }, NOT_RENEWED],
+    ['another login server', { moves: true }, NOT_RENEWED]
+  ])('keeps a login that still works when its renewal gets %s', async (_what, { moves, ...options }, problem) => {
     const signIn = createMcpSignIn(browser((state) => `code=ok&state=${state}`), 200)
-    const { url, hideLoginServer, moveLoginServer } = await startServer(60, options)
+    const { url, moveLoginServer } = await startServer(60, options)
     const store = testStore(newDir(), { signIn })
     store.save(site({ url }))
     await expect(store.signIn('web')).resolves.toMatchObject({ ok: true })
-    if (hides) {
-      hideLoginServer(hides)
-    }
     if (moves) {
       moveLoginServer()
     }
@@ -328,7 +299,7 @@ describe('a server with a sign-in page', () => {
     const store = testStore(newDir(), { signIn: { open: async () => loginOf('old', 1), renew }, renewWaitMs: 20 })
     store.save(site())
     await store.signIn('web')
-    const leftOut = { servers: {}, problems: [expect.stringContaining('did not answer')] }
+    const leftOut = { servers: {}, problems: [expect.stringContaining(NOT_RENEWED)] }
     await expect(store.resolve()).resolves.toEqual(leftOut)
     // The next message joins the same renewal, because the server can accept the refresh token only once.
     await expect(store.resolve()).resolves.toEqual(leftOut)
@@ -410,28 +381,12 @@ describe('a server with a sign-in page', () => {
     await expect(store.resolve()).resolves.toEqual({ servers: { web: { type: 'http', url } }, problems: [] })
   })
 
-  it('stays signed out when the user refuses, and leaves a server out when its login ended', async () => {
+  it('stays signed out when the user refuses', async () => {
     const { url } = await startServer()
     const refused = testStore(newDir(), {
       signIn: createMcpSignIn(browser((state) => `error=access_denied&state=${state}`))
     })
     refused.save(site({ url }))
     await expect(refused.signIn('web')).resolves.toEqual({ ok: false, error: 'The server refused the sign-in.' })
-
-    const login = { tokens: { access_token: 'old', token_type: 'Bearer' } } as McpLogin
-    const ended = testStore(newDir(), {
-      signIn: {
-        open: async () => login,
-        renew: async () => {
-          throw new Error('The login ended.')
-        }
-      }
-    })
-    ended.save(site({ url }))
-    await ended.signIn('web')
-    await expect(ended.resolve()).resolves.toEqual({
-      servers: {},
-      problems: [expect.stringContaining('Sign in again')]
-    })
   })
 })

@@ -15,13 +15,13 @@ export type SecretCipher = {
 /** What the settings file must not hold about one server. */
 type Secrets = { values: Record<string, string>; login?: McpLogin }
 
-/** The login may be fine, but the server that renews it could not be asked. */
-export class NoAnswerError extends Error {}
+/** The server refused the refresh token, so only a new sign-in helps. */
+export class LoginEndedError extends Error {}
 
 /** Signs in to a server, or renews a login that is about to end. */
 export type McpSignIn = {
   open: (url: string) => Promise<McpLogin>
-  /** Rejects with a `NoAnswerError` when it is not known whether the login ended. */
+  /** Rejects with a `LoginEndedError` only when the server says that the login ended. */
   renew: (url: string, login: McpLogin) => Promise<McpLogin>
 }
 
@@ -37,7 +37,7 @@ const RENEW_WAIT_MS = 10_000
 async function waitFor(work: Promise<void>, ms: number): Promise<void> {
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => reject(new NoAnswerError('The server did not answer in time.')), ms)
+    timer = setTimeout(() => reject(new Error('The server did not answer in time.')), ms)
   })
   try {
     await Promise.race([work, late])
@@ -258,9 +258,9 @@ export function createMcpStore(
         // A login is renewed some minutes before its end, so it can still work after a renewal that failed.
         if (failure && (login.expiresAt ?? 0) <= Date.now()) {
           problems.push(
-            failure instanceof NoAnswerError
-              ? `The MCP server "${name}" was left out, because its login could not be renewed. The server for logins did not answer. Send a message later to try again.`
-              : `The MCP server "${name}" was left out, because its login ended. Sign in again in Settings.`
+            failure instanceof LoginEndedError
+              ? `The MCP server "${name}" was left out, because its login ended. Sign in again in Settings.`
+              : `The MCP server "${name}" was left out, because its login could not be renewed. Send a message later to try again. If that keeps happening, sign in again in Settings.`
           )
           continue
         }
