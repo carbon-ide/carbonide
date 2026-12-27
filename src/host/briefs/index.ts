@@ -58,7 +58,7 @@ export type SaveBriefsRequest = {
   /** The code the lines were written for. The code on disk now is used when this is left out. */
   inputHash?: string
   /** The line that the user saw, and the hash of its code then. Nothing is saved when one of them changed by now. */
-  shown?: { symbol: string | null; line: string; code: string | undefined }
+  shown?: { symbol: string | null; line: string; code: string }
 }
 
 export type SaveBriefsResult = { ok: true; kept: string[] } | { ok: false; error: string }
@@ -87,13 +87,11 @@ export type BriefIndex = {
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
   graphLoading: () => void
   save: (request: SaveBriefsRequest) => Promise<SaveBriefsResult>
-  /** The hash of the code of this card now. Undefined when the card or its code is not there. */
-  codeOfCard: (id: string) => string | undefined
   /**
-   * Says that `line` still fits the code of this card, whose hash was `code` when the user said so. The line stays as it
-   * is, whoever wrote it.
+   * Says that `line` still fits the code of this card. `revision` is that of the briefs that the user saw. It is refused
+   * when newer briefs or newer code are there by now. The line stays as it is, whoever wrote it.
    */
-  confirm: (id: string, line: string, code?: string) => Promise<BriefConfirmResult>
+  confirm: (id: string, line: string, revision: number) => Promise<BriefConfirmResult>
   snapshot: () => BriefSnapshot | null
   close: () => void
 }
@@ -160,6 +158,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   let conflicts: boolean | null = false
   let graphLoaded = true
   let latest: BriefSnapshot | null = null
+  /** The hash of the code that each card with a brief in `latest` was judged with. */
+  let latestCodes: ReadonlyMap<string, string> = new Map()
   let latestText = ''
   let closed = false
   let queued = false
@@ -282,7 +282,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
         await pass()
       } catch (error) {
         const reason = error instanceof Error ? error.message : 'unknown error'
-        publish(latest?.briefs ?? {}, latest?.marks ?? [], false, [`Briefs could not be read: ${reason}`])
+        publish(latest?.briefs ?? {}, latestCodes, latest?.marks ?? [], false, [`Briefs could not be read: ${reason}`])
       }
     }
   }
@@ -367,7 +367,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old, leftOut)
+    const { briefs, places, codes } = readStatuses(shown.graph, stored, graph, readSource, old, leftOut)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
@@ -393,7 +393,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       markTimer.unref?.()
     }
     const markedIds = Object.keys(briefs).filter((id) => marked.has(places.get(id)?.key ?? ''))
-    publish(briefs, markedIds, settled, notices.sort())
+    publish(briefs, codes, markedIds, settled, notices.sort())
     if (gitFailed && !closed) {
       // Nothing in the project changes when git works again, so ask once more later.
       retryTimer = setTimeout(() => void refresh(), options.gitRetryMs ?? GIT_RETRY_MS)
@@ -403,17 +403,20 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   function publish(
     briefs: Record<string, NodeBrief>,
+    codes: ReadonlyMap<string, string>,
     markedIds: string[],
     settled: boolean,
     notices: string[]
   ): void {
     const next = { root, hostId: options.hostId, settled, briefs, marks: markedIds, notices }
-    const text = JSON.stringify(next)
+    // Changed code needs a new revision, also when every brief looks the same, or `confirm` would refuse it for good.
+    const text = JSON.stringify([next, [...codes].sort()])
     if (closed || text === latestText) {
       return
     }
     revision += 1
     latest = { ...next, revision }
+    latestCodes = codes
     latestText = text
     options.publish(latest)
   }
@@ -484,7 +487,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { committed, unknown }
   }
 
-  /** The brief of each node and group, and the place it comes from. */
+  /** The brief of each node and group, the place it comes from, and the hash of the code it was judged with. */
   function readStatuses(
     graph: Graph,
     stored: StoredBriefs,
@@ -492,9 +495,10 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     readSource: ReadSource,
     old: OldVersions,
     leftOut: ReadonlySet<string>
-  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
+  ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace>; codes: Map<string, string> } {
     const briefs: Array<[string, NodeBrief]> = []
     const places = new Map<string, MarkPlace>()
+    const codes = new Map<string, string>()
     const members = groupMembers(graph)
     for (const node of graph.nodes) {
       const path = node.file
@@ -504,6 +508,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const target: BriefTarget = { kind: 'file', path }
       const brief = getBrief(storedDoc(stored, target), node.symbol)
       const source: Source = brief ? readSource(path) : { status: 'missing' }
+      if (source.status === 'ok') {
+        codes.set(node.id, source.id)
+      }
       const isSame = (version: SourceFileHashes | undefined): boolean =>
         !!version &&
         source.status === 'ok' &&
@@ -533,6 +540,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     for (const [id, inputHash] of index.groups) {
       const target: BriefTarget = { kind: 'group', id }
       const brief = getBrief(storedDoc(stored, target), null)
+      if (brief) {
+        codes.set(id, inputHash)
+      }
       const status = briefStatus(brief, inputHash)
       const blocked = !brief && isBlocked(stored, target)
       // The script refuses a group when one of its members is not there.
@@ -548,7 +558,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       })
     }
     briefs.sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-    return { briefs: Object.fromEntries(briefs), places }
+    return { briefs: Object.fromEntries(briefs), places, codes }
   }
 
   /**
@@ -961,15 +971,14 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return graph?.groups.some((group) => group.id === id) ? { target: { kind: 'group', id }, symbol: null } : null
   }
 
-  function codeOfCard(id: string): string | undefined {
-    const place = placeOfCard(id)
-    return place ? inputHashNow(place.target) : undefined
-  }
-
-  async function confirm(id: string, line: string, code = codeOfCard(id)): Promise<BriefConfirmResult> {
+  async function confirm(id: string, line: string, revision: number): Promise<BriefConfirmResult> {
     const place = placeOfCard(id)
     if (!place) {
       return { ok: false, error: 'That card is no longer on the map.' }
+    }
+    const code = latest?.revision === revision ? latestCodes.get(id) : undefined
+    if (code === undefined) {
+      return { ok: false, error: 'The briefs changed in the meantime. Look at this one again first.' }
     }
     const { target, symbol } = place
     const drafts: BriefDrafts =
@@ -985,7 +994,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       graphLoaded = false
     },
     save,
-    codeOfCard,
     confirm,
     snapshot: () => latest,
     close: () => {

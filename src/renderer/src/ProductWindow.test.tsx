@@ -1139,10 +1139,16 @@ describe('ProductWindow', () => {
     })
 
     it('confirms a line in the open project, and shows why it was refused', async () => {
-      const { user } = await openWithAgent({ agent: false })
+      const { user, update } = await openWithAgent({ agent: false })
+      update({ revision: 7 })
       window.carbonide.briefs.confirm = vi.fn().mockResolvedValue({ ok: false, error: 'This brief changed.' })
       await user.click(await screen.findByRole('button', { name: 'Confirm brief' }))
-      expect(window.carbonide.briefs.confirm).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next', 'cap:pages', 'Every page')
+      expect(window.carbonide.briefs.confirm).toHaveBeenCalledExactlyOnceWith(
+        '/tmp/mini-next',
+        'cap:pages',
+        'Every page',
+        7
+      )
       expect((await screen.findAllByText('This brief changed.')).length).toBeGreaterThan(0)
     })
   })

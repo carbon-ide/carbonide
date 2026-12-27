@@ -85,7 +85,7 @@ export type HostRuntime = {
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
-  confirmBrief: (root: string, id: string, line: string) => Promise<BriefConfirmResult>
+  confirmBrief: (root: string, id: string, line: string, revision: number) => Promise<BriefConfirmResult>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
   /** Null when that project is not open. */
   checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
@@ -758,8 +758,8 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'briefs.get' })
       return response.type === 'briefs.state' && isBriefSnapshot(response.snapshot) ? response.snapshot : null
     },
-    confirmBrief: async (root, id, line) => {
-      const response = await request({ id: randomUUID(), type: 'briefs.confirm', root, node: id, line })
+    confirmBrief: async (root, id, line, revision) => {
+      const response = await request({ id: randomUUID(), type: 'briefs.confirm', root, node: id, line, revision })
       return response.type === 'briefs.confirmed'
         ? response.result
         : { ok: false, error: 'The host could not save the brief.' }

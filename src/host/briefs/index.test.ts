@@ -16,7 +16,7 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BriefSnapshot } from '../../shared/briefs'
+import type { BriefConfirmResult, BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
@@ -61,6 +61,8 @@ type Opened = BriefIndex & {
   updates: BriefSnapshot[]
   reload: () => Promise<void>
   status: (id: string) => string | undefined
+  /** Without a revision, the user has seen the latest briefs. */
+  confirm: (id: string, line: string, revision?: number) => Promise<BriefConfirmResult>
 }
 
 const indexes: BriefIndex[] = []
@@ -104,7 +106,13 @@ async function open(
     await index.refresh(true)
   }
   await reload()
-  return { ...index, updates, reload, status: (id) => index.snapshot()?.briefs[id]?.status }
+  return {
+    ...index,
+    updates,
+    reload,
+    status: (id) => index.snapshot()?.briefs[id]?.status,
+    confirm: (id, line, revision = index.snapshot()?.revision ?? 0) => index.confirm(id, line, revision)
+  }
 }
 
 /** The cards that requests to agents leave out. */
@@ -386,17 +394,24 @@ describe('marking briefs', () => {
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
   })
 
-  it('does not confirm a line for code that changed after the user said so', async () => {
+  it('does not confirm a line for code that the user has not seen, or without code to compare', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
     commitAll(root)
     put(root, GREET_PATH, CHANGED)
     const index = await open(root)
     const before = read(root, briefFile(GREET_PATH))
-    const code = index.codeOfCard(HI)
-    const confirming = index.confirm(HI, 'Says hi', code)
-    put(root, GREET_PATH, `${CHANGED}\nexport const more = 1\n`)
-    expect(await confirming).toEqual({ ok: false, error: expect.stringContaining('The code changed') })
+    const seen = index.snapshot()
+    put(root, GREET_PATH, CHANGED.replace('"hello"', '"hey"'))
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: false, error: expect.stringContaining('The code changed') })
+
+    // The briefs look the same as before, but they were judged with the new code.
+    await index.refresh()
+    expect(index.snapshot()?.briefs).toEqual(seen?.briefs)
+    const refused = { ok: false, error: expect.stringContaining('The briefs changed') }
+    expect(await index.confirm(HI, 'Says hi', seen?.revision)).toEqual(refused)
+    // This card has no brief, so nothing was judged.
+    expect(await index.confirm('file:app/page.tsx', 'Says hi')).toEqual(refused)
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
     expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: true })
   })

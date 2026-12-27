@@ -607,12 +607,13 @@ export function ProductWindow(): ReactElement {
 
   const confirmBrief = async (id: string, line: string): Promise<void> => {
     const root = currentProject.current
-    if (!api || !root) {
+    if (!api || !root || !briefs) {
       return
     }
     setError(null)
     const result = await api.briefs
-      .confirm(root, id, line)
+      // The briefs of this render are the ones that the user saw.
+      .confirm(root, id, line, briefs.revision)
       .catch((): BriefConfirmResult => ({ ok: false, error: 'The host did not answer.' }))
     if (!result.ok && currentProject.current === root) {
       setError(result.error)

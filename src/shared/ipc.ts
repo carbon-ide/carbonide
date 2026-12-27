@@ -339,8 +339,11 @@ export type CarbonideApi = {
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
-    /** Says that this line of a card still fits its code. Refused when another line is there by now. */
-    confirm: (root: string, id: string, line: string) => Promise<BriefConfirmResult>
+    /**
+     * Says that this line of a card still fits its code. `revision` is that of the briefs in the window. Refused when
+     * newer briefs, newer code or another line are there by now.
+     */
+    confirm: (root: string, id: string, line: string, revision: number) => Promise<BriefConfirmResult>
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
   skills: SkillsApi
@@ -395,7 +398,7 @@ export type HostRequest =
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
   | { id: string; type: 'briefs.get' }
-  | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string }
+  | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string; revision: number }
   | ({ id: string } & SkillsHostRequest)
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }

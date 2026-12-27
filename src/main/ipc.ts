@@ -168,12 +168,17 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(
     IPC_CHANNELS.briefsConfirm,
-    async (_event, root: unknown, id: unknown, line: unknown): Promise<BriefConfirmResult> => {
-      if (typeof root !== 'string' || typeof id !== 'string' || typeof line !== 'string') {
+    async (_event, root: unknown, id: unknown, line: unknown, revision: unknown): Promise<BriefConfirmResult> => {
+      if (
+        typeof root !== 'string' ||
+        typeof id !== 'string' ||
+        typeof line !== 'string' ||
+        typeof revision !== 'number'
+      ) {
         return { ok: false, error: 'Open a project first.' }
       }
       try {
-        return await context.host.confirmBrief(root, id, line)
+        return await context.host.confirmBrief(root, id, line, revision)
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : 'The host did not answer.' }
       }

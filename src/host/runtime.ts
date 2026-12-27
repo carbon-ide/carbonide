@@ -1018,14 +1018,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   /** Always answers, because the window waits without a time limit. */
-  async function confirmBrief(request: { root: string; node: string; line: string }): Promise<BriefConfirmResult> {
+  async function confirmBrief(request: {
+    root: string
+    node: string
+    line: string
+    revision: number
+  }): Promise<BriefConfirmResult> {
     try {
-      // An Accept that is ahead in the queue can change the code, and the user has not seen that code.
-      const code = request.root === currentRoot ? briefIndex?.codeOfCard(request.node) : undefined
-      // An open that was asked for before this request has to finish first.
+      // An open or an Accept that was asked for before this request has to finish first.
       const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
       return index
-        ? await index.confirm(request.node, request.line, code)
+        ? await index.confirm(request.node, request.line, request.revision)
         : { ok: false, error: 'That project is no longer open.' }
     } catch {
       return { ok: false, error: 'The brief could not be saved.' }
@@ -1261,7 +1264,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return isAgentRunId(request.runId)
     }
     if (request.type === 'briefs.confirm') {
-      return [request.root, request.node, request.line].every((text) => typeof text === 'string')
+      return (
+        [request.root, request.node, request.line].every((text) => typeof text === 'string') &&
+        typeof request.revision === 'number'
+      )
     }
     if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true
