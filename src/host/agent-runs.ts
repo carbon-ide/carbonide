@@ -598,7 +598,10 @@ function rebaseLinkTarget(sourceRoot: string, destRoot: string, relativePath: st
 
 /** Some Node versions leave a link to nothing in place when `rmSync` should remove it. */
 function removeEntry(path: string): void {
-  if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) {
+  if (!entryExists(path)) {
+    return
+  }
+  if (lstatSync(path).isSymbolicLink()) {
     removeFileOrLink(path)
   } else {
     rmSync(path, { recursive: true, force: true })

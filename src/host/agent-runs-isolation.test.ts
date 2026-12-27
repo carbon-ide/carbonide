@@ -1791,6 +1791,34 @@ describe('createAgentRunHost', () => {
     host.discard(started.run.id)
   })
 
+  it.each(['file', 'link'])('starts when a staged %s is in place of a committed folder', (kind) => {
+    if (kind === 'link' && !canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('folder-replaced')
+    mkdirSync(join(project, 'config'))
+    writeFileSync(join(project, 'config/value.ts'), 'export const value = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'config'])
+    rmSync(join(project, 'config'), { recursive: true })
+    if (kind === 'link') {
+      symlinkSync('app/page.tsx', join(project, 'config'))
+    } else {
+      writeFileSync(join(project, 'config'), 'plain\n')
+    }
+    git(project, ['add', '-A'])
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { isolation: 'worktree', warning: null } })
+    if (!started.ok) {
+      return
+    }
+    const copy = join(started.run.cwd, 'config')
+    expect(lstatSync(copy).isSymbolicLink()).toBe(kind === 'link')
+    expect(readFileSync(copy, 'utf8')).toBe(readFileSync(join(project, 'config'), 'utf8'))
+    host.discard(started.run.id)
+  })
+
   it('refuses to start when the repository config defines a git filter', () => {
     const project = initGitProject('local-filter')
     const marker = join(project, 'filter-ran')
