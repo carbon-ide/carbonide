@@ -85,12 +85,12 @@ describe('selectProcesses', () => {
       // Older than the root.
       windows(13, 10, 3999),
       windows(14, 10, 14_000),
-      // Too close to the start of the later program.
-      windows(15, 10, 14_001),
-      windows(16, 10, 16_001),
+      // Just before the later program.
+      windows(15, 10, 15_000),
+      windows(16, 10, 15_001),
       windows(17, 16, 17_000)
     ]
-    expect(select(entries, [{ ...root, ...fields }], known)).toEqual([11, 12, 14])
+    expect(select(entries, [{ ...root, ...fields }], known)).toEqual([11, 12, 14, 15])
   })
 })
 

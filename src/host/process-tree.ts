@@ -229,12 +229,12 @@ export function selectProcesses(
   }
 
   /**
-   * A root started it before a later program got the number of that root. Too close to the start of that program it can
-   * belong to either, and is left out. Without the start times nothing tells the two apart.
+   * A root started it before a later program got the number of that root. Both starts come from the same list, so they
+   * are compared without slack. Without the start times nothing tells the two apart.
    */
   function isBelowReused({ parent, startedAt }: ProcessEntry): boolean {
     const laterStart = byPid.get(parent)?.startedAt
-    if (startedAt === null || laterStart == null || startedAt >= laterStart - CLOCK_SLACK_MS) {
+    if (startedAt === null || laterStart == null || startedAt >= laterStart) {
       return false
     }
     return reused.some((root) => root.pid === parent && startedAt >= root.startedAt - CLOCK_SLACK_MS)
