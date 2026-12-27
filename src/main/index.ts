@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
-import { zoomOf } from '../shared/appearance'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
   isAllowedRendererUrl,
@@ -22,7 +21,7 @@ import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
-import { createMainWindowOptions } from './window'
+import { createMainWindowOptions, showTextSize } from './window'
 
 let mainWindow: BrowserWindow | null = null
 const singleInstance = app.requestSingleInstanceLock()
@@ -155,14 +154,12 @@ async function loadRenderer(window: BrowserWindow): Promise<void> {
 }
 
 function createWindow(): void {
-  const settings = readSettings(app.getPath('userData'))
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
       themes().state().active.colors['app.background'],
-      settings.windowBounds,
-      iconPath(),
-      zoomOf(settings.appearance.textSize)
+      readSettings(app.getPath('userData')),
+      iconPath()
     )
   )
 
@@ -188,6 +185,12 @@ function createWindow(): void {
   // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
   mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
   mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
+  // Electron does not remember a zoom of 1, so a reload would bring back the one that the window was made with.
+  mainWindow.webContents.on('dom-ready', () => {
+    if (mainWindow) {
+      showTextSize(mainWindow, readSettings(app.getPath('userData')).appearance.textSize)
+    }
+  })
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }

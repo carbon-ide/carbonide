@@ -310,7 +310,7 @@ describe('settings IPC', () => {
   it('saves a valid font and text size, and resizes the window at once', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
     const setZoomFactor = vi.fn()
-    const window = { webContents: { setZoomFactor } } as unknown as ReturnType<IpcContext['getWindow']>
+    const window = { setWindowButtonPosition: vi.fn(), webContents: { setZoomFactor } } as unknown as ReturnType<IpcContext['getWindow']>
     registerIpc({ ...contextFor(dir, vi.fn()), getWindow: () => window })
     const set = (appearance: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, { appearance })
     set({ textSize: 18 })

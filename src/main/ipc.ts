@@ -29,7 +29,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { parseAppearance, zoomOf } from '../shared/appearance'
+import { parseAppearance } from '../shared/appearance'
 import {
   isPreviewRequest,
   type ChatSetup,
@@ -62,6 +62,7 @@ import { registerThemeIpc } from './theme-ipc'
 import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
+import { showTextSize } from './window'
 
 export type IpcContext = {
   userDataDir: string
@@ -308,8 +309,9 @@ export function registerIpc(context: IpcContext): void {
     }
     const saved = updateSettings(context.userDataDir, nextPatch)
     context.themes.settingsChanged()
-    if (nextPatch.appearance.textSize) {
-      context.getWindow()?.webContents.setZoomFactor(zoomOf(saved.appearance.textSize))
+    const window = context.getWindow()
+    if (window && nextPatch.appearance.textSize) {
+      showTextSize(window, saved.appearance.textSize)
     }
     return saved
   })
