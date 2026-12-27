@@ -119,6 +119,8 @@ export {
 export const IPC_CHANNELS = {
   hostHeartbeat: 'carbonide:host:heartbeat',
   hostHeartbeatEvent: 'carbonide:host:heartbeat-event',
+  hostNotice: 'carbonide:host:notice',
+  hostRestart: 'carbonide:host:restart',
   projectOpen: 'carbonide:project:open',
   projectOpenPath: 'carbonide:project:open-path',
   projectGet: 'carbonide:project:get',
@@ -335,6 +337,13 @@ export type CarbonideApi = {
   host: {
     heartbeat: () => Promise<HeartbeatPayload>
     onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => () => void
+    /** A line for the console about the background process, for example why it crashed. */
+    onNotice: (listener: (text: string) => void) => () => void
+    /**
+     * Ends the background process that `restartToken` names with every agent, and starts a new one once all of them are
+     * gone. Ends nothing when another one has replaced it already.
+     */
+    restart: (restartToken: string) => Promise<void>
   }
   project: {
     open: () => Promise<ProjectOpenResult>
@@ -476,6 +485,7 @@ export type HostResponse =
       type: 'agent-run.rejected'
       error: string
       asksAboutCopy?: boolean
+      asksToRestart?: boolean
       discardToken?: string
     }
   | { id: string; type: 'agent-run.state'; runs: AgentRunSnapshot[]; unreadable: string[] | null }

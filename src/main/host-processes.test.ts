@@ -1,17 +1,19 @@
-import { fork, type ChildProcess } from 'node:child_process'
+import { execFileSync, fork, type ChildProcess } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { build } from 'vite'
-import { endProcesses, HOST_TAG } from '../host/process-tree'
+import { HOST_TAG, processTree } from '../host/process-tree'
 import { CLOSE_LIMIT_MS } from '../host/stop-times'
 import { isRunning, writeStubborn } from '../host/stubborn.fixtures'
 import { HOST_MESSAGE } from '../shared/ipc'
 import { createHostRuntime } from './host'
 
 const root = resolve(__dirname, '../..')
+/** Shorter than the limit of a test, so a wait that fails says what it waited for. */
+const HOST_LOAD_MS = 15_000
 
 /** Stands in for the parts of Electron's utility process that the host uses. */
 const UTILITY_PROCESS = `
@@ -27,9 +29,17 @@ const UTILITY_PROCESS = `
     }),
     postMessage: (message) => process.send({ message })
   }
-  process.on('message', ({ request }) => request && listeners.forEach((receive) => receive({ data: request })))`
+  process.on('message', ({ request }) => request && listeners.forEach((receive) => receive({ data: request })))
+  // A process of another user, such as one that was started with sudo, takes no signal.
+  const kill = process.kill.bind(process)
+  let protectedPid = 0
+  process.on('message', ({ protect }) => { protectedPid = protect ?? protectedPid })
+  process.kill = (pid, signal) => {
+    if (pid === protectedPid && signal !== 0) throw new Error('EPERM')
+    return kill(pid, signal)
+  }`
 
-describe('the agents of a real host process', () => {
+describe('the agents of a real host process', { timeout: 60_000 }, () => {
   let outDir = ''
   const cleanUp: Array<() => unknown> = []
 
@@ -65,15 +75,29 @@ describe('the agents of a real host process', () => {
   })
 
   /** Starts the main process side with a real host, and an agent in it that ignores the cancel and SIGTERM. */
-  async function startAgent() {
-    const stubborn = writeStubborn()
+  async function startAgent(options?: Parameters<typeof writeStubborn>[0]) {
+    const stubborn = writeStubborn(options)
     const hosts: ChildProcess[] = []
+    const tags: string[] = []
     const ports: Array<EventEmitter & { postMessage: (message: unknown) => void }> = []
     /** What still ran at the moment that each host was started. */
     const runningAtFork: number[][] = []
     let pids: number[] = []
+    /** The hosts that have reported their processes, which each does as soon as its program is loaded. */
+    const loaded = new Set<ChildProcess>()
+    /** On a busy computer the last host can take longer to load than a request may take. */
+    const hostLoaded = (): Promise<void> =>
+      vi.waitFor(
+        () => {
+          const host = hosts.at(-1)
+          if (!host || !loaded.has(host)) {
+            throw new Error(`Host ${hosts.length} has not loaded.`)
+          }
+        },
+        { timeout: HOST_LOAD_MS, interval: 20 }
+      )
     const runtime = createHostRuntime({
-      endProcesses,
+      processTree,
       createChannel: () => {
         const port = Object.assign(new EventEmitter(), {
           start: () => undefined,
@@ -83,6 +107,7 @@ describe('the agents of a real host process', () => {
         return { port1: {} as never, port2: port as never }
       },
       fork: (tag) => {
+        tags.push(tag)
         runningAtFork.push(pids.filter(isRunning))
         const host = fork(join(outDir, 'host.mjs'), [], {
           execArgv: ['--require', join(outDir, 'utility-process.cjs')],
@@ -101,6 +126,7 @@ describe('the agents of a real host process', () => {
           if (port) {
             ports.at(-1)?.emit('message', { data: message })
           } else {
+            loaded.add(host)
             child.emit('message', message)
           }
         })
@@ -114,6 +140,7 @@ describe('the agents of a real host process', () => {
     })
     cleanUp.push(stubborn.cleanUp, () => hosts.forEach((host) => host.kill('SIGKILL')))
     runtime.start()
+    await hostLoaded()
     await runtime.heartbeat()
     ports[0]?.postMessage({
       type: HOST_MESSAGE.request,
@@ -128,7 +155,29 @@ describe('the agents of a real host process', () => {
     })
     pids = await stubborn.started()
     expect(pids.filter(isRunning)).toHaveLength(2)
-    return { runtime, hosts, pids, runningAtFork }
+    return { runtime, hosts, tags, pids, runningAtFork, hostLoaded }
+  }
+
+  /** Lets neither the host nor this process end what the agent started. `endServer` ends it after all. */
+  function protectServer(host: ChildProcess | undefined, pids: number[]): { server: number; endServer: () => void } {
+    const parentOf = (pid: number): number =>
+      Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }))
+    const server = pids.find((pid) => pids.includes(parentOf(pid))) ?? 0
+    expect(server).toBeGreaterThan(0)
+    const kill = process.kill.bind(process)
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === server && signal !== 0) {
+        throw new Error('EPERM')
+      }
+      return kill(pid, signal)
+    })
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    cleanUp.push(() => {
+      blocked.mockRestore()
+      report.mockRestore()
+    })
+    host?.send({ protect: server })
+    return { server, endServer: () => void kill(server, 'SIGKILL') }
   }
 
   it('are gone before the host exits when the app closes', async () => {
@@ -146,14 +195,72 @@ describe('the agents of a real host process', () => {
   })
 
   it('are gone before the next host starts when the host crashes', async () => {
-    const { runtime, hosts, runningAtFork } = await startAgent()
+    const { runtime, hosts, runningAtFork, hostLoaded } = await startAgent()
     hosts[0]?.kill('SIGKILL')
     await vi.waitFor(() => expect(hosts).toHaveLength(2), { timeout: 10_000 })
     expect(runningAtFork[1]).toEqual([])
+    await hostLoaded()
     await runtime.heartbeat()
     await runtime.stop()
     expect(hosts[1]?.exitCode).toBe(0)
   })
+
+  it('are gone before the next host starts when the user asks for a restart', async () => {
+    const { runtime, hosts, tags, runningAtFork, hostLoaded } = await startAgent()
+    const notice = vi.fn()
+    runtime.onNotice(notice)
+    await runtime.restart(tags[0] ?? '')
+    expect(hosts).toHaveLength(2)
+    expect(runningAtFork[1]).toEqual([])
+    await hostLoaded()
+    await runtime.heartbeat()
+    expect(notice).not.toHaveBeenCalled()
+    await runtime.stop()
+  })
+
+  // Windows has no tags and no process groups, and Node cannot start there without an environment.
+  it.skipIf(process.platform === 'win32')(
+    'hold up a restart while one runs that only the old host could connect to them',
+    async () => {
+      const { runtime, hosts, tags, pids, runningAtFork } = await startAgent({ withoutTags: true })
+      const { server, endServer } = protectServer(hosts[0], pids)
+      const notices: string[] = []
+      runtime.onNotice((text) => notices.push(text))
+      const restarting = runtime.restart(tags[0] ?? '')
+      await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')]), { timeout: 15_000 })
+      expect(hosts[0]?.exitCode).toBe(1)
+      expect(pids.filter(isRunning)).toEqual([server])
+      expect(hosts).toHaveLength(1)
+
+      endServer()
+      await restarting
+      expect(hosts).toHaveLength(2)
+      expect(runningAtFork[1]).toEqual([])
+      await runtime.stop()
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'hold up a restart also when the old host hangs before it reports what it could not end',
+    async () => {
+      const { runtime, hosts, tags, pids, runningAtFork } = await startAgent({ withoutTags: true })
+      const { server, endServer } = protectServer(hosts[0], pids)
+      const notices: string[] = []
+      runtime.onNotice((text) => notices.push(text))
+      const restarting = runtime.restart(tags[0] ?? '')
+      // With the agent gone, nothing in the process list connects the other process to it any more.
+      await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([server]), { timeout: 10_000, interval: 5 })
+      hosts[0]?.kill('SIGSTOP')
+      await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')]), { timeout: 15_000 })
+      expect(hosts).toHaveLength(1)
+
+      endServer()
+      await restarting
+      expect(hosts).toHaveLength(2)
+      expect(runningAtFork[1]).toEqual([])
+      await runtime.stop()
+    }
+  )
 
   // Windows cannot suspend a process with a signal.
   it.skipIf(process.platform === 'win32')('are gone after the app closes when the host hangs', async () => {

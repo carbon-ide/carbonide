@@ -12,7 +12,7 @@ import {
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
-import { endProcesses, HOST_TAG } from '../host/process-tree'
+import { HOST_TAG, processTree } from '../host/process-tree'
 import { FRAME_SCHEME } from '../shared/visual'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
@@ -76,7 +76,8 @@ app.on('second-instance', () => {
 })
 
 const host = createHostRuntime({
-  endProcesses,
+  processTree,
+  logsDir: join(app.getPath('userData'), 'logs'),
   fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
@@ -224,6 +225,9 @@ app.whenReady().then(() => {
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
+  })
+  host.onNotice((text) => {
+    broadcastToWindows(IPC_CHANNELS.hostNotice, text)
   })
   host.onProjectChanged((event) => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)

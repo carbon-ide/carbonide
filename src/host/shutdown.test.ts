@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterProvider } from '../shared/adapters'
-import { HOST_MESSAGE, type HostRequest, type HostResponse } from '../shared/ipc'
+import { HOST_MESSAGE, type AgentRunList, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter, type ClaudeSdk } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
+import { createCursorAdapter } from './adapters/cursor'
 import type { AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { createHostRuntime } from './runtime'
@@ -74,13 +75,16 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   cleanUp.push(() => host.stop())
   const answers: HostResponse[] = []
   let ended = 0
+  let runs: AgentRunList['runs'] = []
   host.attachPort({
     on: () => undefined,
     start: () => undefined,
     postMessage: (message) => {
-      const envelope = message as { type?: string; event?: { payload?: { type?: string } } }
+      const envelope = message as { type?: string; event?: { type?: string; payload?: { type?: string } } }
       if (envelope.type !== HOST_MESSAGE.event) {
         answers.push(message as HostResponse)
+      } else if (envelope.event?.type === 'agent-run.updated') {
+        runs = (envelope.event.payload as AgentRunList).runs
       } else if (envelope.event?.payload?.type === 'session.ended') {
         ended += 1
       }
@@ -98,7 +102,8 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   const { id: runId, cwd } = started.run
   const work = (provider: AdapterProvider, prompt: string) =>
     respond({ id: 'work', type: 'adapter.start', provider, cwd, prompt, permissionMode: 'supervised' })
-  return { host, root, runsDir, runId, cwd, respond, work, ended: () => ended }
+  const answer = (id: string): HostResponse | undefined => answers.find((entry) => entry.id === id)
+  return { host, root, runsDir, runId, cwd, respond, answer, work, ended: () => ended, runs: () => runs }
 }
 
 describe('closing the host', () => {
@@ -143,6 +148,8 @@ describe('an agent process that outlives every wait', () => {
         type: 'agent-run.rejected',
         error: expect.stringContaining('did not stop in time')
       })
+      // A process of its own is ended without a restart as soon as that is possible.
+      expect(run.answer(`${attempt}-${type}`)).not.toHaveProperty('asksToRestart')
     }
     expect(run.ended()).toBe(0)
   }
@@ -156,6 +163,94 @@ describe('an agent process that outlives every wait', () => {
       type: 'agent-run.accepted'
     })
   }
+
+  /** Refuses every message, and its agent closes only when `closed` resolves. */
+  function cursorThatRefuses(closed: Promise<void>): AgentAdapter {
+    return createCursorAdapter({
+      env: { CURSOR_API_KEY: 'unused' },
+      load: async () => ({
+        createAgent: async () => ({
+          agentId: 'agent',
+          send: async () => {
+            throw new Error('The run failed.')
+          },
+          [Symbol.asyncDispose]: () => closed
+        }),
+        resumeAgent: () => new Promise<never>(() => undefined),
+        listModels: async () => [{ id: 'default', displayName: 'Auto' }],
+        isLoggedIn: async () => true
+      })
+    })
+  }
+
+  it('tells the window when the agent of a refused start has closed, so it stops asking for a restart', async () => {
+    let close = (): void => undefined
+    const run = await openRun(cursorThatRefuses(new Promise((resolve) => (close = resolve))), 100)
+    await run.work('cursor', 'Work')
+    expect(await run.respond({ id: 'early', type: 'agent-run.accept', runId: run.runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      asksToRestart: true
+    })
+    expect(run.runs()).toMatchObject([{ id: run.runId, needsRestart: true }])
+
+    close()
+    await vi.waitFor(() => expect(run.runs()[0]).not.toHaveProperty('needsRestart'))
+    expect(await run.respond({ id: 'late', type: 'agent-run.stop', runId: run.runId })).toMatchObject({
+      type: 'agent-run.updated'
+    })
+  })
+
+  it('asks to restart the host for a Cursor session that never closes, and keeps its run until then', async () => {
+    const run = await openRun(cursorThatRefuses(new Promise(() => undefined)), 100)
+    writeFileSync(join(run.cwd, 'edit.txt'), 'edit\n')
+    // The failure shows although the session stays open.
+    expect(await run.work('cursor', 'Work')).toMatchObject({ error: expect.stringContaining('The run failed.') })
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      expect(await run.respond({ id: type, type, runId: run.runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksToRestart: true
+      })
+    }
+    // Only the failed start itself was reported.
+    expect(run.ended()).toBe(1)
+
+    // The host still stops, and the next one has the run with its edits.
+    await run.host.stop()
+    const next = createAgentRunHost({ runsDir: run.runsDir })
+    expect(next.accept(run.runId, run.root)).toMatchObject({ ok: true, changed: ['edit.txt'] })
+  })
+
+  it('asks to restart the host for a Cursor turn that ran, and whose agent never closes', async () => {
+    const closing = vi.fn(() => new Promise<void>(() => undefined))
+    const adapter = createCursorAdapter({
+      env: { CURSOR_API_KEY: 'unused' },
+      load: async () => ({
+        createAgent: async () => ({
+          agentId: 'agent',
+          send: async () => ({
+            async *stream() {},
+            wait: async () => ({ id: 'run', status: 'finished' as const }),
+            cancel: async () => undefined
+          }),
+          [Symbol.asyncDispose]: closing
+        }),
+        resumeAgent: () => new Promise<never>(() => undefined),
+        listModels: async () => [{ id: 'default', displayName: 'Auto' }],
+        isLoggedIn: async () => true
+      })
+    })
+    const run = await openRun(adapter, 100)
+    expect(await run.work('cursor', 'Work')).not.toHaveProperty('error')
+    await vi.waitFor(() => expect(closing).toHaveBeenCalledOnce())
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      expect(await run.respond({ id: type, type, runId: run.runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksToRestart: true
+      })
+    }
+    // The session is still open, unlike the one of a start that failed.
+    expect(run.ended()).toBe(0)
+  })
 
   it('keeps the run of a Codex that left a process Carbonide cannot kill, until it is gone', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shutdown-codex-')))

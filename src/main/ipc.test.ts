@@ -72,6 +72,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       getProject: async () => ({ root: null }),
       openedFolder: () => null,
       onHeartbeat: () => undefined,
+      onNotice: () => undefined,
+      restart: async () => undefined,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
       onGraphUpdated: () => undefined,
@@ -198,6 +200,27 @@ describe('layoutRootAllowed', () => {
 
     await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
     await expect(layoutRootAllowed(context, '/etc')).resolves.toBe(false)
+  })
+})
+
+describe('host IPC', () => {
+  it('restarts only the host that the window names, and refuses a restart without a token', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-host-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const restart = vi.fn(async () => undefined)
+    context.host.restart = restart
+    handlers.clear()
+    registerIpc(context)
+
+    for (const invalid of [undefined, 1]) {
+      await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, invalid)).rejects.toThrow(
+        'A restart must name the background process.'
+      )
+    }
+    expect(restart).not.toHaveBeenCalled()
+
+    await handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')
+    expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')
   })
 })
 
