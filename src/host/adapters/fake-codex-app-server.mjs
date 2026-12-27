@@ -10,13 +10,14 @@
 // FAKE_CODEX_EXIT decides what happens once the input closes. The process
 //   'slow': exits a moment later.
 //   'never': keeps running, and ignores SIGTERM too.
+// FAKE_CODEX_LIMITS_TOGETHER holds the reply to a usage limit read, and sends it with the update of a 'limit' turn.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
 import { spawn } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
-const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT, FAKE_CODEX_LIMITS_TOGETHER } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
 const THREADS = `${FAKE_CODEX_LOG}.threads`
@@ -29,6 +30,7 @@ let nextServerId = 0
 let turns = 0
 let activeTurn = null
 let goal = null
+let heldLimitsRead = null
 
 const log = (entry) => FAKE_CODEX_LOG && appendFileSync(FAKE_CODEX_LOG, `${JSON.stringify(entry)}\n`)
 let batch = null
@@ -129,8 +131,20 @@ async function runTurn(text) {
     const secondary = text.includes('unknown reset')
       ? { usedPercent: 100, windowDurationMins: 10080, resetsAt: null }
       : { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1700009000 }
-    notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary, secondary } })
-    return endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
+    const update = { rateLimits: { limitId: 'codex', primary, secondary } }
+    const fail = () => endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
+    if (heldLimitsRead !== null) {
+      // One write, so the client reads the reply and the update together. The end of the turn comes later.
+      batch = []
+      send({ id: heldLimitsRead, result: methods['account/rateLimits/read']() })
+      notify('account/rateLimits/updated', update)
+      process.stdout.write(batch.join(''))
+      batch = null
+      setTimeout(fail, 100)
+      return
+    }
+    notify('account/rateLimits/updated', update)
+    return fail()
   }
   if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
   if (text.includes('activity')) {
@@ -371,6 +385,10 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
+  if (message.method === 'account/rateLimits/read' && FAKE_CODEX_LIMITS_TOGETHER) {
+    heldLimitsRead = message.id
+    return
+  }
   if (message.method === 'thread/resume') {
     const { threadId } = message.params
     if (!threads()[threadId]) {

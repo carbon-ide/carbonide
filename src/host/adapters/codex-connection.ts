@@ -35,7 +35,7 @@ export type CodexConnection = {
    * `onResult` runs before any later message is handled. Code after an await runs only once every message
    * that arrived together with the reply has been handled.
    */
-  request: <Result>(method: string, params?: unknown, onResult?: () => void) => Promise<Result>
+  request: <Result>(method: string, params?: unknown, onResult?: (result: Result) => void) => Promise<Result>
   respond: (id: RpcId, result: unknown) => void
   refuse: (id: RpcId, message: string) => void
   close: () => void
@@ -207,7 +207,11 @@ export async function connectCodex(
     }
   }
 
-  function request<Result>(method: string, params: unknown = {}, onResult?: () => void): Promise<Result> {
+  function request<Result>(
+    method: string,
+    params: unknown = {},
+    onResult?: (result: Result) => void
+  ): Promise<Result> {
     return new Promise<Result>((resolve, reject) => {
       if (closed) {
         reject(new Error('Codex is not running.'))
@@ -222,7 +226,7 @@ export async function connectCodex(
       pending.set(id, {
         resolve: (result) => {
           clearTimeout(timer)
-          onResult?.()
+          onResult?.(result as Result)
           resolve(result as Result)
         },
         reject: (error) => {

@@ -777,8 +777,10 @@ export function createCodexAdapter(
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
-          .request<{ rateLimits: CodexRateLimits }>('account/rateLimits/read')
-          .then((result) => reportLimits(result.rateLimits))
+          // Handled in order with the updates. After an await, this reply could replace a newer update.
+          .request<{ rateLimits?: CodexRateLimits } | null>('account/rateLimits/read', {}, (result) =>
+            reportLimits(result?.rateLimits)
+          )
           .catch(() => {
             // Usage limits are shown only when Codex reports them.
           })

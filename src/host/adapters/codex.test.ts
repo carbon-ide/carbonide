@@ -424,6 +424,16 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  it('keeps a usage limit update that arrives together with the reply to an earlier read', async () => {
+    const codex = setup({ FAKE_CODEX_LIMITS_TOGETHER: '1' })
+    await codex.start('limit')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ usagePause: { resetsAt: 1700000500 } })
+    const reported = codex.events.flatMap((event) =>
+      event.type === 'usage-limits' ? [event.windows[0]?.usedPercent] : []
+    )
+    expect(reported).toEqual([25, 100])
+  })
+
   it('drops an approval Codex withdraws and refuses a request it does not know', async () => {
     const codex = setup()
     const sessionId = await codex.start('withdraw unknown')
