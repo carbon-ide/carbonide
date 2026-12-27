@@ -38,7 +38,6 @@ import {
 import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
-const DISPOSE_TIMEOUT_MS = 5000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -216,12 +215,14 @@ async function toImage(
   return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
 }
 
+/**
+ * Closes the agent, which makes the SDK signal the commands that still run. It does not wait for their exit, and does
+ * not stop what a finished command left behind, such as a server started with `&`. The SDK starts commands inside this
+ * process and takes no environment for them, so nothing tells which run a leftover belongs to. The host ends them when
+ * the app closes. After a failure the SDK reports nothing more, so the run ends anyway.
+ */
 async function closeAgent(agent: CursorAgent): Promise<void> {
-  await withTimeout(
-    agent[Symbol.asyncDispose](),
-    DISPOSE_TIMEOUT_MS,
-    'Cursor did not close the agent in time.'
-  ).catch(() => undefined)
+  await agent[Symbol.asyncDispose]().catch(() => undefined)
 }
 
 /**
@@ -497,7 +498,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     } catch (error) {
       return turn.cancelled ? { reason: 'cancelled' } : failed(error, errorText(error))
     } finally {
-      // Stops the commands the agent left running, so none outlives the run in its worktree.
+      // Stops the commands that still run. See closeAgent for what can outlive the run.
       await closeAgent(agent)
     }
   }

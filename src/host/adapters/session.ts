@@ -24,6 +24,7 @@ import {
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
@@ -34,9 +35,6 @@ import type {
   CommandRunner,
   SteerResult
 } from './types'
-
-/** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
-const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
@@ -84,7 +82,10 @@ export type SessionHost = {
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  /** Cancels every session and lets a rewind finish. Resolves when all are done, or after a few seconds if one is not. */
+  /**
+   * Cancels every session and lets a rewind finish. Resolves when all are done, or after a short time if one is not.
+   * The host then kills the processes that are left.
+   */
   close: () => Promise<void>
   /**
    * Cancels every session that works in one of the folders, and waits for it and for any rewind there to end.
@@ -290,11 +291,17 @@ export function createSessionHost(
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
   const rewinding = new Map<string, ActiveWork>()
+  /** Processes that outlived the action that started them. They can still write in the folder. */
+  const lingering = new Set<ActiveWork>()
   const listeners = new Set<(event: AdapterEvent) => void>()
   /** Called after a session is added, and after a session or a rewind has ended. */
   const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function activeWork(): ActiveWork[] {
+    return [...sessions.values(), ...rewinding.values(), ...lingering]
+  }
 
   function sessionsChanged(): void {
     for (const watcher of [...watchers]) {
@@ -318,7 +325,7 @@ export function createSessionHost(
       const check = (): void => {
         // A session that starts while this waits is cancelled too.
         stopLiveSessions(sessions, (live) => !live.cancelRequested && matches(live))
-        if (![...sessions.values(), ...rewinding.values()].some(matches)) {
+        if (!activeWork().some(matches)) {
           finish(true)
         }
       }
@@ -574,7 +581,20 @@ export function createSessionHost(
     sessionsChanged()
     try {
       await adapter.control(
-        { sessionId, cwd: record.cwd, signal: live.controller.signal, emit: publish },
+        {
+          sessionId,
+          cwd: record.cwd,
+          signal: live.controller.signal,
+          emit: publish,
+          hold: (gone) => {
+            const work: ActiveWork = { runId: live.runId, canonicalCwd: live.canonicalCwd }
+            lingering.add(work)
+            void gone.then(() => {
+              lingering.delete(work)
+              sessionsChanged()
+            })
+          }
+        },
         control
       )
       return { ok: true }
@@ -745,15 +765,14 @@ export function createSessionHost(
     },
     startedSessionCount: () => started,
     close: async () => {
-      await stopAndWait(() => true, CLOSE_TIMEOUT_MS)
+      await stopAndWait(() => true, SHUTDOWN_CANCEL_MS)
     },
     stopSessionsIn: (roots, { timeoutMs, startedBefore = Infinity }) =>
       stopAndWait(
         (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
         timeoutMs
       ),
-    worksIn: (root) =>
-      [...sessions.values(), ...rewinding.values()].some((work) => cwdBelongsTo(root, work.canonicalCwd)),
+    worksIn: (root) => activeWork().some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

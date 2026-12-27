@@ -810,17 +810,15 @@ describe('an interrupted accept', () => {
     // The failed Accept named the first backups. Another try makes a new one that nobody was told about.
     const shown = shownBy(acceptFailingAt(run, 'app/same.txt'))
     writeFileSync(join(run.project, 'app/same.txt'), text({ 2: 'later' }))
-    disk.before = (target, operation) => {
-      if (operation === 'renameSync' && target === join(run.project, 'app/same.txt')) {
-        throw new Error('ENOSPC')
-      }
-    }
-    const host = createAgentRunHost({ runsDir: run.runsDir })
-    disk.before = null
-    const first = host.discard(run.id, false, shown)
+    acceptFailingAt(run, 'app/same.txt')
+    const backups = backupsOf(run, 'app/same.txt').sort()
+    expect(backups).toEqual([text({ 2: 'later' }), text({ 2: 'other' })])
+    // The same host gave both warnings, so only the new backup makes the first one outdated.
+    const first = run.host.discard(run.id, false, shown)
     expect(first.ok ? '' : first.error).toContain('app/same.txt')
-    expect(backupsOf(run, 'app/same.txt').sort()).toEqual([text({ 2: 'later' }), text({ 2: 'other' })])
-    expect(host.discard(run.id, false, shownBy(first))).toEqual({ ok: true, run: null })
+    expect(shownBy(first)).not.toBe(shown)
+    expect(backupsOf(run, 'app/same.txt').sort()).toEqual(backups)
+    expect(run.host.discard(run.id, false, shownBy(first))).toEqual({ ok: true, run: null })
     expect(backupsOf(run)).toEqual([])
   })
 

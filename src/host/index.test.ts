@@ -21,9 +21,11 @@ describe('host entry', () => {
 
   it('stops the runtime on a shutdown message, and exits only after that', async () => {
     let receive: (event: { data: unknown; ports: unknown[] }) => void = () => undefined
+    const postMessage = vi.fn()
     Object.defineProperty(process, 'parentPort', {
       configurable: true,
       value: {
+        postMessage,
         on: (_: string, listener: typeof receive) => {
           receive = listener
         }
@@ -37,6 +39,11 @@ describe('host entry', () => {
       })
     )
     await import('./index')
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({
+      type: HOST_MESSAGE.processes,
+      host: { pid: process.pid, startedAt: expect.any(Number) },
+      agents: []
+    })
 
     const port = {}
     receive({ data: { type: 'carbonide.host.port' }, ports: [port] })

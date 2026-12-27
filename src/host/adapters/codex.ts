@@ -13,6 +13,7 @@ import {
   type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
+import { CODEX_INTERRUPT_GRACE_MS } from '../stop-times'
 import {
   CodexMissingError,
   CodexRpcError,
@@ -41,7 +42,6 @@ import type {
   AgentAdapter
 } from './types'
 
-const INTERRUPT_GRACE_MS = 5000
 const GOAL_GRACE_MS = 5000
 const COMPACT_TIMEOUT_MS = 300_000
 
@@ -286,7 +286,7 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
 export function createCodexAdapter(
   options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
 ): AgentAdapter {
-  const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS
+  const interruptGraceMs = options.interruptGraceMs ?? CODEX_INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
@@ -402,7 +402,8 @@ export function createCodexAdapter(
       ended = true
       clearTimeout(waitTimer)
       // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
-      await connection?.closeAndWait()
+      connection?.close()
+      await connection?.exited
       context.emit({
         type: 'session.ended',
         sessionId,
@@ -847,7 +848,8 @@ export function createCodexAdapter(
         return handle
       }
       ended = true
-      await connection?.closeAndWait()
+      connection?.close()
+      await connection?.exited
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -968,8 +970,10 @@ export function createCodexAdapter(
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      // The session counts as busy until this returns.
-      await connection.closeAndWait()
+      // The session counts as busy until this returns, and its folder until the process is gone.
+      if (!(await connection.closeAndWait())) {
+        context.hold(connection.exited)
+      }
     }
   }
 
