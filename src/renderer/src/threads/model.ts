@@ -14,7 +14,7 @@ import {
   type ThreadLink,
   type ThreadText
 } from '../../../shared/threads'
-import { quoted } from '../chat'
+import { filesOf, quoted } from '../draft'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
 
@@ -76,17 +76,23 @@ export function choiceOf({ provider, model, effort, serviceTier }: Thread): Mode
     : null
 }
 
-export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
+export function choiceFields(
+  choice: ModelChoice | null
+): Pick<Thread, 'provider' | 'model' | 'effort' | 'serviceTier'> {
   const { provider = null, model = null, effort, serviceTier } = choice ?? {}
-  return { ...thread, provider, model, effort, serviceTier }
+  return { provider, model, effort, serviceTier }
+}
+
+export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
+  return { ...thread, ...choiceFields(choice) }
 }
 
 /**
- * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. One that was
- * a side chat does not keep the conversation of its parent.
+ * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. The notes of
+ * commands and what is left of a side chat go away too.
  */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined, context: [] }
+  return { ...withChoice(thread, null), mode: undefined, context: [], items: [], forkOf: undefined }
 }
 
 /** A message that started a turn. */
@@ -99,7 +105,7 @@ export function isReply(item: ThreadItem): item is ThreadText {
   return (item.kind === 'agent' || item.kind === 'plan') && !item.asked
 }
 
-const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'tool', 'subagent']
+const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'tool', 'subagent']
 
 /** The agent did something in these items, so it got the prompt before them. */
 export function hasWork(items: ThreadItem[]): boolean {
@@ -277,24 +283,44 @@ export function sweepThread(thread: Thread, busy: boolean, now: number): Thread 
   return settles ? { ...thread, settledAt: now } : thread
 }
 
-/** The prompt of a draft. The passage it asks about comes first, then the plans that it cites. */
-export function draftPrompt(draft: ThreadDraft): string {
-  const text = quoted(draft.citations ?? [], draft.text.trim())
+/** The text of a draft. The passage it asks about comes first, then the plans that it cites. */
+export function draftPrompt(draft: Pick<ThreadDraft, 'text' | 'quote' | 'citations'>): string {
+  const text = quoted(draft.citations ?? [], draft.text)
   return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
+}
+
+const MESSAGES: ThreadItem['kind'][] = ['user', 'agent', 'plan', 'side']
+
+/**
+ * Names the messages of a thread that was saved before they had ids. The names are the same each time that the file is
+ * read, so they also fit a fork that was saved since then.
+ */
+export function withMessageIds(thread: Thread): Thread {
+  const isUnnamed = (item: ThreadItem): boolean => MESSAGES.includes(item.kind) && !('id' in item)
+  return thread.items.some(isUnnamed)
+    ? {
+        ...thread,
+        items: thread.items.map((item, index) => (isUnnamed(item) ? { ...item, id: `${thread.id}:${index}` } : item))
+      }
+    : thread
 }
 
 /** The messages of a transcript, for an agent that was not there. The rest of the items are for the user only. */
 export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   return items.flatMap((item): ChatMessage[] => {
+    const named = 'id' in item && item.id !== undefined ? { id: item.id } : {}
     if (item.kind === 'user') {
-      const files = (item.files ?? []).map((path) => `\nAttached file: ${path}`).join('')
+      const files = filesOf(item.files, item.attached)
+        .map(({ kind, path }) => `\nAttached ${kind === 'folder' ? 'folder' : 'file'}: ${path}`)
+        .join('')
       const threads = (item.threads ?? []).map(({ title }) => `\nReferred to the thread "${title}"`).join('')
-      return [{ from: 'user', text: item.text + files + threads }]
+      const context = (item.chips ?? []).map(({ text }) => (text ? `\n\n${text}` : '')).join('')
+      return [{ from: 'user', text: item.text + files + threads + context, ...named }]
     }
     if (item.kind === 'agent' || item.kind === 'plan') {
-      return [{ from: 'agent', text: item.text }]
+      return [{ from: 'agent', text: item.text, ...named }]
     }
-    return item.kind === 'side' ? [sideResult(item.text, item.delegated)] : []
+    return item.kind === 'side' ? [{ ...sideResult(item.text, item.delegated), ...named }] : []
   })
 }
 
@@ -319,15 +345,42 @@ export function sideName({ delegated }: Pick<Thread, 'delegated'>): string {
   return delegated ? 'Child thread' : 'Side chat'
 }
 
+/** The thread is a side chat or a fork of the one with this id, or of a thread that goes on from that one. */
+export function goesOnFrom(
+  { parentId, forkOf }: Thread,
+  id: string,
+  find: (id: string) => Thread | undefined,
+  seen: string[] = []
+): boolean {
+  // The links come from saved files, so they could form a circle.
+  return [parentId, forkOf?.id].some((from) => {
+    if (!from || seen.includes(from)) {
+      return false
+    }
+    const source = find(from)
+    return from === id || (source !== undefined && goesOnFrom(source, id, find, [...seen, from]))
+  })
+}
+
 /**
  * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
- * message of this conversation.
+ * message of this conversation. The conversation that it goes on from comes along, except the messages that `reader` has.
+ * The threads that it refers to do not.
  */
-export function linkedThread(thread: Thread): ChatMessage[] {
+export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
+  const read = reader ? historyOf(reader) : []
+  const known = new Set(read.flatMap(({ id }) => id ?? []))
+  // A context that was saved before messages had ids can only be compared by its text. It can also come from a thread
+  // in between, which the reader does not have.
+  const context = thread.context.filter(
+    ({ id, from, text }) => id !== undefined || !read.some((message) => message.from === from && message.text === text)
+  )
   return [
     { from: 'context', text: linkedThreadIntro(threadTitle(thread)), sourceId: thread.id },
-    ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
+    ...historyOf({ ...thread, context })
+      .filter(({ id, linked }) => !linked && (id === undefined || !known.has(id)))
+      .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }
 
@@ -341,15 +394,19 @@ export function takeReferences(
   find: (id: string) => Thread | undefined
 ): { text: string; threads: ThreadLink[] } {
   const threads: ThreadLink[] = []
-  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)/g, (reference, id: string) => {
+  // The spaces after a reference go with it. Those before it can be the indentation of the line, or keep two words apart.
+  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)[^\S\r\n]*/g, (reference, id: string) => {
     const thread = find(id)
     if (!thread) {
       return reference
     }
-    threads.push({ id, title: threadTitle(thread) })
+    if (!threads.some((link) => link.id === id)) {
+      threads.push({ id, title: threadTitle(thread) })
+    }
     return ''
   })
-  return { text: threads.length > 0 ? rest.trim() : text, threads }
+  // Spaces at the start of a line can be Markdown or code, so only empty lines go there.
+  return { text: threads.length > 0 ? rest.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text, threads }
 }
 
 /** The question of a `/side` or `/btw` message, which can be empty. Null for every other message. */
@@ -359,8 +416,4 @@ export function sideCommand(text: string): string | null {
 
 export function fileName(path: string): string {
   return path.split(/[\\/]/).at(-1) || path
-}
-
-export function attachmentOf(path: string): { kind: 'image' | 'file'; path: string } {
-  return { kind: /\.(png|jpe?g|gif|webp)$/i.test(path) ? 'image' : 'file', path }
 }

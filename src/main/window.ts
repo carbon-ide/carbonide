@@ -35,7 +35,9 @@ export function createMainWindowOptions(
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
-      webviewTag: false
+      webviewTag: false,
+      // Chromium counts its own PDF viewer as a plugin. It is the only one there is.
+      plugins: true
     }
   }
 

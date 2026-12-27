@@ -2,6 +2,8 @@
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
 // A thread is saved once a user message is recorded. The turn 'unsaved' is answered but records nothing.
+// The turn 'refused' is answered with an error.
+// The text of a steered message can end the turn. 'finish' is answered after that, and 'no answer' never.
 // FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
@@ -324,7 +326,11 @@ const methods = {
   'thread/resume': opened,
   'thread/read': () => ({ thread: { id: thread, turns: history().map((id) => ({ id })) } }),
   'thread/rollback': rollback,
-  'thread/goal/set': ({ objective }) => {
+  'thread/goal/set': ({ objective, status }) => {
+    if (status === 'paused') {
+      goal = null
+      return { goal: { objective, status } }
+    }
     goal = objective
     setTimeout(runGoal, 0)
     return { goal: { objective, status: 'active' } }
@@ -348,8 +354,9 @@ const methods = {
   'turn/steer': ({ input, expectedTurnId }) => {
     const turnId = activeTurn
     say(`steered:${input[0].text}:${expectedTurnId === activeTurn}`)
-    if (input[0].text === 'finish') endTurn()
-    return { turnId }
+    if (input[0].text === 'crash') process.exit(3)
+    if (input[0].text === 'finish' || input[0].text === 'no answer') endTurn()
+    return input[0].text === 'no answer' ? NO_REPLY : { turnId }
   },
   'turn/interrupt': () => {
     setTimeout(async () => {
@@ -385,6 +392,10 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
+  if (message.method === 'turn/start' && message.params.input[0].text === 'refused') {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
   if (message.method === 'thread/resume') {
     const { threadId } = message.params
     if (!threads()[threadId]) {

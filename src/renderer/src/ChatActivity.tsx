@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ChatSubagent, ChatTool } from './chatState'
 import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
 import { Button, Dialog } from './ui'
@@ -6,21 +6,31 @@ import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
 type Group = Extract<ChatEntry, { kind: 'group' }>
 
-/** Opens by itself while `active`, until the user opens or closes it. */
+/**
+ * Opens by itself while `active`, until the user opens or closes it. Each search that matches inside opens it too, and
+ * what the user chose before counts again after the search.
+ */
 function Disclosure({
   title,
   active,
+  found,
   className = '',
   children
 }: {
   title: ReactNode
   active: boolean
+  /** The search that matches something inside, or null. */
+  found: string | null
   className?: string
   children: ReactNode
 }): ReactElement {
   const id = useId()
   const [chosen, setChosen] = useState<boolean | null>(null)
-  const open = chosen ?? active
+  const [chosenInSearch, setChosenInSearch] = useState<{ found: string; open: boolean } | null>(null)
+  if (chosenInSearch && chosenInSearch.found !== found) {
+    setChosenInSearch(null)
+  }
+  const open = found === null ? (chosen ?? active) : (chosenInSearch?.open ?? true)
   return (
     <div className={`chat-rail__disclosure ${className}`.trim()}>
       <button
@@ -28,7 +38,7 @@ function Disclosure({
         className="chat-rail__toggle"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setChosen(!open)}
+        onClick={() => (found === null ? setChosen(!open) : setChosenInSearch({ found, open: !open }))}
       >
         {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
         <span className="chat-rail__toggle-text">{title}</span>
@@ -97,10 +107,10 @@ function Call({
   query: string
 }): ReactElement {
   const title = <CallTitle call={call} subagent={subagent} />
-  const found = matches(call, query)
+  const found = matches(call, query) ? query : null
   if (call.kind === 'subagent') {
     return call.items?.length ? (
-      <Disclosure title={title} active={found} className="chat-rail__call">
+      <Disclosure title={title} active={false} found={found} className="chat-rail__call">
         <SubagentTimeline subagent={call} query={query} onOpenDiff={onOpenDiff} />
         {onOpenSubagent ? (
           <Button size="small" kind="secondary" onClick={() => onOpenSubagent(call.id)}>
@@ -116,7 +126,7 @@ function Call({
     return <div className="chat-rail__call">{title}</div>
   }
   return (
-    <Disclosure title={title} active={call.status === 'running' || found} className="chat-rail__call">
+    <Disclosure title={title} active={call.status === 'running'} found={found} className="chat-rail__call">
       {call.output ? <pre className="chat-rail__detail">{call.output}</pre> : null}
       {call.diff ? (
         <Button size="small" kind="secondary" onClick={() => onOpenDiff(call)}>
@@ -141,19 +151,26 @@ export function ChatToolGroup({
   const calls = group.calls.map(({ index, item }) => ({
     index,
     item,
+    // Find looks for the items of the transcript by this, and the items of a subagent have numbers of their own.
+    place: subagentName ? index : undefined,
     subagent: subagentName && item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
   }))
   const [only] = calls
   if (only && calls.length === 1) {
-    return <Call call={only.item} subagent={only.subagent} query={query} {...actions} />
+    return (
+      <div data-item={only.place}>
+        <Call call={only.item} subagent={only.subagent} query={query} {...actions} />
+      </div>
+    )
   }
   const items = calls.map(({ item }) => item)
-  const active = items.some((item) => matches(item, query) || item.status === 'running')
+  const active = items.some(({ status }) => status === 'running')
+  const found = items.some((item) => matches(item, query)) ? query : null
   return (
-    <Disclosure title={groupSummary(items)} active={active} className="chat-rail__group">
+    <Disclosure title={groupSummary(items)} active={active} found={found} className="chat-rail__group">
       <ul className="chat-rail__calls" aria-label="Tool calls">
-        {calls.map(({ index, item, subagent }) => (
-          <li key={index}>
+        {calls.map(({ index, item, place, subagent }) => (
+          <li key={index} data-item={place}>
             <Call call={item} subagent={subagent} query={query} {...actions} />
           </li>
         ))}
@@ -162,10 +179,23 @@ export function ChatToolGroup({
   )
 }
 
-export function ChatReasoning({ text, active }: { text: string; active: boolean }): ReactElement {
+export function ChatReasoning({
+  text,
+  index,
+  active,
+  found
+}: {
+  text: string
+  /** Its place in the transcript. Absent in the timeline of a subagent. */
+  index?: number
+  active: boolean
+  found: string | null
+}): ReactElement {
   return (
-    <Disclosure title="Reasoning" active={active}>
-      <div className="chat-rail__reasoning">{text}</div>
+    <Disclosure title="Reasoning" active={active} found={found}>
+      <div data-item={index} className="chat-rail__reasoning">
+        {text}
+      </div>
     </Disclosure>
   )
 }
@@ -192,7 +222,12 @@ export function SubagentTimeline({
         const { kind, text } = entry.item
         const streams = subagent.status === 'running' && entry.index === items.length - 1
         return kind === 'reasoning' ? (
-          <ChatReasoning key={entry.index} text={text} active={streams || matches(entry.item, query)} />
+          <ChatReasoning
+            key={entry.index}
+            text={text}
+            active={streams}
+            found={matches(entry.item, query) ? query : null}
+          />
         ) : (
           <p key={entry.index} className="chat-rail__item">
             {text}
@@ -200,39 +235,5 @@ export function SubagentTimeline({
         )
       })}
     </div>
-  )
-}
-
-/** The selected part of the plan, or all of it. */
-function selectionWithin(element: HTMLElement | null, text: string): string {
-  const selection = window.getSelection()
-  const selected = selection?.toString().trim()
-  return selected && element && selection?.anchorNode && selection.focusNode &&
-    element.contains(selection.anchorNode) &&
-    element.contains(selection.focusNode)
-    ? selected
-    : text
-}
-
-export function ChatPlan({ text, onCite }: { text: string; onCite: (text: string) => void }): ReactElement {
-  const plan = useRef<HTMLParagraphElement>(null)
-  return (
-    <section className="chat-rail__ask" aria-label="Plan from the agent">
-      <p ref={plan} className="chat-rail__item">
-        {text}
-      </p>
-      <div className="chat-rail__actions">
-        <Button
-          size="small"
-          kind="secondary"
-          title="Quotes the selected part of the plan, or all of it, in your next message"
-          // Keeps the selection, which a press would clear.
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => onCite(selectionWithin(plan.current, text))}
-        >
-          Cite
-        </Button>
-      </div>
-    </section>
   )
 }

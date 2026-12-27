@@ -1,5 +1,7 @@
-import type { ReactElement } from 'react'
+import { useState, type ReactElement } from 'react'
+import { pathProblem } from '../../shared/chat'
 import type { AgentRunSnapshot } from '../../shared/ipc'
+import { CommentForm } from './CommentForm'
 import { Button } from './ui'
 
 export type RunAction = 'stop' | 'accept' | 'discard'
@@ -28,6 +30,7 @@ export function RunReview({
   error,
   question,
   onHideError,
+  onComment,
   onAction
 }: {
   run: AgentRunSnapshot
@@ -37,8 +40,12 @@ export function RunReview({
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
   onHideError: () => void
+  /** Takes a comment on a changed file. Absent when no agent on screen knows the changes. */
+  onComment?: (path: string, comment: string) => void
   onAction: (action: RunAction, copyQuestionShown?: boolean) => void
 }): ReactElement {
+  /** The changed file that the user is commenting on. */
+  const [commenting, setCommenting] = useState<string | null>(null)
   const copyQuestion = run.copyKept ? question : undefined
   const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
   return (
@@ -67,9 +74,31 @@ export function RunReview({
       </p>
       {run.changes.length > 0 ? (
         <ul className="product-shell__run-files">
-          {run.changes.map((change) => (
-            <li key={change.path}>
-              {change.kind} {change.path}
+          {run.changes.map(({ kind, path }) => (
+            <li key={path}>
+              {kind} {path}
+              {run.settled || !onComment ? null : commenting === path ? (
+                <CommentForm
+                  label={`Comment on ${path}`}
+                  confirmLabel="Add comment"
+                  onAdd={(comment) => {
+                    onComment(path, comment)
+                    setCommenting(null)
+                  }}
+                  onCancel={() => setCommenting(null)}
+                />
+              ) : (
+                <Button
+                  size="small"
+                  kind="ghost"
+                  aria-label={`Comment on ${path}`}
+                  disabled={pathProblem(path) !== null}
+                  title={pathProblem(path) ?? undefined}
+                  onClick={() => setCommenting(path)}
+                >
+                  Comment
+                </Button>
+              )}
             </li>
           ))}
         </ul>

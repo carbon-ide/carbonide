@@ -1,7 +1,8 @@
 import { readdirSync, type Dirent } from 'node:fs'
-import { join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import type { InstructionFile } from '../../shared/adapters'
 import { containedPath, readContainedFile } from '../contained-file'
+import { skillHeader, type SkillHeader } from './skill-header'
 
 const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
@@ -62,16 +63,20 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
   return files
 }
 
+/** What the skill file at `path` says about itself, or null when there is no such file. */
+export function readSkillHeader(root: string, path: string): SkillHeader | null {
+  const file = readBoundedFile(root, join(root, path))
+  return file && skillHeader(file.text, basename(dirname(path)))
+}
+
 /** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
 function loadSkillPointer(root: string, path: string): InstructionFile | null {
-  const loaded = readBoundedFile(root, join(root, path))
-  const header = loaded && /^---\r?\n([\s\S]*?)\r?\n---/.exec(loaded.text)?.[1]
-  const name = header && /^name:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
-  const description = header && /^description:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
-  if (!name || !description) {
+  const header = readSkillHeader(root, path)
+  if (!header) {
     return null
   }
-  return { path, text: `Skill "${name}": ${description}\nRead ${path} before you use this skill.` }
+  const title = `Skill "${header.name}"${header.description ? `: ${header.description}` : '.'}`
+  return { path, text: `${title}\nRead ${path} before you use this skill.` }
 }
 
 export function isSkillPointer(file: InstructionFile): boolean {

@@ -11,6 +11,14 @@ describe('usagePause', () => {
 })
 
 describe('itemEvents', () => {
+  it('reports an image the agent looked at or made', () => {
+    const viewed = { id: 'i', type: 'imageView', path: '/tmp/shot.png' }
+    const made = { id: 'j', type: 'imageGeneration', savedPath: '/tmp/logo.png' }
+    expect(itemEvents('s', viewed, 'completed')).toEqual([{ type: 'media', sessionId: 's', path: '/tmp/shot.png' }])
+    expect(itemEvents('s', made, 'completed')).toEqual([{ type: 'media', sessionId: 's', path: '/tmp/logo.png' }])
+    expect(itemEvents('s', { ...made, savedPath: null }, 'completed')).toEqual([])
+  })
+
   const ended = { type: 'tool.ended', sessionId: 's', callId: 'i' }
 
   it('reports the output and exit code of a command', () => {

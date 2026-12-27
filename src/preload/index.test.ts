@@ -113,8 +113,8 @@ describe('exposeCarbonideApi', () => {
     const change: ThreadsChange = { index: { version: 1, openThreadId: null, threads: [] }, changed: [] }
     expect(api.threads.flush('key', change)).toEqual(failed)
     expect(ipcRenderer.sendSync).toHaveBeenCalledWith(IPC_CHANNELS.threadsFlush, 'key', change)
-    expect(api.files.pathOf({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
-    expect(api.files.pathOf({ name: 'pasted.png' } as File)).toBeNull()
+    expect(api.files.pathFor({ name: 'shot.png' } as File)).toBe('/tmp/shot.png')
+    expect(api.files.pathFor({ name: 'pasted.png' } as File)).toBe('')
   })
 
   it('does not expose APIs outside an Electron preload process', async () => {

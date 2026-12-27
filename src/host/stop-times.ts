@@ -23,6 +23,8 @@ export const CLAUDE_CANCEL_GRACE_MS = 3000
 /** The SDK ends Claude's input on close and sends SIGTERM 2 seconds later. This is when SIGKILL follows. */
 export const CLAUDE_KILL_AFTER_MS = 4000
 export const CODEX_INTERRUPT_GRACE_MS = 5000
+/** How long the end of a session then waits for Codex to say if it took the last messages. */
+export const CODEX_STEER_GRACE_MS = 2000
 /** Codex gets this once after its input ends, and once more after SIGTERM. */
 export const CODEX_EXIT_GRACE_MS = 2000
 /** How long a harness may take to end by itself after a cancel, and then after SIGTERM. */
@@ -37,7 +39,7 @@ export const EXIT_WAIT_MS = 1000
 export const LONGEST_STOP_MS =
   Math.max(
     CLAUDE_CANCEL_GRACE_MS + CLAUDE_KILL_AFTER_MS,
-    CODEX_INTERRUPT_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS,
+    CODEX_INTERRUPT_GRACE_MS + CODEX_STEER_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS,
     HARNESS_CANCEL_GRACE_MS + HARNESS_KILL_GRACE_MS
   ) +
   TERM_GRACE_MS +

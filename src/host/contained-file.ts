@@ -196,7 +196,8 @@ function locateOpenedFile(
   return openedFileStillNamed(fd, opened, realPath) ? 'inside' : 'changed'
 }
 
-function readOpenedFile(fd: number, size: number): Buffer {
+/** Reads at most `size` bytes, so a file without an end cannot hold the read. */
+export function readOpenedFile(fd: number, size: number): Buffer {
   const buffer = Buffer.alloc(size)
   let offset = 0
   while (offset < size) {

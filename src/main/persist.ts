@@ -44,6 +44,7 @@ export function updateSettings(
   const { permissionMode, delegateApproval } = patch
   const next: CarbonideSettings = {
     theme: patch.theme ?? current.theme,
+    composer: { ...current.composer, ...patch.composer },
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,

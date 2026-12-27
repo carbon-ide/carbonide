@@ -2,10 +2,12 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act as settle, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import { LARGE_PASTE_BYTES, MESSAGE_LIMIT, type FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
+import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
 
 const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
@@ -103,6 +105,7 @@ describe('the thread list', () => {
     const moved = await finished(rail, 'Beta')
     const row = (title: string) => openRow(title).closest('li')!
     drop(row('Alpha'), { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('shot.png')
     expect(lines()).toEqual(['Alpha', 'Done.'])
     const id = await rail.send('Look')
     expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'image', path: '/files/shot.png' }])
@@ -115,6 +118,72 @@ describe('the thread list', () => {
       .getAllByRole('button', { name: /^(Alpha|Beta)/ })
       .map((button) => button.querySelector('.thread-list__title')?.textContent)
     expect(titles).toEqual(['Beta', 'Alpha'])
+  })
+
+  it('keeps a folder that is dropped on a row a folder, and says in the thread what it cannot take', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    const names = ['designs', 'gone.txt']
+    rail.files.describe.mockResolvedValueOnce({ files: [fileOf('/files/designs/')], errors: ['gone.txt could not be read.'] })
+    drop(openRow('Alpha').closest('li')!, {
+      files: names.map((name) => new File([''], name)),
+      types: ['Files'],
+      getData: () => ''
+    })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('designs')
+    expect(rail.files.describe).toHaveBeenCalledExactlyOnceWith(names.map((name) => `/files/${name}`))
+    expect(lines()).toEqual(['Alpha', 'Done.', 'gone.txt could not be read.'])
+    await rail.send('Look')
+    expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'folder', path: '/files/designs' }])
+  })
+
+  it('opens the thread at the drop, holds its send until the files are read, and does not open it again', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(openRow('Alpha').closest('li')!, { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    await rail.user.type(screen.getByLabelText('Message'), 'Look{Enter}')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    // The other thread does not wait, and the first one still does when the user comes back.
+    await rail.user.click(openRow('Beta'))
+    await rail.user.type(screen.getByLabelText('Message'), 'More')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    await rail.user.click(openRow('Alpha'))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await rail.user.click(openRow('Beta'))
+    expect(rail.api.send).toHaveBeenCalledTimes(2)
+
+    await settle(async () => read({ files: [fileOf('/files/shot.png')], errors: [] }))
+    expect(lines()).toEqual(['Beta', 'Done.'])
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    await rail.user.click(openRow('Alpha'))
+    await rail.user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(rail.api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Look',
+      attachments: [{ kind: 'image', path: '/files/shot.png' }]
+    })
+  })
+
+  it('keeps an unused draft while files that were dropped on it are read', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(section('Active').getByText('New thread').closest('li')!, {
+      files: [new File([''], 'a.txt')],
+      types: ['Files'],
+      getData: () => ''
+    })
+    await rail.user.click(openRow('Alpha'))
+    await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
+    await rail.user.click(section('Active').getByText('New thread'))
+    expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
   })
 
   it('can be resized and hidden', async () => {
@@ -147,6 +216,26 @@ describe('the runs to review', () => {
     // The side chat is still on screen, so its run is not listed twice.
     await rail.open(null)
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
+  })
+
+  it('give links, images and comments their folder before a session starts again', async () => {
+    const changed: AgentRunSnapshot = { ...run('a'), changes: [{ kind: 'edited', path: 'app/page.tsx' }] }
+    const store = memoryStore()
+    const before = await setupRail('/tmp/one', store, { runs: [changed] })
+    before.publish({
+      chatId: await finished(before, 'Alpha', 'See [the page](app/page.tsx) ![shot](shot.png)'),
+      event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null }
+    })
+    before.close()
+
+    const rail = await setupRail('/tmp/one', memoryStore(store.saved), { runs: [changed] })
+    const bases = ['/runs/a', '/tmp/one']
+    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases })
+    await rail.user.click(within(log()).getByRole('button', { name: /the page/ }))
+    expect(rail.files.preview).toHaveBeenLastCalledWith({ path: 'app/page.tsx', bases })
+    await rail.user.keyboard('{Escape}')
+    await rail.user.click(screen.getByRole('button', { name: 'Comment on app/page.tsx' }))
+    expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument()
   })
 
   it('keep their error and question in reach when another thread is open', async () => {
@@ -403,7 +492,25 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
-  it('pastes line breaks next to a thread reference as spaces, so the next paste lands at the cursor', async () => {
+  it('keeps the edit of a queued message while another thread is open', async () => {
+    const { api, user, send, emit } = await setupRail()
+    const id = await send('Alpha')
+    await user.type(screen.getByLabelText('Message'), 'Frist{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.clear(screen.getByLabelText('Edit queued message'))
+    await user.type(screen.getByLabelText('Edit queued message'), 'First')
+    await user.click(screen.getByRole('button', { name: 'New thread' }))
+    expect(screen.queryByLabelText('Edit queued message')).not.toBeInTheDocument()
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await user.click(openRow('Alpha'))
+    expect(screen.getByLabelText('Edit queued message')).toHaveValue('First')
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: id, prompt: 'First' }))
+  })
+
+  it('keeps the line breaks next to a thread reference, and the next paste lands at the cursor', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'Alpha')
     await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
@@ -411,11 +518,38 @@ describe('the open thread', () => {
     await rail.user.type(message, 'Compare with B')
     message.setSelectionRange(8, 8)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) one\ntwo\r\nthree`)
-    expect(message).toHaveValue('Compare one two threewith B')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith B')
     expect([message.selectionStart, message.selectionEnd]).toEqual([21, 21])
     message.setSelectionRange(27, 27)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) end`)
-    expect(message).toHaveValue('Compare one two threewith Bend')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith Bend')
+  })
+
+  it('attaches a large text that has a thread reference as a file', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    await rail.user.click(screen.getByLabelText('Message'))
+    const rest = 'x'.repeat(LARGE_PASTE_BYTES)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) ${rest}`)
+    expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
+  it('attaches no empty file for a paste of only a thread reference into a message over the limit', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    const message = screen.getByLabelText('Message')
+    const long = 'x'.repeat(MESSAGE_LIMIT + 1)
+    fireEvent.change(message, { target: { value: long } })
+    await rail.user.click(message)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id})`)
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+    await settle(async () => undefined)
+    expect(screen.queryByText('pasted-text.txt')).not.toBeInTheDocument()
+    expect(message).toHaveValue(long)
   })
 
   it('cuts a long chip label, so its remove button stays in view', async () => {
@@ -427,7 +561,7 @@ describe('the open thread', () => {
     await finished(rail, 'Alpha')
     const name = `${'W'.repeat(180)}.png`
     drop(openRow('Alpha').closest('li')!, { files: [new File([''], name)], types: ['Files'], getData: () => '' })
-    const label = getComputedStyle(screen.getByText(name))
+    const label = getComputedStyle(await screen.findByText(name))
     expect([label.minWidth, label.overflow, label.textOverflow]).toEqual([
       expect.stringMatching(/^0(px)?$/),
       'hidden',

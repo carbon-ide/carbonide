@@ -79,7 +79,13 @@ describe('the saved answer', () => {
 describe('skills IPC', () => {
   let person: string
   let root: string
-  const host = { getProject: vi.fn(), checkSkills: vi.fn(), addSkills: vi.fn(), removeSkills: vi.fn() }
+  const host = {
+    getProject: vi.fn(),
+    checkSkills: vi.fn(),
+    addSkills: vi.fn(),
+    removeSkills: vi.fn(),
+    onAgentRunsUpdated: vi.fn()
+  }
   const call = (channel: string, ...args: unknown[]): Promise<unknown> | undefined => handlers.get(channel)?.({}, ...args)
 
   beforeEach(() => {
