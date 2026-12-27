@@ -159,8 +159,38 @@ function leadsOutside(top: string, full: string): boolean {
 }
 
 /**
- * Why the copy that an agent works in would lack the skills, or lose the new briefs. Null when it would not. `answer` is
- * what git said about the needed files. It always has `failed` set for a project without git, where that is no problem.
+ * The full paths of the links on the way to the needed files, and of the files that those lead to. No path has a link
+ * above it, so git can answer for each of them. Empty when there are no links.
+ */
+function linkedEntries(folder: string): string[] {
+  const entries = new Set<string>()
+  for (const path of NEEDED_SKILL_FILES) {
+    let full = folder
+    let linked = false
+    try {
+      for (const name of path.split('/')) {
+        full = join(full, name)
+        if (lstatSync(full).isSymbolicLink()) {
+          entries.add(full)
+          full = realpathSync(full)
+          linked = true
+        }
+      }
+    } catch {
+      // There is no such file.
+      continue
+    }
+    if (linked) {
+      entries.add(full)
+    }
+  }
+  return [...entries]
+}
+
+/**
+ * Why the copy that an agent works in would lack the skills, or lose the new briefs. Null when it would not. The second
+ * argument is what git said about the needed files. It always has `failed` set for a project without git, where that is
+ * no problem.
  */
 async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): Promise<string | null> {
   const lost = ignored
@@ -168,20 +198,29 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
     .map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
   const outside = (top: string): string[] => NEEDED_SKILL_FILES.filter((path) => leadsOutside(top, join(folder, path)))
   let left = outside(folder)
-  if (lost.length === 0 && left.length === 0 && !failed) {
+  const linked = linkedEntries(folder)
+  if (lost.length === 0 && linked.length === 0 && !failed) {
     return null
   }
   const useWorktree = await gitRunsUseWorktree(folder)
   if (useWorktree === null) {
     return COPY_UNKNOWN
   }
-  if (useWorktree && left.length > 0) {
-    const top = await gitTopFolder(folder)
-    if (top === null) {
+  let linksFailed = false
+  if (useWorktree && linked.length > 0) {
+    const found = await gitTopFolder(folder)
+    if (found === null) {
       return COPY_UNKNOWN
     }
+    const top = canonicalRoot(found)
     // A worktree has the whole repository, so a link to another folder of it still works there.
     left = outside(top)
+    if (left.length === 0) {
+      // Git does not look below a link, so it is asked about the link itself and about where the files really are.
+      const answer = await gitIgnoredPaths(top, linked.map((full) => relative(top, full).replaceAll(sep, '/')))
+      lost.push(...answer.ignored.map((path) => relative(folder, join(top, path)).replaceAll(sep, '/')))
+      linksFailed = answer.failed
+    }
   }
   if (left.length > 0) {
     return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
@@ -190,9 +229,10 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
     return null
   }
   if (lost.length > 0) {
-    return `Git ignores ${lost.join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
+    // A needed file can be a link itself, and then it is in both answers.
+    return `Git ignores ${[...new Set(lost)].join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
   }
-  return failed ? COPY_UNKNOWN : null
+  return failed || linksFailed ? COPY_UNKNOWN : null
 }
 
 /**

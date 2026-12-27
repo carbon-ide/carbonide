@@ -684,6 +684,33 @@ describe('why an agent cannot write briefs', () => {
     expect(state.askRefusal).toEqual(refusal)
     expect(state.notices).toContainEqual(expect.stringContaining(`Git ignores ${RULE_FILE},`))
   })
+
+  it.skipIf(!LINKS)('is that git ignores the link to the skills, or where it leads', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    folders.push(top)
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', '{}')
+    await add(root)
+    put(top, '.gitignore', 'vendor/\n')
+    mkdirSync(join(root, 'vendor'))
+    renameSync(join(root, '.carbon/skills'), join(root, 'vendor/skills'))
+    symlinkSync('../vendor/skills', join(root, '.carbon/skills'))
+    // Without a repository, a run copies the ignored folder too.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    commitAll(top)
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores vendor/skills/initialize/SKILL.md, ')
+
+    renameSync(join(root, 'vendor/skills'), join(top, 'skills'))
+    unlinkSync(join(root, '.carbon/skills'))
+    symlinkSync('../../../skills', join(root, '.carbon/skills'))
+    commitAll(top)
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    // The rule does not count for a link that is committed.
+    put(root, '.gitignore', '.carbon/skills\n')
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    git(top, 'rm', '-q', '--cached', 'packages/web/.carbon/skills')
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores .carbon/skills, so')
+  })
 })
 
 describe('an AGENTS.md that is almost too large to read', () => {
