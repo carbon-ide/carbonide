@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { closeSync, openSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 const GIT_SAFE_ARGS = [
@@ -82,6 +83,22 @@ export function gitBytes(repoCwd: string, args: string[], input: string): Buffer
     windowsHide: true
   })
   return result.status === 0 ? result.stdout : null
+}
+
+/** Lets git write its output straight to a new file, so a large object never has to fit in memory. */
+export function gitToFile(repoCwd: string, args: string[], file: string): boolean {
+  const fd = openSync(file, 'wx')
+  try {
+    const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
+      cwd: tmpdir(),
+      env: gitEnv({}),
+      stdio: ['ignore', fd, 'ignore'],
+      windowsHide: true
+    })
+    return result.status === 0
+  } finally {
+    closeSync(fd)
+  }
 }
 
 // macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.

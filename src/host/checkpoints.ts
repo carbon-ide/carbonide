@@ -24,12 +24,15 @@ import {
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, type GitResult } from './run-git'
+import { git, gitBytes, gitToFile, type GitResult } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
 /** How many files are read from git at once while a checkpoint is restored. */
 const RESTORE_BATCH = 100
+/** How much of them is in memory at once. Git writes a larger file straight to the disk. */
+const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
+const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
 /** Only the runs that were used last keep their list of known files. */
 const MAX_CACHED = 8
 /** Git needs a name for every commit, and the user's own name does not belong on these. */
@@ -396,11 +399,44 @@ export function createCheckpoints(): Checkpoints {
     return entries
   }
 
+  function objectSizes(run: RunWorkspace, oids: string[]): Array<{ oid: string; size: number }> {
+    if (oids.length === 0) {
+      return []
+    }
+    const listed = check(runGit(run, ['cat-file', '--batch-check'], `${oids.join('\n')}\n`), UNREADABLE_FILE).split('\n')
+    return oids.map((oid, index) => {
+      const size = /^[0-9a-f]+ blob (\d+)$/.exec(listed[index] ?? '')?.[1]
+      if (size === undefined) {
+        throw new Error(UNREADABLE_FILE)
+      }
+      return { oid, size: Number(size) }
+    })
+  }
+
   /** Writes the objects to a folder first, so a read that fails changes no file of the run. */
   function stageObjects(run: RunWorkspace, oids: string[], folder: string): void {
     mkdirSync(folder, { recursive: true })
-    for (let start = 0; start < oids.length; start += RESTORE_BATCH) {
-      const batch = oids.slice(start, start + RESTORE_BATCH)
+    const batches: string[][] = []
+    let batchBytes = 0
+    for (const { oid, size } of objectSizes(run, oids)) {
+      if (size > RESTORE_BATCH_BYTES) {
+        const file = join(folder, oid)
+        const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
+        if (!written || lstatSync(file).size !== size) {
+          throw new Error(UNREADABLE_FILE)
+        }
+        continue
+      }
+      const last = batches.at(-1)
+      if (last && last.length < RESTORE_BATCH && batchBytes + size <= RESTORE_BATCH_BYTES) {
+        last.push(oid)
+        batchBytes += size
+      } else {
+        batches.push([oid])
+        batchBytes = size
+      }
+    }
+    for (const batch of batches) {
       const output = gitBytes(run.folder, [...repositoryArgs(run), 'cat-file', '--batch'], `${batch.join('\n')}\n`)
       let offset = 0
       for (const oid of batch) {
@@ -408,7 +444,7 @@ export function createCheckpoints(): Checkpoints {
         const header = headerEnd < 0 ? '' : output!.toString('utf8', offset, headerEnd)
         const size = Number(/^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1] ?? NaN)
         if (!output || Number.isNaN(size)) {
-          throw new Error('A file of the checkpoint could not be read.')
+          throw new Error(UNREADABLE_FILE)
         }
         writeFileSync(join(folder, oid), output.subarray(headerEnd + 1, headerEnd + 1 + size))
         offset = headerEnd + 1 + size + 1
