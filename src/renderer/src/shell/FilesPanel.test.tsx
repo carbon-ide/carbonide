@@ -120,6 +120,45 @@ it('shows more files of a folder that has too many', async () => {
   expect(rows()).toEqual(['a.ts', 'b.ts', 'c.ts'])
 })
 
+it.each([
+  { files: ['content/', 'content/a/'], parent: 'content/' },
+  { files: ['a/'], parent: '' }
+])('shows all files of a changed folder that the list of "$parent" does not reach', async ({ files, parent }) => {
+  const folder = `${parent}zebra/`
+  const contents: Record<string, string[]> = {
+    'content/': ['content/a/'],
+    [folder]: [`${folder}deep/`, `${folder}index.mdx`, `${folder}other.mdx`]
+  }
+  read.mockImplementation(async (_root, path) => ({ files: contents[path] ?? [], more: path === 'content/' }))
+  const listed = { files, partial: [parent] }
+  const { change } = await setup(listed, { [`${folder}index.mdx`]: [{ runId: 'run', cwd: '/copies/1' }] })
+  expect(rows()).toEqual(expect.arrayContaining(['zebra', 'deep', 'index.mdxchanged', 'other.mdx', 'Show more files']))
+
+  // Only the change is left of a folder that is gone.
+  delete contents[folder]
+  await change(listed)
+  expect(rows()).toContain('index.mdxchanged')
+  expect(rows()).not.toContain('other.mdx')
+})
+
+it('leaves out what was read in a folder whose parent is gone', async () => {
+  const contents: Record<string, string[]> = {
+    'z/': ['z/deep/'],
+    'z/deep/': ['z/deep/low/'],
+    'z/deep/low/': ['z/deep/low/a.ts']
+  }
+  read.mockImplementation(async (_root, path) => ({ files: contents[path] ?? [], more: path === 'z/deep/' }))
+  const listed = { files: ['z/'], partial: ['z/'] }
+  const { change, user } = await setup(listed)
+  for (const name of ['z', 'deep', 'low']) {
+    await user.click(screen.getByRole('treeitem', { name }))
+  }
+  expect(rows()).toEqual(['z', 'deep', 'low', 'a.ts', 'Show more files'])
+  contents['z/'] = ['z/new.ts']
+  await change(listed)
+  expect(rows()).toEqual(['z', 'new.ts'])
+})
+
 it('keeps the files of a folder that cannot be read any more, and names the folder', async () => {
   const { change } = await setup({ files: ['data/', 'lib/', 'data/a.txt', 'lib/b.ts'] })
   const files = ['data/', 'lib/']

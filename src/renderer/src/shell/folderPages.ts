@@ -22,16 +22,29 @@ export function incompleteFolders(listing: Listing | null): (folder: string) => 
   return (folder) => listing.partial.has(folder) || (folder !== '' && !listed.has(folder))
 }
 
-/** The list with the folders that were read one by one. A folder that is gone from its parent is left out. */
+function parentOf(folder: string): string {
+  return folder.slice(0, folder.lastIndexOf('/', folder.length - 2) + 1)
+}
+
+/**
+ * The list with the folders that were read one by one. A folder that is gone from its parent is left out, but not one
+ * that the list of its parent may not reach, such as a changed folder after the first entries of a large one.
+ */
 export function filesWithPages(
   files: string[],
   pages: ReadonlyMap<string, FolderPage>,
   incomplete: (folder: string) => boolean
 ): string[] {
   const all = new Set(files)
+  const isCut = (folder: string): boolean => {
+    const page = pages.get(folder)
+    return incomplete(folder) && (!page || page.more || page.failed)
+  }
+  const canExist = (folder: string): boolean =>
+    folder === '' || all.has(folder) || (isCut(parentOf(folder)) && canExist(parentOf(folder)))
   // A folder has a longer path than its parent, so the parent comes first.
   for (const folder of [...pages.keys()].sort((a, b) => a.length - b.length)) {
-    if (incomplete(folder) && (folder === '' || all.has(folder))) {
+    if (incomplete(folder) && canExist(folder)) {
       for (const path of pages.get(folder)?.files ?? []) {
         all.add(path)
       }
