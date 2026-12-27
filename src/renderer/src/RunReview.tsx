@@ -41,6 +41,7 @@ export function RunReview({
   busy,
   error,
   question,
+  canAccept = true,
   onHideError,
   onComment,
   onAction
@@ -51,6 +52,8 @@ export function RunReview({
   error: string | undefined
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
+  /** False while no project is open, because the host accepts a run only into its open project. */
+  canAccept?: boolean
   onHideError: () => void
   /** Takes a comment on a changed file. Absent when no agent on screen knows the changes. */
   onComment?: (path: string, comment: string) => void
@@ -82,7 +85,9 @@ export function RunReview({
               ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
               : run.acceptUnreadable
                 ? 'This run cannot be accepted. The isolated edits stay here until you discard it.'
-                : 'Review the isolated edits, then accept or discard.'}
+                : canAccept
+                  ? 'Review the isolated edits, then accept or discard.'
+                  : 'To accept the isolated edits, open the project first. You can discard them here.'}
       </p>
       {run.changes.length > 0 ? (
         <ul className="product-shell__run-files">
@@ -126,7 +131,7 @@ export function RunReview({
           <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
             Stop
           </Button>
-        ) : run.acceptUnreadable ? null : (
+        ) : run.acceptUnreadable || !canAccept ? null : (
           <Button kind="primary" size="small" disabled={busy} onClick={() => onAction('accept')}>
             Accept
           </Button>

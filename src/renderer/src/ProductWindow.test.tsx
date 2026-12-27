@@ -2346,6 +2346,9 @@ describe('ProductWindow', () => {
     expect(copy).not.toBeVisible()
     await user.click(summary)
     expect(copy).toBeVisible()
+    // The host accepts a run only into its open project.
+    expect(review.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    expect(review.getByText(/^To accept the isolated edits, open the project first\./)).toBeVisible()
     await user.click(review.getByRole('button', { name: 'Discard' }))
     expect(agentRun.discard).toHaveBeenCalledExactlyOnceWith('run-1', false, undefined)
     expect(await review.findByText('The agent did not stop in time.')).toBeVisible()

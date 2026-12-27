@@ -988,6 +988,7 @@ export function ProductWindow(): ReactElement {
                           busy={busyRunIds.includes(run.id)}
                           error={runErrors[run.id]?.text}
                           question={copyQuestions[run.id]?.text}
+                          canAccept={false}
                           onHideError={() => clearRunError(run.id)}
                           onAction={(action, copyQuestionShown) => runAction(run, action, copyQuestionShown)}
                         />
