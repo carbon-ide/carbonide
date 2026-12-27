@@ -23,6 +23,12 @@ export type ProcessRoot = {
   held?: boolean
 }
 
+/** A root as it was for one list. */
+type ListedRoot = ProcessRoot & {
+  /** Set when the root ended while the list was made: when the list was begun. The root still had its number then. */
+  ranAt?: number
+}
+
 export type ProcessTarget = {
   roots: ProcessRoot[]
   /** Entries of the environment, as `NAME=value`, that mark a process as one of the target. */
@@ -232,13 +238,13 @@ function earliestBelow({ started, startedAt }: ProcessRoot): number {
  */
 export function selectProcesses(
   entries: ProcessEntry[],
-  roots: ProcessRoot[],
+  roots: ListedRoot[],
   known: ReadonlyMap<number, string> = new Map(),
   self = process.pid
 ): ProcessEntry[] {
   const byPid = new Map(entries.map((entry) => [entry.pid, entry]))
   /** Another process has the number of the root by now, so it is not part of the target. */
-  function isReused(root: ProcessRoot): boolean {
+  function isReused(root: ListedRoot): boolean {
     const entry = byPid.get(root.pid)
     if (!entry || (root.held && !root.ended)) {
       return false
@@ -246,9 +252,11 @@ export function selectProcesses(
     if (root.started !== undefined) {
       return entry.started !== root.started
     }
-    // Its start was never read, so only what else is known about the root tells.
-    const later = entry.startedAt !== null && entry.startedAt > root.startedAt + REUSED_AFTER_MS
-    return root.ended || later || (known.get(root.pid) ?? entry.started) !== entry.started
+    // Its start was never read, so only what else is known about the root tells. When it ended while the list was made,
+    // a later program with its number started after the list was begun.
+    const endedBefore = root.ended && root.ranAt === undefined
+    const later = entry.startedAt !== null && entry.startedAt > (root.ranAt ?? root.startedAt + REUSED_AFTER_MS)
+    return endedBefore || later || (known.get(root.pid) ?? entry.started) !== entry.started
   }
   const usable = new Map(roots.flatMap((root) => (isReused(root) ? [] : [[root.pid, root] as const])))
   const reused = roots.filter(isReused)
@@ -359,18 +367,28 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   let last: ProcessEntry[] = []
   /** The last complete list still had a process of the target. */
   let leftover = false
+  /** How many complete lists `end` has acted on. */
+  let completeLists = 0
 
   function liveRoots(): ProcessRoot[] {
     return target().roots.filter(({ pid, ended }) => !ended && pid !== process.pid)
   }
 
   async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
-    const entries = await listProcesses(target().tags, timeoutMs)
+    const begun = target()
+    const begunAt = Date.now()
+    // By number and start, because an ended root and a running one can have the same number.
+    const id = ({ pid, startedAt }: ProcessRoot): string => `${pid} ${startedAt}`
+    const ranBefore = new Set(begun.roots.filter(({ ended }) => !ended).map(id))
+    const entries = await listProcesses(begun.tags, timeoutMs)
     if (!entries || entries === 'late') {
       return entries
     }
     // The roots are read after the list, because one can end while it is made.
-    const found = selectProcesses(entries, target().roots, known)
+    const roots = target().roots.map((root) =>
+      root.ended && ranBefore.has(id(root)) ? { ...root, ranAt: begunAt } : root
+    )
+    const found = selectProcesses(entries, roots, known)
     found.forEach(({ pid, started }) => known.set(pid, started))
     leftover = found.length > 0
     return found
@@ -406,10 +424,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     due.filter(({ pid, started }) => starts.get(pid) === started).forEach(({ pid, started }) => kill(pid, started))
   }
 
+  /** A list that comes during the look is newer, so it decides instead. */
   function killLast(timeoutMs: number): Promise<void> {
     const due = last
+    const listsBefore = completeLists
     last = []
-    return killChecked(due, timeoutMs)
+    return killChecked(due, timeoutMs, () => completeLists === listsBefore)
   }
 
   /** The running roots that this process does not hold, so their numbers have to be checked before a signal. */
@@ -486,6 +506,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         return result
       }
       hasList = true
+      completeLists += 1
       if (found.length === 0) {
         last = []
         return 'gone'

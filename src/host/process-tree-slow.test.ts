@@ -300,8 +300,10 @@ describe('ending processes where the list is made by a program', () => {
   // Only the list on Windows has start times, so each platform tells in its own way that the root is still in the list.
   it.each([
     ['win32', '1000', ['4 0 500', '501 4 1000', '502 501 2000']],
-    ['darwin', 'Fri Dec 26 10:00:01 2026', [OTHER, SERVER, WORKER]]
-  ])('ends what a root started when it ends during the list, but sends nothing to its number, on %s', async (name, started, lines) => {
+    ['win32', undefined, ['4 0 500', '501 4 1000', '502 501 2000']],
+    ['darwin', 'Fri Dec 26 10:00:01 2026', [OTHER, SERVER, WORKER]],
+    ['darwin', undefined, [OTHER, SERVER, WORKER]]
+  ])('ends what a root started when it ends during the list, but sends nothing to its number, on %s with start %s', async (name, started, lines) => {
     Object.defineProperty(process, 'platform', { value: name })
     listed = lines.join('\n')
     listTimes = [1000]
@@ -315,14 +317,15 @@ describe('ending processes where the list is made by a program', () => {
   })
 
   it.each([
-    ['long after', 59_000, ['501 4 59500', '502 501 59600']],
-    ['soon after', 3000, ['501 4 3500', '502 501 3600']]
-  ])('leaves a later program alone that started %s a root that ends while the list is made', async (_name, now, later) => {
+    ['long after', '1000', 59_000, ['501 4 59500', '502 501 59600']],
+    ['soon after', '1000', 3000, ['501 4 3500', '502 501 3600']],
+    ['soon after', undefined, 3000, ['501 4 3500', '502 501 3600']]
+  ])('leaves a later program alone that started %s a root (start %s) that ends while the list is made', async (_name, started, now, later) => {
     Object.defineProperty(process, 'platform', { value: 'win32' })
     vi.setSystemTime(now)
     listed = ['4 0 500', ...later].join('\n')
     listTimes = [1000]
-    const root = { pid: 501, startedAt: 1000, started: '1000', ended: false, held: true }
+    const root = { pid: 501, startedAt: 1000, started, ended: false, held: true }
     const ending = processTree(() => ({ roots: [root], tags: [] })).end(5000)
     await vi.advanceTimersByTimeAsync(100)
     root.ended = true
@@ -474,6 +477,19 @@ describe('ending processes where the list is made by a program', () => {
     await vi.advanceTimersByTimeAsync(200)
     expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
     await result(ending)
+  })
+
+  it('sends no SIGKILL after a look at the number when a newer list came first, without the process', async () => {
+    listed = [OTHER, LEFTOVER].join('\n')
+    listTimes = [100, 1500]
+    // The look begins at 1.1 seconds. The second list ends at 1.62 seconds, before the look does.
+    checkTime = 1000
+    checked = LEFTOVER
+    const ending = processTree(() => ({ roots: [{ pid: 501, startedAt: 0, ended: true }], tags: [] })).end(5000)
+    await vi.advanceTimersByTimeAsync(1200)
+    listed = OTHER
+    await expect(result(ending)).resolves.toBe('gone')
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM']])
   })
 
   it.each([
