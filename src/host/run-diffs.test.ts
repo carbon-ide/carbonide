@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { DiffScope } from '../shared/workspace'
-import { git, initGitProject } from './agent-runs.fixtures'
+import { canCreateSymlink, git, initGitProject } from './agent-runs.fixtures'
 import { createCheckpoints, endOf } from './checkpoints'
 import { openCheckpoints } from './checkpoints.fixtures'
 import { readDiff, readHistory } from './run-diffs'
+import { hashRegularFile } from './run-files'
 
 describe('the changes of a turn', () => {
   it('stop at the next turn when the end of the turn was never saved', () => {
@@ -163,6 +164,33 @@ describe('the changes since a commit', () => {
       ])
     }
   })
+})
+
+// /dev/zero has no end, so a read of it would never return.
+const canLinkToDevice = process.platform !== 'win32' && canCreateSymlink()
+it.runIf(canLinkToDevice)('does not read what a link in the place of a git-lfs file leads to', () => {
+  const project = initGitProject('one')
+  commitFiles(project, { '.gitattributes': '*.png filter=lfs -text\n' })
+  const content = 'real image\n'
+  const hash = createHash('sha256').update(content).digest('hex')
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+  writeFileSync(join(project, 'image.png'), pointer)
+  writeFileSync(join(project, 'device.png'), pointer)
+  const off = ['process', 'clean', 'smudge'].flatMap((key) => ['-c', `filter.lfs.${key}=`])
+  git(project, [...off, '-c', 'filter.lfs.required=false', 'add', '.'])
+  git(project, [...off, '-c', 'filter.lfs.required=false', 'commit', '--quiet', '-m', 'images'])
+  const opened = openCheckpoints(project)
+  const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'image.png')
+  writeFileSync(outside, content)
+  for (const [name, target] of [['image.png', outside], ['device.png', '/dev/zero']] as const) {
+    rmSync(join(opened.cwd, name))
+    symlinkSync(target, join(opened.cwd, name))
+  }
+  // The content behind the first link is the one of the pointer, and the link is still a change.
+  expect(changesIn(opened, { type: 'uncommitted' })).toEqual(['edited device.png', 'edited image.png'])
+  expect(hashRegularFile(outside)).toEqual({ hash, size: content.length })
+  expect(hashRegularFile(join(opened.cwd, 'image.png'))).toBeNull()
+  expect(hashRegularFile('/dev/zero')).toBeNull()
 })
 
 describe('the commits of a run', () => {

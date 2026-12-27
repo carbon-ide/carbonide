@@ -1,11 +1,10 @@
 import { createHash } from 'node:crypto'
-import { lstatSync } from 'node:fs'
 import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, repositoryArgs, type Checkpoints } from './checkpoints'
-import { hashFile, RUN_SKIP_DIRS } from './run-files'
+import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
 import { git } from './run-git'
 
 const TIMEOUT_MS = 60_000
@@ -62,14 +61,13 @@ function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
   return changes.filter(({ path }) => !submodules.some((submodule) => path.startsWith(`${submodule}/`)))
 }
 
-/** The object of the pointer that git-lfs would commit for a file. Null when the file cannot be read. */
+/** The object of the pointer that git-lfs would commit for a file. Null for a link, and when it cannot be read. */
 function lfsPointerId(file: string, algorithm: 'sha1' | 'sha256'): string | null {
-  const content = hashFile(file, null)
-  const size = lstatSync(file, { throwIfNoEntry: false })?.size
-  if (content === null || size === undefined) {
+  const content = hashRegularFile(file)
+  if (content === null) {
     return null
   }
-  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${content}\nsize ${size}\n`
+  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${content.hash}\nsize ${content.size}\n`
   return createHash(algorithm).update(`blob ${pointer.length}\0${pointer}`).digest('hex')
 }
 

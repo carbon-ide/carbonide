@@ -1,10 +1,11 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomUUID, type Hash } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
   constants,
   copyFileSync,
   existsSync,
+  fstatSync,
   fsyncSync,
   lstatSync,
   mkdirSync,
@@ -196,15 +197,50 @@ export function hashFile(path: string, mode?: number | null): string | null {
       hash.update(`mode:${(mode ?? lstatSync(path).mode) & 0o777}\n`)
     }
     fd = openSync(path, 'r')
-    const buffer = Buffer.alloc(64 * 1024)
-    let bytes = 0
-    do {
-      bytes = readSync(fd, buffer, 0, buffer.length, null)
-      if (bytes > 0) {
-        hash.update(buffer.subarray(0, bytes))
-      }
-    } while (bytes > 0)
+    addContent(hash, fd)
     return hash.digest('hex')
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+}
+
+/** Returns the size of the content. */
+function addContent(hash: Hash, fd: number): number {
+  const buffer = Buffer.alloc(64 * 1024)
+  let size = 0
+  for (;;) {
+    const bytes = readSync(fd, buffer, 0, buffer.length, null)
+    if (bytes === 0) {
+      return size
+    }
+    hash.update(buffer.subarray(0, bytes))
+    size += bytes
+  }
+}
+
+/**
+ * Hashes the content of a regular file, and returns null for anything else. An agent can put a link or a device in the
+ * place of a file. A device can have no end, and on Windows a link can lead to a host that then gets the user's login.
+ */
+export function hashRegularFile(path: string): { hash: string; size: number } | null {
+  let fd: number | undefined
+  try {
+    // Windows has no flag against links, so the path is checked before it is opened.
+    if (!lstatSync(path).isFile()) {
+      return null
+    }
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+    // Another file can be there since the check.
+    if (!fstatSync(fd).isFile()) {
+      return null
+    }
+    const hash = createHash('sha256')
+    const size = addContent(hash, fd)
+    return { hash: hash.digest('hex'), size }
   } catch {
     return null
   } finally {
