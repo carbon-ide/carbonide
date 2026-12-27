@@ -17,7 +17,6 @@ import type { RunWorkspace } from './agent-runs'
 import {
   copyFile,
   ensureParent,
-  followInside,
   hashFile,
   removeEmptyParents,
   removeFileOrLink,
@@ -142,6 +141,15 @@ function entryAt(path: string): Stats | undefined {
       return undefined
     }
     throw error
+  }
+}
+
+/** True also when that cannot be read. */
+function canBeAt(path: string): boolean {
+  try {
+    return entryAt(path) !== undefined
+  } catch {
+    return true
   }
 }
 
@@ -355,6 +363,7 @@ export function createCheckpoints(): Checkpoints {
     const changed = [...target].filter(([path, entry]) => !same(current.get(path), entry))
     const objects = join(changes.folder, 'objects')
     stageObjects(run, [...new Set(changed.map(([, { oid }]) => oid))], objects)
+    changes.begin()
 
     /** `known` has the files that a review sees. Everything else in the folder is ignored and has to stay. */
     const replace = (known: Set<string>, part: (path: string) => boolean): void => {
@@ -437,18 +446,19 @@ export function createCheckpoints(): Checkpoints {
       const changes = trackChanges(run)
       try {
         applyCheckpoint(run, id, commit, changes)
+        // All files are as the checkpoint has them, so an earlier restore that failed does not matter any more.
+        removeMarks(run.runDir)
         changes.forget()
         return { ok: true }
       } catch (error) {
         const reason = `The files could not be reverted: ${reasonOf(error, 'they could not be read.')}`
-        const lost = changes.undo()
-        if (lost.length > 0) {
-          const places = keptPlaces(lost, run.folder)
-          return {
-            ok: false,
-            // Accept takes a file that is missing in the isolated copy for one that the agent deleted.
-            error: `${reason} These files could not be put back either: ${places}. Accept is refused until each of them is back at its path in the isolated copy, or its kept file is removed. Accept deletes a file from the open project when it is missing in the copy. Discard deletes the kept files.`
-          }
+        const { lost, left } = changes.undo()
+        if (lost.length > 0 || left.length > 0) {
+          const problems = [
+            ...lost.map(({ path, kept }) => `${path} could not be put back and is kept at ${kept}.`),
+            ...left.map((path) => `${path} could not be deleted again.`)
+          ]
+          return { ok: false, error: `${reason} ${problems.join(' ')} ${UNFINISHED}` }
         }
         changes.forget()
         return { ok: false, error: reason }
@@ -462,53 +472,55 @@ export function createCheckpoints(): Checkpoints {
 type FileChanges = {
   /** A folder of its own next to the isolated copy, on the same disk. */
   folder: string
+  /** Marks the restore as unfinished. This comes before the first change of a file. */
+  begin: () => void
   /** Moves what is at a path out of the copy. */
   take: (path: string) => void
   /** Takes away a link or a known file that is in the place of a parent folder. */
   clearWay: (path: string, known: Set<string>) => void
   write: (path: string, work: (absolute: string) => void) => void
-  /** Puts everything back as it was. Returns the files where that failed, with the place where each one is kept. */
-  undo: () => Array<{ path: string; kept: string }>
-  /** Deletes what was taken. */
+  /**
+   * Puts everything back as it was. Returns the files where that failed, with the place where each one is kept, and the
+   * files of the restore that could not be deleted.
+   */
+  undo: () => { lost: Array<{ path: string; kept: string }>; left: string[] }
+  /** Ends the restore and deletes what was taken. */
   forget: () => void
 }
 
 const RESTORE_PREFIX = 'restore-'
 const TAKEN = 'taken'
 
-/** All files and links below a folder. */
-function filesBelow(folder: string, prefix = ''): string[] {
-  return readdirSync(join(folder, prefix), { withFileTypes: true }).flatMap((entry) => {
-    const path = `${prefix}${entry.name}`
-    return entry.isDirectory() ? filesBelow(folder, `${path}/`) : [path]
-  })
-}
+/** Is in the folder of a restore until it worked or was undone, so it also stays when the app is killed in between. */
+const MARK = 'unfinished'
+const UNFINISHED =
+  'Accept is refused until you go back to a message again with its files and that works. Discard also ends this, but deletes the kept files.'
 
-/**
- * The files that a failed restore took out of the isolated copy and could not put back, while they are missing there.
- * The place where a file is kept ends with its path, so this also works after a restart.
- */
-export function filesToPutBack(runDir: string, copy: string): Array<{ path: string; kept: string }> {
+function restoreFolders(runDir: string): string[] {
   return readdirSync(runDir)
-    .filter((name) => name.startsWith(RESTORE_PREFIX) && existsSync(join(runDir, name, TAKEN)))
-    .flatMap((name) => {
-      const taken = join(runDir, name, TAKEN)
-      // The first folder is the number of the step, so one path can be taken twice.
-      return filesBelow(taken)
-        .filter((place) => place.includes('/'))
-        .map((place) => ({ path: place.slice(place.indexOf('/') + 1), kept: join(taken, place) }))
-    })
-    .filter(({ path }) => {
-      // Accept does not look behind links, so a file there is missing for it too.
-      const place = join(copy, path)
-      const found = followInside([{ folder: copy }], place)
-      return !found.ok || found.missing || found.path !== place
-    })
+    .filter((name) => name.startsWith(RESTORE_PREFIX))
+    .map((name) => join(runDir, name))
 }
 
-/** Says for each file where it is and where it has to go. */
-export function keptPlaces(files: Array<{ path: string; kept: string }>, copy: string): string {
-  return files.map(({ path, kept }) => `${path} is kept at ${kept} and belongs at ${join(copy, path)}`).join('; ')
+function removeMarks(runDir: string): void {
+  for (const folder of restoreFolders(runDir)) {
+    try {
+      rmSync(join(folder, MARK), { force: true })
+    } catch {
+      // Accept stays refused, and the next restore that works tries again.
+    }
+  }
+}
+
+/** Why Accept has to wait, or null. The isolated copy can have missing or older files after an unfinished restore. */
+export function unfinishedRestore(runDir: string): string | null {
+  const folders = restoreFolders(runDir).filter((folder) => existsSync(join(folder, MARK)))
+  if (folders.length === 0) {
+    return null
+  }
+  const kept = folders.map((folder) => join(folder, TAKEN)).filter((folder) => existsSync(folder))
+  const place = kept.length > 0 ? ` The files that it took out of the copy are kept in ${kept.join(' and ')}.` : ''
+  return `Going back to a message did not finish, so files in the isolated copy can be missing or too old.${place} ${UNFINISHED}`
 }
 
 /** Nothing is deleted before all files of a restore are in place, so a restore that fails can be undone. */
@@ -532,6 +544,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
 
   return {
     folder,
+    begin: () => writeFileSync(join(folder, MARK), ''),
     take,
     clearWay: (path, known) => {
       const parts = path.split('/')
@@ -550,6 +563,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
     },
     undo: () => {
       const lost: Array<{ path: string; kept: string }> = []
+      const left = new Set<string>()
       for (const { path, kept } of steps.reverse()) {
         const absolute = join(run.folder, path)
         try {
@@ -559,19 +573,29 @@ function trackChanges(run: RunWorkspace): FileChanges {
           } else {
             ensureParent(absolute)
             renameSync(kept, absolute)
+            // The earlier file has replaced the one that could not be deleted.
+            left.delete(path)
           }
         } catch {
           if (kept !== null) {
             lost.push({ path, kept })
+          } else if (canBeAt(absolute)) {
+            left.add(path)
           }
         }
       }
-      return lost
+      return { lost, left: [...left] }
     },
     forget: () => {
+      try {
+        // First and on its own, because a file that is in use can keep the folder from being renamed or deleted.
+        rmSync(join(folder, MARK), { force: true })
+      } catch {
+        // Accept stays refused when the folder cannot be renamed or deleted either.
+      }
       let unused = join(run.runDir, `unused-${id}`)
       try {
-        // By another name first, so files that cannot be deleted now are not taken for ones that have to go back.
+        // By another name first, so a folder that cannot be deleted now does not look like one that is needed.
         renameSync(folder, unused)
       } catch {
         unused = folder

@@ -43,7 +43,7 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
-import { filesToPutBack, keptPlaces, removeCheckpointRefs } from './checkpoints'
+import { removeCheckpointRefs, unfinishedRestore } from './checkpoints'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -2291,13 +2291,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       let changed: string[]
       try {
-        // A file that is missing in the copy looks like one that the agent deleted.
-        const lost = filesToPutBack(runDirFor(runsDir, record), copyFolder(record))
-        if (lost.length > 0) {
-          return {
-            ok: false,
-            error: `A revert took files out of the isolated copy and could not put them back: ${keptPlaces(lost, copyFolder(record))}. Accept would delete them from the open project. Put each file back at its path, or remove the kept file if you do not need it, then accept again.`
-          }
+        // A file that a restore took away looks like one that the agent deleted, and an older one looks like an edit.
+        const unfinished = unfinishedRestore(runDirFor(runsDir, record))
+        if (unfinished !== null) {
+          return { ok: false, error: unfinished }
         }
         const isolatedLinks = isolatedLinkChanges(record)
         if (isolatedLinks.length > 0) {
