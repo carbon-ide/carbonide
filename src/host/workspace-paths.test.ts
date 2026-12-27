@@ -44,8 +44,8 @@ const OUTSIDE = [
   'app/../../page.tsx'
 ]
 
-function open(root: string, openedRoot = root) {
-  const run = { id: 'run', cwd: root, locked: null } as RunWorkspace
+function open(root: string, openedRoot = root, copy = { cwd: root, folder: root }) {
+  const run = { id: 'run', ...copy, locked: null } as RunWorkspace
   const host = createWorkspaceHost({
     agentRuns: { relation: () => 'own', workspace: () => run } as unknown as AgentRunHost,
     checkpoints: {} as Checkpoints,
@@ -91,6 +91,31 @@ describe('a path on Windows', () => {
     const request = { runId: null, path: 'Z:\\project\\app\\page.tsx' }
     expect(handle({ method: 'read', request })).toMatchObject({ missing: true })
     expect(touched).toEqual(['\\\\server\\share\\project\\app\\page.tsx'])
+  })
+
+  describe('from a run in a subfolder of its copy', () => {
+    const read = (path: string) =>
+      open('C:\\work\\project', 'C:\\work\\project', { cwd: 'C:\\runs\\run\\apps\\web', folder: 'C:\\runs\\run' })({
+        method: 'read',
+        request: { runId: 'run', path }
+      })
+
+    it.each([
+      ['page.tsx', 'C:\\runs\\run\\apps\\web\\page.tsx'],
+      ['../../README.md', 'C:\\runs\\run\\README.md'],
+      ['C:/work/project/page.tsx', 'C:\\work\\project\\page.tsx']
+    ])('is read in the copy or in the open project: %s', (path, absolute) => {
+      expect(read(path)).toMatchObject({ missing: true })
+      expect(touched).toEqual([absolute])
+    })
+
+    it.each([...OUTSIDE.filter((path) => !path.includes('..')), '../../../page.tsx', 'C:\\runs\\run-two\\page.tsx'])(
+      'is refused everywhere else without a look at the disk or the network: %s',
+      (path) => {
+        expect(read(path)).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
+        expect(touched).toEqual([])
+      }
+    )
   })
 
   it('on another share, server or drive is outside of a project on a network path', () => {

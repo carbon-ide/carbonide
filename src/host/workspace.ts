@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, extname, join, relative, sep } from 'node:path'
+import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import type {
   EditConflict,
   FileKind,
@@ -233,18 +233,45 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     return { ok: true, absolute, path: inside }
   }
 
+  /**
+   * Where a file to read is, and the path that names it from now on. It reads only the text of the path. A run also
+   * reads the rest of its copy and the open project. Null for every other place.
+   */
+  function locate(
+    run: RunWorkspace | null,
+    project: string,
+    named: string
+  ): { absolute: string; path: string; inProject: boolean } | null {
+    // A relative path of a run always starts in its own folder.
+    const target = run ? resolve(run.cwd, named) : named
+    for (const root of run ? [run.cwd, run.folder] : []) {
+      const place = placeInside([root], target)
+      if (run && place !== null) {
+        const absolute = join(root, place)
+        return { absolute, path: toSlashes(relative(run.cwd, absolute)), inProject: false }
+      }
+    }
+    const opened = openedRoot()
+    const place = placeInside(opened === null ? [project] : [project, opened], target)
+    if (place === null) {
+      return null
+    }
+    const absolute = join(project, place)
+    // Next to a run, a relative path would name the file of the copy.
+    return { absolute, path: toSlashes(run ? absolute : place), inProject: true }
+  }
+
   function readFile({ runId, path }: WorkspaceRequest<'read'>): WorkspaceResult<'read'> {
     const run = runId === null ? null : runFor(runId)
-    const root = runId === null ? projectRoot() : (run?.cwd ?? null)
-    if (root === null) {
+    const project = projectRoot()
+    if (project === null || (runId !== null && !run)) {
       return failed(runId === null ? NO_PROJECT : RUN_GONE, RUN_GONE)
     }
-    const opened = runId === null ? openedRoot() : null
-    const place = placeInside(opened === null ? [root] : [root, opened], path)
+    const place = locate(run, project, path)
     if (place === null) {
       return failed(`${path} is outside the workspace, so it cannot be opened here.`, '')
     }
-    let absolute = join(root, place)
+    let { absolute } = place
     let content: Buffer | null
     try {
       absolute = realpathSync(absolute)
@@ -258,9 +285,9 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       return failed(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, so it cannot be shown.`, '')
     }
     // A link can lead out of the folder.
-    const inside = isInside(root, absolute)
+    const inside = isInside(project, absolute)
     const known = KINDS[extname(absolute).toLowerCase()] ?? 'text'
-    const base = { path: toSlashes(place), hash: hashOf(content), editable: false, note: null }
+    const base = { path: place.path, hash: hashOf(content), editable: false, note: null }
     if (known === 'pdf') {
       return { ok: true, file: { ...base, kind: 'pdf', data: content.toString('base64') } }
     }
@@ -281,7 +308,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       const text = content.toString('utf8', 0, MAX_TEXT_BYTES)
       return { ok: true, file: { ...file, kind: 'text', text, note: 'Only the first 2 MB of this file are shown.' } }
     }
-    if (!run) {
+    if (!run || place.inProject) {
       const note = inside
         ? 'This is the open project, so the file can only be read. Files of a run can be edited.'
         : 'This file is outside the workspace, so it can only be read.'

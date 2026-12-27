@@ -52,6 +52,31 @@ describe('the list of files', () => {
   })
 })
 
+describe('a file outside the folder of a run', () => {
+  it('opens read-only from the rest of the copy and from the open project', () => {
+    const repository = initGitProject('one')
+    writeFileSync(join(repository, 'README.md'), 'project\n')
+    const project = join(repository, 'app')
+    const { runId, cwd, call } = openWorkspace(project)
+    writeFileSync(join(cwd, '../README.md'), 'copy\n')
+    writeFileSync(join(cwd, 'page.tsx'), 'copy\n')
+
+    const beside = { path: '../README.md', text: 'copy\n', editable: false }
+    expect(call('read', { runId, path: '../README.md' })).toMatchObject({ ok: true, file: beside })
+    const page = join(project, 'page.tsx')
+    const opened = call('read', { runId, path: page })
+    const text = readFileSync(page, 'utf8')
+    expect(text).not.toBe('copy\n')
+    // The path stays absolute, because the relative one names the file of the copy.
+    expect(opened).toMatchObject({ ok: true, file: { path: page, text, editable: false } })
+    expect(call('read', { runId, path: join(repository, 'README.md') })).toMatchObject({ ok: false })
+
+    for (const path of ['../README.md', page]) {
+      expect(call('save', { runId, path, text: 'x', base: 'x' })).toMatchObject({ ok: false })
+    }
+  })
+})
+
 describe('the line ends of a file', () => {
   it.each([
     ['LF', 'a\nb\n', true],
