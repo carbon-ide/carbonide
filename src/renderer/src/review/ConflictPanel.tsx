@@ -33,6 +33,8 @@ export function ConflictPanel({
             className="review__input review__input--code"
             spellCheck={false}
             rows={12}
+            // The answer is already on its way, and it does not have what is typed now.
+            readOnly={busy}
             value={edited ?? mine}
             onChange={(event) => setEdited(event.target.value)}
           />

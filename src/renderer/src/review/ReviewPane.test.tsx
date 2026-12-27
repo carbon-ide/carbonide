@@ -492,6 +492,28 @@ describe('a file that the user and the agent both changed', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument())
   })
 
+  it('takes no more text while the choice is on its way, and takes it again when that fails', async () => {
+    const { workspace, user, click } = await setup()
+    const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
+    let fail = (): void => undefined
+    workspace.resolve.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          fail = () => resolve({ ok: false, error: 'The file could not be saved.' })
+        })
+    )
+    await click('Open changes')
+    const mine = () => versions().getByRole('textbox', { name: 'Your text' })
+    await click('Keep my text', versions())
+    await user.type(mine(), 'late')
+    expect(mine()).toHaveValue('mine\n')
+    await act(async () => fail())
+    expect(screen.getByText('The file could not be saved.')).toBeInTheDocument()
+    await user.type(mine(), 'more')
+    expect(mine()).toHaveValue('mine\nmore')
+  })
+
   it('keeps what the user typed in the choice when the agent changes the file again', async () => {
     const { workspace, user, click, id, emit, send } = await setup()
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
