@@ -7,7 +7,6 @@ import {
   isAdapterHostRequest,
   isHeartbeatPayload,
   isProjectChangedEvent,
-  isThemeName,
   parseSettings,
   rememberRecentProject
 } from './ipc'
@@ -175,21 +174,26 @@ describe('isAbsoluteProjectPath', () => {
 })
 
 describe('theme and settings', () => {
-  it('accepts graphite and docs themes only', () => {
-    expect(isThemeName('graphite')).toBe(true)
-    expect(isThemeName('docs')).toBe(true)
-    expect(isThemeName('dark')).toBe(false)
+  it('falls back to defaults for malformed persisted settings', () => {
+    const theme = { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' }
+    for (const older of ['graphite', 'docs', 'neon', undefined]) {
+      expect(parseSettings({ theme: older }).theme).toEqual(theme)
+    }
+    expect(parseSettings(null).theme).toEqual(theme)
+    expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
   })
 
-  it('falls back to defaults for malformed persisted settings', () => {
-    expect(parseSettings(null).theme).toBe('graphite')
-    expect(parseSettings({ theme: 'neon' }).theme).toBe('graphite')
-    expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
+  it('keeps the valid chat settings and replaces the others', () => {
+    expect(parseSettings({ composer: { liveMarkdown: false, followUp: 'steer', sendKey: 'space' } }).composer).toEqual({
+      liveMarkdown: false,
+      followUp: 'steer',
+      sendKey: 'enter'
+    })
   })
 
   it('keeps a valid last path, recents, and window bounds', () => {
     const parsed = parseSettings({
-      theme: 'docs',
+      theme: { mode: 'dark', light: 'docs', dark: 7 },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
@@ -205,7 +209,8 @@ describe('theme and settings', () => {
     })
 
     expect(parsed).toEqual({
-      theme: 'docs',
+      theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },

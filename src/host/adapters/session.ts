@@ -23,19 +23,18 @@ import {
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type {
-  AdapterSessionContext,
-  AdapterSessionHandle,
-  AgentAdapter,
-  CommandRunner,
-  SteerResult
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type CommandRunner,
+  type SteerResult
 } from './types'
-
-/** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
-const CLOSE_TIMEOUT_MS = 5000
 
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
@@ -76,18 +75,26 @@ export type SessionHost = {
     requestId: string,
     answer: string
   ) => { ok: true } | { ok: false; error: string }
-  steer: (sessionId: string, text: string, attachments?: AdapterAttachment[]) => Promise<SteerResult>
+  steer: (
+    sessionId: string,
+    text: string,
+    attachments?: AdapterAttachment[],
+    messageId?: string
+  ) => Promise<SteerResult>
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  /** Cancels every session. Resolves when all are done, or after a few seconds if one is not. */
+  /**
+   * Cancels every session. Resolves when all are done, or after a short time if one is not. The host then kills the
+   * processes that are left.
+   */
   close: () => Promise<void>
   /**
-   * Cancels every session that works in one of the folders, and waits for it to end.
+   * Cancels every session that works in one of the folders, and waits for it and for any process it left to end.
    * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
    */
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
-  /** A session still works in the folder. A cancelled session counts until it has ended. */
+  /** A session, or a process that it left, still works in the folder. A cancelled session counts until it has ended. */
   worksIn: (root: string) => boolean
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
@@ -108,6 +115,7 @@ type SessionRecord = {
 type Turn = Pick<AdapterTurnOptions, 'attachments' | 'plan' | 'goal'> & {
   prompt: string
   compact?: boolean
+  reloaded?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -119,6 +127,9 @@ type LiveSession = SessionRecord & {
   pendingPermissions: Set<string>
   pendingQuestions: Set<string>
 }
+
+/** A running session, or a process that outlived an action. */
+type ActiveWork = Pick<LiveSession, 'runId' | 'canonicalCwd'>
 
 function directoryExists(path: string): boolean {
   try {
@@ -282,11 +293,17 @@ export function createSessionHost(
 
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
+  /** Processes that outlived the action that started them. They can still write in the folder. */
+  const lingering = new Set<ActiveWork>()
   const listeners = new Set<(event: AdapterEvent) => void>()
-  /** Called after a session is added, and after one has ended. */
+  /** Called after a session is added, and after one or a process that it left has ended. */
   const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function activeWork(): ActiveWork[] {
+    return [...sessions.values(), ...lingering]
+  }
 
   function sessionsChanged(): void {
     for (const watcher of [...watchers]) {
@@ -299,8 +316,8 @@ export function createSessionHost(
     sessionsChanged()
   }
 
-  /** Cancels the matching sessions and waits for them. */
-  function stopAndWait(matches: (live: LiveSession) => boolean, timeoutMs: number): Promise<boolean> {
+  /** Cancels the matching sessions and waits for them. A process that one left cannot be cancelled, so it is only waited for. */
+  function stopAndWait(matches: (work: ActiveWork) => boolean, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       const finish = (ended: boolean): void => {
         clearTimeout(timer)
@@ -310,7 +327,7 @@ export function createSessionHost(
       const check = (): void => {
         // A session that starts while this waits is cancelled too.
         stopLiveSessions(sessions, (live) => !live.cancelRequested && matches(live))
-        if (![...sessions.values()].some(matches)) {
+        if (!activeWork().some(matches)) {
           finish(true)
         }
       }
@@ -456,6 +473,7 @@ export function createSessionHost(
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
+      reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       signal: live.controller.signal,
@@ -489,7 +507,8 @@ export function createSessionHost(
         return { ok: true, sessionId }
       }
       release(sessionId)
-      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      const pause = error instanceof UsageLimitError ? { usagePause: error.usagePause } : {}
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message, ...pause })
       return { ok: false, error: message }
     }
   }
@@ -532,7 +551,7 @@ export function createSessionHost(
         return { ok: false, error: 'Wait for the current turn to finish first.' }
       }
       try {
-        await running.handle.setGoal(control.objective)
+        await running.handle.setGoal(control.objective, control.paused)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The goal could not be changed.') }
@@ -560,7 +579,20 @@ export function createSessionHost(
     sessionsChanged()
     try {
       await adapter.control(
-        { sessionId, cwd: record.cwd, signal: live.controller.signal, emit: publish },
+        {
+          sessionId,
+          cwd: record.cwd,
+          signal: live.controller.signal,
+          emit: publish,
+          hold: (gone) => {
+            const work: ActiveWork = { runId: live.runId, canonicalCwd: live.canonicalCwd }
+            lingering.add(work)
+            void gone.then(() => {
+              lingering.delete(work)
+              sessionsChanged()
+            })
+          }
+        },
         control
       )
       return { ok: true }
@@ -695,7 +727,7 @@ export function createSessionHost(
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
     },
-    steer: async (sessionId, text, attachments = []) => {
+    steer: async (sessionId, text, attachments = [], messageId) => {
       const live = sessions.get(sessionId)
       if (!live || live.cancelRequested) {
         return { ok: false, error: 'That session is not running.' }
@@ -714,7 +746,7 @@ export function createSessionHost(
         return { ok: false, error: 'That session cannot be steered yet.' }
       }
       try {
-        return await live.handle.steer(text, attachments)
+        return await live.handle.steer(text, attachments, messageId)
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The adapter could not be steered.') }
       }
@@ -727,14 +759,14 @@ export function createSessionHost(
     },
     startedSessionCount: () => started,
     close: async () => {
-      await stopAndWait(() => true, CLOSE_TIMEOUT_MS)
+      await stopAndWait(() => true, SHUTDOWN_CANCEL_MS)
     },
     stopSessionsIn: (roots, { timeoutMs, startedBefore = Infinity }) =>
       stopAndWait(
-        (live) => live.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, live.canonicalCwd)),
+        (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
         timeoutMs
       ),
-    worksIn: (root) => [...sessions.values()].some((live) => cwdBelongsTo(root, live.canonicalCwd)),
+    worksIn: (root) => activeWork().some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

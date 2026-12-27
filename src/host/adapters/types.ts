@@ -6,6 +6,7 @@ import type {
   AdapterLoginStatus,
   AdapterMcpServers,
   AdapterProvider,
+  AdapterUsagePause,
   AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
@@ -25,6 +26,8 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
+  /** Set on a resumed turn after skills, plugins, or MCP servers changed. */
+  reloaded?: boolean
   mcpServers?: AdapterMcpServers
   trustProject?: boolean
   /** Aborts when the session is cancelled, including while it is still starting. */
@@ -37,9 +40,22 @@ export type AdapterControlContext = {
   cwd: string
   signal: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the action was answered, until the process that worked in it is gone. */
+  hold: (gone: Promise<void>) => void
 }
 
-export type SteerResult = { ok: true } | { ok: false; error: string }
+/** Fails the start of a turn because a usage limit was hit, so the end of the turn can say when it resets. */
+export class UsageLimitError extends Error {
+  readonly usagePause: AdapterUsagePause
+
+  constructor(message: string, usagePause: AdapterUsagePause) {
+    super(message)
+    this.usagePause = usagePause
+  }
+}
+
+/** The agent took the message or refused it. `unknown` means that the message went out but no answer came. */
+export type SteerResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 export type AdapterSessionHandle = {
   sessionId: string
@@ -47,8 +63,12 @@ export type AdapterSessionHandle = {
   /** `feedback` is what the user wrote with a denial. It goes to the agent that asked. */
   answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
-  steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
-  setGoal?: (objective: string | null) => Promise<void>
+  /**
+   * An adapter that answers before the agent took the message sends a warning with `unknown` and `messageId` when the
+   * session ends without a sign that it did.
+   */
+  steer?: (text: string, attachments: AdapterAttachment[], messageId?: string) => Promise<SteerResult>
+  setGoal?: (objective: string | null, paused?: boolean) => Promise<void>
   cancel: () => void
 }
 

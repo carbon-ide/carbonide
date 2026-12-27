@@ -21,6 +21,7 @@ import {
   type ThreadsChange
 } from '../../../shared/threads'
 import type { WorkspaceApi } from '../../../shared/workspace'
+import { stubFilesApi } from '../chat.fixtures'
 import { EffortKeyFields } from '../ModelPicker'
 import type { RunAction, RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
@@ -86,6 +87,10 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
   return {
     api: {
       send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
+      steer: vi.fn<ChatApi['steer']>(async () => ({ ok: true })),
+      control: vi.fn<ChatApi['control']>(async () => ({ ok: true })),
+      catalog: vi.fn<ChatApi['catalog']>(async () => ({ files: [], skills: [] })),
+      agents: vi.fn<ChatApi['agents']>(async () => []),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
       /** An empty list means that the vendors could not be asked, so a message names none. */
@@ -201,12 +206,9 @@ export async function setupRail(
   const runAction = vi.fn<(run: AgentRunSnapshot, action: RunAction) => void>()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
-  const api: RailApi = {
-    chat: chat.api,
-    threads: store,
-    files: { pathOf: (file) => `/files/${file.name}` },
-    workspace
-  }
+  const files = stubFilesApi()
+  files.pathFor.mockImplementation((file) => `/files/${file.name}`)
+  const api: RailApi = { chat: chat.api, threads: store, files, workspace }
   let shown = root
   let busyRunIds: string[] = []
   const rail = () => (
@@ -232,6 +234,7 @@ export async function setupRail(
   await act(async () => undefined)
   return {
     api: chat.api,
+    files,
     workspace,
     store,
     user,

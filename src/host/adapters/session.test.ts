@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
 import { createSessionHost, type SessionHost } from './session'
@@ -201,7 +202,85 @@ describe('createSessionHost', () => {
     await host.close()
   })
 
-  it('closes after five seconds when a session never ends', async () => {
+  it('keeps the folder in use after an action, until the process that the action left is gone', async () => {
+    let processGone: () => void = () => undefined
+    const gone = new Promise<void>((resolve) => {
+      processGone = resolve
+    })
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
+          control: async ({ hold }) => hold(gone)
+        }
+      ]
+    })
+    const events = collect(host)
+    const cwd = worktree()
+    const started = await host.start({ provider: 'fake', cwd, prompt: 'Edit', permissionMode: 'supervised' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+    expect(host.worksIn(cwd)).toBe(false)
+
+    await expect(host.control(started.sessionId, { type: 'rewind', turns: 1 })).resolves.toEqual({ ok: true })
+    expect(host.worksIn(cwd)).toBe(true)
+    expect(host.worksIn(worktree())).toBe(false)
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
+
+    const stopping = host.stopSessionsIn([cwd], { timeoutMs: 5000 })
+    processGone()
+    await expect(stopping).resolves.toBe(true)
+    expect(host.worksIn(cwd)).toBe(false)
+  })
+
+  it('waits for a running rewind before it closes', async () => {
+    let finishRewind: () => void = () => undefined
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
+          control: () =>
+            new Promise((resolve) => {
+              finishRewind = resolve
+            })
+        }
+      ]
+    })
+    const events = collect(host)
+    const cwd = worktree()
+    const started = await host.start({
+      provider: 'fake',
+      cwd,
+      prompt: 'Edit',
+      permissionMode: 'supervised'
+    })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+
+    const beforeRewind = host.nextRunId()
+    const rewound = host.control(started.sessionId, { type: 'rewind', turns: 1 })
+    // The process of the agent works in the folder, so it is not free until the rewind is done.
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
+    await expect(host.stopSessionsIn([worktree()], { timeoutMs: 20 })).resolves.toBe(true)
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20, startedBefore: beforeRewind })).resolves.toBe(true)
+    let closed = false
+    const closing = host.close().then(() => {
+      closed = true
+    })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(closed).toBe(false)
+    finishRewind()
+    await closing
+    await expect(rewound).resolves.toEqual({ ok: true })
+  })
+
+  it('closes after a short time when a session never ends, so that the host can kill it', async () => {
     const cancel = vi.fn()
     const host = createSessionHost({
       adapters: [
@@ -225,7 +304,7 @@ describe('createSessionHost', () => {
         closed = true
       })
       expect(cancel).toHaveBeenCalledOnce()
-      await vi.advanceTimersByTimeAsync(4999)
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_CANCEL_MS - 1)
       expect(closed).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       await closing

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -153,6 +153,19 @@ describe('createCodexAdapter sessions', () => {
     await codex.host.resume({ sessionId, prompt: 'Again' })
     await codex.waitFor('session.ended', 1)
     expect(codex.params('turn/start', 1)?.input).toHaveLength(1)
+
+    // An attempt that fails before Codex takes the turn tells the thread nothing, so the next one says it again.
+    rmSync(join(codex.cwd, '.carbon'), { recursive: true })
+    await expect(codex.host.resume({ sessionId, prompt: 'refused' })).resolves.toMatchObject({ ok: false })
+    await codex.host.resume({ sessionId, prompt: 'Without' })
+    await codex.waitFor('session.ended', 3)
+    expect(codex.params('turn/start', 3)?.input).toEqual([
+      expect.objectContaining({ text: 'Without' }),
+      expect.objectContaining({ text: expect.stringContaining('were removed') })
+    ])
+    await codex.host.resume({ sessionId, prompt: 'Last' })
+    await codex.waitFor('session.ended', 4)
+    expect(codex.params('turn/start', 4)?.input).toHaveLength(1)
   })
 
   it('opens a new thread when the first turn was stopped before Codex saved its thread', async () => {
@@ -241,10 +254,31 @@ describe('createCodexAdapter sessions', () => {
     codex.host.answerPermission(sessionId, requestId, 'deny', 'too late')
     await codex.waitFor('session.ended')
     expect(codex.events.slice(-2)).toEqual([
-      expect.objectContaining({ type: 'warning', unsent: 'too late' }),
+      expect.objectContaining({ type: 'warning', unsent: 'too late', messageId: requestId }),
       expect.objectContaining({ type: 'session.ended', reason: 'completed' })
     ])
     expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)
+  })
+
+  it('waits for the answer to a reply when the turn ends first, and warns of nothing when Codex took it', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'finish')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.events.some((event) => event.type === 'warning')).toBe(false)
+  })
+
+  it('ends after a moment without an answer to a reply, and says that nothing is known about it', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'no answer')
+    await codex.waitFor('session.ended')
+    expect(codex.events.slice(-2)).toEqual([
+      { type: 'warning', sessionId, message: expect.any(String), messageId: requestId, unknown: true },
+      expect.objectContaining({ type: 'session.ended', reason: 'completed' })
+    ])
   })
 
   it('names the subagent whose thread asks', async () => {
@@ -678,6 +712,33 @@ describe('createCodexAdapter capabilities', () => {
     await codex.waitFor('session.ended')
   })
 
+  it.each([
+    ['no answer', 'completed'],
+    ['crash', 'error']
+  ])('does not know if Codex took a message when the session ends first: %s', async (text, reason) => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    await expect(codex.host.steer(sessionId, text, [])).resolves.toMatchObject({ ok: false, unknown: true })
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason })
+  })
+
+  it('says that Codex refused a message, also when the turn ends with the refusal', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    await expect(codex.host.steer(sessionId, 'too late', [])).resolves.toEqual({ ok: false, error: 'No active turn' })
+    await codex.waitFor('session.ended')
+  })
+
+  it('ends as stopped when the user stops it while it waits for the answer to a message', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('hold')
+    const steering = codex.host.steer(sessionId, 'no answer', [])
+    await codex.until(() => codex.text().includes('steered:no answer'))
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+    await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
   it('keeps the session open while Codex works on a goal', async () => {
     const codex = setup()
     await codex.start('Go', { goal: 'Finish the page' })
@@ -687,6 +748,10 @@ describe('createCodexAdapter capabilities', () => {
     })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
     expect(codex.text()).toContain('goal work')
+    // The goal runs in a turn of its own.
+    const turns = codex.events.flatMap((event) => (event.type === 'turn.started' ? [event.turnId] : []))
+    expect(turns).toHaveLength(2)
+    expect(new Set(turns).size).toBe(2)
   })
 
   it.each([
@@ -805,6 +870,56 @@ describe('createCodexAdapter capabilities', () => {
     await codex.waitFor('session.ended', 3)
     await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
     expect(codex.rollbacks()).toBe(2)
+  })
+
+  it.each([
+    ['confirmed', {}],
+    ['found to have happened', { FAKE_CODEX_LOSE_ROLLBACK: 'after' }]
+  ])('says which skills apply after a rewind that was %s', async (_name, env) => {
+    const codex = setup(env)
+    const dir = join(codex.cwd, '.carbon/skills/update')
+    const write = (description: string): void => {
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'SKILL.md'), `---\nname: update\ndescription: ${description}\n---\n`)
+    }
+    const told = async (nth: number): Promise<unknown> => {
+      await codex.waitFor('session.ended', nth)
+      return codex.params('turn/start', nth)?.input
+    }
+    const resume = (prompt: string) => codex.host.resume({ sessionId, prompt })
+    const rewind = async (): Promise<void> => {
+      const control = () => codex.host.control(sessionId, { type: 'rewind', turns: 1 })
+      const first = await control()
+      expect(first.ok ? first : await control()).toEqual({ ok: true })
+    }
+    write('First version.')
+    const sessionId = await codex.start('One')
+    await told(0)
+    write('Second version.')
+    await resume('Two')
+    await expect(told(1)).resolves.toMatchObject([{ text: 'Two' }, { text: expect.stringContaining('Second') }])
+
+    await rewind()
+    await resume('Three')
+    await expect(told(2)).resolves.toMatchObject([{ text: 'Three' }, { text: expect.stringContaining('Second') }])
+    await resume('Four')
+    await expect(told(3)).resolves.toHaveLength(1)
+
+    // The rewind brings back the turn that named the skills, so their removal has to be said again.
+    rmSync(join(codex.cwd, '.carbon'), { recursive: true })
+    await resume('Five')
+    await expect(told(4)).resolves.toMatchObject([{ text: 'Five' }, { text: expect.stringContaining('were removed') }])
+    await rewind()
+    await resume('Six')
+    await expect(told(5)).resolves.toMatchObject([{ text: 'Six' }, { text: expect.stringContaining('were removed') }])
+  })
+
+  it('says nothing about skills after a rewind of a thread that never had any', async () => {
+    const codex = await threeTurns({})
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    await codex.host.resume({ sessionId: codex.sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 3)
+    expect(codex.params('turn/start', 3)?.input).toHaveLength(1)
   })
 
   async function cancelRewind(codex: Awaited<ReturnType<typeof threeTurns>>) {

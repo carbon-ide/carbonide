@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type { SkillsState } from '../shared/skills'
+import { CARBONIDE_DARK } from '../shared/themes'
 import type { HostRuntime } from './host'
 import { registerIpc } from './ipc'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
@@ -79,7 +80,13 @@ describe('the saved answer', () => {
 describe('skills IPC', () => {
   let person: string
   let root: string
-  const host = { getProject: vi.fn(), checkSkills: vi.fn(), addSkills: vi.fn(), removeSkills: vi.fn() }
+  const host = {
+    getProject: vi.fn(),
+    checkSkills: vi.fn(),
+    addSkills: vi.fn(),
+    removeSkills: vi.fn(),
+    onAgentRunsUpdated: vi.fn()
+  }
   const call = (channel: string, ...args: unknown[]): Promise<unknown> | undefined => handlers.get(channel)?.({}, ...args)
 
   beforeEach(() => {
@@ -89,7 +96,12 @@ describe('skills IPC', () => {
     host.checkSkills.mockResolvedValue(stateOf(root))
     host.addSkills.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
     host.removeSkills.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
-    registerIpc({ userDataDir: person, host: host as unknown as HostRuntime, getWindow: () => null })
+    registerIpc({
+      userDataDir: person,
+      host: host as unknown as HostRuntime,
+      getWindow: () => null,
+      themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
+    })
   })
 
   it('asks until the user says "Not now", and only for an opened project', async () => {

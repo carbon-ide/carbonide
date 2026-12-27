@@ -98,7 +98,7 @@ async function setup(prompts = ['Rename it'], runs = [RUN], store = memoryStore(
 async function setupEditor(text = 'one\n', hash = 'h1') {
   const rail = await setup()
   rail.workspace.read.mockResolvedValue({ ok: true, file: textFile(text, hash) })
-  await rail.click('app/page.tsx:2')
+  await rail.click('`app/page.tsx:2`')
   await rail.click('Edit')
   return { ...rail, editor: () => screen.getByRole('textbox', { name: 'Text of app/page.tsx' }) }
 }
@@ -201,7 +201,7 @@ describe('review comments', () => {
   it('can be about a line of a file', async () => {
     const { api, user, workspace, click } = await setup()
     workspace.read.mockResolvedValue({ ok: true, file: textFile('one\ntwo\n', 'h1') })
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     await click('Comment on line 1 of app/page.tsx')
     await user.type(screen.getByRole('textbox', { name: /^Comment on line 1/ }), 'Say more')
     await click('Add comment')
@@ -218,7 +218,7 @@ describe('the files of a run', () => {
     const { user, workspace, click, file, pane } = await setup()
     workspace.files.mockResolvedValue({ ok: true, paths: ['app/layout.tsx', 'app/page.tsx'] })
     workspace.read.mockImplementation(async ({ path }) => ({ ok: true, file: textFile(`text of ${path}\nb\n`, 'h', { path }) }))
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     expect(workspace.read).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx' })
     expect(pane().getByText('b').closest('.is-current')).not.toBeNull()
 
@@ -230,6 +230,31 @@ describe('the files of a run', () => {
     await user.click(pane().getByRole('tab', { name: 'Changes' }))
     await click('Open notes.md', file('notes.md'))
     expect(pane().getByText('text of notes.md')).toBeInTheDocument()
+  })
+
+  it('opens from the preview of a link without a line, but not for a file outside of the project', async () => {
+    const { files, workspace, id, emit, send, click, pane } = await setup()
+    await send('Where else?')
+    emit(id, { type: 'text', text: 'See `app/layout.tsx` and `/etc/hosts.txt`.' })
+    workspace.read.mockImplementation(async ({ path }) => ({ ok: true, file: textFile('a\n', 'h', { path }) }))
+    const show = (path: string, outside: boolean) =>
+      files.preview.mockResolvedValue({
+        ok: true,
+        preview: { path, name: 'a file', outside, kind: 'text', text: 'read-only text', truncated: false }
+      })
+    show('/etc/hosts.txt', true)
+    await click('`/etc/hosts.txt`')
+    expect(await screen.findByText('read-only text')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Open in Files' })).not.toBeInTheDocument()
+    await click('Close')
+
+    show('/runs/run/app/layout.tsx', false)
+    await click('`app/layout.tsx`')
+    expect(workspace.read).not.toHaveBeenCalled()
+    await click('Open in Files')
+    expect(screen.queryByText('read-only text')).not.toBeInTheDocument()
+    expect(workspace.read).toHaveBeenLastCalledWith({ runId: 'run', path: '/runs/run/app/layout.tsx' })
+    expect(pane().getByRole('button', { name: 'Edit' })).toBeInTheDocument()
   })
 
   it('reads the open project while there is no run, and offers no edit there', async () => {
@@ -317,7 +342,7 @@ describe('the files of a run', () => {
 
     // Also when the whole pane was closed.
     await click('Close changes and files')
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     expect(screen.getByText(ON_ITS_WAY)).toBeInTheDocument()
     workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine', 'h2') })
     await answer.give({ ok: true, hash: 'h2' })
@@ -382,7 +407,7 @@ describe('the files of a run', () => {
     expect(refusal()).toBeInTheDocument()
     expect(runAction).not.toHaveBeenCalled()
 
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     expect(editor()).toHaveValue('one\nmine')
     workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine', 'h2') })
     await click(choice)
@@ -594,7 +619,7 @@ describe('a file that the user and the agent both changed', () => {
     workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
     workspace.resolve.mockResolvedValue({ ok: false, error: failure })
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     await click('Keep my text', versions())
     expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ text: 'a\r\nb\r\n' })
     // The file is open too, and must not show it.
@@ -605,7 +630,7 @@ describe('a file that the user and the agent both changed', () => {
     // The lost edit goes away on its own.
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [] })
     await click('Close changes and files')
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     expect(await screen.findByRole('button', { name: 'Edit' })).toBeEnabled()
     expect(screen.queryByText(failure)).not.toBeInTheDocument()
     await click('Accept')
@@ -633,7 +658,7 @@ describe('a file that the user and the agent both changed', () => {
     await click('Close changes and files')
     const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'one\n', hash: 'h1' }
     workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
-    await click('app/page.tsx:2')
+    await click('`app/page.tsx:2`')
     const answer = holdAnswer<'resolve'>(workspace.resolve)
     await click('Keep my text', versions())
     await user.type(editor(), '!')
@@ -816,7 +841,7 @@ describe('Edit from here', () => {
       keptCheckpoints: [FIRST],
       revertFiles: true
     })
-    expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The next message starts a new session.'])
+    expect(lines()).toEqual(['Rename it', 'Did 1, see `app/page.tsx:2`.', 'The next message starts a new session.'])
     expect(screen.getByLabelText('Message')).toHaveValue('Add a note')
     await send(' and a title')
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Add a note and a title', runId: 'run' })
@@ -857,7 +882,7 @@ describe('Edit from here', () => {
     await editFrom(rail, 0)
     await rail.click('Go back')
     expect(rail.api.rewind.mock.lastCall?.[0]).toMatchObject({ revertFiles: false, history: [] })
-    expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The agent still works.'])
+    expect(lines()).toEqual(['Rename it', 'Did 1, see `app/page.tsx:2`.', 'The agent still works.'])
     expect(screen.getByLabelText('Message')).toHaveValue('')
   })
 

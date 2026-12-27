@@ -21,6 +21,7 @@ import {
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import { isWorkspaceCall } from '../shared/workspace'
+import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
@@ -43,6 +44,7 @@ import {
 } from './briefs'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
+import { readChatCatalog } from './chat-catalog'
 import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
@@ -56,6 +58,7 @@ import {
   checkSkills,
   removeSkills
 } from './skills'
+import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 import { createWorkspaceHost } from './workspace'
 
@@ -87,6 +90,8 @@ export type HostRuntimeOptions = {
   delegateWaitMs?: number
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
+  /** The home folder with the user's own skills and MCP servers. */
+  home?: string
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -95,8 +100,6 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
-/** Longer than an agent that ignores the interrupt, its closed input and SIGTERM can take: up to 10 seconds. */
-const SESSION_END_TIMEOUT_MS = 15000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
@@ -107,7 +110,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   notifyChanged(root: string, paths: string[]): void
   getSourceHashes(): SourceHashes | null
   saveBriefs(request: SaveBriefsRequest): Promise<SaveBriefsResult>
-  /** Resolves when the agent sessions have ended, so their processes do not outlive the host. */
+  /** Ends the agent sessions, and kills the agent processes that do not end by themselves in a short time. */
   stop(): Promise<void>
 } {
   const compilers = options.compilers
@@ -196,6 +199,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
     publishRuns,
+    home: options.home,
     delegateWaitMs: options.delegateWaitMs
   })
   sessions.onEvent((event) => {
@@ -574,6 +578,26 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.steer') {
+      send({ id: request.id, type: 'chat.done', result: await chat.steer(request) })
+      return
+    }
+
+    if (request.type === 'chat.control') {
+      send({ id: request.id, type: 'chat.done', result: await chat.control(request) })
+      return
+    }
+
+    if (request.type === 'chat.catalog') {
+      if (request.root !== currentRoot) {
+        send({ id: request.id, type: 'chat.catalog-rejected', error: 'That project is not open.' })
+        return
+      }
+      const catalog = await readChatCatalog(currentRoot, options.home)
+      send({ id: request.id, type: 'chat.cataloged', catalog })
+      return
+    }
+
     if (request.type === 'chat.agent') {
       send({ id: request.id, type: 'chat.agent', result: await chat.agent(request.chatId) })
       return
@@ -605,7 +629,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.get') {
-      send({ id: request.id, type: 'project.state', root: currentRoot, folder: currentFolder })
+      send({
+        id: request.id,
+        type: 'project.state',
+        root: currentRoot,
+        canonicalRoot: canonicalCurrentRoot,
+        folder: currentFolder
+      })
       return
     }
 
@@ -938,7 +968,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       chat.releaseOthers(canonicalCurrentRoot)
-      send({ id: request.id, type: 'project.opened', root: request.path, folder: attemptedFolder })
+      send({
+        id: request.id,
+        type: 'project.opened',
+        root: request.path,
+        canonicalRoot: attemptedCanonical,
+        folder: attemptedFolder
+      })
     } finally {
       pendingOpenRoot = null
       deferredWatchFault = null
@@ -1231,11 +1267,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     getSourceHashes,
     saveBriefs: async (request) =>
       briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
-    stop: () => {
+    stop: async () => {
       clearInterval(heartbeatTimer)
       void closeWatcher()
       chat.close()
-      return sessions.close()
+      await sessions.close()
+      await endAgentProcesses(SHUTDOWN_END_MS)
     }
   }
 }

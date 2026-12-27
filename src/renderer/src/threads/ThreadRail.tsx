@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
-import type {
-  AgentRunSnapshot,
-  CarbonideApi,
-  ChatViewPreferences,
-  DiffViewPreferences
+import {
+  DEFAULT_CHAT_SETTINGS,
+  type AgentRunSnapshot,
+  type CarbonideApi,
+  type ChatSettings,
+  type ChatViewPreferences,
+  type DiffViewPreferences
 } from '../../../shared/ipc'
-import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences } from '../../../shared/threads'
+import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences, type Thread } from '../../../shared/threads'
 import type { Chat } from '../chat'
 import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../ChatRail'
-import { EMPTY_CHAT } from '../chatState'
+import { reviewChip } from '../draft'
+import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { createFileDrafts, useFileDrafts } from '../review/drafts'
@@ -16,14 +19,13 @@ import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { chatState, statusOf, visiblePanes } from './manager'
-import { choiceOf, isPrompt, titleFrom } from './model'
+import { statusOf, visiblePanes } from './manager'
+import { isPrompt, titleFrom } from './model'
 import { ThreadList } from './ThreadList'
+import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
 const KEY_STEP = 20
-
-const NOTHING_SENT: Chat['sent'] = {}
 
 function ListResizer({ width, onChange }: { width: number; onChange: (width: number, done: boolean) => void }): ReactElement {
   const [drag, setDrag] = useState<{ x: number; width: number } | null>(null)
@@ -74,6 +76,7 @@ export function ThreadRail({
   onViewChange,
   diffView,
   onDiffViewChange,
+  composer = DEFAULT_CHAT_SETTINGS,
   runs,
   busyRunIds,
   runErrors,
@@ -95,6 +98,8 @@ export function ThreadRail({
   /** How changes are shown. */
   diffView: DiffViewPreferences
   onDiffViewChange: (change: Partial<DiffViewPreferences>) => void
+  /** How the composer works. */
+  composer?: ChatSettings
   runs: AgentRunSnapshot[]
   busyRunIds: string[]
   /** Why the last action on a run failed, by run. */
@@ -120,29 +125,24 @@ export function ThreadRail({
   /** The status of the subagent's thread while that thread, with its requests, is not on screen. */
   const hiddenStatus = state && subagent && panes?.main !== subagent.thread ? statusOf(state, subagent.thread) : null
 
-  const threadId = thread?.id ?? null
-  const choose = useCallback<Chat['choose']>(
-    (choice) => {
-      if (threadId) {
-        manager?.choose(threadId, choice)
-      }
-    },
-    [manager, threadId]
+  /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
+  const [preview, setPreview] = useState<{ path: string; bases: string[]; threadId: string | undefined } | null>(null)
+  const onPreview = useCallback(
+    (path: string, bases: string[], threadId: string | undefined) => setPreview({ path, bases, threadId }),
+    []
   )
-  const follow = useCallback<Chat['follow']>((target) => manager?.follow(target), [manager])
   // Escape stops one turn at a time, and only one on screen. The side chat was opened last, so it goes first.
   const running = [panes?.side, panes?.main].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
   useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
-  const chat: Chat = {
-    activeId: threadId,
-    state: thread && state ? chatState(state, thread) : EMPTY_CHAT,
-    choice: thread && choiceOf(thread),
-    sent: thread?.sent ?? NOTHING_SENT,
-    choose,
-    follow
-  }
+  const chat = useThreadChat(manager, state, thread)
+  const sideChat = useThreadChat(manager, state, besideThread)
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
-  const pathOf = useCallback((file: File) => api?.files.pathOf(file) ?? null, [api])
+  const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
+  const onAttach = (id: string, paths: string[]): void => {
+    if (api) {
+      void manager?.attach(id, () => api.files.describe(paths))
+    }
+  }
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
@@ -161,10 +161,16 @@ export function ThreadRail({
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
   }, [diffView.colorblind])
   const canReview = api !== undefined && manager !== null
-  const openReview = (threadId: string, target: ReviewTarget): void =>
-    setOpened((current) => ({ threadId, target, nonce: (current?.nonce ?? 0) + 1 }))
+  const openReview = useCallback(
+    (threadId: string, target: ReviewTarget): void =>
+      setOpened((current) => ({ threadId, target, nonce: (current?.nonce ?? 0) + 1 })),
+    []
+  )
+  const onScreen = (threadId: string | undefined): Thread | undefined =>
+    [panes?.main, panes?.side].find((entry) => entry?.id === threadId) ?? undefined
   /** The thread that the pane belongs to. The pane hides while that thread is not on screen. */
-  const reviewed = opened ? [panes?.main, panes?.side].find((entry) => entry?.id === opened.threadId) : undefined
+  const reviewed = opened ? onScreen(opened.threadId) : undefined
+  const previewedId = onScreen(preview?.threadId)?.id
   // Without a run of its own, the pane follows the run of the thread, which can start or change later.
   // A run that was accepted or discarded has no copy to review any more.
   const reviewRun = runs.find((run) => run.id === (opened?.target.runId ?? reviewed?.runId) && !run.settled)
@@ -182,7 +188,13 @@ export function ThreadRail({
       : []
   )
 
-  const review = (run: AgentRunSnapshot, threadId: string | null): ReactElement => (
+  /** Where the agent of a thread works. Until a session starts in this window, only the run of the thread knows it. */
+  const folderOf = ({ activeId, state: { cwd } }: Chat): string | null => {
+    const runId = state?.threads.find((entry) => entry.id === activeId)?.runId
+    return cwd ?? runs.find((run) => run.id === runId)?.cwd ?? null
+  }
+  /** Only the agent that works in the folder of a run knows its changes. */
+  const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
       run={run}
@@ -203,6 +215,9 @@ export function ThreadRail({
       }
       question={copyQuestions[run.id]?.text}
       onHideError={() => onHideRunError(run.id)}
+      onComment={
+        of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
+      }
       onAction={(action, copyQuestionShown) => {
         // Accept ends the run, and with it the only place where this text could be saved.
         const files = action === 'accept' ? drafts.unsaved(run.id) : []
@@ -217,7 +232,7 @@ export function ThreadRail({
         }
         onRunAction(run, action, copyQuestionShown)
       }}
-      onReview={canReview && threadId ? () => openReview(threadId, { runId: run.id }) : undefined}
+      onReview={canReview && of.activeId ? () => of.activeId && openReview(of.activeId, { runId: run.id }) : undefined}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
@@ -241,7 +256,9 @@ export function ThreadRail({
     state,
     display: view.toolDisplay,
     onDisplayChange: (toolDisplay: ChatViewPreferences['toolDisplay']) => onViewChange({ toolDisplay }),
-    pathOf,
+    composer,
+    files: api?.files,
+    onPreview,
     onCopy,
     runs,
     onFilesPutBack: drafts.filesPutBack,
@@ -268,7 +285,14 @@ export function ThreadRail({
     <aside className="product-shell__chat" aria-label="Chat">
       {manager && state && !listHidden ? (
         <>
-          <ThreadList manager={manager} state={state} width={width} pathOf={pathOf} onCopy={onCopy} />
+          <ThreadList
+            manager={manager}
+            state={state}
+            width={width}
+            pathOf={pathOf}
+            onAttach={onAttach}
+            onCopy={onCopy}
+          />
           <ListResizer
             width={width}
             onChange={(next, done) => {
@@ -284,12 +308,14 @@ export function ThreadRail({
         <ThreadPane
           {...pane}
           thread={thread}
+          chat={chat}
+          folder={folderOf(chat)}
           lost={open?.lost}
           models={models}
           picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
           lead={listToggle}
         >
-          {threadRuns.map((run) => review(run, threadId))}
+          {threadRuns.map((run) => reviewIn(chat, run))}
           {hiddenMessages}
         </ThreadPane>
       )}
@@ -306,8 +332,15 @@ export function ThreadRail({
           {wide ? hiddenMessages : null}
         </SubagentPane>
       ) : besideThread ? (
-        <ThreadPane {...pane} thread={besideThread} wide={wide} lead={wide ? listToggle : null}>
-          {besideRuns.map((run) => review(run, besideThread.id))}
+        <ThreadPane
+          {...pane}
+          thread={besideThread}
+          chat={sideChat}
+          folder={folderOf(sideChat)}
+          wide={wide}
+          lead={wide ? listToggle : null}
+        >
+          {besideRuns.map((run) => reviewIn(sideChat, run))}
           {wide ? hiddenMessages : null}
         </ThreadPane>
       ) : null}
@@ -328,6 +361,20 @@ export function ThreadRail({
           onClose={() => setOpened(null)}
         />
       ) : null}
+      <FilePreviewDialog
+        files={api?.files}
+        path={preview?.path ?? null}
+        bases={preview?.bases ?? []}
+        onOpenInFiles={
+          canReview && previewedId !== undefined
+            ? (path) => {
+                setPreview(null)
+                openReview(previewedId, { file: { path, line: null } })
+              }
+            : undefined
+        }
+        onClose={() => setPreview(null)}
+      />
       <ChatAnnouncer state={state} preferences={view} />
       {/* Always there, so a screen reader announces the text when it appears. */}
       <div className="thread-undo" aria-live="polite">

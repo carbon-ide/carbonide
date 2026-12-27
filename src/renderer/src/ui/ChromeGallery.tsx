@@ -38,11 +38,11 @@ export function ChromeGallery(): ReactElement {
     <section className="forms-gallery chrome-gallery" aria-labelledby="chrome-gallery-title">
       <h1 id="chrome-gallery-title">A4.F3 — Navigation & layout chrome</h1>
       <p className="forms-gallery__lead">
-        Tabs · Breadcrumbs · Toolbar · ListItem · Card · Shell — Phosphor 12/16 · Switzer · graphite
+        Tabs · Breadcrumbs · Toolbar · ListItem · Card · Shell — icons 12/16
       </p>
 
       <section className="forms-gallery__section">
-        <h2>Toolbar (Phosphor 16 · 28px hits)</h2>
+        <h2>Toolbar (icons 16 · 28px hits)</h2>
         <Toolbar>
           <IconButton label="Sidebar" onClick={() => setToolbarAction('sidebar')}>
             <SidebarIcon size={16} />
@@ -74,7 +74,7 @@ export function ChromeGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Breadcrumbs (Phosphor caret-right 12)</h2>
+        <h2>Breadcrumbs</h2>
         <Breadcrumbs
           items={[
             { id: 'workspace', label: 'Workspace', onSelect: () => setCrumb('Workspace') },

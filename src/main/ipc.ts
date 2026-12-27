@@ -3,18 +3,22 @@ import { isAbsolute } from 'node:path'
 import {
   IPC_CHANNELS,
   isChatAnswerRequest,
+  isChatControlRequest,
   isChatId,
   isChatSendRequest,
+  isChatSteerRequest,
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
-  isThemeName,
   parseChatPreferences,
+  parseChatSettings,
   readChatView,
   readDiffView,
   type CarbonideSettings,
   type ChatAgentResult,
+  type ChatCatalog,
   type ChatResult,
+  type ChatSendResult,
   type LayoutLoad,
   type ProjectOpenResult,
   type ProjectSnapshot,
@@ -22,7 +26,13 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { isChatRewindRequest, type ChatRewindResult } from '../shared/chat'
+import {
+  isChatRewindRequest,
+  isPreviewRequest,
+  type ChatRewindResult,
+  type FilesResult,
+  type PreviewResult
+} from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
 import { APP_NAME } from '../shared/shell'
 import {
@@ -32,18 +42,23 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { isWorkspaceCall, type WorkspaceResult } from '../shared/workspace'
+import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
+  themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
 }
 
@@ -245,9 +260,8 @@ export function registerIpc(context: IpcContext): void {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
     const { theme, chat, chatView, diffView, permissionMode, delegateApproval } = raw
-    if (isThemeName(theme)) {
-      nextPatch.theme = theme
-    }
+    nextPatch.theme = parseThemeSettings(theme)
+    nextPatch.composer = parseChatSettings(raw.composer)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       nextPatch.chat = parseChatPreferences(chat)
@@ -267,7 +281,14 @@ export function registerIpc(context: IpcContext): void {
         nextPatch.delegateApproval = { root, folder }
       }
     }
-    return updateSettings(context.userDataDir, nextPatch)
+    const saved = updateSettings(context.userDataDir, nextPatch)
+    context.themes.settingsChanged()
+    return saved
+  })
+
+  ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
+    // The page waits for this, so it never paints with other colors first.
+    event.returnValue = context.themes.state()
   })
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {
@@ -338,7 +359,7 @@ export function registerIpc(context: IpcContext): void {
     }
   )
 
-  const chatRequest = async (work: () => Promise<ChatResult>): Promise<ChatResult> => {
+  const chatRequest = async (work: () => Promise<ChatSendResult>): Promise<ChatSendResult> => {
     try {
       return await work()
     } catch (error) {
@@ -393,14 +414,96 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
+  ipcMain.handle(IPC_CHANNELS.chatSteer, (_event, request: unknown) =>
+    isChatSteerRequest(request)
+      ? chatRequest(() => context.host.steerChat(request))
+      : ({ ok: false, error: 'Write a message first.' } satisfies ChatResult)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatControl, (_event, request: unknown) =>
+    isChatControlRequest(request)
+      ? chatRequest(() => context.host.controlChat(request))
+      : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
+  )
+
+  // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
+    typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
+  )
+
+  ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
+
+  ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
+    const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
+    // The host can be busy for seconds, so a file on this computer must not wait for it.
+    return describeFiles(valid, knownFolders(), openProject)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
+    if (typeof name !== 'string' || !(data instanceof Uint8Array)) {
+      return { files: [], errors: ['That file could not be attached.'] }
+    }
+    return saveAttachment(context.userDataDir, name, data)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesPick, async (_event, what: unknown): Promise<FilesResult> => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions =
+      what === 'folder'
+        ? { title: 'Attach a folder', properties: ['openDirectory'] }
+        : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
+    const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
+    return describePicked(result.canceled ? [] : result.filePaths)
+  })
+
+  /** The folders of the runs. The host sends the list before the agent of a new run starts. */
+  let runFolders: string[] = []
+  context.host.onAgentRunsUpdated(({ runs }) => {
+    runFolders = runs.map((run) => run.cwd)
+  })
+
+  const knownFolders = (): string[] => [...runFolders, ...readSettings(context.userDataDir).recentProjects]
+
+  /** The project is missing from the recent ones when the settings could not be saved. */
+  async function openProject(): Promise<string[]> {
+    const project = await context.host.getProject().catch(() => null)
+    return project?.root ? [project.root] : []
+  }
+
+  /**
+   * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
+   * another computer inside them, so the window can only choose among folders that are known here.
+   */
+  async function openedFolders(folders: string[]): Promise<string[]> {
+    const saved = knownFolders()
+    const known = folders.every((folder) => saved.includes(folder)) ? saved : [...saved, ...(await openProject())]
+    return folders.filter((folder) => known.includes(folder))
+  }
+
+  ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
+    return isPreviewRequest(request)
+      ? readPreview({ path: request.path, bases: await openedFolders(request.bases) })
+      : { ok: false, error: 'That file could not be opened.' }
+  })
+
+  // Only the window can read the stashes, so it asks for this when it starts.
+  ipcMain.handle(IPC_CHANNELS.filesRemoveOld, async (_event, stashed: unknown): Promise<void> => {
+    const isKnown = Array.isArray(stashed) && stashed.every((text) => typeof text === 'string')
+    await removeOldAttachments(context.userDataDir, isKnown ? stashed : null)
+  })
+
   /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()
 
   ipcMain.handle(IPC_CHANNELS.threadsLoad, async (_event, root: unknown): Promise<ThreadsLoad> => {
-    if (typeof root !== 'string' || root.length === 0 || !(await layoutRootAllowed(context, root))) {
+    const allowed = typeof root === 'string' && (await layoutRootAllowed(context, root))
+    // This only says where the threads are saved. A link can lead to another project by now, so the path is not resolved
+    // again.
+    const folder = allowed ? context.host.openedFolder(root) : null
+    if (folder === null) {
       throw new Error('Thread reads must name an opened project.')
     }
-    const loaded = readProjectThreads(context.userDataDir, root)
+    const loaded = readProjectThreads(context.userDataDir, folder)
     if (loaded.writable) {
       threadKeys.add(loaded.key)
     } else {

@@ -10,11 +10,10 @@
     "node": "^22.13.0|| ^24.0.0 || >=26.0.0"
   },
   "scripts": {
-    "postinstall": "node node_modules/electron/install.js && node scripts/fetch-switzer.mjs",
-    "fonts": "node scripts/fetch-switzer.mjs",
-    "dev": "node scripts/fetch-switzer.mjs && electron-vite dev",
+    "postinstall": "node node_modules/electron/install.js",
+    "dev": "electron-vite dev",
     "launch": "node scripts/launch.mjs",
-    "build": "node scripts/fetch-switzer.mjs && electron-vite build",
+    "build": "electron-vite build",
     "build:skills": "node scripts/build-skills.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json --composite false && tsc --noEmit -p tsconfig.web.json --composite false",
@@ -27,6 +26,7 @@
     "chokidar": "^4.0.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
+    "smol-toml": "^1.9.1",
     "typescript": "^5.9.3"
   },
   "devDependencies": {

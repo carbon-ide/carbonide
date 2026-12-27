@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, nativeTheme } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -11,10 +11,12 @@ import {
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
+import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { createHostRuntime, forkUtilityHost } from './host'
-import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
+import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
+import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
@@ -22,6 +24,21 @@ const singleInstance = app.requestSingleInstanceLock()
 
 if (!singleInstance) {
   app.quit()
+}
+
+let openThemes: Themes | null = null
+
+function themes(): Themes {
+  openThemes ??= createThemes({
+    userDataDir: app.getPath('userData'),
+    system: nativeTheme,
+    onChange: (state) => {
+      // A reload and a resize show this color before the page paints.
+      mainWindow?.setBackgroundColor(state.active.colors['app.background'])
+      broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
+    }
+  })
+  return openThemes
 }
 
 let quitting = false
@@ -47,10 +64,12 @@ app.on('second-instance', () => {
 })
 
 const host = createHostRuntime({
-  fork: () =>
+  endProcesses,
+  fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
-      CARBONIDE_HARNESS_CHILD: harnessChildPath
+      CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      [HOST_TAG]: tag
     })
 })
 
@@ -118,6 +137,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
+      themes().state().active.colors['app.background'],
       settings.windowBounds,
       iconPath()
     )
@@ -189,18 +209,16 @@ app.whenReady().then(() => {
     broadcastToWindows(IPC_CHANNELS.chatEvent, event)
   })
 
-  registerIpc({
+  const context: IpcContext = {
     userDataDir: app.getPath('userData'),
     host,
+    themes: themes(),
     getWindow: () => mainWindow
-  })
+  }
+  registerIpc(context)
 
   createWindow()
-  void restoreLastProject({
-    userDataDir: app.getPath('userData'),
-    host,
-    getWindow: () => mainWindow
-  })
+  void restoreLastProject(context)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -224,6 +242,7 @@ app.on('before-quit', (event) => {
   }
   // Wait for the host, so an agent does not keep editing after the app is gone.
   event.preventDefault()
+  void openThemes?.close()
   void host.stop().finally(() => {
     hostStopped = true
     app.quit()

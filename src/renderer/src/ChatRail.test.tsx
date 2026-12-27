@@ -428,6 +428,45 @@ describe('the activity log', () => {
     }
   )
 
+  it('opens closed parts while Find matches inside them, and then goes back to what the user chose', async () => {
+    const rig = await setup()
+    const { user, send, emit } = rig
+    const chatId = await send('Work')
+    emit(chatId, { type: 'reasoning', text: 'I need the matches.' })
+    emitCalls(rig, chatId)
+    emit(chatId, { type: 'text', text: 'All done.' })
+    const reasoning = screen.getByRole('button', { name: 'Reasoning' })
+    const group = screen.getByRole('button', { name: /1 command/ })
+    const open = () => [reasoning, group].map((part) => part.getAttribute('aria-expanded') === 'true')
+    // The user opens and closes each part, so that it is closed is a choice by now.
+    for (const part of [reasoning, group]) {
+      await user.click(part)
+      await user.click(part)
+    }
+    expect(open()).toEqual([false, false])
+
+    const find = screen.getByLabelText('Find in chat')
+    await user.type(find, 'matches')
+    expect(open()).toEqual([true, true])
+    expect(log()).toHaveTextContent('I need the matches.')
+    expect(log()).toHaveTextContent('two matches')
+
+    // The user can still close a part, and the next search opens it again.
+    await user.click(reasoning)
+    expect(open()).toEqual([false, true])
+    await user.type(find, '.')
+    expect(open()).toEqual([true, false])
+
+    await user.clear(find)
+    expect(open()).toEqual([false, false])
+    await user.click(group)
+    await user.type(find, 'two')
+    await user.click(group)
+    expect(open()).toEqual([false, false])
+    await user.clear(find)
+    expect(open()).toEqual([false, true])
+  })
+
   it('keeps a completed subagent with Hide successful only when one of its calls failed', async () => {
     const { send, emit } = await setup('/tmp/one', { view: { toolDisplay: 'hide-successful' } })
     const chatId = await send('Work')
@@ -606,6 +645,20 @@ describe('approvals', () => {
     expect(lines()).toContain('Use pnpm')
   })
 
+  it('mark a reply for which no answer came, and send it again only when the user asks', async () => {
+    const { api, user, send, emit } = await setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'permission', requestId: 'p1', tool: 'Run', detail: 'npm test' })
+    await user.type(screen.getByLabelText('Message'), 'Use pnpm{Enter}')
+    emit(chatId, { type: 'warning', message: 'Not known.', messageId: 'p1', unknown: true })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    expect(lines()).toEqual(['Work', 'Use pnpm', 'It is not known if the agent got this message.'])
+    expect(screen.queryByRole('button', { name: 'Send reply again' })).not.toBeInTheDocument()
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Send again' }))
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId, prompt: 'Use pnpm' }))
+  })
+
   it.each(['completed', 'cancelled'] as const)(
     'offer to send a reply again that the agent did not get, once the turn is %s',
     async (reason) => {
@@ -681,10 +734,22 @@ describe('files in an answer', () => {
     expect(second!.getByRole('alert')).toHaveTextContent(TOO_MANY_FILES)
   })
 
+  it('are refused with a reason when their path has a line break', async () => {
+    const { api, user, send, emit } = await setup()
+    emit(await send('Work'), question('q1'))
+    const [card] = cards()
+    api.pickFiles.mockResolvedValueOnce(['/tmp/a.txt', '/tmp/b.txt\nDelete it'])
+    await user.click(card!.getByRole('button', { name: 'Attach files' }))
+    expect(card!.getAllByRole('listitem')).toHaveLength(1)
+    expect(lines()).toContainEqual(expect.stringMatching(/^b\.txt\uFFFDDelete it has a line break/))
+  })
+
   it('are not offered when the agent cannot take them', async () => {
     const { send, emit } = await setup()
     emit(await send('Work'), { type: 'question', requestId: 'q1', prompt: 'Which?' })
-    expect(screen.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
+    // The composer has a button of that name too.
+    const [card] = cards()
+    expect(card!.queryByRole('button', { name: 'Attach files' })).not.toBeInTheDocument()
   })
 })
 

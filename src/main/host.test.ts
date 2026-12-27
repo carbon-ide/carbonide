@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
+import { HOST_TAG, type ProcessTarget } from '../host/process-tree'
+import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { createHostRuntime, type HostChild } from './host'
 
 class FakePort extends EventEmitter {
@@ -99,13 +101,68 @@ describe('createHostRuntime', () => {
     emit('chat-2', { type: 'session.ended', sessionId: 'chat-2-s', reason: 'completed' })
     emit('chat-1', { type: 'nonsense', sessionId: 'chat-1-s' })
     emit('chat-2', { type: 'chat.released' })
-    expect(events.slice(3)).toEqual([{ chatId: 'chat-2', event: { type: 'chat.released' } }])
+    emit('chat-1', { type: 'chat.turn' })
+    emit('chat-1', { type: 'chat.turn', turnId: 'turn-1' })
+    expect(events.slice(3)).toEqual([
+      { chatId: 'chat-2', event: { type: 'chat.released' } },
+      { chatId: 'chat-1', event: { type: 'chat.turn', turnId: 'turn-1' } }
+    ])
 
     child.emit('exit', 1)
-    expect(events.slice(4)).toEqual([
+    expect(events.slice(5)).toEqual([
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) },
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'warning' }) }
     ])
+  })
+
+  it('does not know if the agent got a message when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', turnId: 'turn-1', prompt: 'Use tabs' }
+    await expect(runtime.steerChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const steering = runtime.steerChat(message)
+    child.emit('exit', 1)
+    await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
+  it('does not know if the agent got a message that starts a turn when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
+    // The message never left, so it is known that the agent does not have it.
+    await expect(runtime.sendChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const sending = runtime.sendChat(message)
+    child.emit('exit', 1)
+    await expect(sending).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
+  it('fails to read the catalog when the host refuses it', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const answer = (response: object): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, ...response } })
+    }
+    const refused = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.catalog-rejected', error: 'That project is not open.' })
+    await expect(refused).rejects.toThrow('That project is not open.')
+
+    const catalog = { files: ['app/page.tsx'], skills: [] }
+    const read = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.cataloged', catalog })
+    await expect(read).resolves.toEqual(catalog)
   })
 
   it('notes once in a finished chat that a restarted host forgot it', () => {
@@ -255,13 +312,122 @@ describe('createHostRuntime', () => {
 
       runtime.start()
       const forced = runtime.stop()
-      await vi.advanceTimersByTimeAsync(8000)
+      await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS - 1)
+      expect(children[1]?.killed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       await forced
       expect(children[1]?.killed).toBe(true)
       expect(children).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('with agents that outlive the host', () => {
+    const host = { pid: 50, startedAt: 1 }
+    const agent = { pid: 51, startedAt: 2 }
+
+    function setup() {
+      const children: FakeChild[] = []
+      const ports: FakePort[] = []
+      const tags: string[] = []
+      let finish: (result: 'gone' | 'running') => void = () => undefined
+      const endProcesses = vi.fn(
+        (_target: ProcessTarget, _timeoutMs: number) =>
+          new Promise<'gone' | 'running'>((resolve) => {
+            finish = resolve
+          })
+      )
+      const runtime = createHostRuntime({
+        fork: (tag) => {
+          tags.push(tag)
+          const child = new FakeChild()
+          children.push(child)
+          return child
+        },
+        createChannel: () => {
+          const port2 = new FakePort()
+          ports.push(port2)
+          return { port1: new FakePort() as never, port2: port2 as never }
+        },
+        endProcesses
+      })
+      runtime.start()
+      children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [agent, { pid: 'none' }] })
+      return { runtime, children, ports, tags, endProcesses, finish: (result: 'gone' | 'running') => finish(result) }
+    }
+
+    it('ends them after a crash, and only then starts the next host and answers', async () => {
+      const { runtime, children, ports, tags, endProcesses, finish } = setup()
+      children[0]?.emit('exit', 1)
+      expect(endProcesses).toHaveBeenCalledExactlyOnceWith(
+        { roots: [{ ...host, ended: true, held: false }, agent], tags: [`${HOST_TAG}=${tags[0]}`] },
+        CRASH_END_MS
+      )
+      const heartbeat = runtime.heartbeat()
+      runtime.start()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(children).toHaveLength(1)
+
+      finish('gone')
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+      expect(children).toHaveLength(2)
+      expect(tags[1]).not.toBe(tags[0])
+      const { request } = ports[1]?.sent[0] as { request: { id: string } }
+      ports[1]?.emit('message', { data: { id: request.id, type: 'heartbeat', payload: { at: 1, count: 1 } } })
+      await expect(heartbeat).resolves.toEqual({ at: 1, count: 1 })
+    })
+
+    it('waits for them when the app closes right after a crash, and starts no other host', async () => {
+      const { runtime, children, finish } = setup()
+      children[0]?.emit('exit', 1)
+      const stopped = vi.fn()
+      const stopping = runtime.stop().then(stopped)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(stopped).not.toHaveBeenCalled()
+      finish('gone')
+      await stopping
+      expect(children).toHaveLength(1)
+    })
+
+    it.each([
+      { code: 0, calls: 0 },
+      { code: 1, calls: 1 }
+    ])('checks for them after a stop only when the host exits with an error: $code', async ({ code, calls }) => {
+      const { runtime, children, endProcesses, finish } = setup()
+      const stopping = runtime.stop()
+      children[0]?.emit('exit', code)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(endProcesses).toHaveBeenCalledTimes(calls)
+      finish('gone')
+      await stopping
+      expect(children[0]?.killed).toBe(false)
+    })
+
+    it('ends them together with a host that does not stop in time', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, endProcesses, finish } = setup()
+        const stopping = runtime.stop()
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
+        // The host is still there, so the agents are found below it.
+        const target = endProcesses.mock.calls[0]?.[0]
+        expect(target?.roots).toEqual([{ ...host, ended: false, held: true }, agent])
+        expect(endProcesses.mock.calls[0]?.[1]).toBe(LEFTOVER_END_MS)
+        expect(children[0]?.killed).toBe(false)
+        // Another program can get its number once its exit is reported, also while the agents are still being ended.
+        children[0]?.emit('exit', 1)
+        expect(target?.roots).toEqual([{ ...host, ended: true, held: false }, agent])
+        finish('running')
+        await stopping
+        expect(children[0]?.killed).toBe(true)
+        expect(report).toHaveBeenCalledOnce()
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
   })
 
   it('passes on the folder of the project', async () => {
@@ -272,16 +438,19 @@ describe('createHostRuntime', () => {
     })
     runtime.start()
     const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
-    const reply = (type: 'project.opened' | 'project.state'): void => {
+    const reply = (type: 'project.opened' | 'project.state', canonicalRoot: string): void => {
       const { request } = port2.sent.at(-1) as { request: { id: string } }
-      port2.emit('message', { data: { id: request.id, type, ...project } })
+      port2.emit('message', { data: { id: request.id, type, canonicalRoot, ...project } })
     }
+    expect(runtime.openedFolder(project.root)).toBeNull()
     const opened = runtime.openProject(project.root)
-    reply('project.opened')
+    reply('project.opened', '/tmp/one')
     await expect(opened).resolves.toEqual({ ok: true, ...project })
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/one')
     const current = runtime.getProject()
-    reply('project.state')
+    reply('project.state', '/tmp/two')
     await expect(current).resolves.toEqual(project)
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
   })
 
   it('reopens the active project after the host restarts', async () => {

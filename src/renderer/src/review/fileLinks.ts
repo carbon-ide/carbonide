@@ -74,3 +74,21 @@ export function fileLinks(text: string): TextPart[] {
   }
   return [...parts, text.slice(end)].filter((part) => part !== '')
 }
+
+/**
+ * The place that one file link of a message names, when it has a line and is in one of the `bases`. Null for every other
+ * link. A relative path belongs to the first folder, so it is in the project unless it goes up.
+ */
+export function lineInProject(link: string, bases: string[]): { path: string; line: number } | null {
+  // A path without any marks around it is a link too.
+  const place = [link, `\`${link}\``].flatMap(fileLinks).find((part) => typeof part !== 'string')
+  if (!place || place.line === null) {
+    return null
+  }
+  const { path, line } = place
+  const comparable = (name: string): string => name.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const named = comparable(path)
+  const isAbsolute = /^(?:\/|~|[a-z]:)/.test(named)
+  const isInside = !isAbsolute || bases.some((base) => named.startsWith(`${comparable(base)}/`))
+  return isInside && !named.split('/').includes('..') ? { path, line } : null
+}

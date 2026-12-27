@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fileLinks } from './fileLinks'
+import { fileLinks, lineInProject } from './fileLinks'
 import { parseCsv } from './previews'
 
 describe('fileLinks', () => {
@@ -48,6 +48,26 @@ describe('fileLinks', () => {
   ])('leaves %s as it is', (text) => {
     expect(fileLinks(text)).toEqual([text])
   })
+})
+
+describe('lineInProject', () => {
+  const BASES = ['/runs/run', 'C:\\work\\shop']
+
+  it.each([
+    ['`app/page.tsx:2`', 'app/page.tsx', 2],
+    ['[page](app/page.tsx#L3-L9)', 'app/page.tsx', 3],
+    ['/runs/run/app/page.tsx:4', '/runs/run/app/page.tsx', 4],
+    ['`c:/work/shop/app/page.tsx:5`', 'c:/work/shop/app/page.tsx', 5]
+  ])('finds the line in %s', (link, path, line) => {
+    expect(lineInProject(link, BASES)).toEqual({ path, line })
+  })
+
+  it.each(['`app/page.tsx`', '`../other/page.tsx:2`', '/runs/running/page.tsx:2', '/runs/run/../two/page.tsx:2'])(
+    'leaves %s to the preview',
+    (link) => {
+      expect(lineInProject(link, BASES)).toBeNull()
+    }
+  )
 })
 
 describe('parseCsv', () => {

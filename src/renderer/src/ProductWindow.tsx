@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
+import type { LeftOutSkill } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -13,13 +14,13 @@ import {
   type LayoutPositions,
   type ProjectChangedEvent,
   type ProjectOpenResult,
-  type SettingsPatch,
-  type ThemeName
+  type SettingsPatch
 } from '../../shared/ipc'
+import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
-import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { GraphCanvas } from './GraphCanvas'
+import { LogoMark } from './LogoMark'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
 import { useSkills } from './skills'
@@ -40,6 +41,7 @@ import {
   SearchField,
   Select,
   Status,
+  Toggle,
   Toolbar,
   ToolbarSeparator,
   type CommandItem,
@@ -88,6 +90,8 @@ function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | und
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
+  const [themes, setThemes] = useState<ThemeState | null>(null)
+  const reportedThemes = useRef<string[]>([])
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
@@ -124,13 +128,11 @@ export function ProductWindow(): ReactElement {
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
+  /** The left-out skills that the console already named, with their project. */
+  const reportedSkills = useRef(new Set<string>())
   const newestBriefs = useRef<BriefSnapshot | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
-
-  const applyTheme = useCallback((theme: ThemeName) => {
-    document.documentElement.dataset.theme = theme
-  }, [])
 
   const showProject = useCallback((root: string | null) => {
     currentProject.current = root
@@ -350,19 +352,32 @@ export function ProductWindow(): ReactElement {
     await loadGraph(Boolean(current))
   }, [api, loadGraph, showProject])
 
+  // `startTheme` shows the colors. This only has what the settings and the console say about the themes.
   useEffect(() => {
-    applyTheme(settings.theme)
-  }, [applyTheme, settings.theme])
+    if (!api) {
+      return
+    }
+    const take = (state: ThemeState): void => {
+      const reported = reportedThemes.current
+      reportedThemes.current = state.problems
+      setThemes(state)
+      for (const problem of state.problems) {
+        if (!reported.includes(problem)) {
+          pushLine(problem)
+        }
+      }
+    }
+    const stop = api.theme.onUpdated(take)
+    take(api.theme.current())
+    return stop
+  }, [api, pushLine])
 
   useEffect(() => {
     if (!api) {
       return
     }
 
-    void api.settings.get().then((next) => {
-      setSettings(next)
-      applyTheme(next.theme)
-    })
+    void api.settings.get().then(setSettings)
     void api.host
       .heartbeat()
       .then((payload) => {
@@ -424,7 +439,7 @@ export function ProductWindow(): ReactElement {
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, applyTheme, pushLine, refreshProject, takeBriefs])
+  }, [api, pushLine, refreshProject, takeBriefs])
 
   // Read them all when the window or a project opens. Updates bring the rest.
   useEffect(() => {
@@ -478,6 +493,15 @@ export function ProductWindow(): ReactElement {
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
+  const reportLeftOut = (root: string, skills: LeftOutSkill[]): void => {
+    for (const { name, reason } of skills) {
+      const key = JSON.stringify([root, name, reason])
+      if (!reportedSkills.current.has(key)) {
+        reportedSkills.current.add(key)
+        pushLine(`Left out the skill "${name}". ${reason}`)
+      }
+    }
+  }
   const delegatesAllowed = projectRoot
     ? matchesFolder(projectFolder, settings.delegateApprovals[projectRoot])
     : false
@@ -496,7 +520,8 @@ export function ProductWindow(): ReactElement {
     defaultMode,
     folder: projectFolder,
     delegates: { allowed: delegatesAllowed, allow: () => allowDelegates(true) },
-    reopen: openRecent
+    reopen: openRecent,
+    onLeftOut: reportLeftOut
   })
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
   const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
@@ -664,7 +689,7 @@ export function ProductWindow(): ReactElement {
     <div className="product-shell">
       <header className="product-shell__top">
         <p className="product-shell__wordmark">
-          <img src={logoMark} alt="" width={18} height={18} />
+          <LogoMark size={18} />
           Carbonide
         </p>
         <div className="product-shell__top-end">
@@ -751,6 +776,7 @@ export function ProductWindow(): ReactElement {
           onViewChange={(chatView) => saveSettings({ chatView })}
           diffView={settings.diffView}
           onDiffViewChange={(diffView) => saveSettings({ diffView })}
+          composer={settings.composer}
           runs={agentRuns.filter(
             (run) =>
               !projectRoot ||
@@ -801,6 +827,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
+        className="settings-dialog"
         description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
@@ -811,12 +838,58 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__preferences">
           <Select
             label="Theme"
-            value={settings.theme}
+            value={settings.theme.mode}
             options={[
-              { value: 'graphite', label: 'Graphite' },
-              { value: 'docs', label: 'Docs' }
+              { value: 'system', label: 'System' },
+              { value: 'light', label: 'Light' },
+              { value: 'dark', label: 'Dark' }
             ]}
-            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+            onValueChange={(value) =>
+              saveSettings({ theme: { mode: THEME_MODES.find((mode) => mode === value) ?? 'system' } })
+            }
+          />
+          {(['light', 'dark'] as const).map((type) => (
+            <Select
+              key={type}
+              label={type === 'light' ? 'Light theme' : 'Dark theme'}
+              value={settings.theme[type]}
+              placeholder="Choose a theme"
+              options={(themes?.themes ?? [])
+                .filter((theme) => theme.type === type)
+                .map(({ id, name }) => ({ value: id, label: name }))}
+              onValueChange={(id) => saveSettings({ theme: { [type]: id } })}
+            />
+          ))}
+          {themes?.problems.map((problem) => (
+            <p key={problem} className="chat-composer__problem">
+              {problem}
+            </p>
+          ))}
+          <Toggle
+            checked={settings.composer.liveMarkdown}
+            onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
+          >
+            Style Markdown while typing
+          </Toggle>
+          <Select
+            label="While the agent works"
+            value={settings.composer.followUp}
+            options={[
+              { value: 'queue', label: 'Queue the next message' },
+              { value: 'steer', label: 'Steer the running turn' }
+            ]}
+            onValueChange={(value) => saveSettings({ composer: { followUp: value === 'steer' ? 'steer' : 'queue' } })}
+          />
+          <Select
+            label="Send with"
+            value={settings.composer.sendKey}
+            options={[
+              { value: 'enter', label: 'Enter' },
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+            ]}
+            onValueChange={(value) =>
+              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
+            }
           />
           {projectRoot && projectFolder && agent ? (
             <Select

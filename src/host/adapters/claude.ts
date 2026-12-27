@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type UUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import type {
   CanUseTool,
@@ -27,6 +27,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
@@ -135,7 +136,7 @@ const PROBE_TIMEOUT_MS = 20000
 const VERSION_TIMEOUT_MS = 4000
 /** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
 const MCP_SERVERS_SINCE = [2, 1, 326] as const
-const CANCEL_GRACE_MS = 3000
+const SUGGESTION_WAIT_MS = 2500
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -261,13 +262,16 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    /** How long a finished turn stays open for a suggested next prompt. Zero asks for none. */
+    suggestionWaitMs?: number
     killAfterMs?: number
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
-  const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
+  const suggestionWaitMs = options.suggestionWaitMs ?? SUGGESTION_WAIT_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null
@@ -531,12 +535,17 @@ export function createClaudeAdapter(
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
+    /** The messages to a running turn that Claude has neither replayed nor answered, by id. */
+    const unconfirmed = new Set<string>()
     const subagents = new Map<string, string>()
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
     const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
     let keep = conversation.resumeAt ?? conversation.lastEntry
+    // Claude suggests nothing after the first turn or while it plans, so those turns end without a wait.
+    const suggests = suggestionWaitMs > 0 && !opensConversation && !compacting && !context.plan
+    let suggestionTimer: ReturnType<typeof setTimeout> | undefined
     let pending: Ask | null = null
     let asking: Promise<unknown> = Promise.resolve()
     let cancelled = false
@@ -672,6 +681,7 @@ export function createClaudeAdapter(
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
         forwardSubagentText: true,
+        ...(suggests ? { promptSuggestions: true } : {}),
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
@@ -689,6 +699,8 @@ export function createClaudeAdapter(
       if (message.uuid) {
         unanswered.add(message.uuid)
       }
+      // A message that arrives during the wait for a suggestion gets its own turn.
+      clearTimeout(suggestionTimer)
       input.push(message)
     }
 
@@ -698,14 +710,26 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
+      clearTimeout(suggestionTimer)
       dropPending()
-      input.end()
-      query.close()
+      const close = (): void => {
+        input.end()
+        query.close()
+      }
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
+      for (const messageId of unconfirmed) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'It is not known if Claude got your last message.',
+          messageId,
+          unknown: true
+        })
+      }
       // Claude can still write files until its process is gone.
-      void claude.waitForExit().then(() => {
+      void claude.closeAndWait(close).then(() => {
         if (cancelled) {
           emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
         } else if (error !== null) {
@@ -863,9 +887,14 @@ export function createClaudeAdapter(
 
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
       reportContext(message.modelUsage)
-      for (const uuid of message.user_message_uuids ??
-        (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
+      const named = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : null)
+      // Without names, a turn that failed or was cut short does not show which messages Claude got.
+      const confirms = named !== null || (message.subtype === 'success' && !message.is_error && !cancelled)
+      for (const uuid of named ?? [...unanswered]) {
         unanswered.delete(uuid)
+        if (confirms) {
+          unconfirmed.delete(uuid)
+        }
       }
       if (cancelled) {
         finish(null)
@@ -882,7 +911,11 @@ export function createClaudeAdapter(
       }
       // A message sent while this turn was ending still gets its own turn.
       if (unanswered.size === 0 && !message.queued_turn_count) {
-        finish(null)
+        if (suggests) {
+          suggestionTimer = setTimeout(() => finish(null), suggestionWaitMs)
+        } else {
+          finish(null)
+        }
       }
     }
 
@@ -938,6 +971,9 @@ export function createClaudeAdapter(
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
+        if (message.uuid) {
+          unconfirmed.delete(message.uuid)
+        }
         onUserMessage(message)
         if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
           checkpointed = true
@@ -946,16 +982,22 @@ export function createClaudeAdapter(
         }
       } else if (message.type === 'result') {
         onResult(message)
+      } else if (message.type === 'prompt_suggestion' && !cancelled && unanswered.size === 0) {
+        const text = message.suggestion.trim()
+        if (text) {
+          emit({ type: 'suggestion', sessionId, text })
+        }
+        finish(null)
       }
     }
 
     async function consume(): Promise<void> {
       try {
         for await (const message of query) {
-          if (ended) {
-            break
+          // The SDK ends Claude's input as soon as this loop stops, so it goes on until `finish` closes the query.
+          if (!ended) {
+            onMessage(message)
           }
-          onMessage(message)
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
@@ -980,12 +1022,15 @@ export function createClaudeAdapter(
           pending.settle(answer)
         }
       },
-      steer: async (text, attachments) => {
-        const message = await userMessage(text, attachments, randomUUID(), 'next')
+      steer: async (text, attachments, given) => {
+        const messageId = (given ?? randomUUID()) as UUID
+        const message = await userMessage(text, attachments, messageId, 'next')
         // The session can end while an attached image is being read.
         if (cancelled || ended) {
           return { ok: false, error: 'The session ended before it took the message. Send it as a new message.' }
         }
+        // Claude says only later that it got the message, so the end of the session reports one without a sign.
+        unconfirmed.add(messageId)
         send(message)
         return { ok: true }
       },

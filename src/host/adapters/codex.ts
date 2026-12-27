@@ -13,8 +13,10 @@ import {
   type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
+import { CODEX_INTERRUPT_GRACE_MS, CODEX_STEER_GRACE_MS } from '../stop-times'
 import {
   CodexMissingError,
+  CodexNoAnswerError,
   CodexRpcError,
   connectCodex,
   type CodexConnection,
@@ -38,10 +40,10 @@ import type {
   AdapterProbe,
   AdapterSessionContext,
   AdapterSessionHandle,
-  AgentAdapter
+  AgentAdapter,
+  SteerResult
 } from './types'
 
-const INTERRUPT_GRACE_MS = 5000
 const GOAL_GRACE_MS = 5000
 const COMPACT_TIMEOUT_MS = 300_000
 
@@ -134,13 +136,21 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
+/**
+ * `skills` is what the thread was told about Carbonide's skills, in a turn that Codex took. It is null when a rewind may
+ * have dropped that turn. `named` is set once the thread may have been told about any skill.
+ */
 type StoredThread = {
   threadId: string
   planned: boolean
+  skills: string | null
+  named: boolean
   /** The last turn used a model that the user chose. Codex keeps it on resume unless another one is named. */
   modelChosen: boolean
   unconfirmedRewind?: UnconfirmedRewind
 }
+
+const SKILLS_REMOVED = 'The project skills that were named earlier in this conversation were removed. Do not use them.'
 
 /** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
 function refuseWhileStopping(stored: StoredThread): void {
@@ -286,7 +296,7 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
 export function createCodexAdapter(
   options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
 ): AgentAdapter {
-  const interruptGraceMs = options.interruptGraceMs ?? INTERRUPT_GRACE_MS
+  const interruptGraceMs = options.interruptGraceMs ?? CODEX_INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
@@ -357,15 +367,19 @@ export function createCodexAdapter(
     lastItems.set(sessionId, lastWritten)
     const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
-    /** Replies to an approval that Codex has not accepted yet. */
-    const replies = new Set<{ text: string }>()
+    /** The messages to a running turn that Codex has not answered. Each entry settles one. */
+    const unanswered = new Set<(result: SteerResult) => void>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
+    /** The turn that was reported last. */
+    let reportedTurn: string | null = null
     let goalActive = false
     /** Goal changes Codex has not answered yet. The session stays open until there are none. */
     let goalRequests = 0
     let cancelling = false
+    /** Ends the session. Set while the end waits for the unanswered messages. */
+    let ending: (() => Promise<void>) | null = null
     let ended = false
     let turnStarted = false
     let limits: CodexRateLimits = {}
@@ -377,39 +391,75 @@ export function createCodexAdapter(
       }
     }
 
-    function reportUnsent(reply: { text: string }): void {
-      if (replies.delete(reply)) {
-        emit({
-          type: 'warning',
-          sessionId,
-          message: 'Codex did not take your reply. Send it as a new message.',
-          unsent: reply.text
-        })
+    /** Gives a message to a turn that runs. `settled` hears once what became of it, always before the session ends. */
+    function steerTurn(
+      steeredThread: string,
+      turnId: string,
+      input: unknown[],
+      settled: (result: SteerResult) => void
+    ): void {
+      if (!connection) {
+        settled({ ok: false, error: 'Codex is not running.' })
+        return
       }
+      const settle = (result: SteerResult): void => {
+        if (unanswered.delete(settle)) {
+          settled(result)
+          if (unanswered.size === 0) {
+            void ending?.()
+          }
+        }
+      }
+      unanswered.add(settle)
+      connection.request('turn/steer', { threadId: steeredThread, input, expectedTurnId: turnId }).then(
+        () => settle({ ok: true }),
+        (error: unknown) =>
+          settle({
+            ok: false,
+            error: error instanceof Error ? error.message : 'Codex did not take the message.',
+            ...(error instanceof CodexNoAnswerError ? { unknown: true } : {})
+          })
+      )
     }
 
+    /** With `wait`, the messages that Codex has not answered get a moment to be answered first. */
     async function finish(
       reason: 'completed' | 'cancelled' | 'error',
       error?: string,
-      pause?: AdapterUsagePause
+      pause?: AdapterUsagePause,
+      wait = true
     ): Promise<void> {
-      if (ended) {
+      if (ended || (ending && wait)) {
         return
       }
-      // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
-      replies.forEach(reportUnsent)
-      prompts.clear()
-      ended = true
-      clearTimeout(waitTimer)
-      // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
-      await connection?.closeAndWait()
-      context.emit({
-        type: 'session.ended',
-        sessionId,
-        reason,
-        ...(error ? { error } : {}),
-        ...(pause ? { usagePause: pause } : {})
-      })
+      const end =
+        ending ??
+        (async (): Promise<void> => {
+          ending = null
+          clearTimeout(waitTimer)
+          for (const settle of [...unanswered]) {
+            settle({ ok: false, error: 'Codex stopped before it answered.', unknown: true })
+          }
+          prompts.clear()
+          ended = true
+          // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
+          connection?.close()
+          await connection?.exited
+          context.emit({
+            type: 'session.ended',
+            sessionId,
+            reason,
+            ...(error ? { error } : {}),
+            ...(pause ? { usagePause: pause } : {})
+          })
+        })
+      if (wait && unanswered.size > 0) {
+        ending = end
+        clearTimeout(waitTimer)
+        waitTimer = setTimeout(end, CODEX_STEER_GRACE_MS)
+        return
+      }
+      await end()
     }
 
     const prompts = createCodexPrompts({
@@ -417,22 +467,27 @@ export function createCodexAdapter(
       emit,
       respond: (id, result) => connection?.respond(id, result),
       refuse: (id, message) => connection?.refuse(id, message),
-      tell: (askingThread, turnId, text) => {
-        const reply = { text }
-        replies.add(reply)
-        connection
-          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
-            replies.delete(reply)
+      tell: (askingThread, turnId, text, requestId) =>
+        steerTurn(askingThread, turnId, userInput(text), (result) => {
+          if (result.ok) {
+            return
+          }
+          emit({
+            type: 'warning',
+            sessionId,
+            messageId: requestId,
+            ...(result.unknown
+              ? { message: 'It is not known if Codex got your reply.', unknown: true }
+              : { message: 'Codex did not take your reply. Send it as a new message.', unsent: text })
           })
-          .catch(() => reportUnsent(reply))
-      },
+        }),
       subagentName: (askingThread) =>
         threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null,
       trusted: trustedServers(context.mcpServers)
     })
 
     function finishWhenIdle(): void {
-      if (ended || activeTurn || goalRequests > 0 || !turnStarted) {
+      if (ended || ending || activeTurn || goalRequests > 0 || !turnStarted) {
         return
       }
       if (cancelling) {
@@ -453,7 +508,16 @@ export function createCodexAdapter(
       }, GOAL_GRACE_MS)
     }
 
+    /** Codex can report a turn first with its start, its end, or the reply to `turn/start`. */
+    function reportTurn(turnId: string): void {
+      if (reportedTurn !== turnId) {
+        reportedTurn = turnId
+        emit({ type: 'turn.started', sessionId, turnId })
+      }
+    }
+
     function turnCompleted(turn: TurnRef): void {
+      reportTurn(turn.id)
       finishedTurns.add(turn.id)
       turnStarted = true
       if (activeTurn === turn.id) {
@@ -529,6 +593,10 @@ export function createCodexAdapter(
     }
 
     function onNotification(method: string, raw: unknown): void {
+      if (ending) {
+        // The outcome is decided, and only answers to messages are still of interest.
+        return
+      }
       const params = (raw ?? {}) as NotificationParams
       if (method === 'account/rateLimits/updated') {
         reportLimits(params.rateLimits)
@@ -559,6 +627,7 @@ export function createCodexAdapter(
       }
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
         // This can arrive right after a cancel, whose timer must still stop a Codex that ignores the interrupt.
         if (!cancelling) {
@@ -629,11 +698,12 @@ export function createCodexAdapter(
 
     async function setGoal(
       objective: string | null,
+      paused = false,
       onFailure: (error: unknown) => void = (error) => {
         throw error
       }
     ): Promise<void> {
-      if (!connection || !threadId || ended) {
+      if (!connection || !threadId || ended || ending) {
         throw new Error('That session is not running.')
       }
       goalRequests += 1
@@ -644,8 +714,8 @@ export function createCodexAdapter(
             goalActive = false
           })
         } else {
-          await connection.request('thread/goal/set', { threadId, objective, status: 'active' }, () => {
-            goalActive = true
+          await connection.request('thread/goal/set', { threadId, objective, status: paused ? 'paused' : 'active' }, () => {
+            goalActive = !paused
           })
         }
       } catch (error) {
@@ -662,15 +732,11 @@ export function createCodexAdapter(
       answerPermission: prompts.answerPermission,
       answerQuestion: prompts.answerQuestion,
       steer: async (text, attachments) => {
-        if (!connection || !threadId || !activeTurn) {
+        if (!threadId || !activeTurn) {
           return { ok: false, error: 'Codex has no turn running to steer.' }
         }
-        await connection.request('turn/steer', {
-          threadId,
-          input: userInput(text, attachments),
-          expectedTurnId: activeTurn
-        })
-        return { ok: true }
+        const [steeredThread, turnId, input] = [threadId, activeTurn, userInput(text, attachments)]
+        return new Promise((resolve) => steerTurn(steeredThread, turnId, input, resolve))
       },
       setGoal,
       cancel: () => {
@@ -679,14 +745,21 @@ export function createCodexAdapter(
         }
         cancelling = true
         prompts.clear()
+        if (ending) {
+          // The user stopped while the end waits, so it is reported as stopped and at once.
+          ending = null
+          finish('cancelled', undefined, undefined, false)
+          return
+        }
         if (!connection || !threadId || !activeTurn) {
           finish('cancelled')
           return
         }
         clearTimeout(waitTimer)
-        waitTimer = setTimeout(() => finish('cancelled'), interruptGraceMs)
+        const stop = (): Promise<void> => finish('cancelled', undefined, undefined, false)
+        waitTimer = setTimeout(stop, interruptGraceMs)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
-        connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(() => finish('cancelled'))
+        connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(stop)
       }
     }
 
@@ -707,8 +780,8 @@ export function createCodexAdapter(
           onNotification,
           onRequest: (id, method, params) => {
             // A cancel closed every open request, so nothing may ask the user again before the turn stops.
-            if (cancelling) {
-              connection?.refuse(id, 'The session was cancelled.')
+            if (cancelling || ending) {
+              connection?.refuse(id, cancelling ? 'The session was cancelled.' : 'The session ended.')
             } else {
               prompts.receive(id, method, params)
             }
@@ -716,9 +789,12 @@ export function createCodexAdapter(
           onExit: () => {
             // A failed start is reported by the request that was waiting.
             if (!starting) {
+              // No answer can come any more.
               finish(
                 cancelling ? 'cancelled' : 'error',
-                cancelling ? undefined : 'Codex stopped before the session finished.'
+                cancelling ? undefined : 'Codex stopped before the session finished.',
+                undefined,
+                false
               )
             }
           }
@@ -759,11 +835,13 @@ export function createCodexAdapter(
       }
       opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
-      const skills = context.instructions.filter(isSkillPointer)
-      if (!earlier && skills.length > 0) {
-        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
-        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
-        input.push({ type: 'text', text, text_elements: [] })
+      const pointers = context.instructions.filter(isSkillPointer)
+      const skills = pointers.length > 0 ? ['Project skills:', ...pointers.map(({ text }) => text)].join('\n\n') : ''
+      const told = earlier ? earlier.skills : ''
+      const named = skills !== '' || (earlier?.named ?? false)
+      if (skills !== told || (context.reloaded && skills)) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this until they change.
+        input.push({ type: 'text', text: skills || SKILLS_REMOVED, text_elements: [] })
       }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
@@ -772,6 +850,8 @@ export function createCodexAdapter(
         ...earlier,
         threadId,
         planned: planned || (earlier?.planned ?? false),
+        skills: told,
+        named,
         modelChosen: context.model !== null || (earlier?.modelChosen ?? false)
       })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
@@ -813,7 +893,7 @@ export function createCodexAdapter(
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned, modelChosen: context.model !== null })
+      threads.set(sessionId, { threadId, planned, skills, named, modelChosen: context.model !== null })
       if (context.serviceTier) {
         tiers.set(sessionId, context.serviceTier)
       } else {
@@ -822,11 +902,12 @@ export function createCodexAdapter(
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
+        reportTurn(activeTurn)
         turnStarted = true
       }
-      if (context.goal && !ended) {
+      if (context.goal && !ended && !ending) {
         // The goal follows the turn so that Codex does not begin a goal turn before the user's message.
-        void setGoal(context.goal, (error) => {
+        void setGoal(context.goal, false, (error) => {
           emit({ type: 'goal', sessionId, objective: context.goal ?? null, status: 'failed' })
           emit({
             type: 'text',
@@ -849,7 +930,8 @@ export function createCodexAdapter(
         return handle
       }
       ended = true
-      await connection?.closeAndWait()
+      connection?.close()
+      await connection?.exited
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -866,8 +948,10 @@ export function createCodexAdapter(
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { unconfirmedRewind: earlier, ...settled } = stored
-    const { threadId } = settled
+    const { unconfirmedRewind: earlier, ...rest } = stored
+    // The dropped turns can hold the last message about skills, so the next turn has to say again what applies.
+    const confirmed: StoredThread = { ...rest, skills: rest.named ? null : '' }
+    const { threadId } = confirmed
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -877,7 +961,7 @@ export function createCodexAdapter(
       throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
     }
     if (earlier && !turnIds.includes(earlier.firstDropped)) {
-      threads.set(sessionId, settled)
+      threads.set(sessionId, confirmed)
       if (earlier.turns === turns && earlier.kept === turnIds.length) {
         return
       }
@@ -889,7 +973,7 @@ export function createCodexAdapter(
       throw new Error('Codex did not list any turns to rewind.')
     }
     const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
-    threads.set(sessionId, { ...settled, unconfirmedRewind })
+    threads.set(sessionId, { ...confirmed, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -910,7 +994,7 @@ export function createCodexAdapter(
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
     }
-    threads.set(sessionId, settled)
+    threads.set(sessionId, confirmed)
   }
 
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {
@@ -920,7 +1004,7 @@ export function createCodexAdapter(
     }
     refuseWhileStopping(stored)
     const { threadId } = stored
-    if (action.type === 'goal' && action.objective !== null) {
+    if (action.type === 'goal' && action.objective !== null && !action.paused) {
       throw new Error('Send the goal with a message so Codex can start working on it.')
     }
 
@@ -953,8 +1037,12 @@ export function createCodexAdapter(
         return
       }
       if (action.type === 'goal') {
-        await connection.request('thread/goal/clear', { threadId })
-        context.emit({ type: 'goal', sessionId: context.sessionId, objective: null, status: null })
+        const { objective } = action
+        await (objective === null
+          ? connection.request('thread/goal/clear', { threadId })
+          : connection.request('thread/goal/set', { threadId, objective, status: 'paused' }))
+        const status = objective === null ? null : 'paused'
+        context.emit({ type: 'goal', sessionId: context.sessionId, objective, status })
         return
       }
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -970,8 +1058,10 @@ export function createCodexAdapter(
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      // The session counts as busy until this returns.
-      await connection.closeAndWait()
+      // The session counts as busy until this returns, and its folder until the process is gone.
+      if (!(await connection.closeAndWait())) {
+        context.hold(connection.exited)
+      }
     }
   }
 

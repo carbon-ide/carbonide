@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { PermissionMode } from '../../../shared/adapters'
-import type { ChatApi } from '../../../shared/chat'
+import type { ChatApi, LeftOutSkill } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
 import type { ChatPreferences, ThreadsApi } from '../../../shared/threads'
 import { createThreadManager, type ThreadManager, type ThreadsState } from './manager'
@@ -26,6 +26,8 @@ export type ThreadsOptions = {
   delegates?: { allowed: boolean; allow: () => void }
   /** Opens a project again. Resolves with the reason when it cannot. */
   reopen?: (root: string) => Promise<string | null>
+  /** Gets the skills that the host left out, each time the catalog of the project is read. */
+  onLeftOut?: (root: string, skills: LeftOutSkill[]) => void
 }
 
 const noSubscription = () => () => undefined
@@ -40,7 +42,7 @@ export function useThreads(
   root: string | null,
   preferences: ChatPreferences,
   notice: (text: string) => void,
-  { defaultMode = 'supervised', folder = null, delegates, reopen }: ThreadsOptions = {}
+  { defaultMode = 'supervised', folder = null, delegates, reopen, onLeftOut }: ThreadsOptions = {}
 ): OpenThreads | null {
   const [manager, setManager] = useState<ThreadManager | null>(null)
   /** Counts how often the host forgot the chats. The same path can lead to another folder, so `root` does not show it. */
@@ -53,8 +55,8 @@ export function useThreads(
   const reopening = useRef(false)
   /** The threads of the manager that was disposed last. */
   const last = useRef<typeof left>(null)
-  const latest = useRef({ preferences, notice, folder, defaultMode, delegates })
-  latest.current = { preferences, notice, folder, defaultMode, delegates }
+  const latest = useRef({ preferences, notice, folder, defaultMode, delegates, onLeftOut })
+  latest.current = { preferences, notice, folder, defaultMode, delegates, onLeftOut }
   if (folder && root !== null && (root !== knownFolder.root || !matchesFolder(folder, knownFolder.folder))) {
     setKnownFolder({ root, folder })
     if (knownFolder.folder && root === knownFolder.root) {
@@ -84,6 +86,7 @@ export function useThreads(
         return Boolean(endpoint.trim() && model.trim())
       },
       notice: (text) => latest.current.notice(text),
+      onLeftOut: (from, skills) => latest.current.onLeftOut?.(from, skills),
       onReleased: () => setReleased((count) => count + 1)
     })
     setManager(next)

@@ -35,10 +35,15 @@ import {
   type CursorSdk,
   type CursorSdkFeatures
 } from './cursor-sdk'
-import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type SteerResult
+} from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
-const DISPOSE_TIMEOUT_MS = 5000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -216,12 +221,14 @@ async function toImage(
   return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
 }
 
+/**
+ * Closes the agent, which makes the SDK signal the commands that still run. It does not wait for their exit, and does
+ * not stop what a finished command left behind, such as a server started with `&`. The SDK starts commands inside this
+ * process and takes no environment for them, so nothing tells which run a leftover belongs to. The host ends them when
+ * the app closes. After a failure the SDK reports nothing more, so the run ends anyway.
+ */
 async function closeAgent(agent: CursorAgent): Promise<void> {
-  await withTimeout(
-    agent[Symbol.asyncDispose](),
-    DISPOSE_TIMEOUT_MS,
-    'Cursor did not close the agent in time.'
-  ).catch(() => undefined)
+  await agent[Symbol.asyncDispose]().catch(() => undefined)
 }
 
 /**
@@ -468,8 +475,8 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     turn: Turn,
     agent: CursorAgent,
+    run: CursorRun,
     conversation: StoredConversation,
-    message: SDKUserMessage,
     instructions: string,
     reader: RunReader
   ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usagePause?: AdapterUsagePause }> {
@@ -478,14 +485,10 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       return { reason: 'error', error: text, ...(usagePause ? { usagePause } : {}) }
     }
     try {
-      turn.run = await agent.send(message, {
-        signal: turn.abort.signal,
-        onDelta: ({ update }) => reader.readDelta(update)
-      })
-      for await (const update of turn.run.stream()) {
+      for await (const update of run.stream()) {
         reader.read(update)
       }
-      const result = await turn.run.wait()
+      const result = await run.wait()
       if (turn.cancelled || result.status === 'cancelled') {
         return { reason: 'cancelled' }
       }
@@ -497,7 +500,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     } catch (error) {
       return turn.cancelled ? { reason: 'cancelled' } : failed(error, errorText(error))
     } finally {
-      // Stops the commands the agent left running, so none outlives the run in its worktree.
+      // Stops the commands that still run. See closeAgent for what can outlive the run.
       await closeAgent(agent)
     }
   }
@@ -577,17 +580,32 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
           : context.prompt
 
-      void runTurn(
-        context,
-        turn,
-        agent,
-        conversation,
-        images.length > 0 ? { text, images } : { text },
-        instructions,
-        reader
-      ).then((ended) => {
+      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. Without a run the
+      // start fails, so the message counts as not sent.
+      const message: SDKUserMessage = images.length > 0 ? { text, images } : { text }
+      signal?.addEventListener('abort', handle.cancel, { once: true })
+      let run: CursorRun
+      try {
+        run = await agent.send(message, {
+          signal: turn.abort.signal,
+          onDelta: ({ update }) => reader.readDelta(update)
+        })
+        if (turn.cancelled) {
+          // The cancel came before there was a run to stop.
+          await run.cancel()
+          signal?.throwIfAborted()
+        }
+      } catch (error) {
+        await closeAgent(agent)
+        const usagePause = cursorUsagePause(error)
+        throw usagePause ? new UsageLimitError(errorText(error), usagePause) : new Error(errorText(error))
+      } finally {
+        signal?.removeEventListener('abort', handle.cancel)
+      }
+      turn.run = run
+      void runTurn(context, turn, agent, run, conversation, instructions, reader).then((ended) =>
         context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-      })
+      )
       return handle
     } catch (error) {
       if (!signal?.aborted) {
@@ -606,6 +624,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       // Until the models are listed, `chooseModel` checks the level.
       effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
+      steerTextOnly: true,
       attachments: features.attachments,
       rewind: features.rewind,
       questions: false,
@@ -620,6 +639,19 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     resume: (context) => begin(context, conversations.get(context.sessionId))
   }
 }
+
+/**
+ * The errors by which Cursor says no, before or after it asked its server. Any other one, such as a lost connection, can
+ * come after the message went out.
+ */
+const STEER_REFUSALS = new Set([
+  'ConfigurationError',
+  'UnsupportedRunOperationError',
+  'FeatureUnavailableError',
+  'AuthenticationError',
+  'RateLimitError',
+  'AgentBusyError'
+])
 
 async function steer(turn: Turn, text: string, attachments: AdapterAttachment[]): Promise<SteerResult> {
   if (attachments.length > 0) {
@@ -637,6 +669,7 @@ async function steer(turn: Turn, text: string, attachments: AdapterAttachment[])
       ? { ok: false, error: 'The run ended before it took the message. Send it as a new message.' }
       : { ok: true }
   } catch (error) {
-    return { ok: false, error: errorText(error) }
+    const isRefusal = error instanceof Error && STEER_REFUSALS.has(error.name)
+    return { ok: false, error: errorText(error), ...(isRefusal ? {} : { unknown: true }) }
   }
 }

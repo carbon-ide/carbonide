@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 import { WORKSPACE_METHODS, type WorkspaceApi, type WorkspaceRequest } from '../shared/workspace'
 
@@ -69,6 +70,10 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.settingsGet),
       set: (patch: SettingsPatch) => ipcRenderer.invoke(IPC_CHANNELS.settingsSet, patch)
     },
+    theme: {
+      current: () => ipcRenderer.sendSync(IPC_CHANNELS.themeCurrent) as ThemeState,
+      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener)
+    },
     agentRun: {
       start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),
       stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
@@ -82,28 +87,38 @@ export function createCarbonideApi(): CarbonideApi {
       options: () => ipcRenderer.invoke(IPC_CHANNELS.chatOptions),
       limits: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatLimits, request),
       send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
+      steer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSteer, request),
+      control: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatControl, request),
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
+      agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
       rewind: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatRewind, request),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
-    workspace: Object.fromEntries(
+    workspace:Object.fromEntries(
       WORKSPACE_METHODS.map((method) => [
         method,
         (request: WorkspaceRequest) => ipcRenderer.invoke(IPC_CHANNELS.workspace, { method, request })
       ])
     ) as WorkspaceApi,
+    files: {
+      // A page no longer sees the path of a dropped file, so only the preload can ask for it.
+      pathFor: (file) => webUtils.getPathForFile(file),
+      describe: (paths: string[]) => ipcRenderer.invoke(IPC_CHANNELS.filesDescribe, paths),
+      save: (name: string, data: Uint8Array) => ipcRenderer.invoke(IPC_CHANNELS.filesSave, name, data),
+      pick: (what) => ipcRenderer.invoke(IPC_CHANNELS.filesPick, what),
+      preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request),
+      removeOld: (stashed) => ipcRenderer.invoke(IPC_CHANNELS.filesRemoveOld, stashed)
+    },
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
       save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),
       // The page is gone before an answer to `invoke` would arrive.
       flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
       title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
-    },
-    files: {
-      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

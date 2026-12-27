@@ -2,10 +2,12 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createEvent, fireEvent, screen, within } from '@testing-library/react'
+import { act as settle, createEvent, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import { LARGE_PASTE_BYTES, MESSAGE_LIMIT, type FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
+import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
 
 const list = () => within(screen.getByRole('navigation', { name: 'Threads' }))
@@ -103,6 +105,7 @@ describe('the thread list', () => {
     const moved = await finished(rail, 'Beta')
     const row = (title: string) => openRow(title).closest('li')!
     drop(row('Alpha'), { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('shot.png')
     expect(lines()).toEqual(['Alpha', 'Done.'])
     const id = await rail.send('Look')
     expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'image', path: '/files/shot.png' }])
@@ -115,6 +118,72 @@ describe('the thread list', () => {
       .getAllByRole('button', { name: /^(Alpha|Beta)/ })
       .map((button) => button.querySelector('.thread-list__title')?.textContent)
     expect(titles).toEqual(['Beta', 'Alpha'])
+  })
+
+  it('keeps a folder that is dropped on a row a folder, and says in the thread what it cannot take', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    const names = ['designs', 'gone.txt']
+    rail.files.describe.mockResolvedValueOnce({ files: [fileOf('/files/designs/')], errors: ['gone.txt could not be read.'] })
+    drop(openRow('Alpha').closest('li')!, {
+      files: names.map((name) => new File([''], name)),
+      types: ['Files'],
+      getData: () => ''
+    })
+    await within(await screen.findByRole('list', { name: 'Attached' })).findByText('designs')
+    expect(rail.files.describe).toHaveBeenCalledExactlyOnceWith(names.map((name) => `/files/${name}`))
+    expect(lines()).toEqual(['Alpha', 'Done.', 'gone.txt could not be read.'])
+    await rail.send('Look')
+    expect(rail.api.send.mock.lastCall?.[0].attachments).toEqual([{ kind: 'folder', path: '/files/designs' }])
+  })
+
+  it('opens the thread at the drop, holds its send until the files are read, and does not open it again', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(openRow('Alpha').closest('li')!, { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' })
+    expect(lines()).toEqual(['Alpha', 'Done.'])
+    await rail.user.type(screen.getByLabelText('Message'), 'Look{Enter}')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+
+    // The other thread does not wait, and the first one still does when the user comes back.
+    await rail.user.click(openRow('Beta'))
+    await rail.user.type(screen.getByLabelText('Message'), 'More')
+    expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
+    await rail.user.click(openRow('Alpha'))
+    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled()
+    await rail.user.click(openRow('Beta'))
+    expect(rail.api.send).toHaveBeenCalledTimes(2)
+
+    await settle(async () => read({ files: [fileOf('/files/shot.png')], errors: [] }))
+    expect(lines()).toEqual(['Beta', 'Done.'])
+    expect(screen.queryByRole('list', { name: 'Attached' })).not.toBeInTheDocument()
+    await rail.user.click(openRow('Alpha'))
+    await rail.user.click(screen.getByRole('button', { name: 'Send' }))
+    expect(rail.api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Look',
+      attachments: [{ kind: 'image', path: '/files/shot.png' }]
+    })
+  })
+
+  it('keeps an unused draft while files that were dropped on it are read', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    let read: (result: FilesResult) => void = () => undefined
+    rail.files.describe.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    drop(section('Active').getByText('New thread').closest('li')!, {
+      files: [new File([''], 'a.txt')],
+      types: ['Files'],
+      getData: () => ''
+    })
+    await rail.user.click(openRow('Alpha'))
+    await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
+    await rail.user.click(section('Active').getByText('New thread'))
+    expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
   })
 
   it('can be resized and hidden', async () => {
@@ -147,6 +216,26 @@ describe('the runs to review', () => {
     // The side chat is still on screen, so its run is not listed twice.
     await rail.open(null)
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
+  })
+
+  it('give links, images and comments their folder before a session starts again', async () => {
+    const changed: AgentRunSnapshot = { ...run('a'), changes: [{ kind: 'edited', path: 'app/page.tsx' }] }
+    const store = memoryStore()
+    const before = await setupRail('/tmp/one', store, { runs: [changed] })
+    before.publish({
+      chatId: await finished(before, 'Alpha', 'See [the page](app/page.tsx) ![shot](shot.png)'),
+      event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null }
+    })
+    before.close()
+
+    const rail = await setupRail('/tmp/one', memoryStore(store.saved), { runs: [changed] })
+    const bases = ['/runs/a', '/tmp/one']
+    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases })
+    await rail.user.click(within(log()).getByRole('button', { name: /the page/ }))
+    expect(rail.files.preview).toHaveBeenLastCalledWith({ path: 'app/page.tsx', bases })
+    await rail.user.keyboard('{Escape}')
+    await rail.user.click(screen.getByRole('button', { name: 'Comment on app/page.tsx' }))
+    expect(screen.getByRole('button', { name: 'Add comment' })).toBeInTheDocument()
   })
 
   it('keep their error and question in reach when another thread is open', async () => {
@@ -207,12 +296,16 @@ describe('the runs to review', () => {
     expect(screen.getByRole('button', { name: 'Do not resume at reset' })).toBeInTheDocument()
 
     // The host has not accepted this message yet.
-    rail.api.send.mockImplementationOnce(() => new Promise(() => undefined))
+    let refuse: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(
+      new Promise((resolve) => (refuse = () => resolve({ ok: false, error: 'The turn was stopped.' })))
+    )
     await rail.send('A mistake')
     const review = within(screen.getByRole('region', { name: 'Agent run review' }))
     await rail.user.click(review.getByRole('button', { name: action }))
     rail.emit(id, { type: 'session.ended', reason: 'cancelled' })
-    expect(screen.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    refuse()
+    expect(await screen.findByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
   })
 })
 
@@ -269,6 +362,55 @@ describe('the open thread', () => {
     expect(lines('Side conversation')).toContain('It is faster.')
     await user.click(side.getByRole('button', { name: 'Add result to thread' }))
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
+  })
+
+  it('says what the agent did not get, and sends it with the next message on request', async () => {
+    const rail = await setupRail()
+    const messages = [{ from: 'context' as const, text: 'A side result', rest: true as const }]
+    const color = ['The user refers to a thread.', 'Blue <message>', 'Red'].map((text) => ({
+      from: 'context' as const,
+      text,
+      rest: true as const,
+      linked: true as const
+    }))
+    rail.api.send.mockResolvedValueOnce({
+      ok: true,
+      leftOut: [
+        { id: 'result', thread: null, whole: true, messages },
+        { id: 'color', thread: 'Pick a color', whole: false, messages: color }
+      ]
+    })
+    const id = await rail.send('Work')
+    rail.emit(id, { type: 'session.ended', reason: 'completed' })
+    const notice = within(screen.getByRole('region', { name: 'Context that did not fit' }))
+    expect(notice.getByText(/Left out: a side chat result\./)).toBeInTheDocument()
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    for (const summary of notice.getAllByText('Show the missing text')) {
+      await rail.user.click(summary)
+    }
+    expect(notice.getByText('A side result')).toBeVisible()
+    expect(notice.getByText(/^Blue/).textContent).toBe('Blue <message>\n\nRed')
+    const result = 'Send the missing part of a side chat result with the next message'
+    const thread = 'Send the missing part of the thread "Pick a color" with the next message'
+    await rail.user.click(notice.getByRole('checkbox', { name: result }))
+    expect(notice.getByRole('checkbox', { name: result })).toBeChecked()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    let accept: () => void = () => undefined
+    rail.api.send.mockReturnValueOnce(new Promise((resolve) => (accept = () => resolve({ ok: true }))))
+    await rail.send('Go on')
+    expect(rail.api.send.mock.lastCall?.[0].added).toEqual(messages)
+    // The answer can change what is left out, so until then the text can only be read.
+    const controls = [notice.getByRole('button', { name: 'Dismiss' }), ...notice.getAllByRole('checkbox')]
+    controls.forEach((control) => expect(control).toBeDisabled())
+    await rail.user.click(notice.getAllByText('Show the missing text')[0]!)
+    expect(notice.getByText('A side result')).not.toBeVisible()
+    accept()
+    await waitFor(() => expect(notice.getByRole('button', { name: 'Dismiss' })).toBeEnabled())
+    expect(notice.getByRole('checkbox', { name: thread })).toBeEnabled()
+    expect(notice.queryByRole('checkbox', { name: result })).not.toBeInTheDocument()
+    expect(notice.getByRole('checkbox', { name: thread })).not.toBeChecked()
+    await rail.user.click(notice.getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('region', { name: 'Context that did not fit' })).not.toBeInTheDocument()
   })
 
   it('forgets a selected passage when another thread opens', async () => {
@@ -350,7 +492,25 @@ describe('the open thread', () => {
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
   })
 
-  it('pastes line breaks next to a thread reference as spaces, so the next paste lands at the cursor', async () => {
+  it('keeps the edit of a queued message while another thread is open', async () => {
+    const { api, user, send, emit } = await setupRail()
+    const id = await send('Alpha')
+    await user.type(screen.getByLabelText('Message'), 'Frist{Enter}')
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+    await user.clear(screen.getByLabelText('Edit queued message'))
+    await user.type(screen.getByLabelText('Edit queued message'), 'First')
+    await user.click(screen.getByRole('button', { name: 'New thread' }))
+    expect(screen.queryByLabelText('Edit queued message')).not.toBeInTheDocument()
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await user.click(openRow('Alpha'))
+    expect(screen.getByLabelText('Edit queued message')).toHaveValue('First')
+    expect(api.send).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ chatId: id, prompt: 'First' }))
+  })
+
+  it('keeps the line breaks next to a thread reference, and the next paste lands at the cursor', async () => {
     const rail = await setupRail()
     const id = await finished(rail, 'Alpha')
     await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
@@ -358,11 +518,38 @@ describe('the open thread', () => {
     await rail.user.type(message, 'Compare with B')
     message.setSelectionRange(8, 8)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) one\ntwo\r\nthree`)
-    expect(message).toHaveValue('Compare one two threewith B')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith B')
     expect([message.selectionStart, message.selectionEnd]).toEqual([21, 21])
     message.setSelectionRange(27, 27)
     await rail.user.paste(`[Alpha](carbonide://thread/${id}) end`)
-    expect(message).toHaveValue('Compare one two threewith Bend')
+    expect(message).toHaveValue('Compare one\ntwo\nthreewith Bend')
+  })
+
+  it('attaches a large text that has a thread reference as a file', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    await rail.user.click(screen.getByLabelText('Message'))
+    const rest = 'x'.repeat(LARGE_PASTE_BYTES)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id}) ${rest}`)
+    expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument()
+    expect(screen.getByLabelText('Message')).toHaveValue('')
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
+  it('attaches no empty file for a paste of only a thread reference into a message over the limit', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    const message = screen.getByLabelText('Message')
+    const long = 'x'.repeat(MESSAGE_LIMIT + 1)
+    fireEvent.change(message, { target: { value: long } })
+    await rail.user.click(message)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id})`)
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+    await settle(async () => undefined)
+    expect(screen.queryByText('pasted-text.txt')).not.toBeInTheDocument()
+    expect(message).toHaveValue(long)
   })
 
   it('cuts a long chip label, so its remove button stays in view', async () => {
@@ -374,7 +561,7 @@ describe('the open thread', () => {
     await finished(rail, 'Alpha')
     const name = `${'W'.repeat(180)}.png`
     drop(openRow('Alpha').closest('li')!, { files: [new File([''], name)], types: ['Files'], getData: () => '' })
-    const label = getComputedStyle(screen.getByText(name))
+    const label = getComputedStyle(await screen.findByText(name))
     expect([label.minWidth, label.overflow, label.textOverflow]).toEqual([
       expect.stringMatching(/^0(px)?$/),
       'hidden',
@@ -595,6 +782,36 @@ describe('the open thread', () => {
     await rail.user.click(limit.getByRole('button', { name: 'Resume' }))
     expect(rail.api.send).toHaveBeenCalledTimes(2)
     expect(section('Working').getByText('Work')).toBeInTheDocument()
+  })
+
+  it('offers only Send again for a message that the agent may have got, also at a usage limit', async () => {
+    const rail = await setupRail()
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    rail.api.send.mockResolvedValueOnce({ ok: false, error: 'Host process exited', unknown: true })
+    await rail.send('Go on')
+    expect(await screen.findByRole('button', { name: 'Send again' })).toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getAllByRole('button').map((button) => button.textContent)).toEqual(['Snooze until reset'])
+  })
+
+  it('says in the snooze menu that the thread still resumes at the reset, and turns that off there', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { preferences: { onLimit: 'resume' } })
+    const id = await rail.send('Work')
+    const resetsAt = Math.round(Date.now() / 1000) + 3600
+    rail.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt } })
+    await act(rail, 'Work', 'Snooze…')
+    const menu = within(list().getByRole('group', { name: 'Snooze' }))
+    expect(menu.getByText(/still resumes when its usage limit resets/)).toBeInTheDocument()
+
+    await rail.user.click(menu.getByRole('button', { name: 'Do not resume at reset' }))
+    expect(menu.queryByText(/still resumes/)).not.toBeInTheDocument()
+    const limit = within(screen.getByRole('region', { name: 'Usage limit' }))
+    expect(limit.getByRole('button', { name: 'Resume at reset' })).toBeInTheDocument()
+    // The menu stays open, so the thread can be snoozed next.
+    await rail.user.click(menu.getByRole('button', { name: 'Until tomorrow' }))
+    expect(section('Snoozed').getByText('Work')).toBeInTheDocument()
   })
 
   it('offers to resume at the reset only while the provider that hit the limit is chosen', async () => {

@@ -6,11 +6,15 @@ import {
   type SubagentStatus
 } from './adapters'
 import {
+  isChatFile,
   isChatId,
   isChatMessages,
+  isLeftOutContext,
   isModelChoice,
   parseModelPreferences,
+  type ChatFile,
   type ChatMessage,
+  type LeftOutContext,
   type ModelChoice,
   type ModelPreferences
 } from './chat'
@@ -37,12 +41,37 @@ export type ReviewComment = {
   text: string
 }
 
+export type ChosenModel = { provider: AdapterProvider; id: string; label: string }
+
+const CHIP_KINDS = ['file', 'project', 'thread', 'model', 'quote', 'review'] as const
+
+/** Something the message refers to besides its text and files. */
+export type ContextChip = {
+  id: string
+  kind: (typeof CHIP_KINDS)[number]
+  label: string
+  /** What the agent reads. A model chip has none, because it only chooses who answers. */
+  text?: string
+  /** The path in the text, if it has one. */
+  path?: string
+  model?: ChosenModel
+}
+
 export type ThreadText = {
   /** `side` is a result that the user added from a side chat or a child thread. */
   kind: 'user' | 'agent' | 'reasoning' | 'plan' | 'note' | 'error' | 'side'
   text: string
+  /** Names a message of the conversation. Its copy in a fork or side chat keeps it. */
+  id?: string
   /** Absolute paths of the files sent with a user message. */
   files?: string[]
+  /** What the composer knew about those files. */
+  attached?: ChatFile[]
+  chips?: ContextChip[]
+  /** Names a message to a running turn, so a later warning can say what became of it. */
+  messageId?: string
+  /** Set when nothing says if the agent got the message. `resent` is one that the user sent again. */
+  delivery?: 'unknown' | 'resent'
   threads?: ThreadLink[]
   /** The messages of those threads as they were sent, for a session that has to go on without the earlier one. */
   linked?: ChatMessage[]
@@ -81,7 +110,10 @@ export type ThreadSubagent = {
   items?: Array<ThreadText | ThreadTool>
 }
 
-export type ThreadItem = ThreadText | ThreadTool | ThreadSubagent
+/** An image or video from the agent. The text is its path. */
+export type ThreadMedia = { kind: 'media'; text: string }
+
+export type ThreadItem = ThreadText | ThreadMedia | ThreadTool | ThreadSubagent
 
 /** A message the user has not sent yet. */
 export type ThreadDraft = {
@@ -89,12 +121,18 @@ export type ThreadDraft = {
   /** The passage that a side chat asks about. */
   quote: string | null
   files: string[]
+  /** What is known about those files. */
+  attached?: ChatFile[]
+  chips?: ContextChip[]
   threads: ThreadLink[]
   /** Plan texts of the agent that the message quotes. */
   citations?: string[]
   /** Review comments on files, which go at the end of the message. */
   comments?: ReviewComment[]
 }
+
+/** With `send`, it goes with the next message. */
+export type ThreadLeftOut = LeftOutContext & { send: boolean }
 
 /** All times are Unix milliseconds. */
 export type Thread = {
@@ -124,6 +162,13 @@ export type Thread = {
   context: ChatMessage[]
   /** Text added since the last message that the agent has not received. */
   undelivered: ChatMessage[]
+  /** Added context that did not fit in the messages so far. There is one entry for each id. */
+  leftOut?: ThreadLeftOut[]
+  /**
+   * The part of `leftOut` that went with the last message, by itself or in the whole of its thread. It goes back there
+   * when the agent does nothing with it.
+   */
+  sentRest?: ThreadLeftOut[]
   draft: ThreadDraft
   createdAt: number
   activeAt: number
@@ -143,6 +188,8 @@ export type Thread = {
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
   /** Set on a side chat and on a child thread. */
   parentId: string | null
+  /** The thread whose conversation this one goes on from, when `parentId` does not name it. */
+  forkOf?: { id: string }
   /** The agent of the parent started this child thread. Its permission mode is never wider than that of the parent. */
   delegated?: true
 }
@@ -227,15 +274,17 @@ export const EMPTY_DRAFT: ThreadDraft = { text: '', quote: null, files: [], thre
 
 export const EMPTY_THREAD_STORE: ThreadStore = { version: THREADS_VERSION, openThreadId: null, threads: [] }
 
-/** Nothing was sent yet. */
+/** Nothing was sent yet. A command can leave a note in a thread before its first message. */
 export function isDraft(thread: Thread): boolean {
-  return thread.items.length === 0
+  return thread.items.every((item) => item.kind === 'note')
 }
 
+/** Nobody used the thread yet. A main thread with a context is a fork, which has the conversation that it goes on from. */
 export function isEmptyDraft(thread: Thread): boolean {
-  const { text, quote, files, threads, citations = [], comments = [] } = thread.draft
-  const attached = files.length + threads.length + citations.length + comments.length
-  return isDraft(thread) && !text.trim() && quote === null && attached === 0
+  const { text, quote, files, threads, chips = [], citations = [], comments = [] } = thread.draft
+  const attached = files.length + threads.length + chips.length + citations.length + comments.length
+  const isFork = thread.parentId === null && thread.context.length > 0
+  return isDraft(thread) && !isFork && !text.trim() && quote === null && attached === 0
 }
 
 const TEXT_KINDS: readonly unknown[] = [
@@ -292,9 +341,40 @@ function isReviewComment(value: unknown): value is ReviewComment {
   )
 }
 
+function isOptionalString(value: unknown): value is string | undefined {
+  return value === undefined || typeof value === 'string'
+}
+
+function isChatFiles(value: unknown): value is ChatFile[] {
+  return Array.isArray(value) && value.every(isChatFile)
+}
+
+function isChips(value: unknown): value is ContextChip[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (chip) =>
+        isRecord(chip) &&
+        typeof chip.id === 'string' &&
+        CHIP_KINDS.some((kind) => kind === chip.kind) &&
+        typeof chip.label === 'string' &&
+        isOptionalString(chip.text) &&
+        isOptionalString(chip.path) &&
+        (chip.model === undefined ||
+          (isRecord(chip.model) &&
+            isAdapterProvider(chip.model.provider) &&
+            typeof chip.model.id === 'string' &&
+            typeof chip.model.label === 'string'))
+    )
+  )
+}
+
 function isThreadItem(value: unknown): value is ThreadItem {
   if (!isRecord(value)) {
     return false
+  }
+  if (value.kind === 'media') {
+    return typeof value.text === 'string'
   }
   if (value.kind === 'tool') {
     return (
@@ -321,7 +401,12 @@ function isThreadItem(value: unknown): value is ThreadItem {
   return (
     TEXT_KINDS.includes(value.kind) &&
     typeof value.text === 'string' &&
+    isOptionalString(value.id) &&
     (value.files === undefined || isStrings(value.files)) &&
+    (value.attached === undefined || isChatFiles(value.attached)) &&
+    (value.chips === undefined || isChips(value.chips)) &&
+    isOptionalString(value.messageId) &&
+    (value.delivery === undefined || value.delivery === 'unknown' || value.delivery === 'resent') &&
     (value.threads === undefined || isLinks(value.threads)) &&
     (value.linked === undefined || isChatMessages(value.linked)) &&
     (value.asked === undefined || value.asked === true) &&
@@ -338,6 +423,8 @@ function isThreadDraft(value: unknown): value is ThreadDraft {
     typeof value.text === 'string' &&
     isTextOrNull(value.quote) &&
     isStrings(value.files) &&
+    (value.attached === undefined || isChatFiles(value.attached)) &&
+    (value.chips === undefined || isChips(value.chips)) &&
     isLinks(value.threads) &&
     (value.citations === undefined || isStrings(value.citations)) &&
     (value.comments === undefined || (Array.isArray(value.comments) && value.comments.every(isReviewComment)))
@@ -358,6 +445,13 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
+function isLeftOut(value: unknown): value is ThreadLeftOut[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => isRecord(entry) && typeof entry.send === 'boolean' && isLeftOutContext(entry))
+  )
+}
+
 export function isThread(value: unknown): value is Thread {
   return (
     isRecord(value) &&
@@ -376,6 +470,8 @@ export function isThread(value: unknown): value is Thread {
     value.items.every(isThreadItem) &&
     isChatMessages(value.context) &&
     isChatMessages(value.undelivered) &&
+    (value.leftOut === undefined || isLeftOut(value.leftOut)) &&
+    (value.sentRest === undefined || isLeftOut(value.sentRest)) &&
     isThreadDraft(value.draft) &&
     isTime(value.createdAt) &&
     isTime(value.activeAt) &&
@@ -388,6 +484,7 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
     isTextOrNull(value.parentId) &&
+    (value.forkOf === undefined || (isRecord(value.forkOf) && isChatId(value.forkOf.id))) &&
     (value.delegated === undefined || value.delegated === true)
   )
 }
