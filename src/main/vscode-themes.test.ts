@@ -190,6 +190,21 @@ describe('createVsCodeThemes', () => {
     expect(found.find(list[0]?.key ?? '')?.root).toBe(join(extensions, 'p.nord-1.10.0'))
   })
 
+  it('takes the later version when two editors have the same extension', () => {
+    const manifest = extension({ contributes: { themes: [{ label: 'Nord', path: './nord.json' }] } })
+    const later = folderWith({ 'p.nord-1.10.0/package.json': manifest })
+    const older = folderWith({ 'p.nord-1.9.0/package.json': manifest })
+    for (const folders of [
+      [later, older],
+      [older, later]
+    ]) {
+      const found = createVsCodeThemes(folders)
+      const list = found.list()
+      expect(list).toHaveLength(1)
+      expect(found.find(list[0]?.key ?? '')?.root).toBe(join(later, 'p.nord-1.10.0'))
+    }
+  })
+
   it('looks in the folders of VS Code for each system', () => {
     expect(extensionFolders('linux', '/home/me', {})).toContain(join('/home/me', '.vscode', 'extensions'))
     expect(extensionFolders('darwin', '/Users/me', {}).join()).toContain('Visual Studio Code.app')

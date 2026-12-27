@@ -345,9 +345,7 @@ function folderNames(folder: string): string[] {
   try {
     const removed = readJson(folder, join(folder, '.obsolete'))
     const obsolete = removed.ok && isRecord(removed.value) ? removed.value : {}
-    return readdirSync(folder)
-      .filter((name) => !name.startsWith('.') && !obsolete[name])
-      .sort(byVersion.compare)
+    return readdirSync(folder).filter((name) => !name.startsWith('.') && !obsolete[name])
   } catch {
     // This VS Code is not installed.
     return []
@@ -403,10 +401,12 @@ export function createVsCodeThemes(folders: readonly string[] = extensionFolders
   let sources = new Map<string, VsCodeSource>()
   return {
     list: () => {
-      // Two versions of an extension can be there. The later one takes the place of the other.
+      // Two versions of an extension can be there, also in two editors. The later one takes the place of the other.
       const found = new Map(
         folders
-          .flatMap((folder) => folderNames(folder).flatMap((name) => extensionThemes(join(folder, name))))
+          .flatMap((folder) => folderNames(folder).map((name) => ({ folder, name })))
+          .sort((one, other) => byVersion.compare(one.name, other.name))
+          .flatMap(({ folder, name }) => extensionThemes(join(folder, name)))
           .map((entry) => [entry.id, entry])
       )
       sources = new Map()
