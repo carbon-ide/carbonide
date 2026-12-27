@@ -121,8 +121,11 @@ export function FileView({
   const isChanged = draft !== null && isDraftChanged(draft)
   // Also without a text, because the agent can write content that is not text.
   const isStale = draft !== null && file !== null && file.hash !== draft.base
-  /** Nothing of the user would be lost, so the new text can take the place of the old one. */
-  const canFollow = isStale && (!isChanged || current === draft.text)
+  /**
+   * Nothing of the user would be lost, so the new text can take the place of the old one. Equal texts do not count once
+   * the user typed next to the text of the agent, because they can still be typing.
+   */
+  const canFollow = isStale && (!isChanged || (draft.before !== null && current === draft.text))
   // Before the browser paints, so the old editor is never on screen together with the new file.
   useLayoutEffect(() => {
     // Not during a request, because the draft must still be the same when that fails.

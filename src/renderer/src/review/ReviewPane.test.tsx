@@ -534,6 +534,25 @@ describe('a file that the user and the agent both changed', () => {
     expect(mine()).toHaveValue(`${merged} more`)
   })
 
+  it('stays open while the user types through the text of the agent', async () => {
+    const { user, workspace, id, emit, send, click, editor } = await setupEditor()
+    await user.type(editor(), 'mine')
+    await send('Go on')
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await screen.findByRole('region', { name: /^Two versions/ })
+    const mine = versions().getByRole('textbox', { name: 'Your text' })
+    await user.clear(mine)
+    await user.type(mine, 'agent{Enter}')
+    expect(mine).toHaveValue('agent\n')
+    // Goes on in the focused text area, which must still be the same one.
+    await user.keyboard('mine')
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toBe(mine)
+    expect(mine).toHaveValue('agent\nmine')
+    await click('Keep my text', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'agent\nmine', hash: 'h2' })
+  })
+
   it('says that the file changed again when a choice comes too late, and keeps the merged text', async () => {
     const { workspace, click, pane, answer, read } = await keepAndReopen('!', 'one\nmine!')
     await click('All files')
