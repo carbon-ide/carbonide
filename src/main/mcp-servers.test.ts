@@ -304,6 +304,16 @@ describe('a server with a sign-in page', () => {
     expect(readFileSync(secretsPath(dir), 'utf8').trim()).toBe('{}')
   })
 
+  it('signs in to no server on another computer without https, because no session would take it then', async () => {
+    const open = vi.fn(async () => ({ tokens: { access_token: 'x', token_type: 'Bearer' } }) as McpLogin)
+    const store = testStore(newDir(), { signIn: { open, renew: async (_url, login) => login } })
+    const url = 'http://mcp.internal:8080/mcp'
+    store.save(site({ url }))
+    await expect(store.signIn('web')).resolves.toEqual({ ok: false, error: expect.stringContaining('must use https') })
+    expect(open).not.toHaveBeenCalled()
+    await expect(store.resolve()).resolves.toEqual({ servers: { web: { type: 'http', url } }, problems: [] })
+  })
+
   it('stays signed out when the user refuses, and leaves a server out when its login ended', async () => {
     const { url } = await startServer()
     const refused = testStore(newDir(), {

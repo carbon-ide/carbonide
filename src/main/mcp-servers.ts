@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { AdapterMcpServers } from '../shared/adapters'
+import { mcpHeadersStayPrivate, type AdapterMcpServers } from '../shared/adapters'
 import { mcpProblem, type McpResult, type McpServerInput, type SavedMcpServer } from '../shared/mcp'
 import type { McpLogin } from './mcp-login'
 import { readSettings, updateSettings } from './persist'
@@ -175,6 +175,10 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
       const server = saved().find((entry) => entry.name === name)
       if (!server || server.type === 'stdio') {
         return failed('Only a server with a URL has a sign-in page.')
+      }
+      // The login goes into a header, and no session takes a server that would send one in the open.
+      if (!mcpHeadersStayPrivate({ type: server.type, url: server.url, headers: { Authorization: '' } })) {
+        return failed('A server that you sign in to must use https.')
       }
       if (!cipher.available()) {
         return failed(NO_KEYCHAIN)
