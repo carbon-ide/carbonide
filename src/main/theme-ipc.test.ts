@@ -1,8 +1,9 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { dialog, shell } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { IPC_CHANNELS } from '../shared/ipc'
 import { setThemeColor, type ThemeImported, type ThemeMade } from '../shared/themes'
 import { registerThemeIpc } from './theme-ipc'
@@ -90,6 +91,15 @@ describe('theme IPC', () => {
     const own = join(themesFolder(dir), 'kelp.json')
     vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: own })
     expect(await call(IPC_CHANNELS.themeShare, 'kelp')).toMatchObject({ ok: false })
+  })
+
+  it.runIf(canCreateSymlink())('does not share over the theme file through a link', async () => {
+    const link = join(dir, 'link')
+    symlinkSync(themesFolder(dir), link)
+    vi.mocked(dialog.showSaveDialog).mockResolvedValueOnce({ canceled: false, filePath: join(link, 'kelp.json') })
+    expect(await call(IPC_CHANNELS.themeShare, 'kelp')).toMatchObject({
+      error: expect.stringContaining('the theme file itself') as string
+    })
   })
 
   it('opens the themes folder, and says when that fails', async () => {

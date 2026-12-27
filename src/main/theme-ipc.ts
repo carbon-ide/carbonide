@@ -1,6 +1,6 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
 import { existsSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { realpath, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { IPC_CHANNELS } from '../shared/ipc'
 import type {
@@ -16,6 +16,9 @@ import type { Themes } from './themes'
 import { chosenVsCodeTheme, convertVsCodeTheme, createVsCodeThemes, type VsCodeThemes } from './vscode-themes'
 
 const NOT_VALID: ThemeFailure = { ok: false, error: 'That theme is not valid.' }
+
+/** The path without links. A file that is not there yet keeps the path that it was given. */
+const realPath = (path: string): Promise<string> => realpath(path).catch(() => resolve(path))
 
 /** Answers what the window asks about theme files. The window names themes by their id, never by a path. */
 export function registerThemeIpc(
@@ -79,7 +82,7 @@ export function registerThemeIpc(
     if (canceled || !filePath) {
       return { ok: true, path: null }
     }
-    if (resolve(filePath) === resolve(theme.path)) {
+    if ((await realPath(filePath)) === (await realPath(theme.path))) {
       return { ok: false, error: 'This is the theme file itself. Choose another place for the copy.' }
     }
     try {
