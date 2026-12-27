@@ -349,8 +349,21 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const turns = new Map<string, Turn>()
   /** The last turn that got each run. Only that one may make the run ready for review. */
   const owners = new Map<string, Turn>()
+  /** The turns that did not start, by run, while their agent is still open and can write in the run. */
+  const openDiscards = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
+
+  sessions.onWorkChanged(() => {
+    for (const [runId, turn] of [...openDiscards]) {
+      const folder = agentRuns.folder(runId)
+      if (!folder || !sessions.worksIn(folder)) {
+        openDiscards.delete(runId)
+        // Reads the run again, because the agent can have written to it since the turn failed.
+        void reviewRun(runId, turn, true)
+      }
+    }
+  })
 
   function publishTurn({ chat, id }: Turn): void {
     if (!chat.released) {
@@ -710,7 +723,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
   }
 
-  /** Reads the edits of a turn that ended, so the user can accept or discard them. */
+  /**
+   * Reads the edits of a turn that ended, so the user can accept or discard them. With `discardUnchanged` a run without
+   * edits goes away, but only once no agent is open in it any more.
+   */
   async function reviewRun(runId: string, turn: Turn, discardUnchanged = false): Promise<void> {
     await inProjectQueue(() => {
       if (owners.get(runId) !== turn) {
@@ -718,7 +734,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return
       }
       const reviewed = agentRuns.stop(runId, project()?.root)
-      if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
+      const folder = agentRuns.folder(runId)
+      if (discardUnchanged && folder && sessions.worksIn(folder)) {
+        openDiscards.set(runId, turn)
+      } else if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
         agentRuns.discard(runId)
       }
       publishRuns()
