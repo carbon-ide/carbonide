@@ -165,8 +165,8 @@ const STOPPED = 'The turn was stopped before the agent started.'
 const HOST_RESTART_TRIES = 3
 /** How long a restart waits before it looks again for processes that are left. */
 const RESTART_PAUSE_MS = 1000
-const restartWaits = (left: HostProcesses): string =>
-  `The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying. If this takes long, end ${processNames([left])} yourself, or restart Carbonide.`
+const RESTART_WAITS =
+  'The background process has not started again yet, because an old agent is still running. Carbonide keeps trying to end it.'
 /** The pauses between the looks for old agents after a restart. Later, only an action looks for them. */
 const WRITER_LOOK_PAUSES_MS = [1000, 5000, 15_000, 30_000, 60_000]
 /** More names than this would hide the rest of the message. */
@@ -542,7 +542,7 @@ export function createHostRuntime(options: {
         // Without a process list, the end of the host itself is all that can be known.
         const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exitedAt !== undefined)
         if (!canStart() && !stopped) {
-          notice(restartWaits(left))
+          notice(RESTART_WAITS)
         }
         // Each round has more time, for a computer that is slow to list its processes.
         for (let round = CRASH_END_MS; !canStart() && !stopped; round = Math.min(round * 2, LONGEST_LIST_MS)) {

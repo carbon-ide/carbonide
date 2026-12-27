@@ -221,7 +221,7 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
       const notices: string[] = []
       runtime.onNotice((text) => notices.push(text))
       const restarting = runtime.restart(tags[0] ?? '')
-      await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('It keeps trying')]), { timeout: 15_000 })
+      await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')]), { timeout: 15_000 })
       expect(hosts[0]?.exitCode).toBe(1)
       expect(pids.filter(isRunning)).toEqual([server])
       expect(hosts).toHaveLength(1)

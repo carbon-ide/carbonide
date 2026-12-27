@@ -906,7 +906,7 @@ describe('createHostRuntime', () => {
         expect(children).toHaveLength(2)
         expect(restarted).toHaveBeenCalledOnce()
         // It is not a crash, so the only line says why the restart takes long.
-        expect(notices).toEqual([expect.stringContaining('It keeps trying')])
+        expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')])
       } finally {
         report.mockRestore()
         vi.useRealTimers()
@@ -992,7 +992,7 @@ describe('createHostRuntime', () => {
         await vi.advanceTimersByTimeAsync(0)
         expect(children).toHaveLength(2)
         expect(notices).toEqual([
-          expect.stringContaining('It keeps trying'),
+          expect.stringContaining('Carbonide keeps trying'),
           expect.stringContaining('could not list the running processes')
         ])
       } finally {
