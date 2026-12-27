@@ -24,16 +24,16 @@ function hasNextDependency(json: unknown): boolean {
 
 const MAX_MANIFEST_BYTES = 1_000_000
 
-/** What Git and Carbonide's brief skills put into a project that has no code yet. */
-const NOT_CODE = new Set(['.git', '.carbon', '.claude', 'AGENTS.md', '.DS_Store'])
+/** Text files, and the usual names without an ending. */
+const NOT_CODE = /\.(?:mdx?|txt)$|^(?:authors|changelog|contributing|copying|licen[cs]e|notice|readme)$/i
 
-/** A git repository without any code yet, which an agent can fill. */
+/** A git repository without any code yet, which an agent can fill. Only the entries in its root count. */
 export function isNewRepository(root: string): boolean {
   try {
     const entries = readdirSync(root, { withFileTypes: true })
     return (
       entries.some((entry) => entry.name === '.git' && entry.isDirectory()) &&
-      entries.every(({ name }) => NOT_CODE.has(name))
+      entries.every((entry) => entry.name.startsWith('.') || (!entry.isDirectory() && NOT_CODE.test(entry.name)))
     )
   } catch {
     return false

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -55,6 +55,25 @@ describe('isNextProject', () => {
     writeFileSync(join(root, 'AGENTS.md'), '')
     expect(isNextProject(root)).toBe(true)
 
+    writeFileSync(join(root, 'main.py'), '')
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+  })
+
+  it('accepts a new git repository with only documents and dotfiles, and rejects one with code', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-new-docs-'))
+    mkdirSync(join(root, '.git'))
+    mkdirSync(join(root, '.vscode'))
+    for (const name of ['SPEC.md', '.env.local', 'README.md', 'LICENSE', 'notice', 'Notes.TXT', '.gitignore']) {
+      writeFileSync(join(root, name), '')
+    }
+    expect(isNextProject(root)).toBe(true)
+
+    for (const folder of ['src', 'docs.md']) {
+      mkdirSync(join(root, folder))
+      expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+      rmdirSync(join(root, folder))
+    }
+    expect(isNextProject(root)).toBe(true)
     writeFileSync(join(root, 'main.py'), '')
     expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
   })
