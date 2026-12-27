@@ -19,8 +19,11 @@ export function readTheme(): FrameTheme {
   }
 }
 
-/** Runs before the page. It follows the theme of the app and says how high the page is. */
-const HELPER = `
+/**
+ * Runs before the page. It follows the theme of the app and says how high the page is. The braces keep its names free
+ * for the scripts of the page.
+ */
+const HELPER = `{
 addEventListener('message', ({ source, data }) => {
   if (source === parent && data && data.type === 'carbonide.theme') {
     const { style } = document.documentElement
@@ -28,19 +31,30 @@ addEventListener('message', ({ source, data }) => {
     for (const [name, value] of Object.entries(data.tokens)) style.setProperty(name, value)
   }
 })
+const post = (height) => parent.postMessage({ type: 'carbonide.size', height }, '*')
 let frame = innerHeight
 let page = 0
+// How much the frame just grew. Growth of the page soon after that can come from the frame.
+let grown = 0
+let settled
 let loops = 0
+addEventListener('resize', () => {
+  grown = innerHeight - frame
+  frame = innerHeight
+  clearTimeout(settled)
+  settled = setTimeout(() => { grown = 0 }, 100)
+})
 new ResizeObserver(() => {
   const height = Math.ceil(document.documentElement.getBoundingClientRect().height)
   if (height === page) return
   // A page with a height such as 100vh and a margin grows with the frame each time, and never fits.
-  loops = innerHeight > frame && height - page >= innerHeight - frame ? loops + 1 : 0
-  frame = innerHeight
+  loops = grown > 0 && height - page >= grown ? loops + 1 : 0
   page = height
-  if (loops < 3) parent.postMessage({ type: 'carbonide.size', height }, '*')
+  if (loops < 2) post(height)
+  // A page that grew on its own at the same moments fits after this. One that follows the frame grows only once more.
+  else if (loops === 2) setTimeout(() => post(page), 300)
 }).observe(document.documentElement)
-`
+}`
 
 /** The whole page that the frame shows. The values of the theme come from the app and not from the agent. */
 export function framePage(html: string, { dark, tokens }: FrameTheme): string {

@@ -103,18 +103,24 @@ describe('SandboxFrame', () => {
     expect(onMessage).toHaveBeenCalledExactlyOnceWith({ type: 'other' }, expect.any(Function))
   })
 
-  it.each([
-    ['stays small for a page that is always higher than its frame', (frame: number) => frame + 24, 232],
-    ['stays small for a page that is a multiple of its frame', (frame: number) => frame * 1.2, 277],
-    ['fits a page that is partly as high as its frame', (frame: number) => 200 + frame / 2, 400],
-    ['fits a page with a height of its own', () => 500, 500]
+  const rows = (every: number) => (_frame: number, time: number) => Math.min(100 + 30 * Math.floor(time / every), 490)
+  it.each<[string, (frame: number, time: number) => number, number]>([
+    ['stays small for a page that is always higher than its frame', (frame) => frame + 24, 232],
+    ['stays small for a page that is a multiple of its frame', (frame) => frame * 1.2, 277],
+    ['fits a page that is partly as high as its frame', (frame) => 200 + frame / 2, 400],
+    ['fits a page with a height of its own', () => 500, 500],
+    ['fits a page that adds equal rows slowly', rows(480), 490],
+    ['fits a page that adds equal rows while its frame grows', rows(48), 490],
+    ['fits a page that adds an equal row each time it is drawn', rows(16), 490]
   ])('%s', (_what, heightIn, expected) => {
     // Runs the script of the page in a frame that takes each height that the script asks for.
     const [, script = ''] = /<script>([\s\S]*?)<\/script>/.exec(framePage('', readTheme())) ?? []
     let observe: () => void = () => undefined
+    let resize: () => void = () => undefined
+    let time = 0
     const view = { innerHeight: 160 }
-    const root = { getBoundingClientRect: () => ({ height: heightIn(view.innerHeight) }) }
-    const asked: number[] = []
+    const root = { getBoundingClientRect: () => ({ height: heightIn(view.innerHeight, time) }) }
+    let asked = view.innerHeight
     const names = ['addEventListener', 'parent', 'document', 'ResizeObserver']
     class Observer {
       constructor(callback: () => void) {
@@ -123,11 +129,26 @@ describe('SandboxFrame', () => {
       observe(): void {}
     }
     const run = new Function('view', ...names, `with (view) {${script}}`)
-    const parent = { postMessage: ({ height }: { height: number }) => asked.push(height) }
-    run(view, () => undefined, parent, { documentElement: root }, Observer)
-    for (let count = 0; count < 50; count += 1) {
-      observe()
-      view.innerHeight = asked.at(-1) ?? view.innerHeight
+    const parent = { postMessage: ({ height }: { height: number }) => (asked = height) }
+    const listen = (type: string, listener: () => void): void => {
+      if (type === 'resize') {
+        resize = listener
+      }
+    }
+    vi.useFakeTimers()
+    try {
+      run(view, listen, parent, { documentElement: root }, Observer)
+      // A browser tells the page about its new size first, and then about the new sizes of its elements.
+      for (; time < 10_000; time += 16) {
+        if (view.innerHeight !== asked) {
+          view.innerHeight = asked
+          resize()
+        }
+        observe()
+        vi.advanceTimersByTime(16)
+      }
+    } finally {
+      vi.useRealTimers()
     }
     expect(Math.abs(view.innerHeight - expected)).toBeLessThanOrEqual(2)
   })
