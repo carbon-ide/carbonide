@@ -14,7 +14,7 @@ export function ThreadsPanel({
   api: Pick<CarbonideApi, 'files'> | undefined
   open: OpenThreads | null
   notice: (text: string) => void
-  /** The user chose a thread or started one, so the chat should be on screen. */
+  /** The user chose a thread, started one or dropped files on one, so the chat should be on screen. */
   onOpen?: () => void
 }): ReactElement {
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
@@ -31,6 +31,7 @@ export function ThreadsPanel({
       onAttach={(id, paths) => {
         if (api) {
           void manager.attach(id, () => api.files.describe(paths))
+          onOpen?.()
         }
       }}
       onCopy={(text) => {

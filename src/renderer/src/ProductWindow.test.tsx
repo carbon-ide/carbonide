@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useState } from 'react'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
@@ -1295,6 +1295,25 @@ describe('ProductWindow', () => {
 
       await choose(user, 'Run', 'Stop turn')
       expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
+    })
+
+    it('opens the closed chat when files are dropped on a thread', async () => {
+      const files = stubFilesApi()
+      files.pathFor.mockReturnValue('/files/a.txt')
+      const { user } = await openWindow(() => {
+        window.carbonide.files = files
+      })
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      const row = threads.getByRole('button', { name: /^Work.*First agent/ })
+      const dataTransfer = { files: [new File([''], 'a.txt')], types: ['Files'], getData: () => '' }
+      await act(async () => {
+        fireEvent.drop(row, { dataTransfer })
+      })
+      expect(panel('chat-panel')).toBeVisible()
+      expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
     })
 
     it.each(['completed', 'error'] as const)('keeps a turn unread that ends while the chat is closed: %s', async (reason) => {
