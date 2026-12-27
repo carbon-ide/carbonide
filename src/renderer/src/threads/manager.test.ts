@@ -1922,6 +1922,34 @@ describe('child threads', () => {
     expect(get(id)).toMatchObject({ provider: 'claude', model: 'opus' })
   })
 
+  it('names the model of a message that joins the running turn, but not in a child thread', async () => {
+    const { manager, api, publish, delegate, talk } = await setup()
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [{ provider: 'codex', model: 'gpt-5', label: 'GPT-5' }]
+    })
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    const capabilities = { ...EMPTY_CAPABILITIES, steer: true }
+    const steer = async (id: string, text: string) => {
+      publish({ chatId: id, event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities } })
+      publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+      manager.setDraft(id, { text })
+      manager.submit(id, { followUp: 'steer' })
+      await vi.advanceTimersByTimeAsync(0)
+      return api.steer.mock.lastCall?.[0]
+    }
+    expect(await steer(parent, 'Let @codex/gpt-5 write the tests')).toMatchObject({
+      chatId: parent,
+      delegateTo: [{ provider: 'codex', model: 'gpt-5' }]
+    })
+    expect(await steer(parent, 'Use tabs')).not.toHaveProperty('delegateTo')
+    const toChild = await steer(child, 'Let @codex/gpt-5 write the tests')
+    expect(toChild).toMatchObject({ chatId: child })
+    expect(toChild).not.toHaveProperty('delegateTo')
+  })
+
   it.each([
     ['No, let @codex/gpt-5 do this', ['gpt-5', 'opus']],
     ['No, let @claude/opus do this', ['opus']],

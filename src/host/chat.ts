@@ -943,6 +943,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const { reply } = turn
       chat.history.push(visible)
       const result = await sessions.steer(turn.sessionId, prepared.prompt, prepared.attachments, request.messageId)
+      if (result.ok && request.delegateTo) {
+        // The first one is preferred, so the newest message goes first.
+        turn.delegateTo = [...request.delegateTo, ...turn.delegateTo]
+      }
       // The agent may have a message without an answer, so a later session hears of it.
       if (result.ok || result.unknown) {
         endReply(turn, reply)

@@ -469,6 +469,12 @@ describe('settings IPC', () => {
       { chatId: 'chat-1', prompt: 'Use tabs' }
     ],
     [
+      IPC_CHANNELS.chatSteer,
+      'steerChat',
+      { chatId: 'chat-1', turnId: 't', prompt: 'Ask Codex', delegateTo: [{ provider: 'codex', model: 'gpt-5' }] },
+      { chatId: 'chat-1', turnId: 't', prompt: 'Ask Codex', delegateTo: [{ model: 'gpt-5' }] }
+    ],
+    [
       IPC_CHANNELS.chatControl,
       'controlChat',
       { chatId: 'chat-1', control: { type: 'goal', objective: 'Ship it', paused: true } },

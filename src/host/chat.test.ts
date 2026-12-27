@@ -2400,6 +2400,42 @@ describe('a delegated child thread', () => {
     expect(rig.agent.turns.map(({ context }) => context.model)).toEqual(['fake-model', 'fake-model'])
   })
 
+  it.each<[string, SteerResult, string[]]>([
+    ['goes to the model that a steered message names', { ok: true }, ['sonnet']],
+    ['does not go to the model of a steered message that was refused', { ok: false, error: 'No.' }, ['opus']]
+  ])('%s', async (_name, result, models) => {
+    const claude = vendor('claude', 'ready')
+    let goOn: (() => void) | undefined
+    const rig = await delegating({
+      others: [claude],
+      work: async (context) => {
+        await new Promise<void>((resolve) => (goOn = resolve))
+        await callTool(context, 'delegate_task', { prompt: 'Child task' })
+      }
+    })
+    const { agent } = rig
+    const { capabilities, start } = agent
+    agent.capabilities = () => ({ ...capabilities(), steer: true })
+    agent.start = async (context) => ({ ...(await start(context)), steer: async () => result })
+    await rig.send('Wait', { delegates: true, delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    const turnId = await until(
+      () => rig.chatEvents.flatMap(({ event }) => (event.type === 'chat.turn' ? [event.turnId] : []))[0]
+    )
+    await expect(
+      rig.chat({
+        type: 'chat.steer',
+        chatId: CHAT,
+        turnId,
+        prompt: 'Use Sonnet',
+        delegateTo: [{ provider: 'claude', model: 'sonnet' }]
+      })
+    ).resolves.toEqual(result)
+    goOn?.()
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.model)).toEqual(models)
+  })
+
   it('is refused for an agent that is not ready or a model that it does not have', async () => {
     const rig = await delegating({ others: [vendor('codex', 'missing')], task: { prompt: 'x', provider: 'codex' } })
     await rig.start()

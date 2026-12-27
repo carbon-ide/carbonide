@@ -188,6 +188,8 @@ export type ChatSteerRequest = ChatPrompt & {
   turnId: string
   /** A new UUID for each try. A later warning names the message by it. */
   messageId?: string
+  /** The models that the user named in the prompt for child threads. They count once the agent took the message. */
+  delegateTo?: ModelChoice[]
 }
 
 export type ChatControl =
@@ -502,6 +504,10 @@ export function isModelChoice(value: unknown): value is ModelChoice {
   )
 }
 
+function isOptionalChoices(value: unknown): boolean {
+  return value === undefined || (Array.isArray(value) && value.every(isModelChoice))
+}
+
 export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   if (!value || typeof value !== 'object') {
     return false
@@ -517,8 +523,7 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     (request.permissionMode === undefined || isPermissionMode(request.permissionMode)) &&
     (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
     (request.delegates === undefined || request.delegates === true) &&
-    (request.delegateTo === undefined ||
-      (Array.isArray(request.delegateTo) && request.delegateTo.every(isModelChoice))) &&
+    isOptionalChoices(request.delegateTo) &&
     // A model means nothing without its provider.
     (request.provider === undefined
       ? (request.model ?? undefined) === undefined && request.effort === undefined && request.serviceTier === undefined
@@ -538,6 +543,7 @@ export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
     isChatId(request.chatId) &&
     isNonEmptyString(request.turnId) &&
     (request.messageId === undefined || (typeof request.messageId === 'string' && UUID.test(request.messageId))) &&
+    isOptionalChoices(request.delegateTo) &&
     isChatPrompt(request)
   )
 }

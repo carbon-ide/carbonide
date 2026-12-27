@@ -887,6 +887,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
   }
 
+  /** Only a thread of the list gets the tool for child threads, so a child cannot start children of its own. */
+  function canDelegate(thread: Thread): boolean {
+    return thread.parentId === null && !thread.delegated
+  }
+
+  /** The models that the texts name for child threads, each one once. */
+  function modelsIn(texts: string[]): ModelChoice[] {
+    return texts
+      .flatMap((text) => namedModels(text, state.target.models ?? []))
+      .filter(
+        ({ provider, model }, index, named) =>
+          named.findIndex((entry) => entry.provider === provider && entry.model === model) === index
+      )
+  }
+
   /** Starts a turn with a message. Without a choice, it goes to the model that the thread has. */
   function post(
     id: string,
@@ -953,15 +968,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const mode = atReset && !taker ? wanted : effectiveMode(wanted, taker)
     const folder = options.folder()
     const maxMode = modeLimit(thread)
-    // Only a thread of the list gets the tool, so a child cannot start children of its own.
-    const delegates = thread.parentId === null && !thread.delegated
+    const delegates = canDelegate(thread)
     // The host prefers the first one, so the newest text goes first.
-    const delegateTo = (delegates ? [prompt, ...earlier.toReversed()] : [])
-      .flatMap((text) => namedModels(text, state.target.models ?? []))
-      .filter(
-        ({ provider, model }, index, named) =>
-          named.findIndex((entry) => entry.provider === provider && entry.model === model) === index
-      )
+    const delegateTo = delegates ? modelsIn([prompt, ...earlier.toReversed()]) : []
     const item: ChatText = {
       ...sentItem(draft, refused),
       ...(linked.length > 0 ? { linked } : {}),
@@ -1102,6 +1111,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const item: ChatText = { ...sentItem(draft, refused), messageId }
     const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
     const queued = queue.includes(entry)
+    const delegateTo = canDelegate(thread) ? modelsIn([toMessage(draft).prompt]) : []
     updateChat(
       id,
       (current) => ({
@@ -1114,7 +1124,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     request(
       id,
       // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
-      deliverInOrder(id, draft, item, (message) => chat.steer({ chatId: id, turnId, messageId, ...message })),
+      deliverInOrder(id, draft, item, (message) =>
+        chat.steer({ chatId: id, turnId, messageId, ...message, ...(delegateTo.length > 0 ? { delegateTo } : {}) })
+      ),
       (error, unknown) =>
         reshapeChat(id, (latest) => {
           if (unknown) {
