@@ -1,7 +1,9 @@
 import { useId, useState, type ReactElement, type ReactNode } from 'react'
+import type { ThreadVisual } from '../../shared/threads'
 import type { ChatSubagent, ChatTool } from './chatState'
 import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
 import { ReplyText } from './ReplyText'
+import { SandboxFrame } from './SandboxFrame'
 import { Button, Dialog } from './ui'
 import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
@@ -11,7 +13,7 @@ type Group = Extract<ChatEntry, { kind: 'group' }>
  * Opens by itself while `active`, until the user opens or closes it. Each search that matches inside opens it too, and
  * what the user chose before counts again after the search.
  */
-function Disclosure({
+export function Disclosure({
   title,
   active,
   found,
@@ -177,6 +179,29 @@ export function ChatToolGroup({
         ))}
       </ul>
     </Disclosure>
+  )
+}
+
+/** A page that the agent published. Find cannot look into its frame, so the saved text is below it. */
+export function ChatVisual({
+  visual,
+  index,
+  found
+}: {
+  visual: ThreadVisual
+  index: number
+  found: string | null
+}): ReactElement {
+  return (
+    <figure className="chat-visual">
+      <figcaption className="chat-visual__title">{visual.title}</figcaption>
+      <SandboxFrame title={visual.title} html={visual.html} />
+      <Disclosure title="Text of the visual" active={false} found={found}>
+        <div data-item={index} className="chat-rail__reasoning">
+          {visual.text}
+        </div>
+      </Disclosure>
+    </figure>
   )
 }
 

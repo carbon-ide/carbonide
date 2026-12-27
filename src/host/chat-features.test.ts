@@ -9,7 +9,7 @@ import {
   type AdapterEvent,
   type AdapterProvider
 } from '../shared/adapters'
-import type { ChatControl, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
+import { isChatEvent, type ChatControl, type ChatEvent, type ChatResult, type ChatSendRequest } from '../shared/chat'
 import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
@@ -61,13 +61,13 @@ function agent(capabilities: Partial<AdapterCapabilities> = {}, provider: Adapte
   return { adapter, contexts, steer, setGoal }
 }
 
-async function open(adapter: AgentAdapter) {
+async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
   const root = initGitProject('one')
   const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-home-'))
   const host = createHostRuntime({
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
-    adapters: [adapter],
+    adapters: [adapter, ...others],
     home
   })
   hosts.push(host)
@@ -431,6 +431,48 @@ describe('the MCP servers and hidden skills from the settings', () => {
     await ended(1)
     expect(contexts[0]?.mcpServers).toEqual(expected)
     expect(of('warning').map(({ message }) => message)).toEqual(reasons.map((reason) => expect.stringContaining(reason)))
+  })
+})
+
+describe('a visual', () => {
+  const show = async (context: AdapterSessionContext | undefined, args: object): Promise<string> => {
+    const server = context?.mcpServers?.carbonide
+    if (server?.type !== 'http') {
+      throw new Error('The session has no tool for visuals.')
+    }
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: server.headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'show_visual', arguments: args } })
+    })
+    return ((await response.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]?.text ?? ''
+  }
+
+  it('is shown in the thread with its images, and a later session knows what it said', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const other = agent({}, 'codex')
+    const { chat, send, of, ended, events } = await open(adapter, other.adapter)
+    await send('wait', { visuals: true })
+    writeFileSync(join(contexts[0]?.cwd ?? '', 'chart.png'), 'PNG')
+    const answer = await show(contexts[0], { title: 'Sales', html: '<img src="chart.png"><img src="gone.png">', text: 'Up by 4%' })
+    expect(answer).toMatch(/^The user sees the visual now\.\ngone\.png was not found/)
+    expect(of('visual')).toEqual([
+      {
+        type: 'visual',
+        sessionId: contexts[0]?.sessionId,
+        title: 'Sales',
+        html: `<img src="data:image/png;base64,${Buffer.from('PNG').toString('base64')}"><img src="gone.png">`,
+        text: 'Sales\nUp by 4%'
+      }
+    ])
+    expect(events.every((event) => isChatEvent({ chatId: 'chat-1', event }))).toBe(true)
+
+    await chat({ type: 'chat.stop', chatId: 'chat-1' })
+    await ended(1)
+    await expect(show(contexts[0], { html: 'Late' })).resolves.toContain('is over')
+    expect(of('visual')).toHaveLength(1)
+    await send('Go on', { provider: 'codex' })
+    expect(other.contexts[0]?.prompt).toContain('Up by 4%')
   })
 })
 

@@ -395,6 +395,7 @@ export function registerIpc(context: IpcContext): void {
           // These replace whatever the window sent. It does not know the secrets, and it must not name servers itself.
           return context.host.sendChat({
             ...request,
+            visuals: true,
             mcpServers: servers,
             hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
             setupProblems: problems

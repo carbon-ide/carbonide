@@ -1,10 +1,11 @@
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
+import type { ThreadVisual } from '../../shared/threads'
 import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
 
 type Activity = ChatTool | ChatSubagent
 
 export type ChatEntry =
-  | { kind: 'item'; index: number; item: ChatText | ChatMedia }
+  | { kind: 'item'; index: number; item: ChatText | ChatMedia | ThreadVisual }
   /** Calls with nothing shown between them. */
   | { kind: 'group'; index: number; calls: Array<{ index: number; item: Activity }> }
 

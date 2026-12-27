@@ -374,7 +374,13 @@ describe('chat IPC', () => {
 
     const request = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Explain /blog/[slug]' }
     await expect(handlers.get(IPC_CHANNELS.chatSend)?.({}, request)).resolves.toEqual({ ok: true })
-    expect(sendChat).toHaveBeenCalledWith({ ...request, mcpServers: {}, hiddenSkills: [], setupProblems: [] })
+    expect(sendChat).toHaveBeenCalledWith({
+      ...request,
+      visuals: true,
+      mcpServers: {},
+      hiddenSkills: [],
+      setupProblems: []
+    })
     for (const invalid of [
       { ...request, prompt: ' ' },
       { ...request, original: ' ' },

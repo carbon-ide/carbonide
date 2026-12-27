@@ -1,4 +1,4 @@
-import { app, BrowserWindow, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -12,6 +12,8 @@ import {
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
 import { endProcesses, HOST_TAG } from '../host/process-tree'
+import { FRAME_SCHEME } from '../shared/visual'
+import { frameResponse, isAllowedFrameUrl } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { createMcpSignIn } from './mcp-login'
@@ -26,6 +28,9 @@ const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 }
+
+// Electron takes this only before it is ready.
+protocol.registerSchemesAsPrivileged([{ scheme: FRAME_SCHEME, privileges: { standard: true, secure: true } }])
 
 let quitting = false
 let relaunching = false
@@ -168,6 +173,14 @@ function createWindow(): void {
 
   mainWindow.webContents.on('will-navigate', blockDisallowedNavigation)
   mainWindow.webContents.on('will-redirect', blockDisallowedNavigation)
+  // A page of an agent could otherwise send what it knows to a website, as a part of an address.
+  mainWindow.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame && !isAllowedFrameUrl(event.url)) {
+      event.preventDefault()
+    }
+  })
+  // Carbonide has no calls, so nothing in the window may look for other computers through WebRTC.
+  mainWindow.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
 
   void loadRenderer(mainWindow).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : 'The renderer failed to load.'
@@ -180,6 +193,7 @@ app.whenReady().then(() => {
   if (!singleInstance) {
     return
   }
+  protocol.handle(FRAME_SCHEME, ({ url }) => frameResponse(url))
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)

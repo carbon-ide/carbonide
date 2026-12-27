@@ -35,12 +35,14 @@ import {
   type ModelChoice
 } from '../shared/chat'
 import { OWN_MCP_SERVER } from '../shared/mcp'
+import { visualMessage } from '../shared/visual'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
 import { agentSetup, loadsProjectServers, projectSetup, type ProjectSetup } from './agent-setup'
 import { gitHead } from './briefs/git'
 import { hiddenSkillFiles } from './chat-catalog'
 import { prepareMessage, type PreparedMessage } from './chat-message'
+import type { ToolReply } from './delegate-server'
 import { createDelegation } from './delegation'
 import {
   buildHandoff,
@@ -55,6 +57,7 @@ import {
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
+import { buildVisual, type VisualInput } from './visuals'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -384,7 +387,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
   /** What the settings gave the last message of the user. A child thread gets the same. */
-  let userSetup: Pick<ChatSendRequest, 'mcpServers' | 'hiddenSkills'> = {}
+  let userSetup: Pick<ChatSendRequest, 'mcpServers' | 'hiddenSkills' | 'visuals'> = {}
 
   function publishTurn({ chat, id }: Turn): void {
     if (!chat.released) {
@@ -417,8 +420,24 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return { result: await starting, stopped: turn?.cancelled === true }
     },
     stop: (chatId) => stopTurn(chatId),
-    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null
+    lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null,
+    show: showVisual
   })
+
+  /** The agent waits for the reply, so it hears at once which images are missing. */
+  function showVisual(chatId: string, input: VisualInput): ToolReply {
+    const turn = chats.get(chatId)?.turn
+    const folder = turn?.runId ? agentRuns.folder(turn.runId) : null
+    if (!turn?.sessionId || turn.cancelled || !folder) {
+      return { text: 'The turn that shows the visual is over.', isError: true }
+    }
+    const built = buildVisual(input, folder)
+    if (!built.ok) {
+      return { text: built.error, isError: true }
+    }
+    host.take({ type: 'visual', sessionId: turn.sessionId, ...built.visual })
+    return { text: ['The user sees the visual now.', ...built.problems].join('\n') }
+  }
 
   function stopTurn(chatId: string): boolean {
     const turn = chats.get(chatId)?.turn
@@ -727,7 +746,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       note(describeLeftOut(leftOut))
     }
     problems.forEach(note)
-    if (turn.delegateTo.length > 0 && !mcpServers?.[OWN_MCP_SERVER]) {
+    if (turn.delegateTo.length > 0 && !(request.delegates && mcpServers?.[OWN_MCP_SERVER])) {
       note(`${PROVIDER_LABELS[provider]} cannot start child threads here, so it cannot delegate to the model you named.`)
     }
     // Every turn starts the vendor's own process, so a resumed turn already loads what changed. The agent can also support
@@ -812,9 +831,11 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const offered = offeredServers(request, next, takesServers)
     const [branch, ownServers] = await Promise.all([
       projectBranch(chat.root),
-      request.delegates && takesServers
-        ? // The turn goes on without the tool when its server cannot start.
-          delegation.serversFor(chat.id).catch(() => undefined)
+      (request.delegates || request.visuals) && takesServers
+        ? // The turn goes on without the tools when their server cannot start.
+          delegation
+            .serversFor(chat.id, { delegates: request.delegates === true, visuals: request.visuals === true })
+            .catch(() => undefined)
         : undefined
     ])
     // An empty object takes the servers of the last turn away, and undefined keeps them.
@@ -960,8 +981,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return failed(TURN_RUNNING)
     }
     const turn = newTurn(chat, null, request)
-    const { mcpServers, hiddenSkills } = request
-    userSetup = { ...(mcpServers ? { mcpServers } : {}), ...(hiddenSkills ? { hiddenSkills } : {}) }
+    const { mcpServers, hiddenSkills, visuals } = request
+    userSetup = {
+      ...(mcpServers ? { mcpServers } : {}),
+      ...(hiddenSkills ? { hiddenSkills } : {}),
+      ...(visuals ? { visuals } : {})
+    }
     let result: ChatSendResult
     try {
       result = await runTurn(request, turn)
@@ -982,7 +1007,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return result
   }
 
-  return {
+  const host: ChatHost = {
     steer: async (request) => {
       const chat = chats.get(request.chatId)
       const turn = chat?.turn
@@ -1149,6 +1174,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           chat.history.push(message)
           turn.reply = event.type === 'text' ? message : null
         }
+      } else if (event.type === 'visual') {
+        // A later session cannot see the page, but it can know what the page said.
+        chat.history.push({ role: 'agent', text: visualMessage(event.text) })
+        turn.reply = null
       } else if (!SILENT_EVENTS.has(event.type)) {
         turn.reply = null
       }
@@ -1209,4 +1238,5 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
     }
   }
+  return host
 }

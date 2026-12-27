@@ -182,7 +182,9 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
-  /** The MCP servers of the user, with their secrets. Only the main process sets this and the next two. */
+  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next three. */
+  visuals?: true
+  /** The MCP servers of the user, with their secrets. */
   mcpServers?: AdapterMcpServers
   /** The names of the skills that the agent must not get. */
   hiddenSkills?: string[]
@@ -539,7 +541,8 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
     (request.maxMode === undefined || isPermissionMode(request.maxMode)) &&
     (request.delegates === undefined || request.delegates === true) &&
     isOptionalChoices(request.delegateTo) &&
-    (request.mcpServers === undefined || isAdapterMcpServers(request.mcpServers)) &&
+    (request.visuals === undefined || request.visuals === true) &&
+    (request.mcpServers=== undefined || isAdapterMcpServers(request.mcpServers)) &&
     isOptionalTexts(request.hiddenSkills) &&
     isOptionalTexts(request.setupProblems) &&
     // A model means nothing without its provider.

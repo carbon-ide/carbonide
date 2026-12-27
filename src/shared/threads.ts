@@ -19,6 +19,7 @@ import {
   type ModelPreferences
 } from './chat'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { isVisual, type Visual } from './visual'
 
 export const THREADS_VERSION = 1
 
@@ -93,7 +94,10 @@ export type ThreadSubagent = {
 /** An image or video from the agent. The text is its path. */
 export type ThreadMedia = { kind: 'media'; text: string }
 
-export type ThreadItem = ThreadText | ThreadMedia | ThreadTool | ThreadSubagent
+/** A page that the agent published. */
+export type ThreadVisual = { kind: 'visual' } & Visual
+
+export type ThreadItem = ThreadText | ThreadMedia | ThreadVisual | ThreadTool | ThreadSubagent
 
 /** A message the user has not sent yet. */
 export type ThreadDraft = {
@@ -338,6 +342,9 @@ function isThreadItem(value: unknown): value is ThreadItem {
   }
   if (value.kind === 'media') {
     return typeof value.text === 'string'
+  }
+  if (value.kind === 'visual') {
+    return isVisual(value)
   }
   if (value.kind === 'tool') {
     return (

@@ -1,4 +1,6 @@
-export const ADAPTER_PROVIDERS = ['claude', 'codex', 'cursor', 'fake'] as const
+import { isVisual, type Visual } from './visual'
+
+export const ADAPTER_PROVIDERS =['claude', 'codex', 'cursor', 'fake'] as const
 
 export type AdapterProvider = (typeof ADAPTER_PROVIDERS)[number]
 
@@ -296,6 +298,8 @@ export type AdapterEvent =
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
   /** An image or video the agent made or looked at. The path can be relative to the session's folder. */
   | { type: 'media'; sessionId: string; path: string }
+  /** A page that the agent published with the tool of Carbonide. */
+  | ({ type: 'visual'; sessionId: string } & Visual)
   /** What the user may want to ask next. */
   | { type: 'suggestion'; sessionId: string; text: string }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
@@ -672,6 +676,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'media') {
     return typeof event.path === 'string' && event.path.length > 0
+  }
+  if (event.type === 'visual') {
+    return isVisual(event)
   }
   if (event.type === 'suggestion') {
     return typeof event.text === 'string' && event.text.length > 0

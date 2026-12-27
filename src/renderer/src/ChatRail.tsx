@@ -9,9 +9,9 @@ import {
 } from '../../shared/ipc'
 import { chatKeys, isPressed } from '../../shared/keys'
 import { APP_NAME } from '../../shared/shell'
-import type { Thread, ThreadLeftOut } from '../../shared/threads'
+import type { Thread, ThreadLeftOut, ThreadVisual } from '../../shared/threads'
 import type { Chat, ChatReply } from './chat'
-import { ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
+import { ChatReasoning, ChatToolGroup, ChatVisual, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { ChatFind } from './ChatFind'
 import { REGION, isBehindDialog } from './ChatKeys'
 import {
@@ -399,7 +399,10 @@ export function ChatTranscript({
     return subagent?.kind === 'subagent' ? subagent.text : 'a subagent'
   }
 
-  const renderText = (item: ChatText | ChatMedia, index: number): ReactElement => {
+  const renderText = (item: ChatText | ChatMedia | ThreadVisual, index: number): ReactElement => {
+    if (item.kind === 'visual') {
+      return <ChatVisual visual={item} index={index} found={matches(item, query) ? query : null} />
+    }
     if (item.kind === 'reasoning') {
       const streams = status !== 'idle' && index === items.length - 1
       return <ChatReasoning text={item.text} index={index} active={streams} found={matches(item, query) ? query : null} />

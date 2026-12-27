@@ -1,0 +1,67 @@
+import { FRAME_SCHEME, FRAME_URL } from '../shared/visual'
+
+/**
+ * What a page from an agent may do. It runs its own scripts and shows its own images, but nothing in it can reach the
+ * network, this computer, or the window around it. The `sandbox` keeps that also when something else opens the page.
+ */
+export const FRAME_POLICY = [
+  "default-src 'none'",
+  "script-src 'unsafe-inline'",
+  "style-src 'unsafe-inline'",
+  'img-src data: blob:',
+  'media-src data: blob:',
+  'font-src data:',
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  'sandbox allow-scripts'
+].join('; ')
+
+/**
+ * The window sends the page as a message, because no URL of the page can be opened from outside then. WebRTC is the one
+ * way to the network that the policy does not cover.
+ */
+const LOADER = `<!doctype html>
+<meta charset="utf-8">
+<script>
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) {
+    delete window[name]
+  }
+  addEventListener('message', (event) => {
+    if (event.source === parent && event.data && event.data.type === 'carbonide.show') {
+      document.open()
+      document.write(event.data.html)
+      document.close()
+    }
+  })
+  parent.postMessage({ type: 'carbonide.ready' }, '*')
+</script>
+`
+
+/** Every page of the scheme is the same empty one. */
+export function frameResponse(url: string): Response {
+  if (url !== FRAME_URL) {
+    return new Response(null, { status: 404 })
+  }
+  return new Response(LOADER, {
+    headers: {
+      'content-type': 'text/html; charset=utf-8',
+      'content-security-policy': FRAME_POLICY,
+      'referrer-policy': 'no-referrer',
+      'x-content-type-options': 'nosniff',
+      'x-dns-prefetch-control': 'off'
+    }
+  })
+}
+
+/** The PDF viewer of Chromium is an extension, and a preview of a file is a blob. No frame shows a page from the web. */
+const FRAME_PROTOCOLS = [`${FRAME_SCHEME}:`, 'about:', 'blob:', 'chrome-extension:']
+
+export function isAllowedFrameUrl(url: string): boolean {
+  try {
+    return FRAME_PROTOCOLS.includes(new URL(url).protocol)
+  } catch {
+    return false
+  }
+}

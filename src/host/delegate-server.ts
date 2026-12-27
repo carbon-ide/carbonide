@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { VENDOR_PROVIDERS, type AdapterMcpServers } from '../shared/adapters'
 import { OWN_MCP_SERVER as SERVER_NAME } from '../shared/mcp'
+import type { VisualInput } from './visuals'
 
 const PROTOCOL_VERSION = '2025-06-18'
 const MAX_BODY_BYTES = 1_000_000
@@ -14,11 +15,15 @@ export type ToolReply = { text: string; isError?: true }
 export type DelegateTools = {
   delegate: (chatId: string, input: DelegateInput) => Promise<ToolReply>
   wait: (chatId: string, taskId: string) => Promise<ToolReply>
+  show: (chatId: string, input: VisualInput) => ToolReply
 }
+
+/** What the agent of a chat may use. */
+export type OfferedTools = { delegates: boolean; visuals: boolean }
 
 export type DelegateServer = {
   /** The server for the sessions of one chat. It is the same each time, because a session keeps it when it resumes. */
-  serversFor: (chatId: string) => Promise<AdapterMcpServers>
+  serversFor: (chatId: string, offered: OfferedTools) => Promise<AdapterMcpServers>
   /** The sessions of the chat can no longer call the tools. */
   forget: (chatId: string) => void
   close: () => void
@@ -67,6 +72,28 @@ const TOOLS = [
   }
 ]
 
+const VISUAL_TOOL = {
+  name: 'show_visual',
+  title: 'Show a visual',
+  description:
+    'Shows an HTML page in the conversation, such as a chart, a diagram, a table, or a small interactive demo. ' +
+    'Use it when seeing something helps the user more than text. ' +
+    'The page runs in a sandbox without any network, so put all styles and scripts in the HTML itself. ' +
+    'An image in your working folder can be named by its path, and Carbonide puts it into the page. ' +
+    'Use the CSS variables --color-bg, --color-panel, --color-text, --color-text-weak, --color-stroke, --color-primary, ' +
+    '--color-success, --color-warning, --color-danger, --font-ui, and --font-code, so the page fits the theme of the app.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      html: text('The page, or only the content of its body.'),
+      title: text('A few words that name the visual.'),
+      text: text('What the visual says, in words. The user can search for it. Without it, the text of the page is used.')
+    },
+    required: ['html']
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}
+
 type Rpc = { id?: unknown; method?: unknown; params?: Record<string, unknown> }
 
 class RpcError extends Error {
@@ -102,19 +129,28 @@ function reply(response: ServerResponse, status: number, body?: unknown): void {
 }
 
 /**
- * Offers the delegate tools to the agents as an MCP server on this computer. Each chat has a token of its own, so a
+ * Offers the tools of Carbonide to the agents as an MCP server on this computer. Each chat has a token of its own, so a
  * call always belongs to the chat that makes it, and no other program can start work.
  */
 export function createDelegateServer(tools: DelegateTools): DelegateServer {
   const chats = new Map<string, string>()
   const tokens = new Map<string, string>()
+  const offers = new Map<string, OfferedTools>()
   let listening: Promise<{ server: Server; url: string }> | null = null
   let closed = false
 
   async function callTool(chatId: string, params: Record<string, unknown>): Promise<unknown> {
     const input = (params.arguments ?? {}) as Record<string, unknown>
+    const { delegates, visuals } = offers.get(chatId) ?? { delegates: false, visuals: false }
     let result: ToolReply
-    if (params.name === 'delegate_task') {
+    if (visuals && params.name === VISUAL_TOOL.name) {
+      const html = optionalText(input.html)
+      result = html
+        ? tools.show(chatId, { html, title: optionalText(input.title), text: optionalText(input.text) })
+        : { text: 'The visual needs HTML.', isError: true }
+    } else if (!delegates) {
+      throw new RpcError(-32602, 'Unknown tool.')
+    } else if (params.name === 'delegate_task') {
       const prompt = optionalText(input.prompt)
       const [title, provider, model] = [input.title, input.provider, input.model].map(optionalText)
       result = prompt
@@ -141,7 +177,8 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
       return {}
     }
     if (method === 'tools/list') {
-      return { tools: TOOLS }
+      const offered = offers.get(chatId)
+      return { tools: [...(offered?.delegates ? TOOLS : []), ...(offered?.visuals ? [VISUAL_TOOL] : [])] }
     }
     if (method === 'tools/call') {
       return callTool(chatId, params)
@@ -204,10 +241,11 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
   }
 
   return {
-    serversFor: async (chatId) => {
+    serversFor: async (chatId, offered) => {
       if (closed) {
         throw new Error('The host is about to exit.')
       }
+      offers.set(chatId, offered)
       listening ??= listen()
       const { url } = await listening.catch((error: unknown) => {
         // The next turn tries again.
@@ -222,6 +260,7 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
     forget: (chatId) => {
       chats.delete(tokens.get(chatId) ?? '')
       tokens.delete(chatId)
+      offers.delete(chatId)
     },
     close: () => {
       closed = true

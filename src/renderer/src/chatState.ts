@@ -549,6 +549,10 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
       ? state
       : withItem(state, { kind: 'media', text: event.path })
   }
+  if (event.type === 'visual') {
+    const { title, html, text } = event
+    return withItem(state, { kind: 'visual', title, html, text })
+  }
   if (event.type === 'plan') {
     // A plan with steps is a progress update that comes again and again. Without steps, it is for the user to read.
     if (event.explanation && event.steps.length === 0) {
