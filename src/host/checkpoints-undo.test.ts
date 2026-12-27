@@ -140,6 +140,25 @@ it('refuses Accept when the undo cannot delete the older file that is in the way
   expect(existsSync(join(project, 'lib/b.txt'))).toBe(true)
 })
 
+it('refuses Accept and names the file when only a file that the restore wrote could not be deleted', () => {
+  const { project, cwd, error, accept } = failRestore((folder) => {
+    rmSync(join(folder, 'a.txt'))
+    disk.refuses = (to) => /[\\/]taken[\\/].*b\.txt$/.test(to)
+    disk.keeps = (path) => path === join(folder, 'a.txt')
+  })
+  // The agent had deleted the first file, and the edit of the second one is still in the copy.
+  expect(paths.map((path) => readFileSync(join(cwd, path), 'utf8'))).toEqual(['earlier\n', 'newer lib/b.txt\n'])
+  expect(error).toContain('a.txt could not be deleted again.')
+  const answer = accept()
+  expect(answer).toMatchObject(refused)
+  const refusal = answer.ok ? '' : answer.error
+  expect(refusal).toContain('It could not delete these files again: a.txt.')
+  for (const text of [error, refusal]) {
+    expect(text).not.toContain('kept')
+  }
+  expect(paths.map((path) => readFileSync(join(project, path), 'utf8'))).toEqual(['earlier\n', 'earlier\n'])
+})
+
 it('refuses Accept when the restore was cut off after the first file was moved', () => {
   const { project, cwd, accept } = failRestore(() => {
     disk.diesAfterMove = true

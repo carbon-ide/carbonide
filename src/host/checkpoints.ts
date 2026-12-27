@@ -459,7 +459,7 @@ export function createCheckpoints(): Checkpoints {
             ...lost.map(({ path, kept }) => `${path} could not be put back and is kept at ${kept}.`),
             ...left.map((path) => `${path} could not be deleted again.`)
           ]
-          return { ok: false, error: `${reason} ${problems.join(' ')} ${UNFINISHED}` }
+          return { ok: false, error: `${reason} ${problems.join(' ')} ${refusal(lost.length > 0)}` }
         }
         changes.forget()
         return { ok: false, error: reason }
@@ -492,10 +492,16 @@ type FileChanges = {
 const RESTORE_PREFIX = 'restore-'
 const TAKEN = 'taken'
 
-/** Is in the folder of a restore until it worked or was undone, so it also stays when the app is killed in between. */
+/**
+ * Is in the folder of a restore until it worked or was undone, so it also stays when the app is killed in between. After
+ * an undo that failed, it has the paths of the files that could not be deleted, as JSON.
+ */
 const MARK = 'unfinished'
-const UNFINISHED =
-  'Accept and new messages are refused until you go back to a message again with its files and that works. Discard also ends this, but deletes the kept files.'
+
+function refusal(hasKept: boolean): string {
+  const discard = hasKept ? 'Discard also ends this, but deletes the kept files.' : 'Discard also ends this.'
+  return `Accept and new messages are refused until you go back to a message again with its files and that works. ${discard}`
+}
 
 function restoreFolders(runDir: string): string[] {
   return readdirSync(runDir)
@@ -513,6 +519,23 @@ function removeMarks(runDir: string): void {
   }
 }
 
+/** An undo moves the files back, but leaves the empty folders that they were in. */
+function hasFile(folder: string): boolean {
+  return (
+    existsSync(folder) && readdirSync(folder, { recursive: true, withFileTypes: true }).some((entry) => !entry.isDirectory())
+  )
+}
+
+/** The files that a restore wrote and its undo could not delete. */
+function leftFiles(folder: string): string[] {
+  try {
+    return JSON.parse(readFileSync(join(folder, MARK), 'utf8')) as string[]
+  } catch {
+    // The app was killed before the undo ended, or the list could not be written.
+    return []
+  }
+}
+
 /**
  * Why Accept and new messages have to wait, or null. The isolated copy can have missing or older files after an
  * unfinished restore.
@@ -522,9 +545,11 @@ export function unfinishedRestore(runDir: string): string | null {
   if (folders.length === 0) {
     return null
   }
-  const kept = folders.map((folder) => join(folder, TAKEN)).filter((folder) => existsSync(folder))
+  const kept = folders.map((folder) => join(folder, TAKEN)).filter(hasFile)
+  const left = folders.filter((folder) => !hasFile(join(folder, TAKEN))).flatMap(leftFiles)
   const place = kept.length > 0 ? ` The files that it took out of the copy are kept in ${kept.join(' and ')}.` : ''
-  return `Going back to a message did not finish, so files in the isolated copy can be missing or too old.${place} ${UNFINISHED}`
+  const extra = left.length > 0 ? ` It could not delete these files again: ${[...new Set(left)].join(', ')}.` : ''
+  return `Going back to a message did not finish, so files in the isolated copy can be missing or too old.${place}${extra} ${refusal(kept.length > 0)}`
 }
 
 /** Nothing is deleted before all files of a restore are in place, so a restore that fails can be undone. */
@@ -586,6 +611,13 @@ function trackChanges(run: RunWorkspace): FileChanges {
           } else if (canBeAt(absolute)) {
             left.add(path)
           }
+        }
+      }
+      if (left.size > 0) {
+        try {
+          writeFileSync(join(folder, MARK), JSON.stringify([...left]))
+        } catch {
+          // The mark is there either way. Only the names are missing in the message.
         }
       }
       return { lost, left: [...left] }
