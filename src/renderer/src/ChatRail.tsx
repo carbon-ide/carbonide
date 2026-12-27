@@ -427,14 +427,12 @@ export function ChatTranscript({
   bases,
   onPreview,
   runs = [],
-  onReview,
-  onFilesPutBack
+  onReview
 }: PreviewProps & {
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
   runs?: AgentRunSnapshot[]
-  onFilesPutBack?: (runId: string) => void
 }): ReactElement {
   const { enabled, isSide } = chat
   const { items, asks, answering, status } = chat.state
@@ -447,12 +445,6 @@ export function ChatTranscript({
       ? runs.find((run) => run.id === item.checkpoint?.runId && !run.settled)
       : undefined
   const hasCheckpoint = (item: ChatItem): boolean => checkpointRun(item) !== undefined
-  const goBack = async (item: ChatItem, index: number, revertFiles: boolean): Promise<void> => {
-    const run = checkpointRun(item)
-    if ((await chat.rewind(index, revertFiles)) && revertFiles && run) {
-      onFilesPutBack?.(run.id)
-    }
-  }
   const [query, setQuery] = useState('')
   /** How often the user asked for the search since it was closed. Zero when it is closed. */
   const [finding, setFinding] = useState(0)
@@ -624,7 +616,7 @@ export function ChatTranscript({
           canRevert={hasCheckpoint(rewindItem)}
           mustRevert={checkpointRun(rewindItem)?.restoreUnfinished === true}
           plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
-          onRewind={(revertFiles) => void goBack(rewindItem, rewindIndex, revertFiles)}
+          onRewind={(revertFiles) => void chat.rewind(rewindIndex, revertFiles)}
           onClose={() => setRewindIndex(null)}
         />
       ) : null}
@@ -936,8 +928,6 @@ export type ThreadPaneProps = {
   runs: AgentRunSnapshot[]
   /** Opens changes or a file of the thread. Absent when the thread can only be read. */
   onReview?: (threadId: string, target: ReviewTarget) => void
-  /** Going back to a message also put the files of its run back. */
-  onFilesPutBack?: (runId: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
   lead?: ReactNode
   /** The side chat takes the place of its parent. */
@@ -964,7 +954,6 @@ export function ThreadPane({
   onCopy,
   runs,
   onReview,
-  onFilesPutBack,
   lead,
   wide = false,
   children
@@ -1065,7 +1054,6 @@ export function ThreadPane({
           onPreview={preview}
           runs={runs}
           onReview={openReview}
-          onFilesPutBack={onFilesPutBack}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}
         {thread?.leftOut && state && manager ? (

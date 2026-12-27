@@ -25,21 +25,13 @@ export type WorkspaceFile = {
   /** The bytes of a PDF as base64. */
   data?: string
   entries?: ZipEntry[]
-  /** Names the content that was read. A save has to give it back. */
-  hash: string
-  editable: boolean
-  /** Why the file cannot be edited or is not shown in full. */
+  /** Why the file is not shown, or not in full. */
   note: string | null
 }
 
-/**
- * The user and the agent both changed a file. A null text means that the agent deleted the file, or, with a hash, that
- * its new content is not text.
- */
-export type EditConflict = { path: string; mine: string; agent: string | null; /** Names the agent's text. */ hash: string | null }
-
 export type WorkspaceFailure = { ok: false; error: string }
 
+/** No call changes a file. */
 type Calls = {
   diff: {
     request: { runId: string; scope: DiffScope; hideWhitespace?: boolean }
@@ -52,23 +44,11 @@ type Calls = {
       | { ok: true; git: boolean; commits: WorkspaceCommit[]; bases: string[]; base: string | null }
       | WorkspaceFailure
   }
-  /** Without a run, `files` and `read` use the open project, which is read-only here. */
+  /** Without a run, `files` and `read` use the open project. */
   files: { request: { runId: string | null }; result: { ok: true; paths: string[] } | WorkspaceFailure }
   read: {
     request: { runId: string | null; path: string }
     result: { ok: true; file: WorkspaceFile } | (WorkspaceFailure & { missing?: true })
-  }
-  /** `base` is the hash of the text that the user edited. The file stays as it is when it has another one by now. */
-  save: {
-    request: { runId: string; path: string; text: string; base: string }
-    result: { ok: true; hash: string } | { ok: false; conflict: EditConflict } | WorkspaceFailure
-  }
-  /** The files that the user saved during a turn and that lost those edits to the agent. */
-  conflicts: { request: { runId: string }; result: { ok: true; conflicts: EditConflict[] } | WorkspaceFailure }
-  /** `hash` is the one of the conflict, so a text that the user did not see is never replaced. */
-  resolve: {
-    request: { runId: string; path: string; keep: 'mine' | 'agent'; text: string; hash: string | null }
-    result: { ok: true } | { ok: false; conflict: EditConflict } | WorkspaceFailure
   }
 }
 
@@ -85,7 +65,7 @@ export type WorkspaceApi = {
   [Method in WorkspaceMethod]: (request: WorkspaceRequest<Method>) => Promise<WorkspaceResult<Method>>
 }
 
-export const WORKSPACE_METHODS: WorkspaceMethod[] = ['diff', 'history', 'files', 'read', 'save', 'conflicts', 'resolve']
+export const WORKSPACE_METHODS: WorkspaceMethod[] = ['diff', 'history', 'files', 'read']
 
 function isText(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0
@@ -117,7 +97,7 @@ export function isWorkspaceCall(value: unknown): value is WorkspaceCall {
     return false
   }
   const { method } = call
-  const { runId, path, text, base, scope, hideWhitespace, keep, hash } = call.request as Record<string, unknown>
+  const { runId, path, scope, hideWhitespace } = call.request as Record<string, unknown>
   if (method === 'files' || method === 'read') {
     return (runId === null || isText(runId)) && (method === 'files' || isPath(path))
   }
@@ -127,16 +107,5 @@ export function isWorkspaceCall(value: unknown): value is WorkspaceCall {
   if (method === 'diff') {
     return isDiffScope(scope) && (hideWhitespace === undefined || typeof hideWhitespace === 'boolean')
   }
-  if (method === 'save') {
-    return isPath(path) && typeof text === 'string' && isText(base)
-  }
-  if (method === 'resolve') {
-    return (
-      isPath(path) &&
-      typeof text === 'string' &&
-      (keep === 'mine' || keep === 'agent') &&
-      (hash === null || isText(hash))
-    )
-  }
-  return method === 'history' || method === 'conflicts'
+  return method === 'history'
 }

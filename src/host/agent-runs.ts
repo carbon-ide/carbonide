@@ -91,7 +91,6 @@ export type RunWorkspace = {
   cwd: string
   prefix: string
   isolation: AgentRunIsolation
-  running: boolean
   /** Why the files cannot be changed any more, or null when they can. */
   locked: string | null
   /** The files that a review of the run reads, from the whole copy. Throws when one of them cannot be read. */
@@ -127,7 +126,7 @@ export type AgentRunHost = {
   workspace: (runId: string) => RunWorkspace | null
   /** Why the run waits until going back to a message with its files works, or null. */
   unfinishedRestore: (runId: string) => string | null
-  /** Reads the edits again after the user changed or reverted files of a run that is ready for review. */
+  /** Reads the edits again after the user put back the files of a run that is ready for review. */
   refreshReview: (runId: string) => void
   /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
   blocksAgents: (folder: string) => string | null
@@ -2233,7 +2232,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         cwd: record.cwd,
         prefix: prefix === '.' ? '' : prefix,
         isolation: record.isolation,
-        running: record.status === 'running',
         locked: record.settled
           ? `This run was already ${record.settled}, so its files can no longer be changed.`
           : record.acceptUnreadable || isAccepting(record)

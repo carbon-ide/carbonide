@@ -60,8 +60,7 @@ function open(root: string, openedRoot = root, copy = { cwd: root, folder: root 
     agentRuns: { relation: () => 'own', workspace: () => run } as unknown as AgentRunHost,
     checkpoints: {} as Checkpoints,
     projectRoot: () => root,
-    openedRoot: () => openedRoot,
-    publishRuns: () => undefined
+    openedRoot: () => openedRoot
   })
   return (call: WorkspaceCall) => host.handle(call)
 }
@@ -74,15 +73,9 @@ beforeEach(() => {
 describe('a path on Windows', () => {
   it.each(OUTSIDE)('is refused without a look at the disk or the network: %s', (path) => {
     const handle = open('C:\\work\\project')
-    const request = { runId: 'run', path, text: 'x' }
-    for (const call of [
-      { method: 'read', request: { runId: null, path } },
-      { method: 'read', request: { runId: 'run', path } },
-      { method: 'save', request: { ...request, base: 'x' } },
-      { method: 'resolve', request: { ...request, keep: 'mine', hash: null } },
-      { method: 'resolve', request: { ...request, keep: 'agent', hash: null } }
-    ] as WorkspaceCall[]) {
-      expect(handle(call)).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
+    for (const runId of [null, 'run']) {
+      const read = handle({ method: 'read', request: { runId, path } })
+      expect(read).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
     }
     expect(touched).toEqual([])
   })
@@ -108,14 +101,8 @@ describe('a path on Windows', () => {
   describe('that is a link or behind one', () => {
     const RUN = 'C:\\runs\\run\\tree'
     const PROJECT = 'C:\\work\\project'
-    const calls = (path: string): WorkspaceCall[] => {
-      const request = { runId: 'run', path, text: 'x' }
-      return [
-        { method: 'read', request: { runId: 'run', path } },
-        { method: 'save', request: { ...request, base: 'x' } },
-        { method: 'resolve', request: { ...request, keep: 'mine', hash: null } }
-      ]
-    }
+    const readInRun = () =>
+      open(PROJECT, PROJECT, { cwd: RUN, folder: RUN })({ method: 'read', request: { runId: 'run', path: 'app/page.tsx' } })
 
     it.each([
       ['a file', `${RUN}\\app\\page.tsx`, '\\\\host\\share\\page.tsx'],
@@ -127,13 +114,7 @@ describe('a path on Windows', () => {
       ['a folder that has the copy in it', `${RUN}\\app`, '..\\..']
     ])('is refused without a look at the target: %s', (_name, link, target) => {
       links.set(link, target)
-      const handle = open(PROJECT, PROJECT, { cwd: RUN, folder: RUN })
-      for (const call of calls('app/page.tsx')) {
-        expect(handle(call)).toMatchObject({ ok: false, error: expect.stringContaining('link') })
-      }
-      // Discarding the user's own text does not need the file, and also must not look for it.
-      const request = { runId: 'run', path: 'app/page.tsx', keep: 'agent', text: 'x', hash: null } as const
-      expect(handle({ method: 'resolve', request })).toEqual({ ok: true })
+      expect(readInRun()).toMatchObject({ ok: false, error: expect.stringContaining('link') })
       expect(touched).not.toEqual([])
       expect(touched.filter((path) => /host|^D:/i.test(path) || path === `${link}\\page.tsx`)).toEqual([])
     })
@@ -148,8 +129,7 @@ describe('a path on Windows', () => {
     it('is refused when a link inside leads on to the network', () => {
       links.set(`${RUN}\\app`, 'lib')
       links.set(`${RUN}\\lib`, '\\\\host\\share')
-      const [read] = calls('app/page.tsx').map(open(PROJECT, PROJECT, { cwd: RUN, folder: RUN }))
-      expect(read).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
+      expect(readInRun()).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
       expect(touched.filter((path) => path.includes('host'))).toEqual([])
     })
   })

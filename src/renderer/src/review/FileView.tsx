@@ -1,11 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import type { ReviewComment } from '../../../shared/threads'
-import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
+import type { WorkspaceApi } from '../../../shared/workspace'
 import { Button } from '../ui'
 import { CommentForm } from './CommentForm'
-import { ConflictPanel, PendingNote } from './ConflictPanel'
-import { isDraftChanged, sendChoice, useFileDrafts, type FileDraft, type FileDrafts } from './drafts'
-import { fromEditor, hasCrlf, toEditor } from './lineEnds'
 import { preview } from './previews'
 import { useLoaded } from './useLoaded'
 
@@ -23,7 +20,7 @@ function Source({
   line: number | null
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
-  const lines = useMemo(() => toEditor(text).replace(/\n$/, '').split('\n'), [text])
+  const lines = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n'), [text])
   const [full, setFull] = useState(wanted !== null && wanted > MAX_LINES)
   const [commenting, setCommenting] = useState<number | null>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -67,15 +64,13 @@ function Source({
   )
 }
 
-/** One file, to read, to comment on, and to correct when it belongs to the run. */
+/** One file, to read and to comment on. */
 export function FileView({
   workspace,
   runId,
   path,
   line,
   version,
-  drafts,
-  locked,
   onRename,
   onComment
 }: {
@@ -86,30 +81,14 @@ export function FileView({
   line: number | null
   /** Changes when the file can have changed. */
   version: unknown
-  /** Keeps the texts that are not saved while another file or thread is open. */
-  drafts: FileDrafts
-  /** The run is being accepted, so a text that is typed now could not be saved any more. */
-  locked: boolean
   /** The same file has another, shorter path. */
   onRename: (path: string) => void
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
-  /** An earlier view of this file can also have sent the request. */
-  const { draft, isPending, error } = useFileDrafts(drafts, (all) => all.entry(runId, path))
-  const readOnly = isPending || locked
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
   const { value: result } = useLoaded(() => workspace.read({ runId, path }), JSON.stringify([runId, path]), version)
   const file = result?.ok ? result.file : null
-  const isMissing = result?.ok === false && result.missing === true
-
-  const changeDraft = (next: FileDraft | null): void => {
-    if (next) {
-      drafts.set(runId, path, next)
-    } else {
-      drafts.drop(runId, [path])
-    }
-  }
 
   useEffect(() => {
     if (file && file.path !== path) {
@@ -117,42 +96,8 @@ export function FileView({
     }
   }, [file, onRename, path])
 
-  const current = file?.text === undefined ? null : toEditor(file.text)
-  const isChanged = draft !== null && isDraftChanged(draft)
-  // Also without a text, because the agent can write content that is not text.
-  const isStale = draft !== null && file !== null && file.hash !== draft.base
-  /**
-   * Nothing of the user would be lost, so the new text can take the place of the old one. Equal texts do not count once
-   * the user typed next to the text of the agent, because they can still be typing.
-   */
-  const canFollow = isStale && (!isChanged || (draft.before !== null && current === draft.text))
-  // Before the browser paints, so the old editor is never on screen together with the new file.
-  useLayoutEffect(() => {
-    // Not during a request, because the draft must still be the same when that fails.
-    if (canFollow && file && !isPending) {
-      // The new content can be one that is only to be read, for example with mixed line ends, or not text at all.
-      changeDraft(
-        file.editable && file.text !== undefined && current !== null
-          ? { text: current, before: current, base: file.hash, crlf: hasCrlf(file.text) }
-          : null
-      )
-    }
-  })
-
-  const conflict: EditConflict | null =
-    draft && isChanged && (isMissing || (isStale && !canFollow))
-      ? { path, mine: fromEditor(draft.text, draft.crlf), agent: file?.text ?? null, hash: file?.hash ?? null }
-      : null
-
-  const save = (): void => {
-    if (draft && runId !== null && isChanged && !readOnly) {
-      const text = fromEditor(draft.text, draft.crlf)
-      void drafts.send(runId, path, () => workspace.save({ runId, path, text, base: draft.base }))
-    }
-  }
-
   const shown = useMemo(() => (file ? preview(file) : null), [file])
-  const hasSource = current !== null
+  const hasSource = file?.text !== undefined
 
   return (
     <div className="review__view">
@@ -160,7 +105,7 @@ export function FileView({
         <strong className="review__path" title={path}>
           {path}
         </strong>
-        {shown && hasSource && !draft ? (
+        {shown && hasSource ? (
           <Button size="small" kind="ghost" onClick={() => setSource(!source)}>
             {source ? 'Show preview' : 'Show source'}
           </Button>
@@ -168,27 +113,6 @@ export function FileView({
         {file ? (
           <Button size="small" kind="ghost" onClick={() => setCommenting(true)}>
             Comment on file
-          </Button>
-        ) : null}
-        {draft ? (
-          <>
-            <Button size="small" disabled={readOnly || !isChanged || conflict !== null} onClick={save}>
-              Save
-            </Button>
-            <Button size="small" kind="secondary" disabled={isPending} onClick={() => changeDraft(null)}>
-              {isChanged ? 'Discard my edits' : 'Stop editing'}
-            </Button>
-          </>
-        ) : file?.editable && file.text !== undefined && current !== null ? (
-          <Button
-            size="small"
-            kind="secondary"
-            disabled={readOnly}
-            onClick={() =>
-              changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text ?? '') })
-            }
-          >
-            Edit
           </Button>
         ) : null}
       </div>
@@ -199,44 +123,14 @@ export function FileView({
           onClose={() => setCommenting(false)}
         />
       ) : null}
-      {error && !conflict ? (
-        <p className="chat-rail__item chat-rail__item--error" role="alert">
-          {error}
-        </p>
-      ) : null}
-      {isPending && !conflict ? <PendingNote /> : null}
       {file?.note ? <p className="chat-rail__weak">{file.note}</p> : null}
       {!result ? <p className="chat-rail__weak">Loading the file.</p> : null}
-      {result?.ok === false && !conflict ? (
+      {result?.ok === false ? (
         <p className="chat-rail__item chat-rail__item--error" role="alert">
           {result.error}
         </p>
       ) : null}
-      {draft && conflict && runId !== null ? (
-        <ConflictPanel
-          conflict={conflict}
-          isPending={isPending}
-          error={error}
-          locked={locked}
-          onChange={(text) => changeDraft({ ...draft, text, before: null })}
-          onKeep={(keep) => void drafts.send(runId, path, () => sendChoice(workspace, runId, conflict, keep))}
-        />
-      ) : draft ? (
-        <textarea
-          className="review__input review__input--code review__editor"
-          aria-label={`Text of ${path}`}
-          spellCheck={false}
-          readOnly={readOnly}
-          value={draft.text}
-          onChange={(event) => changeDraft({ ...draft, text: event.target.value })}
-          onKeyDown={(event) => {
-            if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
-              event.preventDefault()
-              save()
-            }
-          }}
-        />
-      ) : shown && !(source && hasSource) ? (
+      {shown && !(source && hasSource) ? (
         shown
       ) : file?.text !== undefined ? (
         <Source path={path} text={file.text} line={line} onComment={onComment} />

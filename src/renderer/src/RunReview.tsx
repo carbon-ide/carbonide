@@ -9,25 +9,14 @@ export type RunAction = 'stop' | 'accept' | 'discard'
 /** What the host answered to an action on a run. The run is kept to name it while its review is not on screen. */
 export type RunMessage = { run: AgentRunSnapshot; text: string }
 
-/** Why something failed, with one button. */
-export function RunErrorText({
-  text,
-  // Dismiss is the action that removes an accepted run, so this button must not read the same.
-  button = 'Hide error',
-  disabled = false,
-  onClick
-}: {
-  text: string
-  button?: string
-  disabled?: boolean
-  onClick: () => void
-}): ReactElement {
+export function RunErrorText({ text, onHide }: { text: string; onHide: () => void }): ReactElement {
   return (
     <>
       <p className="product-shell__error">{text}</p>
       <div className="product-shell__run-actions">
-        <Button kind="secondary" size="small" disabled={disabled} onClick={onClick}>
-          {button}
+        {/* Dismiss is the action that removes an accepted run, so this button must not read the same. */}
+        <Button kind="secondary" size="small" onClick={onHide}>
+          Hide error
         </Button>
       </div>
     </>
@@ -39,7 +28,6 @@ export function RunReview({
   run,
   busy,
   error,
-  unsaved,
   question,
   onHideError,
   onComment,
@@ -50,8 +38,6 @@ export function RunReview({
   busy: boolean
   /** Why the last action on the run failed. */
   error: string | undefined
-  /** Why Accept was refused while the editor has text that is not saved. That text must stay while a request has it. */
-  unsaved: { text: string; isPending: boolean; onDiscard: () => void } | undefined
   /** What Remove copy asked before it deletes edits that were not accepted. */
   question: string | undefined
   onHideError: () => void
@@ -120,16 +106,7 @@ export function RunReview({
           ))}
         </ul>
       ) : null}
-      {unsaved ? (
-        <RunErrorText
-          text={unsaved.text}
-          button="Discard unsaved text"
-          disabled={unsaved.isPending}
-          onClick={unsaved.onDiscard}
-        />
-      ) : error ? (
-        <RunErrorText text={error} onClick={onHideError} />
-      ) : null}
+      {error ? <RunErrorText text={error} onHide={onHideError} /> : null}
       {copyQuestion ? (
         <p className="product-shell__error" role="alert">
           {copyQuestion}

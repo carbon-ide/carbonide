@@ -56,7 +56,6 @@ import {
 } from './handoff'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
-import type { WorkspaceHost } from './workspace'
 
 export type ChatHost = {
   /** Resolves when the turn has started, or with the reason why it did not. */
@@ -81,7 +80,6 @@ export type ChatHostOptions = {
   sessions: SessionHost
   agentRuns: AgentRunHost
   checkpoints: Checkpoints
-  workspace: Pick<WorkspaceHost, 'turnEnded' | 'forget'>
   project:() => { root: string; canonicalRoot: string } | null
   /** Runs work in turn with project and run requests, so none of them changes a run halfway. */
   inProjectQueue: <T>(work: () => T) => Promise<T>
@@ -363,7 +361,7 @@ function modelKey({ provider, model = '' }: ModelChoice): string {
 }
 
 export function createChatHost(options: ChatHostOptions): ChatHost {
-  const { sessions, agentRuns, checkpoints, workspace, project, inProjectQueue, publish, publishRuns, home } = options
+  const { sessions, agentRuns, checkpoints, project, inProjectQueue, publish, publishRuns, home } = options
   const chats = new Map<string, Chat>()
   /** The running turns by session id. */
   const turns = new Map<string, Turn>()
@@ -760,17 +758,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
   }
 
-  /** Saves what the turn left behind, and asks about files that the user and the agent both changed. */
-  function endTurn(runId: string, { chat, sessionId, checkpointId }: Turn): void {
+  /** Saves what the turn left behind. */
+  function endTurn(runId: string, { checkpointId }: Turn): void {
     const run = agentRuns.workspace(runId)
     if (run && !run.locked && checkpointId) {
       // Without this, the diff of the turn compares with the start of the next one, or with the files as they are now.
       checkpoints.save(run, endOf(checkpointId))
-    }
-    const paths = workspace.turnEnded(runId).map(({ path }) => path)
-    if (paths.length > 0 && sessionId && !chat.released) {
-      const message = `You and the agent both changed ${paths.join(', ')}. Open Changes to choose which text to keep.`
-      publish({ chatId: chat.id, event: { type: 'warning', sessionId, message } })
     }
   }
 
@@ -794,9 +787,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return failed('An agent still works in this copy of the project. Try again in a moment.')
     }
     const restored = checkpoints.restore(run, checkpointId)
-    if (restored.ok) {
-      workspace.forget(runId)
-    }
     try {
       agentRuns.refreshReview(runId)
     } catch {

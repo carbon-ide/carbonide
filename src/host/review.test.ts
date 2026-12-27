@@ -575,177 +575,11 @@ describe('a rewind of the conversation', () => {
 })
 
 describe('the files of a run', () => {
-  it('saves an edit to the worktree only, and Accept takes it over', async () => {
-    const agent = steps(({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')))
-    const { root, turn, call, request } = await openReview(agent)
-    const { runId } = await turn('Rename')
-    const read = await call('read', { runId, path: PAGE })
-    expect(read).toMatchObject({ ok: true, file: { path: PAGE, kind: 'text', text: page('two'), editable: true } })
-    const base = read.ok ? read.file.hash : ''
-    await expect(call('save', { runId, path: PAGE, text: page('fixed'), base })).resolves.toMatchObject({ ok: true })
-    expect(readFileSync(join(root, PAGE), 'utf8')).toBe(page('one'))
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({ type: 'agent-run.accepted' })
-    expect(readFileSync(join(root, PAGE), 'utf8')).toBe(page('fixed'))
-  })
-
-  it('keeps both texts when the agent changed the file before the save, and asks which one to use', async () => {
-    let write: (() => void) | undefined
-    const agent = scripted((context) => {
-      say(context, 'Working')
-      write = () => writeFileSync(join(context.cwd, PAGE), page('agent'))
-      return forever()
-    })
-    const { send, started, call, cwd } = await openReview(agent)
-    await send('Work')
-    const { runId } = started()
-    const read = await call('read', { runId, path: PAGE })
-    const base = read.ok ? read.file.hash : ''
-    write?.()
-    const refused = await call('save', { runId, path: PAGE, text: page('user'), base })
-    expect(refused).toMatchObject({ ok: false, conflict: { path: PAGE, mine: page('user'), agent: page('agent') } })
-    expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('agent'))
-    const hash = !refused.ok && 'conflict' in refused ? refused.conflict.hash : null
-    const mine = { runId, path: PAGE, keep: 'mine', text: page('user') } as const
-    await expect(call('resolve', { ...mine, hash: base })).resolves.toMatchObject({ ok: false, conflict: { hash } })
-    await expect(call('resolve', { ...mine, hash })).resolves.toEqual({ ok: true })
-    expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('user'))
-  })
-
-  it('asks when the agent writes over a text that the user saved during the turn', async () => {
-    let finish: (() => void) | undefined
-    const agent = scripted(async (context) => {
-      say(context, 'Working')
-      await new Promise<void>((resolve) => {
-        finish = resolve
-      })
-      writeFileSync(join(context.cwd, PAGE), page('agent'))
-      writeFileSync(join(context.cwd, 'list.txt'), 'user\nb\nc\nagent\n')
-    })
-    const root = initGitProject('one')
-    writeFileSync(join(root, 'list.txt'), 'a\nb\nc\nd\n')
-    const { send, started, call, waitFor, events, request, runs } = await openReview(agent, root)
-    await send('Work')
-    const { runId } = started()
-    for (const [path, text] of [
-      [PAGE, page('user')],
-      ['list.txt', 'user\nb\nc\nd\n']
-    ] as const) {
-      const read = await call('read', { runId, path })
-      await call('save', { runId, path, text, base: read.ok ? read.file.hash : '' })
-    }
-    await expect(call('conflicts', { runId })).resolves.toEqual({ ok: true, conflicts: [] })
-    finish?.()
-    await waitFor('session.ended')
-    await runs()
-    // The agent kept the user's line in the list, so only the page needs an answer.
-    const asked = await call('conflicts', { runId })
-    expect(asked).toMatchObject({ conflicts: [{ path: PAGE, mine: page('user'), agent: page('agent') }] })
-    expect(events('warning').at(-1)?.message).toContain(`both changed ${PAGE}`)
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
-      type: 'agent-run.rejected',
-      error: expect.stringContaining('which text to keep')
-    })
-    const hash = asked.ok ? asked.conflicts[0]!.hash : null
-    await call('resolve', { runId, path: PAGE, keep: 'mine', text: page('user'), hash })
-    await request({ type: 'agent-run.accept', runId })
-    expect(readFileSync(join(root, PAGE), 'utf8')).toBe(page('user'))
-    expect(readFileSync(join(root, 'list.txt'), 'utf8')).toBe('user\nb\nc\nagent\n')
-  })
-
-  it('does not name the files of a conflict while another project is open', async () => {
-    let finish: (() => void) | undefined
-    const agent = scripted(async (context) => {
-      say(context, 'Working')
-      await new Promise<void>((resolve) => {
-        finish = resolve
-      })
-      writeFileSync(join(context.cwd, PAGE), page('agent'))
-    })
-    const { root, send, started, call, waitFor, request, runs } = await openReview(agent)
-    await send('Work')
-    const { runId } = started()
-    const read = await call('read', { runId, path: PAGE })
-    await call('save', { runId, path: PAGE, text: page('user'), base: read.ok ? read.file.hash : '' })
-    finish?.()
-    await waitFor('session.ended')
-    await runs()
-
-    await request({ type: 'project.open', path: initGitProject('two') })
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
-      type: 'agent-run.rejected',
-      error: 'Open the project that this run belongs to before accepting.'
-    })
-    await request({ type: 'project.open', path: root })
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
-      type: 'agent-run.rejected',
-      error: expect.stringContaining(`both changed ${PAGE}`)
-    })
-  })
-
-  it.skipIf(!canCreateSymlink()).each([
-    ['a link', 'Keep the text of the agent', 'agent\n'],
-    ['a folder', 'Leave it deleted', null]
-  ])('lets the user keep what the agent did when it put %s in place of a saved file', async (kind, answer, agentText) => {
-    let finish: (() => void) | undefined
-    const agent = scripted(async (context) => {
-      const { cwd, prompt } = context
-      say(context, 'Working')
-      if (prompt === 'Put the file back') {
-        rmSync(join(cwd, PAGE))
-        writeFileSync(join(cwd, PAGE), page('agent'))
-        return
-      }
-      await new Promise<void>((resolve) => {
-        finish = resolve
-      })
-      rmSync(join(cwd, PAGE))
-      if (kind === 'a link') {
-        writeFileSync(join(cwd, 'app/other.tsx'), 'agent\n')
-        symlinkSync('other.tsx', join(cwd, PAGE))
-      } else {
-        mkdirSync(join(cwd, PAGE))
-      }
-    })
-    const { send, started, call, cwd, waitFor, request, runs } = await openReview(agent)
-    await send('Work')
-    const { runId } = started()
-    const read = await call('read', { runId, path: PAGE })
-    await call('save', { runId, path: PAGE, text: page('user'), base: read.ok ? read.file.hash : '' })
-    finish?.()
-    await waitFor('session.ended')
-    await runs()
-
-    const asked = await call('conflicts', { runId })
-    expect(asked).toMatchObject({ conflicts: [{ path: PAGE, mine: page('user'), agent: agentText }] })
-    const hash = asked.ok ? asked.conflicts[0]!.hash : null
-    const choice = { runId, path: PAGE, text: page('user'), hash }
-    await expect(call('resolve', { ...choice, keep: 'mine' })).resolves.toEqual({
-      ok: false,
-      error: expect.stringContaining(`Choose "${answer}" instead.`)
-    })
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
-      error: expect.stringContaining('which text to keep')
-    })
-    const before = lstatSync(join(await cwd(), PAGE))
-    await expect(call('resolve', { ...choice, keep: 'agent' })).resolves.toEqual({ ok: true })
-    expect(lstatSync(join(await cwd(), PAGE))).toEqual(before)
-    await expect(call('conflicts', { runId })).resolves.toEqual({ ok: true, conflicts: [] })
-    if (kind === 'a link') {
-      // Accept takes no run with a changed link, but the question is out of its way.
-      await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
-        error: expect.stringContaining('changed a symbolic link')
-      })
-      await send('Put the file back')
-      await waitFor('session.ended', 1)
-      await runs()
-    }
-    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({ type: 'agent-run.accepted' })
-  })
-
-  it('opens files of the project only to read them, and no files outside the workspace', async () => {
+  it('opens the files of the run and of the project, and no files outside the workspace', async () => {
     const outside = join(mkdtempSync(join(tmpdir(), 'carbonide-outside-')), 'notes.md')
     writeFileSync(outside, '# Notes\n')
-    const { root, turn, call } = await openReview(steps())
+    const agent = steps(({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')))
+    const { root, turn, call } = await openReview(agent)
     const { runId } = await turn('Work')
     for (const [from, path] of [[runId, outside], [runId, '../../run.json'], [null, outside], [null, '..']] as const) {
       await expect(call('read', { runId: from, path })).resolves.toEqual({
@@ -753,20 +587,16 @@ describe('the files of a run', () => {
         error: expect.stringContaining('outside the workspace')
       })
     }
-    for (const path of [outside, '../escape.txt', '.git', 'node_modules/x.js']) {
-      await expect(call('save', { runId, path, text: 'x', base: 'x' })).resolves.toMatchObject({
-        ok: false,
-        error: expect.stringContaining('only be read')
-      })
+    for (const [from, name] of [[runId, 'two'], [null, 'one']] as const) {
+      const file = { path: PAGE, kind: 'text', text: page(name), note: null }
+      await expect(call('read', { runId: from, path: PAGE })).resolves.toEqual({ ok: true, file })
     }
-    expect(readFileSync(outside, 'utf8')).toBe('# Notes\n')
-    await expect(call('read', { runId: null, path: PAGE })).resolves.toMatchObject({ ok: true, file: { editable: false } })
     await expect(call('read', { runId: null, path: join(root, 'gone.txt') })).resolves.toMatchObject({ missing: true })
     await expect(call('read', { runId, path: '/dev/zero' })).resolves.toMatchObject({ ok: false })
     await expect(call('files', { runId })).resolves.toEqual({ ok: true, paths: [PAGE, 'package.json'] })
   })
 
-  it.skipIf(!canCreateSymlink())('neither reads nor writes through a link that leads out of the copy', async () => {
+  it.skipIf(!canCreateSymlink())('does not read through a link that leads out of the copy', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
     writeFileSync(join(outside, 'secret.txt'), 'x\n')
     const agent = steps(({ cwd }) => {
@@ -780,10 +610,7 @@ describe('the files of a run', () => {
         ok: false,
         error: expect.stringContaining('outside the workspace')
       })
-      const saved = await call('save', { runId, path, text: 'changed', base: 'x' })
-      expect(saved).toMatchObject({ ok: false, error: expect.stringContaining('link') })
     }
-    expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('x\n')
   })
 
   it('previews a PDF, a ZIP and a binary file', async () => {
@@ -810,6 +637,6 @@ describe('the files of a run', () => {
     expect(await read('a.pdf')).toMatchObject({ kind: 'pdf', data: Buffer.from('%PDF-1.4').toString('base64') })
     expect(await read('a.zip')).toMatchObject({ kind: 'zip', entries: [{ path: 'docs/a.txt', size: 12 }] })
     expect(await read('broken.zip')).toMatchObject({ kind: 'binary', note: expect.stringContaining('could not be read') })
-    expect(await read('a.bin')).toMatchObject({ kind: 'binary', editable: false })
+    expect(await read('a.bin')).toMatchObject({ kind: 'binary', note: expect.stringContaining('no preview') })
   })
 })

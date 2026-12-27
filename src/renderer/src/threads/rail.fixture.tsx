@@ -23,7 +23,7 @@ import {
 import type { WorkspaceApi } from '../../../shared/workspace'
 import { stubFilesApi } from '../chat.fixtures'
 import { EffortKeyFields } from '../ModelPicker'
-import type { RunAction, RunMessage } from '../RunReview'
+import type { RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
 import { useThreads, type ThreadsOptions } from './useThreads'
 
@@ -70,10 +70,7 @@ export function fakeWorkspace() {
     diff: vi.fn<WorkspaceApi['diff']>(async () => ({ ok: true, files: [] })),
     history: vi.fn<WorkspaceApi['history']>(async () => ({ ok: true, git: true, commits: [], bases: [], base: null })),
     files: vi.fn<WorkspaceApi['files']>(async () => ({ ok: true, paths: [] })),
-    read: vi.fn<WorkspaceApi['read']>(async () => ({ ok: false, error: 'That file does not exist.', missing: true })),
-    save: vi.fn<WorkspaceApi['save']>(async () => ({ ok: true, hash: 'saved' })),
-    conflicts: vi.fn<WorkspaceApi['conflicts']>(async () => ({ ok: true, conflicts: [] })),
-    resolve: vi.fn<WorkspaceApi['resolve']>(async () => ({ ok: true }))
+    read: vi.fn<WorkspaceApi['read']>(async () => ({ ok: false, error: 'That file does not exist.', missing: true }))
   }
 }
 
@@ -122,10 +119,8 @@ function Rail({
   initialView,
   options,
   runs,
-  busyRunIds,
   runErrors,
   copyQuestions,
-  onRunAction,
   onSave
 }: {
   api: RailApi
@@ -135,10 +130,8 @@ function Rail({
   initialView: ChatViewPreferences
   options: ThreadsOptions
   runs: AgentRunSnapshot[]
-  busyRunIds: string[]
   runErrors: Record<string, RunMessage>
   copyQuestions: Record<string, RunMessage>
-  onRunAction: (run: AgentRunSnapshot, action: RunAction) => void
   onSave: (preferences: ChatPreferences) => void
 }) {
   const [preferences, setPreferences] = useState(initial)
@@ -159,12 +152,12 @@ function Rail({
         diffView={diffView}
         onDiffViewChange={(change) => setDiffView((current) => ({ ...current, ...change }))}
         runs={runs}
-        busyRunIds={busyRunIds}
+        busyRunIds={[]}
         runErrors={runErrors}
         copyQuestions={copyQuestions}
         onHideRunError={() => undefined}
         onHideCopyQuestion={() => undefined}
-        onRunAction={onRunAction}
+        onRunAction={() => undefined}
         notice={notice}
       />
       {/* These are in the settings of the app. */}
@@ -203,15 +196,12 @@ export async function setupRail(
   const chat = fakeChat(options, agent)
   const workspace = fakeWorkspace()
   const notice = vi.fn()
-  const runAction = vi.fn<(run: AgentRunSnapshot, action: RunAction) => void>()
   const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
   let saved = initial
   const files = stubFilesApi()
   files.pathFor.mockImplementation((file) => `/files/${file.name}`)
   const api: RailApi = { chat: chat.api, threads: store, files, workspace }
-  let shown = root
-  let busyRunIds: string[] = []
-  const rail = () => (
+  const rail = (shown: string | null) => (
     <Rail
       api={api}
       root={shown}
@@ -220,16 +210,14 @@ export async function setupRail(
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
       options={threadsOptions}
       runs={runs}
-      busyRunIds={busyRunIds}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
-      onRunAction={runAction}
       onSave={(next) => {
         saved = next
       }}
     />
   )
-  const view = render(rail())
+  const view = render(rail(root))
   // The saved threads are read first.
   await act(async () => undefined)
   return {
@@ -239,19 +227,10 @@ export async function setupRail(
     store,
     user,
     notice,
-    runAction,
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
     preferences: () => saved,
-    open: (next: string | null) => {
-      shown = next
-      return act(async () => view.rerender(rail()))
-    },
-    /** The runs with an action that the host did not answer yet. */
-    setBusyRuns: (ids: string[]) => {
-      busyRunIds = ids
-      return act(async () => view.rerender(rail()))
-    },
+    open: (next: string | null) => act(async () => view.rerender(rail(next))),
     publish: (event: ChatEvent) => act(() => chat.publish(event)),
     emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
     send: async (text: string): Promise<string> => {

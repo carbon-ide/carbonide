@@ -658,7 +658,7 @@ describe('workspace IPC', () => {
     for (const request of [
       null,
       { method: 'delete', request: { runId: 'run', path: 'a' } },
-      { method: 'save', request: { runId: null, path: 'a', text: '', base: 'x' } },
+      { method: 'save', request: { runId: 'run', path: 'a', text: '', base: 'x' } },
       { method: 'read', request: { runId: 'run', path: 'a\0b' } },
       { method: 'diff', request: { runId: 'run', scope: { type: 'commit', commit: '--output=x' } } },
       { method: 'diff', request: { runId: 'run', scope: { type: 'turn', checkpointId: '../x' } } }

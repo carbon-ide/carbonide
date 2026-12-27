@@ -14,7 +14,6 @@ import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import { createFileDrafts, useFileDrafts } from '../review/drafts'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
@@ -148,14 +147,6 @@ export function ThreadRail({
   }
 
   const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
-  /** Here and not in the pane, so that they stay while another file or thread is open. */
-  const [drafts] = useState(createFileDrafts)
-  /** The files whose text was not saved at the last Accept, which was then not sent to the host. */
-  const [refused, setRefused] = useState<{ runId: string; files: string[] } | null>(null)
-  const isRefusedPending = useFileDrafts(
-    drafts,
-    (all) => refused?.files.some((path) => all.entry(refused.runId, path).isPending) ?? false
-  )
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
     document.documentElement.dataset.diffColors = diffView.colorblind ? 'colorblind' : 'default'
@@ -200,32 +191,12 @@ export function ThreadRail({
       run={run}
       busy={busyRunIds.includes(run.id)}
       error={runErrors[run.id]?.text}
-      unsaved={
-        refused?.runId === run.id
-          ? {
-              text: `The editor has text that is not saved in ${refused.files.join(', ')}. Save it in the editor or discard it, then accept again.`,
-              isPending: isRefusedPending,
-              onDiscard: () => {
-                // Only the files that the message names, because the user can have typed in another one since then.
-                drafts.drop(run.id, refused.files)
-                setRefused(null)
-              }
-            }
-          : undefined
-      }
       question={copyQuestions[run.id]?.text}
       onHideError={() => onHideRunError(run.id)}
       onComment={
         of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
       }
       onAction={(action, copyQuestionShown) => {
-        // Accept ends the run, and with it the only place where this text could be saved.
-        const files = action === 'accept' ? drafts.unsaved(run.id) : []
-        if (files.length > 0) {
-          setRefused({ runId: run.id, files })
-          return
-        }
-        setRefused(null)
         // Stop and Discard both end the turn of a run that is still at work.
         if (run.status === 'running') {
           manager?.markRunStopped(run.id)
@@ -261,7 +232,6 @@ export function ThreadRail({
     onPreview,
     onCopy,
     runs,
-    onFilesPutBack: drafts.filesPutBack,
     ...(canReview ? { onReview: openReview } : {})
   }
   const listToggle = manager ? (
@@ -277,7 +247,7 @@ export function ThreadRail({
       <p className="product-shell__run-project">
         Agent run {run.id} in {run.projectRoot}
       </p>
-      <RunErrorText text={text} onClick={() => hide(run.id)} />
+      <RunErrorText text={text} onHide={() => hide(run.id)} />
     </div>
   ))
 
@@ -353,9 +323,6 @@ export function ThreadRail({
           turns={turns}
           version={reviewVersion}
           view={diffView}
-          drafts={drafts}
-          // Accept looked for unsaved text when it started. This also holds during Stop and Discard, which does no harm.
-          locked={reviewRun !== undefined && busyRunIds.includes(reviewRun.id)}
           onViewChange={onDiffViewChange}
           onComment={(comment) => manager.comment(reviewed.id, comment)}
           onClose={() => setOpened(null)}

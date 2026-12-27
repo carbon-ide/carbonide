@@ -179,14 +179,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     agentRuns,
     checkpoints,
     projectRoot: () => canonicalCurrentRoot ?? currentRoot,
-    openedRoot: () => currentRoot,
-    publishRuns
+    openedRoot: () => currentRoot
   })
   const chat = createChatHost({
     sessions,
     agentRuns,
     checkpoints,
-    workspace,
     project: () =>
       currentRoot
         ? {
@@ -750,12 +748,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: busy })
           return
         }
-        const open = workspace.conflicts(request.runId).map(({ path }) => path)
-        if (open.length > 0) {
-          const error = `You and the agent both changed ${open.join(', ')}. Open Changes and choose which text to keep, then accept again.`
-          send({ id: request.id, type: 'agent-run.rejected', error })
-          return
-        }
         const accepted = agentRuns.accept(request.runId, currentRoot)
         if (!accepted.ok) {
           publishRuns()
@@ -804,7 +796,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           })
           return
         }
-        workspace.forget(request.runId)
         publishRuns()
         send({ id: request.id, type: 'agent-run.discarded' })
       } catch (error) {
