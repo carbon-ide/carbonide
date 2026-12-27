@@ -45,6 +45,14 @@ describe('exposeCarbonideApi', () => {
     expect(expose).not.toHaveBeenCalled()
   })
 
+  it('passes on the token of the host to restart', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().host.restart('host-1')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.hostRestart, 'host-1')
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
