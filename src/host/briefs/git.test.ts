@@ -121,6 +121,17 @@ describe('which paths git ignores', () => {
     expect(await gitIgnoredPaths(root, paths)).toEqual({ ignored: ['gen.ts'], failed: false })
   })
 
+  it('follows a .gitignore that a sparse checkout has only in the index', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-sparse-')))
+    put(top, '.gitignore', '.carbon/\ngen.ts\n')
+    put(top, 'frontend/package.json', '{}')
+    commitAll(top)
+    git(top, 'sparse-checkout', 'set', '--no-cone', '/frontend/')
+    expect(existsSync(join(top, '.gitignore'))).toBe(false)
+    const paths = ['package.json', 'gen.ts', '.carbon/briefs/files/gen.ts.json']
+    expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: paths.slice(1), failed: false })
+  })
+
   it('is unknown without a repository', async () => {
     expect(await gitIgnoredPaths(makeProject(), [GREET_PATH])).toEqual({ ignored: [], failed: true })
   })

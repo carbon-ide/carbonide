@@ -342,8 +342,9 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
     inside.set(submodule, files)
   }
   // With the index, git compares every path with every entry of it, which is slow in a large repository. So only the few
-  // paths that match a rule are asked about again that way, to leave out the ones that are committed.
-  const matching = await checkIgnore(root, own, ['--no-index'])
+  // paths that match a rule are asked about again that way, to leave out the ones that are committed. A sparse checkout
+  // can have a `.gitignore` only in the index, so there the first question needs it too.
+  const matching = await checkIgnore(root, own, (await isSparseCheckout(root)) ? [] : ['--no-index'])
   const result = matching.failed ? matching : await checkIgnore(root, matching.ignored)
   for (const [submodule, files] of inside) {
     const checkout = join(root, submodule)
@@ -356,6 +357,10 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
     result.failed ||= nested.failed
   }
   return result
+}
+
+async function isSparseCheckout(root: string): Promise<boolean> {
+  return firstLine(await runGit(root, ['config', '--type=bool', '--get', 'core.sparseCheckout'])) === 'true'
 }
 
 async function checkIgnore(root: string, paths: readonly string[], options: readonly string[] = []): Promise<IgnoredPaths> {
