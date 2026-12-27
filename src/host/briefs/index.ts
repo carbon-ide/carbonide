@@ -57,8 +57,8 @@ export type SaveBriefsRequest = {
   drafts: BriefDrafts
   /** The code the lines were written for. The code on disk now is used when this is left out. */
   inputHash?: string
-  /** The line that the user saw. Nothing is saved when another one is there by now. */
-  shown?: { symbol: string | null; line: string }
+  /** The line that the user saw, and the hash of its code then. Nothing is saved when one of them changed by now. */
+  shown?: { symbol: string | null; line: string; code: string | undefined }
 }
 
 export type SaveBriefsResult = { ok: true; kept: string[] } | { ok: false; error: string }
@@ -87,8 +87,13 @@ export type BriefIndex = {
   /** Says that a newer graph is loading, so briefs stay where they are until `refresh` tells how it went. */
   graphLoading: () => void
   save: (request: SaveBriefsRequest) => Promise<SaveBriefsResult>
-  /** Says that `line` still fits the code of this card. The line stays as it is, whoever wrote it. */
-  confirm: (id: string, line: string) => Promise<BriefConfirmResult>
+  /** The hash of the code of this card now. Undefined when the card or its code is not there. */
+  codeOfCard: (id: string) => string | undefined
+  /**
+   * Says that `line` still fits the code of this card, whose hash was `code` when the user said so. The line stays as it
+   * is, whoever wrote it.
+   */
+  confirm: (id: string, line: string, code?: string) => Promise<BriefConfirmResult>
   snapshot: () => BriefSnapshot | null
   close: () => void
 }
@@ -910,15 +915,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
             : 'Finish the git operation before saving briefs.'
       }
     }
-    let inputHash: string | undefined
-    if (target.kind === 'file') {
-      const source = sourceReader(root)(target.path)
-      inputHash = source.status === 'ok' ? source.id : undefined
-    } else {
-      inputHash = indexGraph(shown.graph, shown.unreadable).groups.get(target.id)
-    }
+    const inputHash = inputHashNow(target)
     if (!inputHash) {
       return { ok: false, error: `${targetName(target)} is not in the project.` }
+    }
+    if (request.shown && request.shown.code !== inputHash) {
+      return { ok: false, error: 'The code changed in the meantime. Look at it again first.' }
     }
     const codeHash = request.inputHash ?? inputHash
     let applied: AppliedDrafts | undefined
@@ -940,21 +942,39 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     return { ok: true, kept: applied.kept }
   }
 
-  async function confirm(id: string, line: string): Promise<BriefConfirmResult> {
+  /** The hash that a brief gets when it is written now. */
+  function inputHashNow(target: BriefTarget): string | undefined {
+    if (target.kind === 'file') {
+      const source = sourceReader(root)(target.path)
+      return source.status === 'ok' ? source.id : undefined
+    }
+    const shown = options.graph()
+    return shown ? indexGraph(shown.graph, shown.unreadable).groups.get(target.id) : undefined
+  }
+
+  function placeOfCard(id: string): { target: BriefTarget; symbol: string | null } | null {
     const graph = options.graph()?.graph
     const node = graph?.nodes.find((entry) => entry.id === id)
-    const target: BriefTarget | null = node?.file
-      ? { kind: 'file', path: node.file }
-      : graph?.groups.some((group) => group.id === id)
-        ? { kind: 'group', id }
-        : null
-    if (!target) {
+    if (node?.file) {
+      return { target: { kind: 'file', path: node.file }, symbol: node.symbol ?? null }
+    }
+    return graph?.groups.some((group) => group.id === id) ? { target: { kind: 'group', id }, symbol: null } : null
+  }
+
+  function codeOfCard(id: string): string | undefined {
+    const place = placeOfCard(id)
+    return place ? inputHashNow(place.target) : undefined
+  }
+
+  async function confirm(id: string, line: string, code = codeOfCard(id)): Promise<BriefConfirmResult> {
+    const place = placeOfCard(id)
+    if (!place) {
       return { ok: false, error: 'That card is no longer on the map.' }
     }
-    const symbol = node?.symbol ?? null
+    const { target, symbol } = place
     const drafts: BriefDrafts =
       symbol === null ? { brief: { confirm: true } } : { symbols: { [symbol]: { confirm: true } } }
-    const saved = await save({ target, drafts, shown: { symbol, line } })
+    const saved = await save({ target, drafts, shown: { symbol, line, code } })
     return saved.ok ? { ok: true } : saved
   }
 
@@ -965,6 +985,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       graphLoaded = false
     },
     save,
+    codeOfCard,
     confirm,
     snapshot: () => latest,
     close: () => {

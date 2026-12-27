@@ -386,6 +386,21 @@ describe('marking briefs', () => {
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
   })
 
+  it('does not confirm a line for code that changed after the user said so', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    const before = read(root, briefFile(GREET_PATH))
+    const code = index.codeOfCard(HI)
+    const confirming = index.confirm(HI, 'Says hi', code)
+    put(root, GREET_PATH, `${CHANGED}\nexport const more = 1\n`)
+    expect(await confirming).toEqual({ ok: false, error: expect.stringContaining('The code changed') })
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: true })
+  })
+
   it('does not mark briefs as missing while their brief file is left alone', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
