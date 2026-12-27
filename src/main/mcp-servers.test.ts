@@ -123,9 +123,15 @@ describe('a server with a sign-in page', () => {
   })
 
   /** An MCP server that is also its own authorization server. */
-  async function startServer(expiresIn = 3600): Promise<{ url: string; grants: string[] }> {
+  async function startServer(
+    expiresIn = 3600,
+    /** `renewal` answers a refresh with this status, or never. */
+    { page = '', renewal = 200 }: { page?: string; renewal?: number | 'never' } = {}
+  ): Promise<{ url: string; grants: string[] }> {
     const grants: string[] = []
     let origin = ''
+    // Each refresh token counts only once.
+    let refresh = ''
     server = createServer((request, response) => {
       const url = new URL(request.url ?? '/', origin)
       const json = (body: object, status = 200): void => {
@@ -140,7 +146,7 @@ describe('a server with a sign-in page', () => {
         } else if (url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
           json({
             issuer: origin,
-            authorization_endpoint: `${origin}/authorize`,
+            authorization_endpoint: page || `${origin}/authorize`,
             token_endpoint: `${origin}/token`,
             registration_endpoint: `${origin}/register`,
             response_types_supported: ['code'],
@@ -150,12 +156,24 @@ describe('a server with a sign-in page', () => {
         } else if (url.pathname === '/register') {
           json({ ...(JSON.parse(body) as object), client_id: 'client-1' }, 201)
         } else if (url.pathname === '/token') {
-          const grant = new URLSearchParams(body).get('grant_type') ?? ''
+          const form = new URLSearchParams(body)
+          const grant = form.get('grant_type') ?? ''
           grants.push(grant)
+          if (grant === 'refresh_token' && renewal !== 200) {
+            if (renewal !== 'never') {
+              json({}, renewal)
+            }
+            return
+          }
+          if (grant === 'refresh_token' && form.get('refresh_token') !== refresh) {
+            json({ error: 'invalid_grant' }, 400)
+            return
+          }
+          refresh = `refresh-${grants.length}`
           json({
             access_token: `${SECRET}-${grants.length}`,
             token_type: 'Bearer',
-            refresh_token: 'again',
+            refresh_token: refresh,
             expires_in: expiresIn
           })
         } else {
@@ -205,6 +223,85 @@ describe('a server with a sign-in page', () => {
     await store.signIn('web')
     expect((await store.resolve()).servers.web).toMatchObject({ headers: { Authorization: `Bearer ${SECRET}-2` } })
     expect(grants).toEqual(['authorization_code', 'refresh_token'])
+  })
+
+  it('renews a login once for messages that are sent together', async () => {
+    const { url, grants } = await startServer(1)
+    const store = testStore(newDir(), { signIn: createMcpSignIn(browser((state) => `code=ok&state=${state}`)) })
+    store.save(site({ url }))
+    await store.signIn('web')
+    const renewed = {
+      servers: { web: { type: 'http', url, headers: { Authorization: `Bearer ${SECRET}-2` } } },
+      problems: []
+    }
+    await expect(Promise.all([store.resolve(), store.resolve()])).resolves.toEqual([renewed, renewed])
+    expect(grants).toEqual(['authorization_code', 'refresh_token'])
+    // The new refresh token was saved.
+    await expect(store.resolve()).resolves.toMatchObject({ problems: [] })
+  })
+
+  it.each([
+    ['fails', 503 as const],
+    ['never comes', 'never' as const]
+  ])('keeps a login that still works when the answer to its renewal %s', async (_what, renewal) => {
+    const signIn = createMcpSignIn(browser((state) => `code=ok&state=${state}`), 200)
+    const { url } = await startServer(60, { renewal })
+    const store = testStore(newDir(), { signIn })
+    store.save(site({ url }))
+    await store.signIn('web')
+    await expect(store.resolve()).resolves.toMatchObject({
+      servers: { web: { headers: { Authorization: `Bearer ${SECRET}-1` } } },
+      problems: []
+    })
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    try {
+      // Signing in again would not help.
+      await expect(store.resolve()).resolves.toEqual({ servers: {}, problems: [expect.stringContaining('did not answer')] })
+    } finally {
+      vi.mocked(Date.now).mockRestore()
+    }
+  })
+
+  it('gives a renewed login only to the server that it belongs to, with what was saved in the meantime', async () => {
+    const url = 'https://example.com/mcp'
+    const loginOf = (token: string) => ({ tokens: { access_token: token, token_type: 'Bearer' } }) as McpLogin
+    const start = async (dir: string) => {
+      let finish: () => void = () => undefined
+      const signIn = {
+        open: async () => loginOf('old'),
+        renew: (_url: string, login: McpLogin) =>
+          login.tokens.access_token === 'old'
+            ? new Promise<McpLogin>((resolve) => (finish = () => resolve(loginOf('new'))))
+            : Promise.resolve(login)
+      }
+      const store = testStore(dir, { signIn })
+      store.save(site({ secrets: ['X-Key'], values: { 'X-Key': 'one' } }))
+      await store.signIn('web')
+      return { store, resolving: store.resolve(), finish: () => finish() }
+    }
+
+    const moved = await start(newDir())
+    const other = 'https://example.org/mcp'
+    moved.store.save(site({ url: other, previous: 'web' }))
+    moved.finish()
+    const signedOut = { servers: { web: { type: 'http', url: other } }, problems: [] }
+    await expect(moved.resolving).resolves.toEqual(signedOut)
+    await expect(moved.store.resolve()).resolves.toEqual(signedOut)
+
+    const edited = await start(newDir())
+    edited.store.save(site({ name: 'site', previous: 'web', secrets: ['X-Key'], values: { 'X-Key': 'two' } }))
+    edited.finish()
+    await expect(edited.resolving).resolves.toEqual({
+      servers: { site: { type: 'http', url, headers: { 'X-Key': 'two', Authorization: 'Bearer new' } } },
+      problems: []
+    })
+
+    const dir = newDir()
+    const removed = await start(dir)
+    removed.store.remove('web')
+    removed.finish()
+    await expect(removed.resolving).resolves.toEqual({ servers: {}, problems: [] })
+    expect(readFileSync(secretsPath(dir), 'utf8').trim()).toBe('{}')
   })
 
   it('stays signed out when the user refuses, and leaves a server out when its login ended', async () => {

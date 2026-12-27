@@ -15,9 +15,13 @@ export type SecretCipher = {
 /** What the settings file must not hold about one server. */
 type Secrets = { values: Record<string, string>; login?: McpLogin }
 
+/** The login may be fine, but the server that renews it could not be asked. */
+export class NoAnswerError extends Error {}
+
 /** Signs in to a server, or renews a login that is about to end. */
 export type McpSignIn = {
   open: (url: string) => Promise<McpLogin>
+  /** Rejects with a `NoAnswerError` when it is not known whether the login ended. */
   renew: (url: string, login: McpLogin) => Promise<McpLogin>
 }
 
@@ -88,6 +92,36 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
 
   function change(name: string, update: (server: SavedMcpServer) => SavedMcpServer): McpResult {
     return store(saved().map((server) => (server.name === name ? update(server) : server)))
+  }
+
+  /** The renewals that run now. Many servers accept a refresh token only once, so messages sent together share one. */
+  const renewals = new Map<string, Promise<void>>()
+
+  function renew(url: string, login: McpLogin): Promise<void> {
+    const token = login.tokens.access_token
+    const key = JSON.stringify([url, token])
+    const running = renewals.get(key)
+    if (running) {
+      return running
+    }
+    const work = signIn
+      .renew(url, login)
+      .then((renewed) => {
+        if (renewed === login) {
+          return
+        }
+        // The user can change, rename, or remove the server in the meantime. The login belongs only to the one that
+        // still has the old login and the same address.
+        for (const server of saved()) {
+          const secrets = server.type !== 'stdio' && server.url === url ? read(server.name) : null
+          if (secrets?.login?.tokens.access_token === token) {
+            put(server.name, { ...secrets, login: renewed })
+          }
+        }
+      })
+      .finally(() => renewals.delete(key))
+    renewals.set(key, work)
+    return work
   }
 
   return {
@@ -162,6 +196,17 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
 
     /** The enabled servers with their secrets, for the host only. `problems` names each one that is left out. */
     resolve: async (): Promise<{ servers: AdapterMcpServers; problems: string[] }> => {
+      /** Why a login was not renewed, by its access token. */
+      const failures = new Map<string, unknown>()
+      await Promise.all(
+        saved().map(async (server) => {
+          const login = server.enabled && server.type !== 'stdio' ? read(server.name)?.login : undefined
+          if (login && server.type !== 'stdio') {
+            await renew(server.url, login).catch((error: unknown) => failures.set(login.tokens.access_token, error))
+          }
+        })
+      )
+      // The user can change the servers during the renewals, so all of this is read after them, without another wait.
       const servers: AdapterMcpServers = {}
       const problems: string[] = []
       for (const server of saved().filter(({ enabled }) => enabled)) {
@@ -177,18 +222,16 @@ export function createMcpStore(userDataDir: string, cipher: SecretCipher, signIn
           servers[name] = { type: 'stdio', command: server.command, args: server.args, env: secrets.values }
           continue
         }
-        let { login } = secrets
-        if (login) {
-          try {
-            const renewed = await signIn.renew(server.url, login)
-            if (renewed !== login) {
-              put(name, { ...secrets, login: renewed })
-              login = renewed
-            }
-          } catch {
-            problems.push(`The MCP server "${name}" was left out, because its login ended. Sign in again in Settings.`)
-            continue
-          }
+        const { login } = secrets
+        const failure = login && failures.get(login.tokens.access_token)
+        // A login is renewed some minutes before its end, so it can still work after a renewal that failed.
+        if (failure && (login.expiresAt ?? 0) <= Date.now()) {
+          problems.push(
+            failure instanceof NoAnswerError
+              ? `The MCP server "${name}" was left out, because its login could not be renewed. The server for logins did not answer. Send a message later to try again.`
+              : `The MCP server "${name}" was left out, because its login ended. Sign in again in Settings.`
+          )
+          continue
         }
         const headers = {
           ...secrets.values,

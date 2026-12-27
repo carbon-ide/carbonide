@@ -3,9 +3,10 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
 import type { OAuthClientInformationMixed, OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js'
+import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import { isLoopbackUrl } from '../shared/adapters'
 import { APP_NAME } from '../shared/shell'
-import type { McpSignIn } from './mcp-servers'
+import { NoAnswerError, type McpSignIn } from './mcp-servers'
 
 /** A login to one server. It is only ever saved encrypted. */
 export type McpLogin = {
@@ -19,6 +20,8 @@ export type McpLogin = {
 const SIGN_IN_TIMEOUT_MS = 5 * 60_000
 /** A login that ends sooner than this is renewed, so it does not end at the start of the turn. */
 const RENEW_BEFORE_MS = 5 * 60_000
+/** For all requests of one renewal together. The message of the user waits for it. */
+const RENEW_TIMEOUT_MS = 10_000
 const TIMED_OUT = 'The sign-in was not finished in time. Try again.'
 
 function expiry({ expires_in: seconds }: OAuthTokens): { expiresAt?: number } {
@@ -104,7 +107,10 @@ async function listenForCode(state: string): Promise<{ redirectUrl: string; code
 }
 
 /** `openPage` shows a web page in the browser of the user. */
-export function createMcpSignIn(openPage: (url: string) => Promise<void>): McpSignIn {
+export function createMcpSignIn(
+  openPage: (url: string) => Promise<void>,
+  renewTimeoutMs: number = RENEW_TIMEOUT_MS
+): McpSignIn {
   return {
     open: async (serverUrl) => {
       const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
@@ -144,7 +150,20 @@ export function createMcpSignIn(openPage: (url: string) => Promise<void>): McpSi
           throw new Error('The login ended.')
         }
       })
-      await auth(renewing.provider, { serverUrl })
+      const signal = AbortSignal.timeout(renewTimeoutMs)
+      // The library hides why the last request failed, and goes on to the sign-in page instead.
+      let answered = true
+      const fetchFn: FetchLike = async (url, init) => {
+        answered = false
+        const response = await fetch(url, { ...init, signal })
+        answered = response.status < 500 && response.status !== 429
+        return response
+      }
+      try {
+        await auth(renewing.provider, { serverUrl, fetchFn })
+      } catch (error) {
+        throw answered && !signal.aborted ? error : new NoAnswerError('The server did not answer.', { cause: error })
+      }
       return renewing.login() ?? login
     }
   }
