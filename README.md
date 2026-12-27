@@ -38,6 +38,8 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 ### Window
 
 - **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands, but the **Edit** commands are not in the palette. **Settings** is in the **File** menu. The status of the chat stands next to the menus when you turn that on.
+- **Center.** The map, and tabs for the settings and for each theme that you edit. The button on a tab or the Delete key closes it.
+- **Settings.** Every change counts at once and is remembered. The search looks through all sections. **Appearance** also has the code font, the text size, which changes the whole window, and a button that gives the panels of the open project their first sizes. The list of fonts has only the ones that this computer has.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file read-only and says which run's version it is. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Threads** lists the threads of the project.
 - **Bottom panel.** The console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
@@ -57,9 +59,15 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 
 ### Themes
 
-**Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. Carbonide Light, Carbonide Dark, Graphite and Docs are built in.
+**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Carbonide Light, Carbonide Dark, Graphite and Docs are built in. They cannot be changed, only copied.
 
-To add a theme, save a JSON file in the `themes` folder of Carbonide's user folder (Electron's `userData`, where `carbonide-state.json` is too), for example `themes/kelp.json`:
+- **New theme** makes a theme file that builds on the current theme and opens it in a tab, with the colors on the left and the file on the right. The whole window wears it until you close the tab or go to the settings. Both sides save the same file, and what you save in another editor shows up here too. A text that is not a working theme is not saved until it is one. When another app changed the file in the meantime, you choose which text counts.
+- **Contrast.** Text with a contrast under 4.5 to 1 on its background gets a warning. It is saved all the same.
+- **Share** saves a copy of the file where you choose. To use a theme that you got, put it in the folder that **Open themes folder** shows.
+- **Add from VS Code** takes a theme file or a theme of a VS Code extension on this computer, and says how many colors were matched. The other colors come from Carbonide Light or Carbonide Dark. Carbonide looks at the extensions only when you open this dialog. It reads only theme data, runs no code of an extension, follows no `include` out of the extension's folder, and loads nothing from the internet.
+- **Ask an agent.** You can ask for a theme in chat when the agent takes MCP servers. It gets the format from Carbonide and writes the file with its own tools, under the permission mode of the thread.
+
+You can also write a theme yourself. Save a JSON file in the `themes` folder of Carbonide's user folder (Electron's `userData`, where `carbonide-state.json` is too), for example `themes/kelp.json`:
 
 ```json
 {
@@ -77,6 +85,8 @@ To add a theme, save a JSON file in the `themes` folder of Carbonide's user fold
 - The names of the colors are in `THEME_SECTIONS` in `src/shared/themes.ts`. A color is `#RGB` or `#RRGGBB`. Other names are ignored, and **Settings** says so.
 - Saving the file updates the open app. If the file is broken, the last working colors stay, and **Settings** and the console say which file and value is wrong.
 - A file can have 64 KB. A link that leads out of the folder is not read.
+
+`src/main/themes.ts` reads the folder, `src/main/theme-files.ts` makes and saves files, and `src/main/vscode-themes.ts` reads VS Code themes. The settings and the editor are in `src/renderer/src/settings`.
 
 ### Chat
 
@@ -132,7 +142,7 @@ Write in the panel on the right to start a turn, for example to ask for a change
 
 Threads are stored in Carbonide's app data, not in the project. Each project has a folder with one file per thread and a small index, and only the threads that changed are written. A damaged file is set aside with a notice in the console, and the other threads stay.
 
-`src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/host/delegation.ts` starts and stops child threads, `src/host/delegate-server.ts` offers the tool for that to the agents on this machine, and `src/shared/chat.ts` holds the messages between the host and the window. In `src/renderer/src`, `threads/manager.ts` holds the threads with their drafts and queues, `chat.ts` the rules for where a message goes, `modelChoice.ts` the model that it goes to, and `Composer.tsx` the message field.
+`src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/host/delegation.ts` starts and stops child threads, `src/host/delegate-server.ts` offers the tools for that, for visuals and for the theme format to the agents on this machine, and `src/shared/chat.ts` holds the messages between the host and the window. In `src/renderer/src`, `threads/manager.ts` holds the threads with their drafts and queues, `chat.ts` the rules for where a message goes, `modelChoice.ts` the model that it goes to, and `Composer.tsx` the message field.
 
 ### Claude
 
