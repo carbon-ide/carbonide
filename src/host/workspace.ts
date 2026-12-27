@@ -52,7 +52,8 @@ const KINDS: Record<string, FileKind> = {
 /** What the user saved while the agent was at work. `before` is the text that the first save replaced. */
 type UserEdit = { before: string; mine: string }
 
-type DiskText = { text: string; hash: string }
+/** The text is null when the content is not text. */
+type DiskText = { text: string | null; hash: string }
 
 export type WorkspaceHost = {
   handle: (call: WorkspaceCall) => WorkspaceResult
@@ -120,7 +121,7 @@ function readDisk(path: string): DiskText | null {
     if (!content) {
       throw new Error('The file is too large to edit here.')
     }
-    return { text: content.toString('utf8'), hash: hashOf(content) }
+    return { text: isTextContent(content) ? content.toString('utf8') : null, hash: hashOf(content) }
   } catch (error) {
     if (isMissing(error)) {
       return null
@@ -389,7 +390,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
         }
       }
       writeText(target.absolute, text)
-      finishSave(run, path, current.text, text)
+      finishSave(run, path, current.text ?? '', text)
       return { ok: true, hash: hashOf(text) }
     } catch (error) {
       return failed(error, 'The file could not be saved.')
@@ -416,8 +417,9 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     const found: EditConflict[] = []
     for (const [path, edit] of run ? (edits.get(runId) ?? []) : []) {
       const current = readAgentText(run!, path)
-      if (current?.text !== edit.mine && !(current && keepsUserEdit(edit, current.text))) {
-        found.push({ path, mine: edit.mine, agent: current?.text ?? null, hash: current?.hash ?? null })
+      const agent = current?.text ?? null
+      if (agent !== edit.mine && (agent === null || !keepsUserEdit(edit, agent))) {
+        found.push({ path, mine: edit.mine, agent, hash: current?.hash ?? null })
       }
     }
     return found

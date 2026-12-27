@@ -180,6 +180,22 @@ describe('a file that the user and the agent both changed', () => {
     expect(readFileSync(join(cwd, PAGE))).toEqual(keep === 'mine' ? Buffer.from('user\n') : content)
   })
 
+  it.each([
+    ['UTF-16', Buffer.from('\ufeffagent\n', 'utf16le')],
+    ['binary', Buffer.from([0x61, 0x00, 0xff])]
+  ])('says that the new content of the agent is not text: %s', (_name, content) => {
+    const { host, runId, cwd, workspace, call, hashOf } = openWorkspace(initGitProject('one'))
+    const base = hashOf(PAGE)
+    expect(call('save', { runId, path: PAGE, text: 'user\n', base })).toMatchObject({ ok: true })
+    writeFileSync(join(cwd, PAGE), content)
+    const conflict = { path: PAGE, mine: 'user\n', agent: null, hash: hashOf(PAGE) }
+    expect(call('save', { runId, path: PAGE, text: 'user\n', base })).toEqual({ ok: false, conflict })
+    const late = { runId, path: PAGE, keep: 'mine', text: 'user\n', hash: base } as const
+    expect(call('resolve', late)).toEqual({ ok: false, conflict })
+    expect(host.stop(runId).ok).toBe(true)
+    expect(workspace.turnEnded(runId)).toEqual([conflict])
+  })
+
   it('has nothing left to choose once the user saved it after the turn', () => {
     const { runId, workspace, call, hashOf } = openConflict()
     expect(call('save', { runId, path: PAGE, text: 'both\n', base: hashOf(PAGE) })).toMatchObject({ ok: true })
