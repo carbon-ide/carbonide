@@ -78,6 +78,7 @@ import {
   markSending,
   markUnknown,
   markUrgent,
+  pausedAfter,
   queueRefused,
   refuseTurn,
   refuseWork,
@@ -1337,9 +1338,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     // The end of the session can arrive as an event first, and a queued message may have started by then.
     const settled = (current: ChatState): ChatState =>
       holds && current.changingGoal ? { ...current, status: 'idle', changingGoal: false } : current
+    // The messages that waited can depend on the change that failed, so the user decides about them.
+    const refused = (current: ChatState): ChatState =>
+      holds && current.changingGoal ? { ...settled(current), paused: pausedAfter(current) } : current
     const before = sender.state.goal
     const requested = objective ? { objective, status: paused ? 'paused' : 'active' } : null
-    control(id, { type: 'goal', objective, paused }, settled, (current) =>
+    control(id, { type: 'goal', objective, paused }, refused, (current) =>
       withItem(
         // What the agent reported in the meantime is newer than this request.
         { ...settled(current), goal: current.goal === before ? requested : current.goal },

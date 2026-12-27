@@ -334,7 +334,7 @@ export function taken(state: ChatState, item: ChatItem, steeredId?: string): Cha
  * Whether the queue waits for Resume after a turn that did not complete. A turn that was stopped for a message sent now
  * changes nothing, so the rest of the queue goes on after that message.
  */
-function pausedAfter(state: ChatState): boolean {
+export function pausedAfter(state: ChatState): boolean {
   return state.urgent.length > 0 && state.status === 'stopping' ? state.paused : true
 }
 

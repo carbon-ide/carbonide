@@ -2091,6 +2091,25 @@ describe('commands', () => {
     expect(lines()).toEqual(['Work', said, 'Fix the header'])
   })
 
+  it('pauses the messages that waited for a goal change between turns when it fails', async () => {
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    end()
+    let settle: (result: ChatResult) => void = () => undefined
+    api.control.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+    await user.type(message(), '/goal clear{Enter}')
+    await user.type(message(), 'Fix the header{Enter}')
+    await act(async () => settle({ ok: false, error: 'Codex did not answer.' }))
+    expect(lines()).toEqual(['Work', 'Codex did not answer.'])
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(queue()).toHaveTextContent('Fix the header')
+
+    await user.click(within(queue()).getByRole('button', { name: 'Resume' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Fix the header' }))
+  })
+
   it('shows the context and the usage limits, and passes an unknown command to the agent', async () => {
     const { api, user, begin, emit, end } = await setup({ capabilities: { usageLimits: true } })
     await begin()
