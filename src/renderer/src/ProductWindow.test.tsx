@@ -1350,6 +1350,17 @@ describe('ProductWindow', () => {
       expect(panel('sidebar')).toBeVisible()
     })
 
+    it('shows the chat status in the title bar when the user wants it in the title', async () => {
+      const { user } = await openWindow()
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      const bar = within(document.querySelector<HTMLElement>('.title-bar')!)
+      expect(bar.queryByText('Working')).not.toBeInTheDocument()
+      await openSettings(user)
+      await user.click(screen.getByRole('checkbox', { name: 'Show the chat status in the window title' }))
+      expect(bar.getByText('Working')).toBeInTheDocument()
+      expect(document.title).toBe('Working · Carbonide')
+    })
+
     it('controls the window while a dialog is open, and leaves the dialog and its focus alone', async () => {
       const { user } = await openWindow()
       await openSettings(user)

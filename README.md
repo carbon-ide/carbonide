@@ -37,7 +37,7 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 
 ### Window
 
-- **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands. **Settings** is in the **File** menu.
+- **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands. **Settings** is in the **File** menu. The status of the chat stands next to the menus when you turn that on.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A click opens a file read-only. **Threads** lists the threads of the project.
 - **Bottom panel.** The console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.

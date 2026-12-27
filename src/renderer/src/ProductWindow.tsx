@@ -22,7 +22,7 @@ import type { Panel, PanelLayout } from '../../shared/panels'
 import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
-import { ChatAnnouncer } from './ChatRail'
+import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
@@ -824,6 +824,7 @@ export function ProductWindow(): ReactElement {
         mac={mac}
         menus={menusOf(commands, mac)}
         onCommand={onCommand}
+        status={titleStatusOf(threads?.state ?? null, settings.chatView)}
         project={projectName}
         searches={manager ? 'find a thread or run a command' : 'run a command'}
         shown={{ left: left.open, bottom: bottom.open, right: right.open }}

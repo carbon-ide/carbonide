@@ -1888,6 +1888,13 @@ body,
   margin: 0 8px 0 0;
 }
 
+.title-bar__status {
+  margin: 0 0 0 12px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
 .title-bar__panels,
 .title-bar__window {
   display: flex;

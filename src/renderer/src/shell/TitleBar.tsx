@@ -69,6 +69,7 @@ export function TitleBar({
   mac,
   menus,
   onCommand,
+  status,
   project,
   searches,
   shown,
@@ -79,6 +80,8 @@ export function TitleBar({
   mac: boolean
   menus: Menu[]
   onCommand: (id: string) => void
+  /** What the open thread does. Null when the user does not want it here. */
+  status: string | null
   /** The name of the open project. */
   project: string | null
   /** What the palette can do now. */
@@ -95,6 +98,7 @@ export function TitleBar({
           <span className="ui-visually-hidden">Carbonide</span>
         </p>
         <MenuBar menus={menus} onSelect={onCommand} label="Menus" />
+        {status ? <p className="title-bar__status">{status}</p> : null}
       </div>
       <button
         type="button"
