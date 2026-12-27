@@ -1,11 +1,19 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { TOO_MANY_FILES, describeLeftOut, leftOutName, type FilesApi } from '../../shared/chat'
-import { TOOL_DISPLAYS, type ChatSettings, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
+import {
+  DEFAULT_CHAT_SETTINGS,
+  TOOL_DISPLAYS,
+  type ChatSettings,
+  type ChatViewPreferences,
+  type ToolDisplay
+} from '../../shared/ipc'
+import { chatKeys, isPressed } from '../../shared/keys'
 import { APP_NAME } from '../../shared/shell'
 import type { Thread, ThreadLeftOut } from '../../shared/threads'
 import type { Chat, ChatReply } from './chat'
 import { ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { ChatFind } from './ChatFind'
+import { REGION, isBehindDialog } from './ChatKeys'
 import {
   EMPTY_CHAT,
   type ChatAsk,
@@ -347,8 +355,11 @@ export function ChatTranscript({
   onDisplayChange,
   files,
   bases,
-  onPreview
+  onPreview,
+  findKey = chatKeys(DEFAULT_CHAT_SETTINGS).find
 }: PreviewProps & {
+  /** The shortcut that opens the search. Null when there is none. */
+  findKey?: string | null
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
@@ -368,18 +379,15 @@ export function ChatTranscript({
       return
     }
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (document.querySelector('[aria-modal="true"]')) {
-        // The search is behind the dialog and would take the focus out of it.
-        return
-      }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+      // Behind a dialog, the search would take the focus out of it.
+      if (!event.defaultPrevented && !isBehindDialog() && isPressed(event, findKey)) {
         event.preventDefault()
         setFinding((count) => count + 1)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [isSide])
+  }, [findKey, isSide])
 
   const closeFind = useCallback(() => {
     setFinding(0)
@@ -438,6 +446,8 @@ export function ChatTranscript({
         ref={log}
         className="chat-rail__transcript"
         role="log"
+        tabIndex={-1}
+        {...{ [REGION]: 'conversation' }}
         aria-label={isSide ? (chat.delegated ? 'Child conversation' : 'Side conversation') : 'Conversation'}
         aria-live="off"
       >
@@ -534,7 +544,13 @@ export function SubagentPane({
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   return (
-    <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
+    <div
+      className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'}
+      role="region"
+      aria-label="Subagent"
+      tabIndex={-1}
+      {...{ [REGION]: 'panel' }}
+    >
       <div className="chat-pane__top">
         {lead}
         <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
@@ -693,8 +709,11 @@ function LeftOutNotice({
 const TEXT_INPUT =
   'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
 
-/** Escape stops the turn, unless it could mean something else where the focus is. Null while there is nothing to stop. */
-export function useEscapeToStop(stop: (() => void) | null): void {
+/**
+ * The shortcut stops the turn. Escape does so only where it cannot mean something else. `stop` is null while there is
+ * nothing to stop.
+ */
+export function useStopKey(stop: (() => void) | null, shortcut: string | null): void {
   const latest = useRef(stop)
   latest.current = stop
   const running = stop !== null
@@ -703,10 +722,12 @@ export function useEscapeToStop(stop: (() => void) | null): void {
       return
     }
     const onKey = (event: KeyboardEvent): void => {
-      const typing = document.activeElement?.closest(TEXT_INPUT)
-      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      const isEscape = event.key === 'Escape'
+      const pressed = shortcut === 'Escape' ? isEscape : isPressed(event, shortcut)
+      const typing = isEscape && document.activeElement?.closest(TEXT_INPUT)
+      const forDialog = isBehindDialog() || (isEscape && dialogJustClosed())
       // A held key repeats, also after it closed a dialog.
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
+      if (!pressed || event.repeat || event.defaultPrevented || typing || forDialog) {
         return
       }
       event.preventDefault()
@@ -714,7 +735,7 @@ export function useEscapeToStop(stop: (() => void) | null): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [running])
+  }, [running, shortcut])
 }
 
 /** Old lines are dropped. A screen reader has read them by then. */
@@ -914,6 +935,7 @@ export function ThreadPane({
           files={files}
           bases={bases}
           onPreview={preview}
+          findKey={chatKeys(composer).find}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}
         {thread?.leftOut && state && manager ? (

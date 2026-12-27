@@ -17,9 +17,11 @@ import {
   type SettingsPatch,
   type ThemeName
 } from '../../shared/ipc'
+import { chatKeys } from '../../shared/keys'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
+import { ChatKeyFields, usedBy } from './ChatKeys'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
@@ -665,6 +667,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const ownSendKey = settings.composer.keys?.send
   const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = skillsRun
     ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
@@ -848,14 +851,20 @@ export function ProductWindow(): ReactElement {
           />
           <Select
             label="Send with"
-            value={settings.composer.sendKey}
+            value={ownSendKey ? 'own' : settings.composer.sendKey}
             options={[
               { value: 'enter', label: 'Enter' },
-              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' },
+              ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
             ]}
-            onValueChange={(value) =>
-              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
-            }
+            onValueChange={(value) => {
+              if (value !== 'own') {
+                const { send, ...keys } = settings.composer.keys ?? {}
+                saveSettings({
+                  composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter', ...(send ? { keys } : {}) }
+                })
+              }
+            }}
           />
           {projectRoot && projectFolder && agent ? (
             <Select
@@ -924,7 +933,16 @@ export function ProductWindow(): ReactElement {
               }}
             />
           ))}
-          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+          <EffortKeyFields
+            preferences={settings.chat}
+            savePreferences={savePreferences}
+            isTaken={(shortcut) => usedBy(shortcut, chatKeys(settings.composer), undefined) !== null}
+          />
+          <ChatKeyFields
+            settings={settings.composer}
+            effortKeys={settings.chat.effortKeys}
+            onChange={(keys) => saveSettings({ composer: { keys } })}
+          />
         </div>
       </Dialog>
     </div>

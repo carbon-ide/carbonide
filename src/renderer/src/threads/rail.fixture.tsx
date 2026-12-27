@@ -5,9 +5,11 @@ import { vi } from 'vitest'
 import type { AdapterEvent } from '../../../shared/adapters'
 import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
 import {
+  DEFAULT_CHAT_SETTINGS,
   DEFAULT_CHAT_VIEW,
   type AgentRunSnapshot,
   type CarbonideApi,
+  type ChatSettings,
   type ChatViewPreferences
 } from '../../../shared/ipc'
 import {
@@ -108,8 +110,10 @@ function Rail({
   runs,
   runErrors,
   copyQuestions,
+  composer,
   onSave
 }: {
+  composer: ChatSettings
   api: RailApi
   root: string | null
   notice: (text: string) => void
@@ -135,6 +139,7 @@ function Rail({
         savePreferences={setPreferences}
         view={view}
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+        composer={composer}
         runs={runs}
         busyRunIds={[]}
         runErrors={runErrors}
@@ -151,6 +156,7 @@ function Rail({
 }
 
 export type RailOptions = ThreadsOptions & {
+  composer?: Partial<ChatSettings>
   /** The vendors with their models. */
   options?: ChatApi['options']
   preferences?: Partial<ChatPreferences>
@@ -173,6 +179,7 @@ export async function setupRail(
     runs = [],
     runErrors = {},
     copyQuestions = {},
+    composer = {},
     ...threadsOptions
   }: RailOptions = {}
 ) {
@@ -195,6 +202,7 @@ export async function setupRail(
       runs={runs}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
+      composer={{ ...DEFAULT_CHAT_SETTINGS, ...composer }}
       onSave={(next) => {
         saved = next
       }}

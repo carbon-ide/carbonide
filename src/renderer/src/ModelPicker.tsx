@@ -210,6 +210,7 @@ export function ModelPicker({
           />
           {adapter && choice && listed.length > 0 ? (
             <Select
+              className="chat-rail__model"
               label="Model"
               value={choice.model ?? VENDOR_DEFAULT}
               options={[
@@ -315,7 +316,14 @@ export function ModelPicker({
 }
 
 /** Records the key combinations that change the effort. */
-export function EffortKeyFields({ preferences, savePreferences }: Pick<ModelChoices, 'preferences' | 'savePreferences'>): ReactElement {
+export function EffortKeyFields({
+  preferences,
+  savePreferences,
+  isTaken = () => false
+}: Pick<ModelChoices, 'preferences' | 'savePreferences'> & {
+  /** Another shortcut has this combination. */
+  isTaken?: (shortcut: string) => boolean
+}): ReactElement {
   const field = (name: 'increase' | 'decrease', label: string): ReactElement => (
     <Field
       label={label}
@@ -327,7 +335,7 @@ export function EffortKeyFields({ preferences, savePreferences }: Pick<ModelChoi
         const plain = !ctrlKey && !metaKey && !altKey
         const clears = plain && (key === 'Backspace' || key === 'Delete')
         const pressed = shortcutOf(event)
-        if (!pressed && !clears) {
+        if (pressed ? isTaken(pressed) : !clears) {
           return
         }
         event.preventDefault()

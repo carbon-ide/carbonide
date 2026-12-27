@@ -35,6 +35,7 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { parseChatKeys, type ChatKeyChanges } from './keys'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -204,6 +205,8 @@ export type ChatSettings = {
   /** What Send does while a turn runs. */
   followUp: 'queue' | 'steer'
   sendKey: 'enter' | 'mod-enter'
+  /** The shortcuts that the user changed. One for Send counts instead of `sendKey`. */
+  keys?: ChatKeyChanges
 }
 
 export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as const
@@ -640,7 +643,8 @@ export function parseChatSettings(value: unknown): Partial<ChatSettings> {
   return {
     ...(typeof raw.liveMarkdown === 'boolean' ? { liveMarkdown: raw.liveMarkdown } : {}),
     ...(raw.followUp === 'queue' || raw.followUp === 'steer' ? { followUp: raw.followUp } : {}),
-    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {})
+    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {}),
+    ...(raw.keys && typeof raw.keys === 'object' ? { keys: parseChatKeys(raw.keys) } : {})
   }
 }
 
