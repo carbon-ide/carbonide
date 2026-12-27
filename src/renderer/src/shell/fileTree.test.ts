@@ -62,7 +62,7 @@ describe('the project tree', () => {
     ['a folder became a file', ['pkg/', 'pkg/child.ts'], ['pkg']],
     ['a file became a folder', ['pkg'], ['pkg', 'pkg/child.ts']]
   ])('tells a file from a folder with the same name when %s', (_when, listed, changed) => {
-    const tree = fileTree(listed, new Map(changed.map((path) => [path, { cwd: '/copies/1' }])))
+    const tree = fileTree(listed, new Map(changed.map((path) => [path, [{ runId: 'run', cwd: '/copies/1' }]])))
     expect(tree.map(({ path }) => path)).toEqual(['pkg/', 'pkg'])
     expect(tree[0]?.children?.map(({ path }) => path)).toEqual(['pkg/child.ts'])
   })
@@ -70,7 +70,22 @@ describe('the project tree', () => {
   it('starts with a large folder closed, unless a change is in it', () => {
     const many = Array.from({ length: 40 }, (_, index) => `docs/${index}.md`)
     expect(openByDefault(fileTree(many, new Map()))).toEqual([])
-    expect(openByDefault(fileTree(many, new Map([['docs/3.md', { cwd: '/copies/1' }]])))).toEqual(['docs/'])
+    const changes = new Map([['docs/3.md', [{ runId: 'run', cwd: '/copies/1' }]]])
+    expect(openByDefault(fileTree(many, changes))).toEqual(['docs/'])
+    // A folder that is not read yet can be large too.
+    expect(openByDefault(fileTree(['a/', 'b/'], new Map()), (folder) => folder === 'b/')).toEqual(['a/'])
+  })
+
+  it('has a row with its own id for each run that changed a file', () => {
+    const changes = changesToReview(
+      ['one', 'two'].map((id) => run({ id, cwd: `/copies/${id}`, changes: [{ path: 'lib/a.ts', kind: 'edited' }] })),
+      '/work/app'
+    )
+    const rows = fileTree(['lib/', 'lib/a.ts'], changes)[0]?.children
+    expect(rows?.map(({ id, path, change }) => [id, path, change?.cwd])).toEqual([
+      ['lib/a.ts//one', 'lib/a.ts', '/copies/one'],
+      ['lib/a.ts//two', 'lib/a.ts', '/copies/two']
+    ])
   })
 })
 
@@ -90,16 +105,16 @@ describe('the changes to review', () => {
       ],
       '/work/app'
     )
-    expect([...changes].map(([path, entry]) => `${path} ${changeText(entry)}`)).toEqual([
-      'a.ts +3 -1',
+    expect([...changes].map(([path, made]) => [path, ...made.map(changeText)].join(' '))).toEqual([
+      'a.ts +2 -1 +1',
       'logo.png changed',
       'old.ts deleted'
     ])
   })
 
   it('name only the side that has lines', () => {
-    expect(changeText({ cwd: '', lines: { added: 0, removed: 12 } })).toBe('-12')
-    expect(changeText({ cwd: '', lines: { added: 0, removed: 0 } })).toBe('changed')
+    expect(changeText({ lines: { added: 0, removed: 12 } })).toBe('-12')
+    expect(changeText({ lines: { added: 0, removed: 0 } })).toBe('changed')
   })
 })
 

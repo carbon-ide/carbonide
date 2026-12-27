@@ -1456,7 +1456,7 @@ describe('ProductWindow', () => {
       await user.click(tree.getByRole('treeitem', { name: /greet/ }))
       expect(files.preview).toHaveBeenCalledExactlyOnceWith({
         path: 'lib/greet.ts',
-        bases: ['/runs/1', '/tmp/mini-next']
+        bases: ['/runs/1']
       })
       await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
       await user.click(tree.getByRole('treeitem', { name: /lib/ }))

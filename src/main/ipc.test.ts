@@ -83,6 +83,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       steerChat: async () => ({ ok: true }),
       controlChat: async () => ({ ok: true }),
       getChatCatalog: async () => ({ files: [], skills: [] }),
+      getProjectFolder: async () => ({ files: [], more: false }),
       listAgents: async () => [],
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
@@ -522,6 +523,12 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.chatCatalog, 7)).resolves.toEqual({ files: [], skills: [] })
     getChatCatalog.mockRejectedValueOnce(new Error('The host exited'))
     await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).rejects.toThrow('The host exited')
+
+    const getProjectFolder = vi.fn(async () => ({ files: ['app/a.ts'], more: false }))
+    host.getProjectFolder = getProjectFolder
+    await expect(call(IPC_CHANNELS.chatFolder, '/tmp/mini-next', 'app/', 10)).resolves.toMatchObject({ more: false })
+    expect(getProjectFolder).toHaveBeenCalledExactlyOnceWith({ root: '/tmp/mini-next', folder: 'app/', limit: 10 })
+    await expect(call(IPC_CHANNELS.chatFolder, '/tmp/mini-next', 'app/', 0)).rejects.toThrow('not valid')
 
     await expect(call(IPC_CHANNELS.chatAgents)).resolves.toEqual([])
     host.listAgents = async () => {

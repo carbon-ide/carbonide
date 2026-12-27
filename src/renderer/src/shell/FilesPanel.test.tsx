@@ -1,7 +1,8 @@
 import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { expect, it, vi } from 'vitest'
-import type { ChatCatalog } from '../../../shared/chat'
+import { beforeEach, expect, it, vi } from 'vitest'
+import type { ChatApi, ChatCatalog } from '../../../shared/chat'
+import { MAX_CATALOG_FILES } from '../../../shared/chat'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { stubFilesApi } from '../chat.fixtures'
 import { FilesPanel } from './FilesPanel'
@@ -9,12 +10,21 @@ import type { ChangedFile } from './fileTree'
 
 const ROOT = '/work/app'
 
-async function setup(first: Partial<ChatCatalog>, changes: Record<string, ChangedFile> = {}) {
+const read = vi.fn<ChatApi['folder']>()
+beforeEach(() => {
+  read.mockReset().mockRejectedValue(new Error('Not expected.'))
+})
+
+async function setup(first: Partial<ChatCatalog>, changes: Record<string, ChangedFile[]> = {}) {
   const filesApi = stubFilesApi()
+  filesApi.preview.mockImplementation(async ({ path, bases }) => ({
+    ok: true,
+    preview: { kind: 'text', name: path, path: `${bases[0]}/${path}`, text: '', outside: false, truncated: false }
+  }))
   let catalog = first
   let changed: () => void = () => undefined
   const api = {
-    chat: { catalog: async () => ({ files: [], skills: [], ...catalog }) },
+    chat: { catalog: async () => ({ files: [], skills: [], ...catalog }), folder: read },
     files: filesApi,
     project: {
       onChanged: (listener: () => void) => {
@@ -41,18 +51,73 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
 const rows = (): Array<string | null> => screen.queryAllByRole('treeitem').map((row) => row.textContent)
 
 it('opens a file with the keyboard that took the place of a folder', async () => {
-  const { preview, user } = await setup({ files: ['pkg/', 'pkg/child.ts'] }, { pkg: { cwd: '/copies/1' } })
+  const { preview, user } = await setup({ files: ['pkg/', 'pkg/child.ts'] }, { pkg: [{ runId: 'run', cwd: '/copies/1' }] })
   const [folder, , file] = screen.getAllByRole('treeitem')
   act(() => file?.focus())
   await user.keyboard('{Enter}')
-  expect(preview).toHaveBeenCalledExactlyOnceWith({ path: 'pkg', bases: ['/copies/1', ROOT] })
+  expect(preview).toHaveBeenCalledExactlyOnceWith({ path: 'pkg', bases: ['/copies/1'] })
   expect(folder).toHaveAttribute('aria-expanded', 'true')
 })
 
-it('says that a file was deleted, and shows the one of the project', async () => {
-  const { preview, user } = await setup({ files: ['old.ts'] }, { 'old.ts': { cwd: '/copies/1', deleted: true } })
-  await user.click(screen.getByRole('treeitem', { name: /old\.ts ?deleted/ }))
-  expect(preview).toHaveBeenCalledExactlyOnceWith({ path: 'old.ts', bases: [ROOT] })
+it('has a row for each run that changed a file, and says which version it shows', async () => {
+  const { user } = await setup(
+    { files: ['a.ts'] },
+    {
+      'a.ts': [
+        { runId: '11111111-aaaa', cwd: '/copies/1', lines: { added: 2, removed: 1 } },
+        { runId: '22222222-bbbb', cwd: '/copies/2' },
+        { runId: '33333333-cccc', cwd: '/copies/3', deleted: true }
+      ]
+    }
+  )
+  expect(rows()).toEqual(['a.tsRun 11111111 +2 -1', 'a.tsRun 22222222 changed', 'a.tsRun 33333333 deleted'])
+  for (const [name, text] of [
+    [/11111111/, 'The version of Run 11111111. /copies/1/a.ts'],
+    [/33333333/, `Run 33333333 deleted this file. This is the version in the project. ${ROOT}/a.ts`]
+  ] as const) {
+    await user.click(screen.getByRole('treeitem', { name }))
+    expect(await screen.findByText(text)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+  }
+})
+
+it('reads a folder that the list does not reach when it is opened, and again after a change', async () => {
+  const listed = { files: ['a/', 'z/', 'a/1.ts'], partial: ['z/'] }
+  const { change, user } = await setup(listed)
+  expect(rows()).toEqual(['a', '1.ts', 'z'])
+  expect(read).not.toHaveBeenCalled()
+
+  read.mockImplementation(async (_root, folder) => ({
+    files: folder === 'z/' ? ['z/deep/', 'z/target.ts'] : ['z/deep/b.ts'],
+    more: false
+  }))
+  await user.click(screen.getByRole('treeitem', { name: 'z' }))
+  expect(rows()).toEqual(['a', '1.ts', 'z', 'deep', 'target.ts'])
+  expect(read).toHaveBeenCalledExactlyOnceWith(ROOT, 'z/', MAX_CATALOG_FILES)
+  // The list does not name this folder at all.
+  await user.click(screen.getByRole('treeitem', { name: 'deep' }))
+  expect(rows()).toEqual(['a', '1.ts', 'z', 'deep', 'b.ts', 'target.ts'])
+
+  read.mockResolvedValue({ files: ['z/new.ts'], more: false })
+  await change(listed)
+  expect(rows()).toEqual(['a', '1.ts', 'z', 'new.ts'])
+  read.mockResolvedValue({ files: [], more: false, unreadable: true })
+  await change(listed)
+  expect(rows()).toEqual(['a', '1.ts', 'z', 'new.ts'])
+  expect(screen.getByText('Could not be read: z/')).toBeInTheDocument()
+})
+
+it('shows more files of a folder that has too many', async () => {
+  const { user } = await setup({ files: ['a.ts'], partial: [''] })
+  expect(rows()).toEqual(['a.ts', 'Show more files'])
+  read.mockResolvedValue({ files: ['a.ts', 'b.ts'], more: true })
+  await user.click(screen.getByRole('treeitem', { name: 'Show more files' }))
+  expect(read).toHaveBeenLastCalledWith(ROOT, '', 2 * MAX_CATALOG_FILES)
+  expect(rows()).toEqual(['a.ts', 'b.ts', 'Show more files'])
+  read.mockResolvedValue({ files: ['a.ts', 'b.ts', 'c.ts'], more: false })
+  await user.click(screen.getByRole('treeitem', { name: 'Show more files' }))
+  expect(read).toHaveBeenLastCalledWith(ROOT, '', 3 * MAX_CATALOG_FILES)
+  expect(rows()).toEqual(['a.ts', 'b.ts', 'c.ts'])
 })
 
 it('keeps the files of a folder that cannot be read any more, and names the folder', async () => {
@@ -71,11 +136,4 @@ it('keeps the whole list when the project folder cannot be read', async () => {
   await change({ unreadable: [''] })
   expect(rows()).toEqual(['a.ts'])
   expect(screen.getByRole('alert')).toHaveTextContent('The files of the project could not be read.')
-})
-
-it('says when the project has more files than the list can hold', async () => {
-  const { change } = await setup({ files: ['a.ts'], full: true })
-  expect(screen.getByText(/^The list ends at 10,000 files and folders/)).toBeInTheDocument()
-  await change({ files: ['a.ts'], full: false })
-  expect(screen.queryByText(/^The list ends/)).not.toBeInTheDocument()
 })

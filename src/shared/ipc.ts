@@ -49,7 +49,8 @@ import type {
   ChatSendRequest,
   ChatSendResult,
   ChatSteerRequest,
-  FilesApi
+  FilesApi,
+  FolderListing
 } from './chat'
 import {
   isChatAnswerRequest,
@@ -150,6 +151,7 @@ export const IPC_CHANNELS = {
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
   chatCatalog: 'carbonide:chat:catalog',
+  chatFolder: 'carbonide:chat:folder',
   chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
   chatPickFiles: 'carbonide:chat:pick-files',
@@ -387,6 +389,7 @@ export type HostRequest =
   | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
   | ({ id: string; type: 'chat.control' } & ChatControlRequest)
   | { id: string; type: 'chat.catalog'; root: string }
+  | { id: string; type: 'chat.folder'; root: string; folder: string; limit: number }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
@@ -445,7 +448,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatSendResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
-  /** The catalog was not read. An empty one would say that there are no files and skills. */
+  | { id: string; type: 'chat.folder'; listing: FolderListing }
+  /** The catalog or the folder was not read. An empty one would say that there is nothing in it. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
@@ -571,6 +575,19 @@ export function isAbsoluteProjectPath(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0 && value.startsWith('/')
 }
 
+export type FolderRequest = { root: string; folder: string; limit: number }
+
+export function isFolderRequest(value: { [Key in keyof FolderRequest]: unknown }): value is FolderRequest {
+  const { root, folder, limit } = value
+  return (
+    typeof root === 'string' &&
+    root.length > 0 &&
+    typeof folder === 'string' &&
+    Number.isSafeInteger(limit) &&
+    (limit as number) > 0
+  )
+}
+
 export function isChatHostRequest(value: unknown): value is Extract<HostRequest, { type: `chat.${string}` }> {
   if (!value || typeof value !== 'object') {
     return false
@@ -583,6 +600,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
+    (request.type === 'chat.folder' && isFolderRequest(request)) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
   )

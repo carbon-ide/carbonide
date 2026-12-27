@@ -8,6 +8,7 @@ import {
   isChatSendRequest,
   isChatSteerRequest,
   isEditAction,
+  isFolderRequest,
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
@@ -27,7 +28,7 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
+import { isPreviewRequest, type FilesResult, type FolderListing, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
 import { parsePanelLayout } from '../shared/panels'
 import { APP_NAME } from '../shared/shell'
@@ -400,9 +401,20 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
   )
 
-  // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
+  // A failure of these three reaches the renderer, because an empty list would say that there is nothing.
   ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
     typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.chatFolder,
+    async (_event, root: unknown, folder: unknown, limit: unknown): Promise<FolderListing> => {
+      const request = { root, folder, limit }
+      if (!isFolderRequest(request)) {
+        throw new Error('That folder is not valid.')
+      }
+      return context.host.getProjectFolder(request)
+    }
   )
 
   ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())

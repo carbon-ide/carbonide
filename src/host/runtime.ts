@@ -44,7 +44,7 @@ import {
 import { checkedOutBranch, findGitDir } from './briefs/git'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
-import { readChatCatalog } from './chat-catalog'
+import { readChatCatalog, readProjectFolder } from './chat-catalog'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -605,9 +605,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
-    if (request.type === 'chat.catalog') {
+    if (request.type === 'chat.catalog' || request.type === 'chat.folder') {
       if (request.root !== currentRoot) {
         send({ id: request.id, type: 'chat.catalog-rejected', error: 'That project is not open.' })
+        return
+      }
+      if (request.type === 'chat.folder') {
+        const listing = await readProjectFolder(currentRoot, request.folder, request.limit)
+        send({ id: request.id, type: 'chat.folder', listing })
         return
       }
       const catalog = await readChatCatalog(currentRoot, options.home)

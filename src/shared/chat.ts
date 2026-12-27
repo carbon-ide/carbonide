@@ -290,7 +290,7 @@ export type ChatSkill = {
 /** A skill that no message can use. The reason names its path and is safe to show. */
 export type LeftOutSkill = { name: string; reason: string }
 
-/** The files and folders of a project that are listed at most. */
+/** The files and folders of a project that are listed at most. More of them are read folder by folder. */
 export const MAX_CATALOG_FILES = 10_000
 
 /** What the composer can mention. Paths are relative to the project, and a folder ends with a slash. */
@@ -298,10 +298,21 @@ export type ChatCatalog = {
   files: string[]
   skills: ChatSkill[]
   leftOut?: LeftOutSkill[]
-  /** The list ends at `MAX_CATALOG_FILES`, so files can be missing. */
-  full?: boolean
+  /**
+   * The folders in the list whose contents are missing or not complete, because the list ends at `MAX_CATALOG_FILES`.
+   * An empty path is the project itself.
+   */
+  partial?: string[]
   /** The folders whose contents could not be read. An empty path is the project itself. */
   unreadable?: string[]
+}
+
+/** What is directly in one folder. The paths are like those of the catalog. */
+export type FolderListing = {
+  files: string[]
+  /** The folder has more entries than were asked for. */
+  more: boolean
+  unreadable?: boolean
 }
 
 export type ChatApi = {
@@ -322,6 +333,8 @@ export type ChatApi = {
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
   catalog: (root: string) => Promise<ChatCatalog>
+  /** The first `limit` entries of a folder of the project, for one that the catalog does not have completely. */
+  folder: (root: string, folder: string, limit: number) => Promise<FolderListing>
   /** The agents on this computer and their models. This asks each vendor, so it can take a few seconds. */
   agents: () => Promise<AdapterDescriptor[]>
   agent: (chatId: string) => Promise<ChatAgentResult>

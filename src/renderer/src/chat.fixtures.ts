@@ -24,6 +24,7 @@ export function stubChatApi() {
     stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
     answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
     catalog: vi.fn<ChatApi['catalog']>(async () => ({ files: [], skills: [] })),
+    folder: vi.fn<ChatApi['folder']>(async () => ({ files: [], more: false })),
     agents: vi.fn<ChatApi['agents']>(async () => []),
     agent: vi.fn<ChatApi['agent']>(async () => ({ ok: false, error: 'No agent is ready.' })),
     pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),

@@ -1,4 +1,4 @@
-import { readdirSync, type Dirent } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -8,6 +8,7 @@ import {
   replaceControlCharacters,
   type ChatCatalog,
   type ChatSkill,
+  type FolderListing,
   type LeftOutSkill
 } from '../shared/chat'
 import { PROJECT_SKILL_DIRS, USER_SKILL_DIRS } from './agent-setup'
@@ -15,17 +16,36 @@ import { readSkillHeader } from './adapters/instructions'
 import { containedPath, isMissingError } from './contained-file'
 import { RUN_SKIP_DIRS } from './run-files'
 
+/** What is directly in the folder at `path`, by name. `folder` is its path in the project. */
+async function entriesOf(path: string, folder: string): Promise<string[]> {
+  const entries = await readdir(path, { withFileTypes: true })
+  return entries
+    .sort((left, right) => (left.name < right.name ? -1 : 1))
+    .flatMap((entry) => {
+      if (entry.isDirectory()) {
+        return RUN_SKIP_DIRS.has(entry.name) ? [] : [`${folder}${entry.name}/`]
+      }
+      return entry.isFile() ? [`${folder}${entry.name}`] : []
+    })
+}
+
 /** The files and folders of a project, nearest first, so a very large project still lists its top folders. */
-async function projectFiles(root: string): Promise<Required<Pick<ChatCatalog, 'files' | 'full' | 'unreadable'>>> {
-  const found: string[] = []
+async function projectFiles(root: string): Promise<Required<Pick<ChatCatalog, 'files' | 'partial' | 'unreadable'>>> {
+  const files: string[] = []
+  const partial: string[] = []
   const unreadable: string[] = []
   let level = ['']
-  while (level.length > 0 && found.length < MAX_CATALOG_FILES) {
+  while (level.length > 0) {
     const next: string[] = []
     for (const folder of level) {
-      let entries: Dirent[]
+      const room = MAX_CATALOG_FILES - files.length
+      if (room === 0) {
+        partial.push(folder)
+        continue
+      }
+      let entries: string[]
       try {
-        entries = await readdir(join(root, folder), { withFileTypes: true })
+        entries = await entriesOf(join(root, folder), folder)
       } catch (error) {
         // A folder can be deleted during the read. The project itself should be there.
         if (folder === '' || !isMissingError(error)) {
@@ -33,21 +53,33 @@ async function projectFiles(root: string): Promise<Required<Pick<ChatCatalog, 'f
         }
         continue
       }
-      for (const entry of entries.sort((left, right) => (left.name < right.name ? -1 : 1))) {
-        if (entry.isDirectory() && !RUN_SKIP_DIRS.has(entry.name)) {
-          found.push(`${folder}${entry.name}/`)
-          next.push(`${folder}${entry.name}/`)
-        } else if (entry.isFile()) {
-          found.push(`${folder}${entry.name}`)
-        }
+      if (entries.length > room) {
+        partial.push(folder)
       }
-      if (found.length >= MAX_CATALOG_FILES) {
-        break
+      for (const path of entries.slice(0, room)) {
+        files.push(path)
+        if (path.endsWith('/')) {
+          next.push(path)
+        }
       }
     }
     level = next
   }
-  return { files: found.slice(0, MAX_CATALOG_FILES), full: found.length >= MAX_CATALOG_FILES, unreadable }
+  return { files, partial, unreadable }
+}
+
+/** The first `limit` entries of one folder of the project. A folder that is gone has none. */
+export async function readProjectFolder(root: string, folder: string, limit: number): Promise<FolderListing> {
+  try {
+    const path = folder === '' ? root : containedPath(root, join(root, folder))
+    if (path === null) {
+      return { files: [], more: false, unreadable: true }
+    }
+    const entries = await entriesOf(path, folder)
+    return { files: entries.slice(0, limit), more: entries.length > limit }
+  } catch (error) {
+    return { files: [], more: false, unreadable: folder === '' || !isMissingError(error) }
+  }
 }
 
 /** The file is there, but a link leads to it from inside `root`. */

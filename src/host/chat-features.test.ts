@@ -624,6 +624,9 @@ describe('the catalog', () => {
     const { root, request } = await open(adapter)
     const rejected = { type: 'chat.catalog-rejected', error: 'That project is not open.' }
     await expect(request({ type: 'chat.catalog', root: '/etc' })).resolves.toMatchObject(rejected)
+    const folder = { type: 'chat.folder', folder: 'app/', limit: 10 } as const
+    await expect(request({ ...folder, root: '/etc' })).resolves.toMatchObject(rejected)
+    await expect(request({ ...folder, root })).resolves.toMatchObject({ type: 'chat.folder', listing: { more: false } })
     await request({ type: 'project.close' })
     await expect(request({ type: 'chat.catalog', root })).resolves.toMatchObject(rejected)
   })

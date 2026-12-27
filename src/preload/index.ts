@@ -98,6 +98,8 @@ export function createCarbonideApi(): CarbonideApi {
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
       catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
+      folder: (root: string, folder: string, limit: number) =>
+        ipcRenderer.invoke(IPC_CHANNELS.chatFolder, root, folder, limit),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),

@@ -38,7 +38,7 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 ### Window
 
 - **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands. **Settings** is in the **File** menu. The status of the chat stands next to the menus when you turn that on.
-- **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A click opens a file read-only. **Threads** lists the threads of the project.
+- **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file read-only and says which run's version it is. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Threads** lists the threads of the project.
 - **Bottom panel.** The console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
 - **Sizes.** Drag the edge between two panels. A double-click on it, or Enter, brings back the default size. Arrow keys move it, and Home and End go to the limits. A panel that you drag far below its smallest size closes, and its button brings it back at its last size. Carbonide remembers this for each project. In a small window the panels give way before the center does, without changing the saved sizes.

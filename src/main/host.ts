@@ -26,6 +26,7 @@ import {
   type ChatSendRequest,
   type ChatSendResult,
   type ChatSteerRequest,
+  type FolderRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -37,6 +38,7 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import type { FolderListing } from '../shared/chat'
 import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
 import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import {
@@ -104,6 +106,7 @@ export type HostRuntime = {
   steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
   controlChat: (request: ChatControlRequest) => Promise<ChatResult>
   getChatCatalog: (root: string) => Promise<ChatCatalog>
+  getProjectFolder: (request: FolderRequest) => Promise<FolderListing>
   listAgents: () => Promise<AdapterDescriptor[]>
   stopChat: (chatId: string) => Promise<ChatResult>
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
@@ -763,6 +766,15 @@ export function createHostRuntime(options: {
         )
       }
       return response.catalog
+    },
+    getProjectFolder: async ({ root, folder, limit }) => {
+      const response = await request({ id: randomUUID(), type: 'chat.folder', root, folder, limit })
+      if (response.type !== 'chat.folder') {
+        throw new Error(
+          response.type === 'chat.catalog-rejected' ? response.error : 'The host could not read the folder.'
+        )
+      }
+      return response.listing
     },
     listAgents: async () => {
       const response = await request({ id: randomUUID(), type: 'adapter.list' })

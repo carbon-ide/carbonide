@@ -1,7 +1,8 @@
 import type { AgentRunSnapshot, ChangedLines } from '../../../shared/agent-runs'
 
-/** A file that an agent changed and that waits for a review. */
+/** A file that one run of an agent changed and that waits for a review. */
 export type ChangedFile = {
+  runId: string
   /** Absent when no line could be counted, as for an image. */
   lines?: ChangedLines
   /** The copy of the project that has the new version. */
@@ -10,7 +11,12 @@ export type ChangedFile = {
   deleted?: boolean
 }
 
+/** The changes to each file by its path, one for each run. Accept takes the change of one run, so they are not added up. */
+export type FileChanges = ReadonlyMap<string, ChangedFile[]>
+
 export type FileNode = {
+  /** The path, or for one of several changes to a file, the path and the run. No path has two slashes in a row. */
+  id: string
   /**
    * The path in the project, with `/` between the folders. A folder also ends with one, because a run can put a file in
    * the place of a folder, and the tree then has both.
@@ -20,6 +26,8 @@ export type FileNode = {
   /** Absent for a file. */
   children?: FileNode[]
   change?: ChangedFile
+  /** Other runs changed the file too, and each one has its own row. */
+  shared?: boolean
   /** A file somewhere in this folder has a change. */
   hasChanges: boolean
 }
@@ -27,23 +35,16 @@ export type FileNode = {
 /** A top folder with more entries than this starts closed. */
 const MAX_OPEN_CHILDREN = 30
 
-/** The files that wait for a review in the project. A file that several runs changed has the lines of all of them. */
-export function changesToReview(runs: AgentRunSnapshot[], root: string | null): Map<string, ChangedFile> {
-  const changed = new Map<string, ChangedFile>()
+/** The files that wait for a review in the project. */
+export function changesToReview(runs: AgentRunSnapshot[], root: string | null): FileChanges {
+  const changed = new Map<string, ChangedFile[]>()
   for (const run of runs) {
     if (run.status !== 'review' || run.settled || (run.projectRoot !== root && run.canonicalRoot !== root)) {
       continue
     }
     for (const { path, kind, lines } of run.changes) {
-      const before = changed.get(path)?.lines
-      changed.set(path, {
-        cwd: run.cwd,
-        deleted: kind === 'deleted',
-        lines:
-          lines && before
-            ? { added: before.added + lines.added, removed: before.removed + lines.removed }
-            : (lines ?? before)
-      })
+      const change = { runId: run.id, cwd: run.cwd, deleted: kind === 'deleted', lines }
+      changed.set(path, [...(changed.get(path) ?? []), change])
     }
   }
   return changed
@@ -62,7 +63,7 @@ function finish(nodes: FileNode[]): boolean {
 }
 
 /** `paths` can come in any order, and a folder ends with `/`. A changed file that is not in the list yet is added. */
-export function fileTree(paths: string[], changes: Map<string, ChangedFile>): FileNode[] {
+export function fileTree(paths: string[], changes: FileChanges): FileNode[] {
   const top: FileNode[] = []
   const folders = new Map<string, FileNode[]>([['', top]])
   const folderAt = (path: string): FileNode[] => {
@@ -74,6 +75,7 @@ export function fileTree(paths: string[], changes: Map<string, ChangedFile>): Fi
     folders.set(path, children)
     const cut = path.lastIndexOf('/')
     folderAt(path.slice(0, Math.max(0, cut))).push({
+      id: `${path}/`,
       path: `${path}/`,
       name: path.slice(cut + 1),
       children,
@@ -87,31 +89,57 @@ export function fileTree(paths: string[], changes: Map<string, ChangedFile>): Fi
       continue
     }
     const cut = path.lastIndexOf('/')
-    folderAt(path.slice(0, Math.max(0, cut))).push({
-      path,
-      name: path.slice(cut + 1),
-      change: changes.get(path),
-      hasChanges: false
-    })
+    const siblings = folderAt(path.slice(0, Math.max(0, cut)))
+    const file = { path, name: path.slice(cut + 1), hasChanges: false }
+    const made = changes.get(path) ?? []
+    if (made.length > 1) {
+      siblings.push(...made.map((change) => ({ ...file, id: `${path}//${change.runId}`, change, shared: true })))
+    } else {
+      siblings.push({ ...file, id: path, change: made[0] })
+    }
   }
   finish(top)
   return top
 }
 
-/** The folders that are open until the user says otherwise: the small ones at the top, and the way to each change. */
-export function openByDefault(nodes: FileNode[], depth = 0): string[] {
+export function fileWithId(nodes: FileNode[], id: string): FileNode | null {
+  for (const node of nodes) {
+    const found = node.children ? fileWithId(node.children, id) : node.id === id ? node : null
+    if (found) {
+      return found
+    }
+  }
+  return null
+}
+
+/**
+ * The folders that are open until the user says otherwise: the small ones at the top, and the way to each change. The
+ * size of an `incomplete` folder is not known.
+ */
+export function openByDefault(
+  nodes: FileNode[],
+  incomplete: (folder: string) => boolean = () => false,
+  depth = 0
+): string[] {
+  const isSmall = ({ path, children = [] }: FileNode): boolean =>
+    depth === 0 && children.length <= MAX_OPEN_CHILDREN && !incomplete(path)
   return nodes.flatMap((node) =>
     node.children
       ? [
-          ...(node.hasChanges || (depth === 0 && node.children.length <= MAX_OPEN_CHILDREN) ? [node.path] : []),
-          ...openByDefault(node.children, depth + 1)
+          ...(node.hasChanges || isSmall(node) ? [node.path] : []),
+          ...openByDefault(node.children, incomplete, depth + 1)
         ]
       : []
   )
 }
 
+/** The start of the id is enough to find the run, because the review shows the folder of the run with the whole id. */
+export function runName(runId: string): string {
+  return `Run ${runId.slice(0, 8)}`
+}
+
 /** The changed lines in short, such as `+2 -1`. */
-export function changeText({ lines, deleted }: ChangedFile): string {
+export function changeText({ lines, deleted }: Pick<ChangedFile, 'lines' | 'deleted'>): string {
   if (deleted) {
     return 'deleted'
   }

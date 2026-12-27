@@ -3,23 +3,32 @@ import { MAX_CATALOG_FILES, type ChatCatalog } from '../../../shared/chat'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { FilePreviewDialog } from '../FilePreview'
 import { Tree, type TreeNode } from '../ui'
-import { changeText, fileTree, folderName, openByDefault, type ChangedFile, type FileNode } from './fileTree'
+import {
+  changeText,
+  fileTree,
+  fileWithId,
+  folderName,
+  openByDefault,
+  runName,
+  type FileChanges,
+  type FileNode
+} from './fileTree'
+import {
+  filesWithPages,
+  incompleteFolders,
+  pagesToRead,
+  useFolderPages,
+  type FolderPage,
+  type Listing
+} from './folderPages'
 
 type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'files' | 'project' | 'graph'>
 
-type Listing = {
-  files: string[]
-  /** There are more files than the list can hold. */
-  full: boolean
-  /** The folders that could not be read. What they had before stays in the list. */
-  unreadable: string[]
-}
-
-function listingOf({ files, full = false, unreadable = [] }: ChatCatalog, before: Listing | null): Listing {
+function listingOf({ files, partial = [], unreadable = [] }: ChatCatalog, before: Listing | null): Listing {
   const kept = (before?.files ?? []).filter((path) =>
     unreadable.some((folder) => path !== folder && path.startsWith(folder))
   )
-  return { files: [...files, ...kept], full, unreadable }
+  return { files: [...files, ...kept], partial: new Set(partial), unreadable }
 }
 
 /**
@@ -90,14 +99,30 @@ function unreadableText(folders: string[]): string {
   return `Could not be read: ${names}${more > 0 ? ` and ${more} more` : ''}`
 }
 
-function treeNodes(nodes: FileNode[], open: ReadonlySet<string>): TreeNode[] {
-  return nodes.map(({ path, name, children, change, hasChanges }) => ({
-    id: path,
+/** Ends the id of the row that reads more of a folder. No path has two slashes in a row. */
+const MORE = '//more'
+
+/** The last row of a folder that is not complete. */
+function restOf(folder: string, page: FolderPage | undefined): TreeNode[] {
+  // The list already has the start of the top folder.
+  if (page ? page.more : folder === '') {
+    return [{ id: `${folder}${MORE}`, label: 'Show more files' }]
+  }
+  return page ? [] : [{ id: `${folder}//reading`, label: 'Reading the files', disabled: true }]
+}
+
+function treeNodes(
+  nodes: FileNode[],
+  open: ReadonlySet<string>,
+  rest: (folder: string) => TreeNode[]
+): TreeNode[] {
+  return nodes.map(({ id, path, name, children, change, shared, hasChanges }) => ({
+    id,
     label: name,
-    children: children && treeNodes(children, open),
+    children: children && [...treeNodes(children, open, rest), ...rest(path)],
     changed: hasChanges,
     meta: change ? (
-      changeText(change)
+      `${shared ? `${runName(change.runId)} ` : ''}${changeText(change)}`
     ) : hasChanges && !open.has(path) ? (
       <>
         <span className="files-panel__dot" />
@@ -105,6 +130,19 @@ function treeNodes(nodes: FileNode[], open: ReadonlySet<string>): TreeNode[] {
       </>
     ) : undefined
   }))
+}
+
+type Preview = { path: string; bases: string[]; note?: string }
+
+/** Only the version that the row stands for, because another one would look the same. */
+function previewOf({ path, change }: FileNode, root: string): Preview {
+  if (!change) {
+    return { path, bases: [root] }
+  }
+  const run = runName(change.runId)
+  return change.deleted
+    ? { path, bases: [root], note: `${run} deleted this file. This is the version in the project.` }
+    : { path, bases: [change.cwd], note: `The version of ${run}.` }
 }
 
 /** The project tree. It belongs to one project, so a window that opens another one needs a new panel. */
@@ -117,18 +155,22 @@ export function FilesPanel({
   api: FilesPanelApi | undefined
   root: string
   /** The files with a change to review, by path. */
-  changes: Map<string, ChangedFile>
+  changes: FileChanges
   /** A list that nobody sees is not read. */
   visible: boolean
 }): ReactElement {
   const { listing, failed } = useProjectFiles(api, root, visible)
-  const files = listing?.files ?? null
+  /** The folders that are too deep or too large for the list are read when they are opened. */
+  const [pages, setPages] = useState<ReadonlyMap<string, FolderPage>>(new Map())
+  const [limits, setLimits] = useState<ReadonlyMap<string, number>>(new Map())
+  const incomplete = useMemo(() => incompleteFolders(listing), [listing])
+  const files = useMemo(() => listing && filesWithPages(listing.files, pages, incomplete), [incomplete, listing, pages])
   /** The folders that the user opened or closed. The others follow the default, also when a change arrives. */
   const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
+  const [preview, setPreview] = useState<Preview | null>(null)
   const nodes = useMemo(() => fileTree(files ?? [], changes), [changes, files])
   const open = useMemo(() => {
-    const paths = new Set(openByDefault(nodes))
+    const paths = new Set(openByDefault(nodes, incomplete))
     for (const [path, isOpen] of Object.entries(chosen)) {
       if (isOpen) {
         paths.add(path)
@@ -137,10 +179,19 @@ export function FilesPanel({
       }
     }
     return paths
-  }, [chosen, nodes])
-  const shown = useMemo(() => treeNodes(nodes, open), [nodes, open])
+  }, [chosen, incomplete, nodes])
+  const wanted = useMemo(() => pagesToRead(nodes, open, incomplete, limits), [incomplete, limits, nodes, open])
+  useFolderPages(visible ? api : undefined, root, listing, JSON.stringify(wanted), setPages)
+  const shown = useMemo(() => {
+    const rest = (folder: string): TreeNode[] => (incomplete(folder) ? restOf(folder, pages.get(folder)) : [])
+    return [...treeNodes(nodes, open, rest), ...rest('')]
+  }, [incomplete, nodes, open, pages])
   const expanded = useMemo(() => [...open], [open])
   const name = folderName(root)
+  const unreadable = [
+    ...(listing?.unreadable ?? []),
+    ...wanted.flatMap(([folder]) => (pages.get(folder)?.failed ? [folder || name] : []))
+  ]
 
   return (
     <div className="files-panel">
@@ -152,14 +203,7 @@ export function FilesPanel({
           The files of the project could not be read.
         </p>
       ) : null}
-      {listing && listing.unreadable.length > 0 ? (
-        <p className="sidebar__empty">{unreadableText(listing.unreadable)}</p>
-      ) : null}
-      {listing?.full ? (
-        <p className="sidebar__empty">
-          {`The list ends at ${MAX_CATALOG_FILES.toLocaleString('en-US')} files and folders, so some can be missing.`}
-        </p>
-      ) : null}
+      {unreadable.length > 0 ? <p className="sidebar__empty">{unreadableText(unreadable)}</p> : null}
       {files === null && !failed ? <p className="sidebar__empty">Reading the files</p> : null}
       {files?.length === 0 && nodes.length === 0 ? <p className="sidebar__empty">The project has no files.</p> : null}
       {nodes.length > 0 ? (
@@ -175,10 +219,16 @@ export function FilesPanel({
               ...Object.fromEntries(toggled.map((path) => [path, now.has(path)]))
             }))
           }}
-          onActivate={(path) => {
-            const change = changes.get(path)
-            // The version of the agent comes first, as for a file that the chat names. A deleted file has none.
-            setPreview({ path, bases: change && !change.deleted ? [change.cwd, root] : [root] })
+          onActivate={(id) => {
+            if (id.endsWith(MORE)) {
+              const folder = id.slice(0, -MORE.length)
+              setLimits((now) => new Map(now).set(folder, (now.get(folder) ?? MAX_CATALOG_FILES) + MAX_CATALOG_FILES))
+              return
+            }
+            const file = fileWithId(nodes, id)
+            if (file) {
+              setPreview(previewOf(file, root))
+            }
           }}
         />
       ) : null}
@@ -186,6 +236,7 @@ export function FilesPanel({
         files={api?.files}
         path={preview?.path ?? null}
         bases={preview?.bases ?? []}
+        note={preview?.note}
         onClose={() => setPreview(null)}
       />
     </div>

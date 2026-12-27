@@ -77,6 +77,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
       steer: vi.fn<ChatApi['steer']>(async () => ({ ok: true })),
       control: vi.fn<ChatApi['control']>(async () => ({ ok: true })),
       catalog: vi.fn<ChatApi['catalog']>(async () => ({ files: [], skills: [] })),
+      folder: vi.fn<ChatApi['folder']>(async () => ({ files: [], more: false })),
       agents: vi.fn<ChatApi['agents']>(async () => []),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
