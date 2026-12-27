@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +10,14 @@ import {
   type ThreadsChange
 } from '../shared/threads'
 import { folderHash } from './layout'
-import { readProjectThreads, threadFilePath, threadsFolder, threadsIndexPath, writeProjectThreads } from './threads'
+import {
+  pageFilePath,
+  readProjectThreads,
+  threadFilePath,
+  threadsFolder,
+  threadsIndexPath,
+  writeProjectThreads
+} from './threads'
 
 const THREAD: Thread = {
   id: 'thread-1',
@@ -85,6 +92,69 @@ describe('project threads', () => {
     writeProjectThreads(dir, key, change([OTHER.id], []))
     expect(load().store.threads).toEqual([renamed])
     expect(readdirSync(folder).sort()).toEqual(['index.json', `thread-${OTHER.id}.json`])
+  })
+
+  it('keeps a long page in a file of its own until no thread needs it', () => {
+    const { dir, key, folder, load } = saved()
+    const visual = (pageId: string): Thread['items'][number] => ({ kind: 'visual', title: 'Sales', pageId, text: '' })
+    const first = { ...THREAD, items: [visual('one')] }
+    const second = { ...OTHER, items: [visual('two')] }
+    const both = { ...change([THREAD.id, OTHER.id], [first, second]), pages: { one: '<p>1</p>', two: '<p>2</p>' } }
+    expect(isThreadsChange(both)).toBe(true)
+    expect(isThreadsChange({ ...both, pages: { '../one': '' } })).toBe(false)
+    writeProjectThreads(dir, key, both)
+    expect(load()).toMatchObject({ pages: both.pages, notices: [] })
+
+    // The user can still undo this, so the page goes away only with the next launch.
+    writeProjectThreads(dir, key, change([OTHER.id], []))
+    expect(existsSync(pageFilePath(folder, 'one'))).toBe(true)
+    expect(load().pages).toEqual({ two: '<p>2</p>' })
+    expect(existsSync(pageFilePath(folder, 'one'))).toBe(false)
+
+    // A thread that was set aside can be repaired by hand.
+    writeFileSync(threadFilePath(folder, OTHER.id), `${JSON.stringify(second)}}`)
+    load()
+    load()
+    expect(existsSync(pageFilePath(folder, 'two'))).toBe(true)
+  })
+
+  it('still loads a thread when the file of its page is missing, says so, and reads the file once it is back', () => {
+    const { dir, key, folder, load } = saved()
+    const items: Thread['items'] = [{ kind: 'visual', title: 'Sales', pageId: 'gone', text: '' }]
+    writeProjectThreads(dir, key, change([THREAD.id], [{ ...THREAD, items }]))
+    expect(load()).toMatchObject({
+      store: { threads: [{ id: THREAD.id, items }] },
+      pages: {},
+      notices: [expect.stringContaining('could not be read')],
+      writable: true
+    })
+    writeFileSync(pageFilePath(folder, 'gone'), '"<p>1</p>"')
+    expect(load()).toMatchObject({ pages: { gone: '<p>1</p>' }, notices: [] })
+    expect(existsSync(pageFilePath(folder, 'gone'))).toBe(true)
+  })
+
+  it('accepts a page as its HTML or as an id, but not as both or as an id that leads out of the folder', () => {
+    const accepts = (page: object): boolean[] =>
+      [
+        { kind: 'visual', title: 'Sales', text: '', ...page },
+        {
+          kind: 'tool',
+          callId: 'c',
+          name: 'cart',
+          target: null,
+          subagentId: null,
+          status: 'completed',
+          output: '',
+          exitCode: null,
+          diff: null,
+          app: { server: 'shop', tool: 'cart', input: {}, result: null, ...page }
+        }
+      ].map((item) => isThreadsChange({ ...change([THREAD.id], []), changed: [{ ...THREAD, items: [item] }] }))
+    expect(accepts({ html: 'x' })).toEqual([true, true])
+    expect(accepts({ pageId: 'one' })).toEqual([true, true])
+    for (const page of [{}, { html: 'x', pageId: 'one' }, { pageId: '../one' }, { pageId: 7 }]) {
+      expect(accepts(page)).toEqual([false, false])
+    }
   })
 
   it.each([

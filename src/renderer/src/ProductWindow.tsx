@@ -18,11 +18,14 @@ import {
   type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
+import { chatKeys, isPressed } from '../../shared/keys'
 import type { Panel, PanelLayout } from '../../shared/panels'
 import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
+import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
+import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
@@ -116,6 +119,8 @@ export function ProductWindow(): ReactElement {
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Why the key that was chosen for Send was not saved. */
+  const [sendProblem, setSendProblem] = useState<string | null>(null)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
@@ -622,6 +627,7 @@ export function ProductWindow(): ReactElement {
   const manager = threads?.manager ?? null
   const toStop = threads && manager ? threadToStop(threads.state) : null
   const showChat = (): void => openPanel('right', true)
+  const keys = chatKeys(settings.composer)
   const showSidebar = (tab: SidebarTab): void => {
     setSidebarTab(tab)
     openPanel('left', true)
@@ -683,8 +689,8 @@ export function ProductWindow(): ReactElement {
     {
       id: 'stop-turn',
       title: 'Stop turn',
-      // The chat listens to Escape itself, and only while it is on screen.
-      shortcut: right.open ? 'Esc' : undefined,
+      // The chat listens to this key itself, and only while it is on screen.
+      shortcut: right.open ? keys.stop?.replace('Escape', 'Esc') : undefined,
       handled: true,
       group: 'Threads',
       menu: 'Run',
@@ -740,11 +746,15 @@ export function ProductWindow(): ReactElement {
   ]
   const commands = [...projectCommands, ...windowCommands]
 
-  const latestCommands = useRef({ commands, mac, chatShown: right.open, showChat })
-  latestCommands.current = { commands, mac, chatShown: right.open, showChat }
+  const latestCommands = useRef({ commands, mac, keys, chatShown: right.open, showChat })
+  latestCommands.current = { commands, mac, keys, chatShown: right.open, showChat }
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
-      const { commands, mac } = latestCommands.current
+      const { commands, mac, keys } = latestCommands.current
+      if (Object.values(keys).some((shortcut) => isPressed(event, shortcut))) {
+        // The user can have given this key to the chat before the window used it.
+        return
+      }
       const command = commands.find(
         ({ shortcut, handled }) => shortcut && !handled && matchesShortcut(event, shortcut, mac)
       )
@@ -760,8 +770,8 @@ export function ProductWindow(): ReactElement {
     }
     // The chat opens its own search. It has to be on screen before that, or the search could not take the focus.
     const onFind = (event: KeyboardEvent): void => {
-      const { mac, chatShown, showChat } = latestCommands.current
-      if (!chatShown && matchesShortcut(event, 'Mod+F', mac) && !document.querySelector('[aria-modal="true"]')) {
+      const { keys, chatShown, showChat } = latestCommands.current
+      if (!chatShown && isPressed(event, keys.find) && !document.querySelector('[aria-modal="true"]')) {
         flushSync(showChat)
       }
     }
@@ -802,6 +812,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const ownSendKey = settings.composer.keys?.send
   const work = skillsRun
     ? ({ kind: 'running', text: `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills` } as const)
     : error
@@ -939,6 +950,7 @@ export function ProductWindow(): ReactElement {
           <ThreadRail
             api={api}
             hidden={!right.open}
+            onShow={showChat}
             root={projectRoot}
             open={threads}
             preferences={settings.chat}
@@ -1046,15 +1058,30 @@ export function ProductWindow(): ReactElement {
           />
           <Select
             label="Send with"
-            value={settings.composer.sendKey}
+            value={ownSendKey ? 'own' : settings.composer.sendKey}
             options={[
               { value: 'enter', label: 'Enter' },
-              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' },
+              ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
             ]}
-            onValueChange={(value) =>
-              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
-            }
+            onValueChange={(value) => {
+              if (value === 'own') {
+                return
+              }
+              const sendKey = value === 'mod-enter' ? 'mod-enter' : 'enter'
+              const taken = sendKeyProblem(settings.composer, sendKey, settings.chat.effortKeys)
+              setSendProblem(taken)
+              if (!taken) {
+                const { send, ...keys } = settings.composer.keys ?? {}
+                saveSettings({ composer: { sendKey, ...(send ? { keys } : {}) } })
+              }
+            }}
           />
+          {sendProblem ? (
+            <p className="chat-rail__hint" role="alert">
+              {sendProblem}
+            </p>
+          ) : null}
           {projectRoot && projectFolder && agent ? (
             <Select
               label="Permissions for new chats in this project"
@@ -1122,7 +1149,34 @@ export function ProductWindow(): ReactElement {
               }}
             />
           ))}
-          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+          <EffortKeyFields
+            preferences={settings.chat}
+            savePreferences={savePreferences}
+            isTaken={(shortcut) => usedBy(shortcut, chatKeys(settings.composer), undefined) !== null}
+          />
+          <ChatKeyFields
+            settings={settings.composer}
+            effortKeys={settings.chat.effortKeys}
+            onChange={(keys) => {
+              setSendProblem(null)
+              saveSettings({ composer: { keys } })
+            }}
+          />
+          {api ? (
+            <McpServerFields
+              api={api.mcp}
+              servers={settings.mcpServers}
+              onChange={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
+            />
+          ) : null}
+          {api && projectRoot ? (
+            <SkillFields
+              catalog={api.chat.catalog}
+              root={projectRoot}
+              hidden={settings.hiddenSkills[projectRoot] ?? []}
+              onChange={(names) => saveSettings({ hiddenSkills: { root: projectRoot, names } })}
+            />
+          ) : null}
         </div>
       </Dialog>
     </div>

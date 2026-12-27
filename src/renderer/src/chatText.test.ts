@@ -54,6 +54,43 @@ describe('live Markdown', () => {
   })
 })
 
+describe('formulas in a reply', () => {
+  const formulas = (text: string): Array<[string, boolean]> => {
+    const parts = textParts(text)
+    expect(parts.map((part) => part.text).join('')).toBe(text)
+    return parts.flatMap(({ math }) => (math ? [[math.tex, math.display]] : []))
+  }
+
+  it('finds each kind of delimiter', () => {
+    expect(formulas('So $x^2$, \\(y\\), $$\nz\n$$ and \\[w\\].')).toEqual([
+      ['x^2', false],
+      ['y', false],
+      ['\nz\n', true],
+      ['w', true]
+    ])
+  })
+
+  it.each(['It costs $5 and $10.', 'From $5-$10', '`$a$` and `$b$`', '```sh\necho $A$ $B$\n```', '$HOME:$PATH', '$ a $'])(
+    'leaves %s as text',
+    (text) => expect(formulas(text)).toEqual([])
+  )
+
+  it('keeps the links next to a formula', () => {
+    expect(textParts('$x$ in [a](src/a.ts)')).toEqual([
+      { text: '$x$', math: { tex: 'x', display: false } },
+      { text: ' in ' },
+      { text: '[a](src/a.ts)', path: 'src/a.ts' }
+    ])
+  })
+
+  it.each(['$', '\\(', '\\[', '`', '$a '])('takes little time for a long reply of %s', (sign) => {
+    const text = sign.repeat(Math.ceil((256 * 1024) / sign.length))
+    const start = performance.now()
+    expect(formulas(text)).toEqual([])
+    expect(performance.now() - start).toBeLessThan(3000)
+  })
+})
+
 describe('the Zen display', () => {
   const shown = (items: ChatItem[]): number[] => chatEntries(items, 'zen').map(({ index }) => index)
 

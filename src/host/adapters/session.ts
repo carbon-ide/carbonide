@@ -21,6 +21,7 @@ import {
   type AdapterStartRequest,
   type AdapterTurnOptions,
   type AdapterUsageWindow,
+  type HiddenSkill,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
@@ -54,12 +55,21 @@ export type SessionHost = {
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   /**
    * Without a `model` the session keeps the one it has. Null goes back to the vendor's default. Without `mcpServers` it
-   * keeps its servers.
+   * keeps its servers, and without `hiddenSkills` it keeps those.
    */
   resume: (
-    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null; mcpServers?: AdapterMcpServers }
+    request: Omit<AdapterResumeRequest, 'model'> & {
+      model?: string | null
+      mcpServers?: AdapterMcpServers
+      hiddenSkills?: HiddenSkill[]
+    }
   ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
+  /** `renewed` replaces the servers of the session that have the same names. */
+  control: (
+    sessionId: string,
+    control: AdapterControl,
+    renewed?: AdapterMcpServers
+  ) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   /** Goes back to a checkpoint and restores its files. The rewind in `control` only drops turns. */
@@ -113,6 +123,7 @@ type SessionRecord = {
   effort: string | undefined
   serviceTier: string | undefined
   mcpServers: AdapterMcpServers | undefined
+  hiddenSkills: HiddenSkill[] | undefined
   trustProject: boolean | undefined
 }
 
@@ -475,7 +486,7 @@ export function createSessionHost(
       prompt: turn.prompt,
       permissionMode: record.permissionMode,
       model: record.model ?? null,
-      instructions: loadProjectInstructions(record.cwd),
+      instructions: loadProjectInstructions(record.cwd, record.hiddenSkills),
       effort: record.effort,
       serviceTier: record.serviceTier,
       attachments: turn.attachments,
@@ -483,6 +494,7 @@ export function createSessionHost(
       goal: turn.goal,
       reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
+      ...(record.hiddenSkills?.length ? { hiddenSkills: record.hiddenSkills } : {}),
       trustProject: record.trustProject,
       signal: live.controller.signal,
       emit: emitRun
@@ -522,7 +534,8 @@ export function createSessionHost(
   }
 
   async function compact(
-    sessionId: string
+    sessionId: string,
+    renewed: AdapterMcpServers = {}
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'Wait for the session to finish before compacting it.' }
@@ -531,12 +544,16 @@ export function createSessionHost(
     if (!record) {
       return { ok: false, error: 'That session cannot be compacted.' }
     }
-    return begin(record, { prompt: '/compact', compact: true }, sessionId)
+    const mcpServers =
+      record.mcpServers &&
+      Object.fromEntries(Object.entries(record.mcpServers).map(([name, server]) => [name, renewed[name] ?? server]))
+    return begin({ ...record, mcpServers }, { prompt: '/compact', compact: true }, sessionId)
   }
 
   async function runControl(
     sessionId: string,
-    control: AdapterControl
+    control: AdapterControl,
+    renewed?: AdapterMcpServers
   ): Promise<{ ok: true } | { ok: false; error: string }> {
     const record = records.get(sessionId)
     const adapter = record && adapters.get(record.provider)
@@ -566,7 +583,7 @@ export function createSessionHost(
       }
     }
     if (control.type === 'compact' && adapter.compact) {
-      const compacting = await compact(sessionId)
+      const compacting = await compact(sessionId, renewed)
       return compacting.ok ? { ok: true } : compacting
     }
     if (!adapter.control) {
@@ -641,6 +658,7 @@ export function createSessionHost(
           effort: request.effort,
           serviceTier: request.serviceTier,
           mcpServers: request.mcpServers,
+          hiddenSkills: request.hiddenSkills,
           trustProject: request.trustProject
         },
         request,
@@ -655,7 +673,12 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const { model: requested, mcpServers = record.mcpServers, ...turn } = request
+      const {
+        model: requested,
+        mcpServers = record.mcpServers,
+        hiddenSkills = record.hiddenSkills,
+        ...turn
+      } = request
       const { replaceModel } = request
       const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
       // A new model may not take the effort and tier that were chosen for the earlier one.
@@ -663,7 +686,11 @@ export function createSessionHost(
       const effort = request.effort ?? (keep ? record.effort : undefined)
       const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
       const permissionMode = request.permissionMode ?? record.permissionMode
-      return begin({ ...record, model, effort, serviceTier, permissionMode, mcpServers }, turn, request.sessionId)
+      return begin(
+        { ...record, model, effort, serviceTier, permissionMode, mcpServers, hiddenSkills },
+        turn,
+        request.sessionId
+      )
     },
     control: runControl,
     compact,

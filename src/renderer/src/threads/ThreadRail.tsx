@@ -1,4 +1,5 @@
-import { useCallback, useState, type ReactElement } from 'react'
+import { useCallback, useRef, useState, type ReactElement } from 'react'
+import { flushSync } from 'react-dom'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
@@ -6,15 +7,18 @@ import {
   type ChatSettings,
   type ChatViewPreferences
 } from '../../../shared/ipc'
-import type { ChatPreferences } from '../../../shared/threads'
+import { chatKeys } from '../../../shared/keys'
+import type { ChatPreferences, Thread } from '../../../shared/threads'
 import type { Chat } from '../chat'
-import { SubagentPane, ThreadPane, useEscapeToStop } from '../ChatRail'
+import { useChatKeys, useRegionKeys } from '../ChatKeys'
+import { SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
 import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
+import { selectedSource } from '../ReplyText'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
-import { statusOf, threadToStop, visiblePanes } from './manager'
+import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
@@ -22,6 +26,7 @@ import type { OpenThreads } from './useThreads'
 export function ThreadRail({
   api,
   hidden = false,
+  onShow,
   root,
   open,
   preferences,
@@ -41,6 +46,8 @@ export function ThreadRail({
   api: CarbonideApi | undefined
   /** The panel is closed. The chat stays alive, so what is open and typed in it is still there when it comes back. */
   hidden?: boolean
+  /** Opens the panel, for a shortcut that needs it. */
+  onShow?: () => void
   /** The open project, or null. */
   root: string | null
   open: OpenThreads | null
@@ -76,11 +83,78 @@ export function ThreadRail({
   /** Keeps the folders from when it was opened, so another project does not swap in its own file of that name. */
   const [preview, setPreview] = useState<{ path: string; bases: string[] } | null>(null)
   const onPreview = useCallback((path: string, bases: string[]) => setPreview({ path, bases }), [])
-  // Escape stops one turn at a time, and only one on screen.
+  // The shortcut stops one turn at a time, and only one on screen.
   const running = state && threadToStop(state)
-  useEscapeToStop(manager && running && !hidden ? () => manager.stop(running.id) : null)
+  const keys = chatKeys(composer)
+  useStopKey(manager && running && !hidden ? () => manager.stop(running.id) : null, keys.stop)
   const chat = useThreadChat(manager, state, thread)
   const sideChat = useThreadChat(manager, state, besideThread)
+  const rail = useRef<HTMLElement>(null)
+  useRegionKeys()
+  /** The open threads in the order of the list. */
+  const listed = (): Thread[] =>
+    state ? threadSections(state).flatMap(({ section, threads }) => (section === 'Archived' ? [] : threads)) : []
+  const goToThread = (at: number): void => {
+    const next = listed().at(at)
+    if (next) {
+      manager?.open(next.id)
+    }
+  }
+  const stepThread = (step: 1 | -1): void => {
+    const threads = listed()
+    const at = threads.findIndex(({ id }) => id === state?.openId)
+    // From an archived thread, the list starts at its first or last one.
+    goToThread(at < 0 ? (step === 1 ? 0 : -1) : (at + step) % threads.length)
+  }
+  /** Opens the choices of a field, in the pane that has the focus when it has that field. */
+  const openChoices = (...fields: string[]): void => {
+    const pane = document.activeElement?.closest('.chat-pane')
+    const trigger = fields
+      .flatMap((field) => [pane, rail.current].map((place) => place?.querySelector<HTMLElement>(`${field} [role="combobox"]`)))
+      .find((element) => element && !element.matches(':disabled'))
+    trigger?.focus()
+    if (trigger?.getAttribute('aria-expanded') === 'false') {
+      trigger.click()
+    }
+  }
+  /** Quotes the selected text of a conversation. Without one, it quotes the last plan, like the button under it. */
+  const citeSelection = (): void => {
+    const selection = window.getSelection()
+    const at = selection?.anchorNode
+    const from = at instanceof Element ? at : at?.parentElement
+    const log = from?.closest('[role="log"]')
+    const text = selection && log && rail.current?.contains(log) ? selectedSource(selection) : ''
+    const isBeside = Boolean((text ? log : document.activeElement)?.closest('.chat-pane--side'))
+    const target = besideThread && (wide || isBeside) ? sideChat : chat
+    const plan = target.state.items.findLast((item) => item.kind === 'plan')
+    const cited = text || (plan?.kind === 'plan' ? plan.text : '')
+    if (cited && target.enabled) {
+      target.cite(cited)
+    }
+  }
+  /** The chat has to be on screen first, or its fields could not take the focus. */
+  const inView = (run: () => void) => (): void => {
+    if (hidden && onShow) {
+      flushSync(onShow)
+    }
+    run()
+  }
+  useChatKeys(
+    keys,
+    manager
+      ? {
+          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__picker')),
+          permissions: inView(() => openChoices('.chat-composer__permissions')),
+          cite: inView(citeSelection),
+          'new-thread': inView(() => manager.newThread()),
+          'next-thread': inView(() => stepThread(1)),
+          'previous-thread': inView(() => stepThread(-1)),
+          ...Object.fromEntries(
+            Array.from({ length: 9 }, (_, at) => [`thread-${at + 1}`, inView(() => goToThread(at))])
+          )
+        }
+      : {}
+  )
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
@@ -148,7 +222,7 @@ export function ThreadRail({
   ))
 
   return (
-    <aside className="product-shell__chat" aria-label="Chat">
+    <aside ref={rail} className="product-shell__chat" aria-label="Chat">
       {wide ? null : (
         <ThreadPane
           {...pane}

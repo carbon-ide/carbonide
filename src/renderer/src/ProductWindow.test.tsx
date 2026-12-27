@@ -188,6 +188,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       remove: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
       notNow: vi.fn().mockResolvedValue(undefined)
     },
+    mcp: { save: vi.fn(), enable: vi.fn(), remove: vi.fn(), signIn: vi.fn() },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
@@ -355,8 +356,21 @@ describe('ProductWindow', () => {
     await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
     await user.click(dialog.getByRole('option', { name: 'Steer the running turn' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { followUp: 'steer' } })
-    await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
-    await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    const chooseModEnter = async (): Promise<void> => {
+      await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
+      await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    }
+    // The same key cannot both send and steer.
+    const steer = dialog.getByLabelText(/^Steer instead of queue.* shortcut$/)
+    fireEvent.keyDown(steer, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(steer).toHaveValue('Ctrl+Enter'))
+    await chooseModEnter()
+    expect(dialog.getByRole('alert')).toHaveTextContent('Mod+Enter is already the shortcut for "Steer instead of queue')
+    expect(saved.composer.sendKey).toBe('enter')
+    fireEvent.keyDown(steer, { key: 'Backspace' })
+    await waitFor(() => expect(steer).toHaveValue(''))
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+    await chooseModEnter()
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { sendKey: 'mod-enter' } })
     await user.click(dialog.getByRole('button', { name: 'Done' }))
 
@@ -1295,6 +1309,48 @@ describe('ProductWindow', () => {
 
       await choose(user, 'Run', 'Stop turn')
       expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
+    })
+
+    it('opens the closed chat for a chat shortcut, and moves with F6 through the parts on screen', async () => {
+      const { user } = await openWindow()
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = screen.getByRole('navigation', { name: 'Threads' })
+      await user.keyboard('{F6}')
+      expect(threads).toContainElement(document.activeElement as HTMLElement)
+      // The chat is closed, so there is nowhere else to go.
+      await user.keyboard('{F6}')
+      expect(threads).toContainElement(document.activeElement as HTMLElement)
+
+      await user.keyboard('{Control>}{Shift>}o{/Shift}{/Control}')
+      expect(panel('chat-panel')).toBeVisible()
+      expect(screen.getByRole('log', { name: 'Conversation' })).not.toHaveTextContent('Work')
+      await user.keyboard('{F6}')
+      expect(screen.getByRole('log', { name: 'Conversation' })).toHaveFocus()
+
+      await user.click(screen.getByRole('tab', { name: 'Files' }))
+      await user.click(screen.getByLabelText('Message'))
+      await user.keyboard('{F6}')
+      expect(screen.getByRole('log', { name: 'Conversation' })).toHaveFocus()
+    })
+
+    it('uses the chat shortcuts that the user set, also for a closed chat and in the menu', async () => {
+      const { user } = await openWindow(() => {
+        const composer = { ...DEFAULT_SETTINGS.composer, keys: { find: 'Ctrl+J', stop: 'Ctrl+.' } }
+        window.carbonide.settings.get = vi.fn(async () => ({ ...DEFAULT_SETTINGS, composer }))
+      })
+      await user.click(screen.getByRole('menuitem', { name: 'Run' }))
+      expect(within(screen.getByRole('menu', { name: 'Run' })).getByText('Ctrl+.')).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.keyboard('{Control>}f{/Control}')
+      expect(panel('chat-panel')).not.toBeVisible()
+      // The window uses this key too, but the user gave it to the chat.
+      await user.keyboard('{Control>}j{/Control}')
+      expect(panel('chat-panel')).toBeVisible()
+      expect(screen.getByLabelText('Find in chat')).toHaveFocus()
+      expect(panel('bottom-panel')).toBeVisible()
     })
 
     it('opens the closed chat when files are dropped on a thread', async () => {

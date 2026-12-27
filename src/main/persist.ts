@@ -8,6 +8,7 @@ import {
   type SettingsPatch,
   type WindowBounds
 } from '../shared/ipc'
+import type { SavedMcpServer } from '../shared/mcp'
 
 export function settingsPath(userDataDir: string): string {
   return join(userDataDir, 'carbonide-state.json')
@@ -36,10 +37,11 @@ export function updateSettings(
     lastProjectPath?: string | null
     recentProjects?: string[]
     windowBounds?: WindowBounds | null
+    mcpServers?: SavedMcpServer[]
   }
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
-  const { permissionMode, delegateApproval } = patch
+  const { permissionMode, delegateApproval, hiddenSkills } = patch
   const next: CarbonideSettings = {
     theme: { ...current.theme, ...patch.theme },
     composer: { ...current.composer, ...patch.composer },
@@ -61,7 +63,11 @@ export function updateSettings(
           ...(delegateApproval.folder ? [[delegateApproval.root, delegateApproval.folder] as const] : [])
         ])
       : current.delegateApprovals,
-    panels: patch.panels ? { ...current.panels, [patch.panels.root]: patch.panels.layout } : current.panels
+    panels: patch.panels ? { ...current.panels, [patch.panels.root]: patch.panels.layout } : current.panels,
+    mcpServers: patch.mcpServers ?? current.mcpServers,
+    hiddenSkills: hiddenSkills
+      ? { ...current.hiddenSkills, [hiddenSkills.root]: hiddenSkills.names }
+      : current.hiddenSkills
   }
   writeSettings(userDataDir, next)
   return next

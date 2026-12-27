@@ -27,18 +27,21 @@ import {
   type ModelChoice
 } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
+import type { ChatAppResult, McpAppAction } from '../../../shared/mcp-apps'
 import {
   EMPTY_DRAFT,
   EMPTY_THREAD_STORE,
   THREADS_VERSION,
   isDraft,
   isEmptyDraft,
+  withPages,
   type OnLimit,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
   type ThreadLeftOut,
   type ThreadLink,
+  type ThreadPage,
   type ThreadStore,
   type ThreadsApi,
   type ThreadsChange
@@ -158,7 +161,10 @@ const SWEEP_MS = 15_000
 const LIMIT_RETRY_MS = 5 * 60_000
 const LIMIT_GIVE_UP_MS = 30 * 60_000
 
-/** A thread is saved whole again and again while it changes, so a long output or diff is cut in the saved copy. */
+/**
+ * A thread is saved whole again and again while it changes, so a long output or diff is cut in the saved copy, and a long
+ * page is saved once in a file of its own.
+ */
 const MAX_SAVED_DETAIL = 10_000
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
@@ -170,6 +176,8 @@ const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
 /** These say something about the agent of a thread, and nothing about a turn that may be over. */
 const WITHOUT_TURN: ReadonlyArray<ChatEvent['event']['type']> = [
   'warning',
+  // The page of a call can arrive after the turn that made the call.
+  'app',
   'chat.agent',
   'context-usage',
   'goal',
@@ -506,6 +514,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
   let savedRevision = 0
   /** Each thread as it was last saved. A thread that changes is a new object. */
   const savedThreads = new Map<string, Thread>()
+  /** The id of each long page by its HTML. Calls of the same tool often show the same page. */
+  const pageIds = new Map<string, string>()
+  /** The ids of the pages that the main process has written. */
+  const savedPages = new Set<string>()
   let isSaving = false
   /** The list of agents is asked for again, for threads that are due. */
   let askingAgents = false
@@ -543,17 +555,32 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const changed = threads.filter((thread) => savedThreads.get(thread.id) !== thread)
+    const pages: Record<string, string> = {}
+    const toSaved = (page: ThreadPage): ThreadPage => {
+      const { html } = page
+      if (html === undefined || html.length <= MAX_SAVED_DETAIL) {
+        return page
+      }
+      const pageId = pageIds.get(html) ?? crypto.randomUUID()
+      pageIds.set(html, pageId)
+      if (!savedPages.has(pageId)) {
+        pages[pageId] = html
+      }
+      return { pageId }
+    }
     return {
       change: {
         index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
         changed: changed.map((thread) => ({
           ...thread,
-          items: thread.items.map(savedItem),
+          items: thread.items.map((item) => withPages(savedItem(item), toSaved)),
           draft: savedDraft(thread.draft, state.live[thread.id])
-        }))
+        })),
+        ...(Object.keys(pages).length > 0 ? { pages } : {})
       },
       confirm: () => {
         saveFailed = false
+        Object.keys(pages).forEach((id) => savedPages.add(id))
         // A flush can have saved a later state in the meantime.
         if (saving > savedRevision) {
           savedRevision = saving
@@ -1109,8 +1136,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return true
   }
 
-  /** Gives a message to the running turn, one from the queue or one that the user just sent. */
-  function steer(id: string, entry: QueuedMessage): void {
+  /**
+   * Gives a message to the running turn, one from the queue or one that the user just sent. With `settled`, the message is
+   * only for this turn, so it is not queued when the agent refuses it. `settled` then hears why.
+   */
+  function steer(id: string, entry: QueuedMessage, settled?: (refused: string | null) => void): void {
     const thread = find(id)
     if (!thread) {
       return
@@ -1143,12 +1173,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
       deliverInOrder(id, draft, item, (message) =>
         chat.steer({ chatId: id, turnId, messageId, ...message, ...(delegateTo.length > 0 ? { delegateTo } : {}) })
       ),
-      (error, unknown) =>
+      (error, unknown) => {
         reshapeChat(id, (latest) => {
           if (unknown) {
             // The agent may have it, so only the user can send it again.
             const left = taken(latest, item, entry.id)
             return markUnknown(left, messageId) ?? left
+          }
+          if (settled) {
+            const left = taken(latest, item, entry.id)
+            return withItem(
+              { ...left, items: left.items.filter((other) => other !== item) },
+              { kind: 'note', text: `${error} The message of the app was not sent.` }
+            )
           }
           // The message did not join, so the note about its model comes with its next try.
           const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
@@ -1163,8 +1200,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
           // The agent did not get it, and the turn may have just ended.
           const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
           return queueRefused(withItem(kept, { kind: 'note', text: `${error} The message was queued.` }), entry)
-        }),
-      () => updateChat(id, (current) => taken(current, item, entry.id))
+        })
+        settled?.(error)
+      },
+      () => {
+        updateChat(id, (current) => taken(current, item, entry.id))
+        settled?.(null)
+      }
     )
   }
 
@@ -1541,6 +1583,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (event.type === 'permission' || event.type === 'question') {
       return { snoozedUntil: null, settledAt: null }
     }
+    if (event.type === 'context-usage' || event.type === 'usage-limits') {
+      const provider = state.live[thread.id]?.agent?.provider ?? thread.provider
+      if (!provider) {
+        return {}
+      }
+      // The numbers of another agent do not belong together with these.
+      const known = thread.usage?.provider === provider ? thread.usage : { context: null, limits: null }
+      const reported =
+        event.type === 'context-usage'
+          ? { context: { usedTokens: event.usedTokens, maxTokens: event.maxTokens } }
+          : { limits: event.windows }
+      return { usage: { ...known, ...reported, provider, at: now() } }
+    }
     if (event.type !== 'session.ended') {
       return {}
     }
@@ -1901,9 +1956,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       key = loaded.writable ? loaded.key : null
-      loaded.store.threads.forEach((thread) => savedThreads.set(thread.id, thread))
+      const { pages = {} } = loaded
+      for (const [id, html] of Object.entries(pages)) {
+        pageIds.set(html, id)
+        savedPages.add(id)
+      }
+      const toHtml = (page: ThreadPage): ThreadPage => {
+        const html = page.pageId !== undefined && Object.hasOwn(pages, page.pageId) ? pages[page.pageId] : undefined
+        return html === undefined ? page : { html }
+      }
+      const threads = loaded.store.threads.map((thread) => ({
+        ...thread,
+        items: thread.items.map((item) => withPages(item, toHtml))
+      }))
+      threads.forEach((thread) => savedThreads.set(thread.id, thread))
       loaded.notices.forEach(notice)
-      start(loaded.store)
+      start({ ...loaded.store, threads })
     },
     (error: unknown) => {
       if (!disposed) {
@@ -2183,6 +2251,37 @@ export function createThreadManager(options: ThreadManagerOptions) {
           }
         }
       }
+    },
+
+    /** Does what the page of an MCP server asks for. The host asks the user first when that is needed. */
+    useApp: async (id: string, server: string, action: McpAppAction): Promise<ChatAppResult> => {
+      const over = { ok: false as const, error: 'The session is not running.' }
+      if (!find(id)?.running) {
+        return over
+      }
+      const turn = turns.get(id)
+      const result = await chat
+        .app({ chatId: id, server, action })
+        .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
+      if (result.ok && action.type === 'message') {
+        // The user allowed it for this turn and not for a new one, so it never waits in the queue.
+        const thread = find(id)
+        if (disposed || !thread?.running || turns.get(id) !== turn) {
+          return over
+        }
+        const draft = { ...EMPTY_MESSAGE, text: action.text }
+        const sender = senderOf(thread)
+        // The model in the picker is for the next message of the user.
+        if (!takesSteer({ ...sender, picked: sender.state.turnChoice }, draft)) {
+          return { ok: false, error: 'The agent takes no message right now, so it was not sent.' }
+        }
+        return new Promise((resolve) =>
+          steer(id, { id: crypto.randomUUID(), draft }, (refused) =>
+            resolve(refused === null ? result : { ok: false, error: refused })
+          )
+        )
+      }
+      return result
     },
 
     /** Declines a request with the message that the user is writing. */

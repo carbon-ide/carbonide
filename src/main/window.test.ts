@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   APP_NAME,
   DEFAULT_WINDOW_HEIGHT,
@@ -38,6 +38,20 @@ describe('createMainWindowOptions', () => {
     expect(options.titleBarStyle).toBe('hidden')
     expect(options.frame).toBeUndefined()
     expect(options.trafficLightPosition).toEqual({ x: 14, y: 13 })
+  })
+
+  it.each([
+    ['darwin', true],
+    ['linux', false],
+    ['win32', false]
+  ])('checks spelling only where the system has the dictionary: %s', (platform, spellcheck) => {
+    vi.stubGlobal('process', { ...process, platform })
+    try {
+      const { webPreferences } = createMainWindowOptions('/app/out/preload/index.js', '#e4e9f4')
+      expect(webPreferences).toMatchObject({ spellcheck })
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('restores persisted window bounds', () => {

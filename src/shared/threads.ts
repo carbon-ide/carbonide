@@ -1,7 +1,9 @@
 import {
   isAdapterProvider,
   isPermissionMode,
+  isUsageWindows,
   type AdapterProvider,
+  type AdapterUsageWindow,
   type PermissionMode,
   type SubagentStatus
 } from './adapters'
@@ -19,6 +21,8 @@ import {
   type ModelPreferences
 } from './chat'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { isMcpApp, type McpApp } from './mcp-apps'
+import { MAX_VISUAL_HTML, isVisual, type Visual } from './visual'
 
 export const THREADS_VERSION = 1
 
@@ -67,6 +71,14 @@ export type ThreadText = {
   delegated?: true
 }
 
+/**
+ * The HTML of a page, or the id of the file that has it. A saved thread names a long page by its id. In the window, only
+ * a page whose file could not be read still has one, so the page is there again once its file is.
+ */
+export type ThreadPage = { html: string; pageId?: undefined } | { html?: undefined; pageId: string }
+
+export type ThreadApp = Omit<McpApp, 'html'> & ThreadPage
+
 export type ThreadTool = {
   kind: 'tool'
   callId: string | null
@@ -79,6 +91,8 @@ export type ThreadTool = {
   output: string
   exitCode: number | null
   diff: string | null
+  /** The page that the MCP server has for the call. */
+  app?: ThreadApp
 }
 
 export type ThreadSubagent = {
@@ -93,7 +107,25 @@ export type ThreadSubagent = {
 /** An image or video from the agent. The text is its path. */
 export type ThreadMedia = { kind: 'media'; text: string }
 
-export type ThreadItem = ThreadText | ThreadMedia | ThreadTool | ThreadSubagent
+/** A page that the agent published. */
+export type ThreadVisual = { kind: 'visual' } & Omit<Visual, 'html'> & ThreadPage
+
+export type ThreadItem = ThreadText | ThreadMedia | ThreadVisual | ThreadTool | ThreadSubagent
+
+/** The item with another page in its visual or app. */
+export function withPages<Item extends ThreadItem>(item: Item, change: (page: ThreadPage) => ThreadPage): Item {
+  // The new page can have the other one of the two fields.
+  const none = { html: undefined, pageId: undefined }
+  if (item.kind === 'visual') {
+    return { ...item, ...none, ...change(item) }
+  }
+  if (item.kind === 'tool' && item.app) {
+    return { ...item, app: { ...item.app, ...none, ...change(item.app) } }
+  }
+  return item.kind === 'subagent' && item.items
+    ? { ...item, items: item.items.map((entry) => withPages(entry, change)) }
+    : item
+}
 
 /** A message the user has not sent yet. */
 export type ThreadDraft = {
@@ -111,6 +143,15 @@ export type ThreadDraft = {
 
 /** With `send`, it goes with the next message. */
 export type ThreadLeftOut = LeftOutContext & { send: boolean }
+
+/** The numbers as the vendor gave them. Null for what it did not report. */
+export type ThreadUsage = {
+  provider: AdapterProvider
+  /** Unix milliseconds. */
+  at: number
+  context: { usedTokens: number; maxTokens: number } | null
+  limits: AdapterUsageWindow[] | null
+}
 
 /** All times are Unix milliseconds. */
 export type Thread = {
@@ -164,6 +205,8 @@ export type Thread = {
    * resets, but only with that provider.
    */
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
+  /** What the vendor last reported about the usage of this thread. */
+  usage?: ThreadUsage
   /** Set on a side chat and on a child thread. */
   parentId: string | null
   /** The thread whose conversation this one goes on from, when `parentId` does not name it. */
@@ -190,12 +233,16 @@ export type ThreadsChange = {
   index: ThreadsIndex
   /** The threads that are new or different since the last save. The other ones in the index stay as they are. */
   changed: Thread[]
+  /** The HTML of the pages that the changed threads refer to and that were not saved before, by id. */
+  pages?: Record<string, string>
 }
 
 export type ThreadsLoad = {
   /** Names the saved folder. A save uses it, because the project path can lead to another folder by then. */
   key: string
   store: ThreadStore
+  /** The HTML of the pages that the threads refer to, by id. */
+  pages?: Record<string, string>
   notices: string[]
   writable: boolean
 }
@@ -325,12 +372,24 @@ function isChips(value: unknown): value is ContextChip[] {
   )
 }
 
+/** Checks a visual or an app that has its HTML or the id of its page, but not both. */
+function hasPage(value: unknown, isWhole: (value: unknown) => boolean): boolean {
+  if (!isRecord(value) || value.pageId === undefined) {
+    return isWhole(value)
+  }
+  const { html, pageId } = value
+  return html === undefined && typeof pageId === 'string' && isFileId(pageId) && isWhole({ ...value, html: '-' })
+}
+
 function isThreadItem(value: unknown): value is ThreadItem {
   if (!isRecord(value)) {
     return false
   }
   if (value.kind === 'media') {
     return typeof value.text === 'string'
+  }
+  if (value.kind === 'visual') {
+    return hasPage(value, isVisual)
   }
   if (value.kind === 'tool') {
     return (
@@ -341,7 +400,8 @@ function isThreadItem(value: unknown): value is ThreadItem {
       CALL_STATUSES.includes(value.status) &&
       typeof value.output === 'string' &&
       (value.exitCode === null || typeof value.exitCode === 'number') &&
-      isTextOrNull(value.diff)
+      isTextOrNull(value.diff) &&
+      (value.app === undefined || hasPage(value.app, isMcpApp))
     )
   }
   if (value.kind === 'subagent') {
@@ -394,6 +454,17 @@ function isThreadLimit(value: unknown): value is Thread['limit'] {
   )
 }
 
+function isThreadUsage(value: unknown): value is ThreadUsage {
+  return (
+    isRecord(value) &&
+    isAdapterProvider(value.provider) &&
+    isTime(value.at) &&
+    (value.context === null ||
+      (isRecord(value.context) && isTime(value.context.usedTokens) && isTime(value.context.maxTokens))) &&
+    (value.limits === null || isUsageWindows(value.limits))
+  )
+}
+
 function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
@@ -436,9 +507,24 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.snoozedUntil) &&
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
+    (value.usage === undefined || isThreadUsage(value.usage)) &&
     isTextOrNull(value.parentId) &&
     (value.forkOf === undefined || (isRecord(value.forkOf) && isChatId(value.forkOf.id))) &&
     (value.delegated === undefined || value.delegated === true)
+  )
+}
+
+/** The id is a part of the name of a file. */
+function isFileId(id: string): boolean {
+  return /^[\w-]+$/.test(id)
+}
+
+function isPages(value: unknown): value is Record<string, string> {
+  return (
+    isRecord(value) &&
+    Object.entries(value).every(
+      ([id, html]) => isFileId(id) && typeof html === 'string' && html.length <= MAX_VISUAL_HTML
+    )
   )
 }
 
@@ -448,14 +534,16 @@ export function isThreadsIndex(value: unknown): value is ThreadsIndex {
     value.version === THREADS_VERSION &&
     isTextOrNull(value.openThreadId) &&
     isStrings(value.threads) &&
-    // Each id names a file.
-    value.threads.every((id) => /^[\w-]+$/.test(id)) &&
+    value.threads.every(isFileId) &&
     new Set(value.threads).size === value.threads.length
   )
 }
 
 export function isThreadsChange(value: unknown): value is ThreadsChange {
   if (!isRecord(value) || !isThreadsIndex(value.index) || !Array.isArray(value.changed)) {
+    return false
+  }
+  if (value.pages !== undefined && !isPages(value.pages)) {
     return false
   }
   const ids = new Set(value.index.threads)

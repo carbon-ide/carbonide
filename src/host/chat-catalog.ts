@@ -1,7 +1,8 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, realpathSync } from 'node:fs'
 import { readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import type { HiddenSkill } from '../shared/adapters'
 import {
   MAX_CATALOG_FILES,
   pathProblem,
@@ -127,6 +128,22 @@ function skillsIn(root: string, dirs: string[], absolute: boolean, leftOut: Left
       }
       return [{ ...header, path }]
     })
+  })
+}
+
+/** Every file of the skills with these names that an agent in `cwd` could load. */
+export function hiddenSkillFiles(names: string[], cwd: string, home: string = homedir()): HiddenSkill[] {
+  if (names.length === 0) {
+    return []
+  }
+  const all = [...skillsIn(cwd, PROJECT_SKILL_DIRS, true, []), ...skillsIn(home, USER_SKILL_DIRS, true, [])]
+  return all.flatMap(({ name, path }) => {
+    try {
+      return names.includes(name) ? [{ name, path: realpathSync(path) }] : []
+    } catch {
+      // The skill was removed in the meantime.
+      return []
+    }
   })
 }
 

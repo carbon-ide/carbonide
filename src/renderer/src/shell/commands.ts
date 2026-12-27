@@ -33,14 +33,18 @@ export function shortcutText(shortcut: string, mac: boolean): string {
   if (!mac) {
     return shortcut.replace('Mod', 'Ctrl')
   }
-  const signs: Record<string, string> = { Mod: '⌘', Shift: '⇧', Alt: '⌥' }
+  const signs: Record<string, string> = { Mod: '⌘', Cmd: '⌘', Ctrl: '⌃', Shift: '⇧', Alt: '⌥' }
   const parts = shortcut.split('+')
   return [...parts.slice(0, -1).reverse(), parts.at(-1) ?? ''].map((part) => signs[part] ?? part).join('')
 }
 
 /** The same shortcut in the words of `aria-keyshortcuts`. */
 function spokenShortcut(shortcut: string, mac: boolean): string {
-  return shortcut.replace('Mod', mac ? 'Meta' : 'Control').replace('Esc', 'Escape')
+  return shortcut
+    .replace('Mod', mac ? 'Meta' : 'Control')
+    .replace('Ctrl', 'Control')
+    .replace('Cmd', 'Meta')
+    .replace('Esc', 'Escape')
 }
 
 export function menusOf(commands: Command[], mac: boolean): Menu[] {

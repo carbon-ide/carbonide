@@ -14,6 +14,7 @@ import {
   type ThreadLink,
   type ThreadText
 } from '../../../shared/threads'
+import { visualMessage } from '../../../shared/visual'
 import { filesOf, quoted } from '../draft'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
@@ -105,7 +106,7 @@ export function isReply(item: ThreadItem): item is ThreadText {
   return (item.kind === 'agent' || item.kind === 'plan') && !item.asked
 }
 
-const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'tool', 'subagent']
+const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'visual', 'tool', 'subagent']
 
 /** The agent did something in these items, so it got the prompt before them. */
 export function hasWork(items: ThreadItem[]): boolean {
@@ -227,7 +228,7 @@ export function compareThreads(left: Thread, right: Thread): number {
   return right.activeAt - left.activeAt
 }
 
-function itemMatch(item: ThreadText, needle: string): string | null {
+function itemMatch(item: { text: string }, needle: string): string | null {
   const at = item.text.toLowerCase().indexOf(needle)
   if (at < 0) {
     return null
@@ -248,7 +249,11 @@ export function matchThread(thread: Thread, query: string): { excerpt: string | 
   }
   for (const item of thread.items) {
     const excerpt =
-      item.kind === 'user' || item.kind === 'agent' || item.kind === 'plan' || item.kind === 'side'
+      item.kind === 'user' ||
+      item.kind === 'agent' ||
+      item.kind === 'plan' ||
+      item.kind === 'side' ||
+      item.kind === 'visual'
         ? itemMatch(item, needle)
         : null
     if (excerpt) {
@@ -329,6 +334,9 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
     }
     if (item.kind === 'agent' || item.kind === 'plan') {
       return [{ from: 'agent', text: item.text, ...named }]
+    }
+    if (item.kind === 'visual') {
+      return [{ from: 'agent', text: visualMessage(item.text) }]
     }
     return item.kind === 'side' ? [{ ...sideResult(item.text, item.delegated), ...named }] : []
   })

@@ -219,7 +219,9 @@ describe('theme and settings', () => {
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
       delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
-      panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } }
+      panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } },
+      mcpServers: [],
+      hiddenSkills: {}
     })
   })
 })

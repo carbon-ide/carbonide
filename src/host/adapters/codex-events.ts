@@ -5,6 +5,7 @@ import type {
   AdapterUsageWindow,
   SubagentStatus
 } from '../../shared/adapters'
+import { isRecord, type McpToolResult } from '../../shared/mcp-apps'
 
 export type CodexItem = {
   id: string
@@ -17,7 +18,9 @@ export type CodexItem = {
   exitCode?: number | null
   summary?: string[]
   content?: unknown
-  result?: { content?: unknown } | null
+  result?: { content?: unknown; structuredContent?: unknown } | null
+  /** The input of an MCP tool. */
+  arguments?: unknown
   error?: { message?: string } | null
   server?: string
   tool?: string
@@ -112,6 +115,13 @@ function toolOutput(item: CodexItem): string {
   return content.flatMap((block) => (typeof block?.text === 'string' ? [block.text] : [])).join('\n')
 }
 
+function mcpResult(result: CodexItem['result']): { result?: McpToolResult } {
+  const { content, structuredContent } = result ?? {}
+  return Array.isArray(content)
+    ? { result: { content, ...(isRecord(structuredContent) ? { structuredContent } : {}) } }
+    : {}
+}
+
 function toolEnded(sessionId: string, item: CodexItem): AdapterEvent {
   const output = toolOutput(item)
   const diff = changesDiff(item)
@@ -122,7 +132,8 @@ function toolEnded(sessionId: string, item: CodexItem): AdapterEvent {
     status: item.status === 'failed' || item.status === 'declined' ? 'error' : 'completed',
     ...(output ? { output } : {}),
     ...(typeof item.exitCode === 'number' ? { exitCode: item.exitCode } : {}),
-    ...(diff ? { diff } : {})
+    ...(diff ? { diff } : {}),
+    ...(item.type === 'mcpToolCall' ? mcpResult(item.result) : {})
   }
 }
 
@@ -135,7 +146,13 @@ function toolStarted(sessionId: string, item: CodexItem): AdapterEvent | null {
     return { ...call, name: 'Edit', target: changedPaths(item).join(', ') || null }
   }
   if (item.type === 'mcpToolCall') {
-    return { ...call, name: item.tool ?? 'MCP tool', target: item.server ?? null }
+    const { server, tool, arguments: input } = item
+    return {
+      ...call,
+      name: tool ?? 'MCP tool',
+      target: server ?? null,
+      ...(server && tool ? { mcp: { server, tool, input: isRecord(input) ? input : {} } } : {})
+    }
   }
   return item.type === 'webSearch' ? { ...call, name: 'Web search', target: item.query || null } : null
 }

@@ -570,7 +570,8 @@ describe('createCodexAdapter capabilities', () => {
       mcpServers: {
         docs: { type: 'stdio', command: 'docs-mcp', env: { TOKEN: 'x' } },
         web: { type: 'http', url: 'https://example.com/mcp' }
-      }
+      },
+      hiddenSkills: [{ name: 'deploy', path: '/home/me/.codex/skills/deploy/SKILL.md' }]
     })
     await expect(codex.waitFor('plan')).resolves.toMatchObject({
       explanation: 'Two steps',
@@ -586,7 +587,8 @@ describe('createCodexAdapter capabilities', () => {
         mcp_servers: {
           docs: { command: 'docs-mcp', args: [], env: { TOKEN: 'x' } },
           web: { url: 'https://example.com/mcp', http_headers: {} }
-        }
+        },
+        skills: { config: [{ path: '/home/me/.codex/skills/deploy/SKILL.md', enabled: false }] }
       }
     })
     expect(codex.params('turn/start')).toMatchObject({

@@ -26,6 +26,8 @@ type FakeSdkOptions = {
   agents?: string[]
   methods?: { streamInput?: boolean; rewindFiles?: boolean; setMcpServers?: boolean }
   initMode?: string
+  /** The MCP servers that Claude reports at the start. */
+  servers?: Array<{ name: string; status: string }>
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
   /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
@@ -144,7 +146,12 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
             })
             continue
           }
-          send({ type: 'system', subtype: 'init', permissionMode: settings.initMode ?? options.permissionMode })
+          send({
+            type: 'system',
+            subtype: 'init',
+            permissionMode: settings.initMode ?? options.permissionMode,
+            ...(settings.servers ? { mcp_servers: settings.servers } : {})
+          })
           send({ ...message, isReplay: true })
           void settings.script?.(turn, turns.length - 1)
         }
@@ -388,6 +395,32 @@ describe('createClaudeAdapter', () => {
     await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 2)
     expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
+  })
+
+  it('says which server a tool belongs to, and what it answered', async () => {
+    const structuredContent = { items: 1 }
+    const { events, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(assistant([{ type: 'tool_use', id: 'm1', name: 'mcp__my__shop__cart', input: { id: 1 } }]))
+        turn.send({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'm1', content: 'one' }] },
+          tool_use_result: { structuredContent }
+        })
+        turn.send(assistant([{ type: 'tool_use', id: 'm2', name: 'mcp__own__cart', input: {} }]))
+        turn.result()
+      }
+    })
+    const server = { type: 'stdio' as const, command: 'x' }
+    await start({ mcpServers: { my: server, my__shop: server } })
+    await waitFor('session.ended')
+    const [first, second] = events.filter((event) => event.type === 'tool')
+    expect(first).toMatchObject({ callId: 'm1', mcp: { server: 'my__shop', tool: 'cart', input: { id: 1 } } })
+    // The servers of the user's own setup are not known here.
+    expect(second).not.toHaveProperty('mcp')
+    expect(events.find((event) => event.type === 'tool.ended')).toMatchObject({
+      result: { content: [{ type: 'text', text: 'one' }], structuredContent }
+    })
   })
 
   it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
@@ -827,6 +860,28 @@ describe('createClaudeAdapter', () => {
     expect(JSON.stringify(options?.systemPrompt)).not.toContain('Claude reads this itself.')
     expect(options).not.toHaveProperty('allowDangerouslySkipPermissions')
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('turns hidden skills off, and says which server needs a login', async () => {
+    const { events, turns, waitFor, start } = setup({
+      servers: [
+        { name: 'web', status: 'needs-auth' },
+        { name: 'docs', status: 'connected' },
+        { name: 'own', status: 'failed' }
+      ],
+      script: (turn) => turn.result()
+    })
+    const url = 'https://example.com/mcp'
+    await start({
+      mcpServers: { web: { type: 'http', url }, docs: { type: 'http', url } },
+      hiddenSkills: [{ name: 'deploy', path: '/home/me/.claude/skills/deploy/SKILL.md' }]
+    })
+    await waitFor('session.ended')
+    expect(turns[0]?.options.settings).toMatchObject({ skillOverrides: { deploy: 'off' } })
+    // The server `own` comes from the setup of the user, which Carbonide does not manage.
+    expect(events.flatMap((event) => (event.type === 'warning' ? [event.message] : []))).toEqual([
+      expect.stringContaining('"web" asks you to sign in')
+    ])
   })
 
   it('does not ask before a tool of Carbonide itself, which asks the user where it matters', async () => {

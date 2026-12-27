@@ -14,6 +14,7 @@ import {
   type CustomModel,
   type ModelChoice
 } from '../../shared/chat'
+import { WINDOW_KEY_LABELS } from '../../shared/keys'
 import type { ChatPreferences } from '../../shared/threads'
 import type { Chat, PickChoice } from './chat'
 
@@ -112,11 +113,9 @@ export function stepEffort(choice: ModelChoice, model: AdapterModel | undefined,
 
 /** Editing keys, the command palette, the search in the chat, and the keys that send a message. */
 const RESERVED = new Set(['A', 'C', 'F', 'K', 'V', 'X', 'Y', 'Z', 'Enter'])
-/** The other shortcuts of the window. With Shift, most of these keys are still free. */
-const WINDOW_KEYS = new Set(['B', 'Shift+B', 'J', 'N', 'O', ','])
 
 function isReserved(key: string, shift: boolean): boolean {
-  return RESERVED.has(key) || WINDOW_KEYS.has(shift ? `Shift+${key}` : key)
+  return RESERVED.has(key) || Object.hasOwn(WINDOW_KEY_LABELS, shift ? `Mod+Shift+${key}` : `Mod+${key}`)
 }
 
 /** A shortcut that was saved before the window took its keys. It does nothing any more. */
