@@ -106,6 +106,14 @@ describe('parseThemeFile', () => {
     expect(result.ok && result.notes).toHaveLength(3)
     expect(result.ok && result.notes[2]).toBe('kelp.json: "txt" in "colors" is not a color of Carbonide, so it is ignored.')
   })
+
+  it('names a section that it does not know, but not other data', () => {
+    const file = { ...KELP, $schema: 'x', author: 'me', tags: ['sea'], colours: { text: '#ffffff' } }
+    expect(parseThemeFile(JSON.stringify(file), 'kelp.json')).toMatchObject({
+      ok: true,
+      notes: ['kelp.json: "colours" is not a section of a theme, so it is ignored.']
+    })
+  })
 })
 
 describe('resolveTheme', () => {

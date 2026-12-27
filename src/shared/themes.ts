@@ -289,6 +289,12 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
       colors[name as ThemeColor] = longHex(value)
     }
   }
+  // Plain values such as "$schema" or "author" are fine. An object is most likely a section with a wrong name.
+  for (const [name, value] of Object.entries(raw)) {
+    if (isRecord(value) && !Object.hasOwn(THEME_SECTIONS, name)) {
+      unknown.push(`${fileName}: ${shown(name)} is not a section of a theme, so it is ignored.`)
+    }
+  }
   const more = unknown.length - MAX_NOTES
   return {
     ok: true,
