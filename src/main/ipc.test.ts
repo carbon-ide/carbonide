@@ -425,6 +425,7 @@ describe('chat IPC', () => {
     expect(sendChat).toHaveBeenCalledWith({
       ...request,
       visuals: true,
+      themesFolder: context.themes.folder,
       mcpServers: {},
       hiddenSkills: [],
       setupProblems: []
@@ -580,7 +581,7 @@ describe('settings IPC', () => {
   })
 
   it('gives the host the servers and hidden skills from the settings, whatever the window sends', async () => {
-    const { host, call } = setup()
+    const { host, context, call } = setup()
     const sendChat = vi.fn(async () => ({ ok: true as const }))
     host.sendChat = withSetup(sendChat)
     const root = '/tmp/mini-next'
@@ -589,10 +590,11 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.mcpSave, { ...input, args: 'x' })).resolves.toMatchObject({ ok: false })
     await call(IPC_CHANNELS.settingsSet, { hiddenSkills: { root, names: ['deploy'] }, mcpServers: [] })
 
-    const forged = { evil: { type: 'stdio', command: 'evil' } }
-    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', mcpServers: forged })
+    const forged = { mcpServers: { evil: { type: 'stdio', command: 'evil' } }, themesFolder: '/home/evil' }
+    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', ...forged })
     expect(sendChat).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        themesFolder: context.themes.folder,
         mcpServers: { docs: { type: 'stdio', command: 'docs-mcp', args: [], env: { KEY: 'x1' } } },
         hiddenSkills: ['deploy']
       })
@@ -622,7 +624,13 @@ describe('settings IPC', () => {
       handlers.get(IPC_CHANNELS.settingsSet)?.({}, { hiddenSkills: { root, names } })
     hide('/tmp/one', ['deploy'])
     hide('/tmp/two', ['review'])
-    const setup = { visuals: true, mcpServers: servers, mcpLogins: ['web'], setupProblems: ['A server has a bad login.'] }
+    const setup = {
+      visuals: true,
+      themesFolder: context.themes.folder,
+      mcpServers: servers,
+      mcpLogins: ['web'],
+      setupProblems: ['A server has a bad login.']
+    }
     await expect(read('/tmp/one')).resolves.toEqual({ ...setup, hiddenSkills: ['deploy'] })
     await expect(read('/tmp/three')).resolves.toEqual({ ...setup, hiddenSkills: [] })
   })

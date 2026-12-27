@@ -418,6 +418,7 @@ export function registerIpc(context: IpcContext): void {
     const { servers, logins, problems } = await context.mcp.resolve()
     return {
       visuals: true,
+      themesFolder: context.themes.folder,
       mcpServers: servers,
       mcpLogins: logins,
       hiddenSkills: readSettings(context.userDataDir).hiddenSkills[root] ?? [],
