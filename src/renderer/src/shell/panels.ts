@@ -65,7 +65,12 @@ function useWindowSize(): WindowSize {
 
 export type PanelDrag = { panel: Panel; size: number; closing: boolean }
 
+/** A drag with the project that it started in, and the side panel that had priority before it. */
+type HeldDrag = { drag: PanelDrag; root: string | null; keep: Side }
+
 export type Panels = {
+  /** The project that the layout belongs to. */
+  root: string | null
   shown: Record<Panel, FittedPanel>
   drag: PanelDrag | null
   /** Shows a size without saving it, while an edge is dragged. */
@@ -88,7 +93,13 @@ export function usePanels(
   const size = useWindowSize()
   const [unsaved, setUnsaved] = useState(DEFAULT_PANELS)
   const [keep, setKeep] = useState<Side>('right')
-  const [drag, setDrag] = useState<PanelDrag | null>(null)
+  const [held, setHeld] = useState<HeldDrag | null>(null)
+  if (held && held.root !== root) {
+    // Another project opened during the drag, which must not change the panels of that one.
+    setHeld(null)
+    setKeep(held.keep)
+  }
+  const drag = held?.root === root ? held.drag : null
   const layout = root === null ? unsaved : (saved ?? DEFAULT_PANELS)
   const shown = fitPanels(
     // A panel that is about to close stays until the edge is let go, so the user can still turn back.
@@ -96,8 +107,8 @@ export function usePanels(
     size,
     keep
   )
-  const latest = useRef({ root, layout, save, shown, drag })
-  latest.current = { root, layout, save, shown, drag }
+  const latest = useRef({ root, layout, save, shown, held, keep })
+  latest.current = { root, layout, save, shown, held, keep }
 
   const change = useCallback((panel: Panel, next: Partial<PanelLayout[Panel]>): void => {
     const { root, layout, save } = latest.current
@@ -114,18 +125,24 @@ export function usePanels(
   }, [])
 
   const dragTo = useCallback((next: PanelDrag): void => {
-    latest.current.drag = next
+    const { root, held, keep } = latest.current
+    const now = { drag: next, root, keep: held?.keep ?? keep }
+    latest.current.held = now
     if (next.panel !== 'bottom') {
       setKeep(next.panel)
     }
-    setDrag(next)
+    setHeld(now)
   }, [])
   const cancelDrag = useCallback((): void => {
-    latest.current.drag = null
-    setDrag(null)
+    const { held } = latest.current
+    latest.current.held = null
+    if (held) {
+      setKeep(held.keep)
+    }
+    setHeld(null)
   }, [])
   const drop = useCallback((): void => {
-    const { drag } = latest.current
+    const drag = latest.current.held?.drag
     cancelDrag()
     if (drag) {
       change(drag.panel, drag.closing ? { open: false } : { size: drag.size, open: true })
@@ -144,5 +161,5 @@ export function usePanels(
   )
   const toggle = useCallback((panel: Panel) => setOpen(panel, !latest.current.shown[panel].open), [setOpen])
 
-  return { shown, drag, dragTo, drop, cancelDrag, resize, reset, setOpen, toggle }
+  return { root, shown, drag, dragTo, drop, cancelDrag, resize, reset, setOpen, toggle }
 }

@@ -190,6 +190,22 @@ describe('the edges of the panels', () => {
     open('/one')
     expect(shown()).toMatchObject({ left: { size: 240 }, bottom: { open: false }, right: { open: true } })
   })
+
+  it('ends a drag when another project opens, also when the button is still down', () => {
+    const { pull, drop, edge, open, shown, save } = setup()
+    pull('left', 232, 300)
+    open('/two')
+    expect(shown().left.size).toBe(224)
+    fireEvent.pointerMove(edge('left'), { clientX: 320 })
+    expect(shown().left.size).toBe(224)
+    drop('left')
+    open('/one')
+    expect(shown().left.size).toBe(224)
+    expect(save).not.toHaveBeenCalled()
+    pull('left', 232, 300)
+    drop('left')
+    expect(save).toHaveBeenCalledExactlyOnceWith('/one', { ...DEFAULT_PANELS, left: { size: 292, open: true } })
+  })
 })
 
 describe('a small window', () => {
@@ -217,6 +233,19 @@ describe('a small window', () => {
     resizeWindow(1600, 1000)
     expect(shown()).toMatchObject({ left: { size: 420, open: true }, right: { size: 640, open: true } })
     expect(save).not.toHaveBeenCalled()
+  })
+
+  it.each(['Escape', 'a lost pointer'])('has both side panels as before when a drag ends with %s', (how) => {
+    const { pull, edge, shown } = setup({ '/one': wide })
+    resizeWindow(1200, 800)
+    pull('left', 188, 198, 208)
+    expect(shown().left.size).toBe(200)
+    if (how === 'Escape') {
+      fireEvent.keyDown(edge('left'), { key: 'Escape' })
+    } else {
+      fireEvent.pointerCancel(edge('left'))
+    }
+    expect(shown()).toMatchObject({ left: { size: 180 }, right: { size: 632 } })
   })
 
   it('swaps the side panels when the one without room is opened', () => {

@@ -23,7 +23,7 @@ export function PanelEdge({
 }): ReactElement {
   const { size, min, max } = panels.shown[panel]
   const horizontal = panel === 'bottom'
-  const press = useRef<{ at: number; size: number; moved: boolean } | null>(null)
+  const press = useRef<{ at: number; size: number; moved: boolean; root: string | null } | null>(null)
   /** Where the label stands along the edge. */
   const [place, setPlace] = useState(0)
   const drag = panels.drag?.panel === panel ? panels.drag : null
@@ -39,6 +39,11 @@ export function PanelEdge({
   const onPointerMove = (event: PointerEvent<HTMLDivElement>): void => {
     const start = press.current
     if (!start) {
+      return
+    }
+    if (start.root !== panels.root) {
+      // Another project opened while the button was held down. Its panels need a press of their own.
+      press.current = null
       return
     }
     const moved = (horizontal ? event.clientY : event.clientX) - start.at
@@ -114,7 +119,7 @@ export function PanelEdge({
           return
         }
         event.currentTarget.setPointerCapture?.(event.pointerId)
-        press.current = { at: horizontal ? event.clientY : event.clientX, size, moved: false }
+        press.current = { at: horizontal ? event.clientY : event.clientX, size, moved: false, root: panels.root }
       }}
       onPointerMove={onPointerMove}
       onPointerUp={() => {
