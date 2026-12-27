@@ -50,21 +50,28 @@ describe('the list of files', () => {
   })
 })
 
-it('shows the changes of a run after its project was moved', () => {
+it('shows the changes of a run after its project was moved, and after it was moved back', () => {
   const project = initGitProject('one')
   const { host, id: runId, cwd, checkpoints } = openCheckpoints(project)
   writeFileSync(join(cwd, PAGE), 'new\n')
   const moved = `${project}-moved`
-  renameSync(project, moved)
+  let opened = moved
   const { handle } = createWorkspaceHost({
     agentRuns: host,
     checkpoints,
-    projectRoot: () => moved,
-    openedRoot: () => moved
+    projectRoot: () => opened,
+    openedRoot: () => opened
   })
-  expect(handle({ method: 'history', request: { runId } })).toMatchObject({ ok: true, commits: [{ title: 'init' }] })
-  const diff = handle({ method: 'diff', request: { runId, scope: { type: 'uncommitted' } } })
-  expect(diff).toMatchObject({ ok: true, files: [{ path: PAGE, status: 'edited' }] })
+  const look = (): void => {
+    expect(handle({ method: 'history', request: { runId } })).toMatchObject({ ok: true, commits: [{ title: 'init' }] })
+    const diff = handle({ method: 'diff', request: { runId, scope: { type: 'uncommitted' } } })
+    expect(diff).toMatchObject({ ok: true, files: [{ path: PAGE, status: 'edited' }] })
+  }
+  renameSync(project, moved)
+  look()
+  renameSync(moved, project)
+  opened = project
+  look()
 })
 
 describe('a file outside the folder of a run', () => {

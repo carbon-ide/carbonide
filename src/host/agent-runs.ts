@@ -2283,7 +2283,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record || !existsSync(record.cwd)) {
         return null
       }
-      if (openRoot && relationTo(record, openRoot) === 'moved') {
+      const relation = openRoot ? relationTo(record, openRoot) : 'other'
+      // The link of a project that is back at its first path can still name the other one. This look runs no git.
+      const isBroken = relation === 'own' && record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+      if (openRoot && (relation === 'moved' || isBroken)) {
         repairWorktree(record, canonicalPath(openRoot))
       }
       const prefix = worktreePrefix(record)
