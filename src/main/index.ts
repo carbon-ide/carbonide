@@ -49,6 +49,7 @@ app.on('second-instance', () => {
 
 const host = createHostRuntime({
   endProcesses,
+  logsDir: join(app.getPath('userData'), 'logs'),
   fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
@@ -172,6 +173,9 @@ app.whenReady().then(() => {
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
+  })
+  host.onNotice((text) => {
+    broadcastToWindows(IPC_CHANNELS.hostNotice, text)
   })
   host.onProjectChanged((event) => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)

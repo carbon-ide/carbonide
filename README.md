@@ -119,6 +119,8 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
+When the host stops without being asked to, Carbonide starts a new one and says so in the console, with the exit code and the last error line. The time, the exit code and the last 64 KB that the host printed go into a file in the `logs` folder of Carbonide's app data. The newest 10 of these files are kept. They stay on this computer.
+
 Shared design tokens live in `src/renderer/src/tokens.css`. `src/renderer/src/styles.css` imports that file. Dark graphite is the default (`:root` / `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`. Product chrome uses Switzer; the wordmark uses Supreme Regular; the console uses JetBrains Mono.
 
 ## Node briefs

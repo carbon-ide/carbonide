@@ -152,7 +152,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       onHeartbeat: vi.fn().mockImplementation((listener) => {
         heartbeatListener = listener
         return () => undefined
-      })
+      }),
+      onNotice: vi.fn().mockReturnValue(() => undefined)
     },
     project: {
       open: vi.fn().mockImplementation(async () => {
@@ -1612,6 +1613,14 @@ describe('ProductWindow', () => {
       expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+  })
+
+  it('shows in the console why the background process was restarted', async () => {
+    stubApi()
+    render(<ProductWindow />)
+    const line = 'The background process stopped and was restarted (exit code 1).'
+    act(() => vi.mocked(window.carbonide.host.onNotice).mock.calls[0]?.[0](line))
+    expect(within(screen.getByRole('region', { name: 'Console' })).getAllByText(line)).toHaveLength(1)
   })
 
   it('writes project.changed lines into the debug console', async () => {

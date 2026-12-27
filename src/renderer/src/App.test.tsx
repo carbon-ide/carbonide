@@ -10,7 +10,8 @@ function stubApi(): void {
     appName: 'Carbonide',
     host: {
       heartbeat: vi.fn().mockResolvedValue({ at: 1, count: 1 }),
-      onHeartbeat: vi.fn().mockReturnValue(() => undefined)
+      onHeartbeat: vi.fn().mockReturnValue(() => undefined),
+      onNotice: vi.fn().mockReturnValue(() => undefined)
     },
     project: {
       open: vi.fn(),

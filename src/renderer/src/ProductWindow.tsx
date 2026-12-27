@@ -381,6 +381,7 @@ export function ProductWindow(): ReactElement {
       setHeartbeat(payload)
       void refreshProject()
     })
+    const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
@@ -419,6 +420,7 @@ export function ProductWindow(): ReactElement {
     return () => {
       stopBriefs()
       stopHeartbeat()
+      stopNotices()
       stopChanged()
       stopGraph()
       stopGraphFailed()

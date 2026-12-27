@@ -54,6 +54,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       getProject: async () => ({ root: null }),
       openedFolder: () => null,
       onHeartbeat: () => undefined,
+      onNotice: () => undefined,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
       onGraphUpdated: () => undefined,

@@ -36,6 +36,7 @@ import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
 import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
+import { crashLine, readHostOutput, writeCrashFile, type HostOutput } from './host-crash'
 import {
   SKILLS_CHECK_FAILED,
   type SkillApproval,
@@ -46,6 +47,8 @@ import {
 } from '../shared/skills'
 
 export type HostChild = {
+  stdout?: NodeJS.ReadableStream | null
+  stderr?: NodeJS.ReadableStream | null
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
   on: {
     (event: 'exit', listener: (code: number) => void): unknown
@@ -72,6 +75,8 @@ export type HostRuntime = {
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
   openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
+  /** Gets a line for the console panel about the host itself, for example why it crashed. */
+  onNotice: (listener: (text: string) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
@@ -142,6 +147,8 @@ export function createHostRuntime(options: {
   createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain }
   /** Kills the agents that a host left behind when it crashed or did not stop in time. */
   endProcesses?: (target: ProcessTarget, timeoutMs: number) => Promise<EndResult>
+  /** The folder for the crash files. */
+  logsDir?: string
 }): HostRuntime {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
@@ -157,6 +164,7 @@ export function createHostRuntime(options: {
   /** Opens that timed out here but that the Host may still finish, by request id. */
   const lateOpens = new Map<string, (root: string) => void>()
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
+  const noticeListeners = new Set<(text: string) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
   const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
@@ -328,6 +336,20 @@ export function createHostRuntime(options: {
     }
   }
 
+  function notice(text: string): void {
+    for (const listener of noticeListeners) {
+      listener(text)
+    }
+  }
+
+  /** Saves why the host crashed. Resolves with the line for the console, and never fails. */
+  async function reportCrash(code: number, output: HostOutput): Promise<string> {
+    const at = new Date()
+    await output.finish()
+    const path = options.logsDir ? writeCrashFile(options.logsDir, { at, code, output: output.text() }) : null
+    return crashLine(code, output.lastError(), path)
+  }
+
   function restart(): void {
     if (stopped) {
       return
@@ -346,6 +368,7 @@ export function createHostRuntime(options: {
     const nextChild = options.fork(tag)
     const started: HostProcesses = { tag, host: null, agents: [], exited: false }
     processes = started
+    const output = readHostOutput(nextChild)
     nextChild.on('message', (message) => {
       const report = message as { type?: unknown; host?: unknown; agents?: unknown } | null | undefined
       if (report?.type === HOST_MESSAGE.processes && isProcessRoot(report.host) && Array.isArray(report.agents)) {
@@ -361,24 +384,32 @@ export function createHostRuntime(options: {
     })
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
-    nextChild.on('exit', () => {
+    nextChild.on('exit', (code) => {
       started.exited = true
+      // A stop that was asked for has already let go of the child.
       if (child !== nextChild) {
         return
       }
+      const reported = reportCrash(code, output)
       child = null
       port = null
       rejectPending(new Error(HOST_EXITED))
       endChatTurns()
       noteForgottenChats()
-      if (!options.endProcesses) {
+      if (options.endProcesses) {
+        // The next host lets the user accept and discard these runs, so no agent may still write in them. An app that
+        // closes now also waits for the crash file.
+        restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(() => {
+          restarting = null
+          restart()
+        })
+      } else {
         restart()
-        return
       }
-      // The next host lets the user accept and discard these runs, so no agent may still write in them.
-      restarting = endLeftovers(started, CRASH_END_MS).then(() => {
-        restarting = null
-        restart()
+      void Promise.all([reported, restarting]).then(([line]) => {
+        if (!stopped) {
+          notice(line)
+        }
       })
     })
   }
@@ -644,6 +675,9 @@ export function createHostRuntime(options: {
     openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
+    },
+    onNotice: (listener) => {
+      noticeListeners.add(listener)
     },
     onProjectChanged: (listener) => {
       changedListeners.add(listener)
