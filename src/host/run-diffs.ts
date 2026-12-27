@@ -256,7 +256,7 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
     if (from === null) {
       throw new Error('The checkpoint of this turn no longer exists.')
     }
-    return [from, checkpoints.commit(run, endOf(scope.checkpointId)) ?? checkpoints.tree(run)]
+    return [from, checkpoints.commit(run, endOf(scope.checkpointId)) ?? checkpoints.tree(run, scope.checkpointId)]
   }
   if (run.isolation !== 'worktree') {
     throw new Error(NO_GIT)
@@ -267,7 +267,7 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
     return [parent.ok ? parent.stdout : emptyTree(run), commit]
   }
   const from = scope.type === 'branch' ? branchPoint(run, scope.base) : 'HEAD'
-  return [from, checkpoints.tree(run, true)]
+  return [from, checkpoints.commitTree(run)]
 }
 
 export function readDiff(

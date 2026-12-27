@@ -692,7 +692,26 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
+  keepSparseCheckout(gitRoot, destRoot)
   return skipped
+}
+
+/** Tells git in the copy which files a sparse checkout leaves out. Older versions of git do not, and they look deleted. */
+function keepSparseCheckout(gitRoot: string, destRoot: string): void {
+  const leftOut = gitEntryList(gitRoot, ['ls-files', '-z', '-t'])
+    .filter((entry) => entry.startsWith('S '))
+    .map((entry) => entry.slice(2))
+    .filter((path) => !pathPresent(join(destRoot, path)))
+  if (leftOut.length === 0) {
+    return
+  }
+  // Git refuses the whole list when the copy does not track one of the files.
+  const tracked = new Set(gitEntryList(destRoot, ['ls-files', '-z']))
+  const paths = leftOut.filter((path) => tracked.has(path)).map((path) => `${path}\0`)
+  const marked = git(destRoot, ['update-index', '-z', '--skip-worktree', '--stdin'], GIT_STATUS_TIMEOUT_MS, paths.join(''))
+  if (!marked.ok) {
+    throw new Error(marked.stderr || 'The sparse checkout could not be read.')
+  }
 }
 
 function overlayExistingPath(gitRoot: string, destRoot: string, relativePath: string, skipped: string[]): void {

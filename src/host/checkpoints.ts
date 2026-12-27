@@ -1,25 +1,32 @@
 import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
+  statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
   type Stats
 } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
 import {
+  canonicalPath,
   copyFile,
   ensureParent,
   hashFile,
+  isInside,
   removeEmptyParents,
   removeFileOrLink,
+  RUN_SKIP_DIRS,
   writeJson
 } from './run-files'
 import { git, gitBytes, type GitResult } from './run-git'
@@ -59,11 +66,10 @@ export type Checkpoints = {
   restore: (run: RunWorkspace, id: string) => CheckpointResult
   /** The commit of a checkpoint, or null when it is gone. */
   commit: (run: RunWorkspace, id: string) => string | null
-  /**
-   * The files as they are now, as a tree of git. A tree to compare with commits of the user needs `converted`, which
-   * applies the project's rules for line endings as a commit would.
-   */
-  tree: (run: RunWorkspace, converted?: boolean) => string
+  /** The files as they are now, as a tree of git. `since` names the checkpoint that the tree is compared with. */
+  tree: (run: RunWorkspace, since?: string) => string
+  /** The files as they are now, as a commit of all of them would have them. Only for a run in a worktree. */
+  commitTree: (run: RunWorkspace) => string
 }
 
 const END = '-end'
@@ -153,6 +159,33 @@ function canBeAt(path: string): boolean {
   }
 }
 
+/** What the copy itself has at a path. Undefined for a path behind a link, which leads to another file. */
+function ownEntry(root: string, path: string): Stats | undefined {
+  const parts = path.split('/')
+  for (let length = 1; length < parts.length; length += 1) {
+    if (!entryAt(join(root, ...parts.slice(0, length)))?.isDirectory()) {
+      return undefined
+    }
+  }
+  return entryAt(join(root, path))
+}
+
+/**
+ * True when a link of a commit differs only because of the isolated copy. The copy writes a link with the shortest path to
+ * its final target, and leaves out one that leads out of the repository.
+ */
+function isCopiedLink(root: string, path: string, committed: string): boolean {
+  const absolute = join(root, path)
+  const target = resolve(dirname(absolute), committed)
+  const stat = ownEntry(root, path)
+  if (!stat) {
+    return !isInside(root, target)
+  }
+  return (
+    stat.isSymbolicLink() && canonicalPath(resolve(dirname(absolute), readlinkSync(absolute))) === canonicalPath(target)
+  )
+}
+
 function isIgnoreRules(path: string): boolean {
   return path === '.gitignore' || path.endsWith('/.gitignore')
 }
@@ -166,11 +199,10 @@ export function createCheckpoints(): Checkpoints {
   /** The object of each file that git already has, by the hash of the file. */
   const known = new Map<string, Map<string, string>>()
 
-  function knownObjects(run: RunWorkspace, converted: boolean): Map<string, string> {
-    const key = `${run.id}:${converted}`
-    const objects = known.get(key) ?? new Map<string, string>()
-    known.delete(key)
-    known.set(key, objects)
+  function knownObjects(run: RunWorkspace): Map<string, string> {
+    const objects = known.get(run.id) ?? new Map<string, string>()
+    known.delete(run.id)
+    known.set(run.id, objects)
     while (known.size > MAX_CACHED) {
       known.delete([...known.keys()][0]!)
     }
@@ -188,16 +220,38 @@ export function createCheckpoints(): Checkpoints {
     }
   }
 
-  /** Reads the same files as the review of the run, and stores the ones that git does not have yet. */
-  function readFiles(run: RunWorkspace, converted: boolean): Map<string, FileEntry> {
-    prepareRepository(run)
-    const objects = knownObjects(run, converted)
-    const walked = run.readTree()
-    const keyOf = (path: string): string | null => {
-      const hash = hashFile(join(run.folder, path))
-      // The rules for line endings depend on the name of the file.
-      return hash !== null && converted ? `${hash}:${path}` : hash
+  /**
+   * The files that the review of the run reads. With the commit of an earlier checkpoint, also its files that a newer
+   * rule ignores, because they would look deleted while they are still there.
+   */
+  function listFiles(run: RunWorkspace, since: string | null): ReturnType<RunWorkspace['readTree']> {
+    const { files, links } = run.readTree()
+    const listed = { files: [...files], links: { ...links } }
+    if (since === null) {
+      return listed
     }
+    const found = new Set([...files, ...Object.keys(links)])
+    const earlier = check(
+      runGit(run, ['ls-tree', '-r', '-z', '--name-only', since]),
+      'The checkpoint could not be read.'
+    )
+    for (const path of earlier.split('\0').filter((name) => name && !found.has(name))) {
+      const stat = ownEntry(run.folder, path)
+      if (stat?.isFile()) {
+        listed.files.push(path)
+      } else if (stat?.isSymbolicLink()) {
+        listed.links[path] = readlinkSync(join(run.folder, path))
+      }
+    }
+    return listed
+  }
+
+  /** Reads the files, and stores the ones that git does not have yet. */
+  function readFiles(run: RunWorkspace, since: string | null): Map<string, FileEntry> {
+    prepareRepository(run)
+    const objects = knownObjects(run)
+    const walked = listFiles(run, since)
+    const keyOf = (path: string): string | null => hashFile(join(run.folder, path))
     const files = walked.files
       .filter((path) => !isGitName(path))
       .map((path) => {
@@ -210,7 +264,7 @@ export function createCheckpoints(): Checkpoints {
     const missing = files.filter(({ key }) => !objects.has(key))
     const stored = new Map<string, string>()
     if (missing.length > 0) {
-      const args = ['hash-object', '-w', '--stdin-paths', ...(converted ? [] : ['--no-filters'])]
+      const args = ['hash-object', '-w', '--stdin-paths', '--no-filters']
       const names = missing.map(({ path }) => quotedPath(path) ?? path)
       const ids = check(runGit(run, args, `${names.join('\n')}\n`), 'The files could not be saved.').split('\n')
       missing.forEach(({ path, key }, index) => {
@@ -254,18 +308,79 @@ export function createCheckpoints(): Checkpoints {
     }
   }
 
-  function currentTree(run: RunWorkspace, converted: boolean): { tree: string; entries: Map<string, FileEntry> } {
+  function currentTree(
+    run: RunWorkspace,
+    since: string | null = null
+  ): { tree: string; entries: Map<string, FileEntry> } {
     for (let attempt = 0; ; attempt += 1) {
-      const entries = readFiles(run, converted)
+      const entries = readFiles(run, since)
       try {
         return { tree: writeTree(run, entries), entries }
       } catch (error) {
         // Git can have cleaned up an object that no checkpoint used, so everything is stored again once.
-        known.delete(`${run.id}:${converted}`)
+        known.delete(run.id)
         if (attempt > 0) {
           throw error
         }
       }
+    }
+  }
+
+  /** A copy of the worktree's index, so what is staged there does not change. */
+  function copyIndex(run: RunWorkspace, to: string): void {
+    const named = check(runGit(run, ['rev-parse', '--git-path', 'index']), 'The index could not be read.')
+    const own = resolve(run.folder, named)
+    // Git reads a file again when it is not older than the index. A later time on the copy would hide such an edit.
+    const time = Math.floor(statSync(own).mtimeMs / 1000)
+    copyFileSync(own, to)
+    utimesSync(to, time, time)
+  }
+
+  /**
+   * Git needs the index to compare files with a commit as `git status` does. It says which files were committed with CRLF,
+   * which can be run when the disk does not keep that, and which a sparse checkout leaves out.
+   */
+  function commitTree(run: RunWorkspace): string {
+    const env = { GIT_INDEX_FILE: join(run.runDir, `compare-${randomUUID()}.index`) }
+    const failed = 'The files could not be read.'
+    const update = (flags: string[], paths: string[]): void => {
+      if (paths.length > 0) {
+        const args = ['-c', 'core.safecrlf=false', 'update-index', '-z', ...flags, '--stdin']
+        check(runGit(run, args, paths.map((path) => `${path}\0`).join(''), env), failed)
+      }
+    }
+    const committedLink = (oid: string): string => check(runGit(run, ['cat-file', 'blob', oid]), failed)
+    try {
+      copyIndex(run, env.GIT_INDEX_FILE)
+      const { files, links } = run.readTree()
+      const present = new Set([...files, ...Object.keys(links)].filter((path) => !isGitName(path)))
+      const gone: string[] = []
+      const listed = check(runGit(run, ['ls-files', '-z', '-t', '-s'], undefined, env), failed)
+      for (const line of listed.split('\0').filter(Boolean)) {
+        const tab = line.indexOf('\t')
+        const [tag, mode, oid = ''] = line.slice(0, tab).split(' ')
+        const path = line.slice(tab + 1)
+        if (mode === '160000' || path.split('/').some((part) => RUN_SKIP_DIRS.has(part))) {
+          continue
+        }
+        if (tag === 'S' || (mode === '120000' && isCopiedLink(run.folder, path, committedLink(oid)))) {
+          present.delete(path)
+        } else if (!present.has(path)) {
+          // A tracked file that a rule ignores is still tracked.
+          const stat = ownEntry(run.folder, path)
+          if (stat?.isFile() || stat?.isSymbolicLink()) {
+            present.add(path)
+          } else {
+            gone.push(path)
+          }
+        }
+      }
+      update(['--force-remove'], gone)
+      // An agent at work can delete a file before git reads it.
+      update(['--add', '--remove', '--replace'], [...present])
+      return check(runGit(run, ['write-tree'], undefined, env), failed)
+    } finally {
+      rmSync(env.GIT_INDEX_FILE, { force: true })
     }
   }
 
@@ -357,7 +472,7 @@ export function createCheckpoints(): Checkpoints {
 
   function applyCheckpoint(run: RunWorkspace, id: string, commit: string, changes: FileChanges): void {
     const target = readCheckpoint(run, id, commit)
-    const { entries: current } = currentTree(run, false)
+    const { entries: current } = currentTree(run)
     const same = (left: FileEntry | undefined, right: FileEntry | undefined): boolean =>
       left?.mode === right?.mode && left?.oid === right?.oid && left?.access === right?.access
     const changed = [...target].filter(([path, entry]) => !same(current.get(path), entry))
@@ -395,7 +510,7 @@ export function createCheckpoints(): Checkpoints {
       }
     }
 
-    const listFiles = (): Set<string> => {
+    const listKnown = (): Set<string> => {
       const { files, links } = run.readTree()
       return new Set([...files, ...Object.keys(links)].filter((path) => !isGitName(path)))
     }
@@ -413,7 +528,7 @@ export function createCheckpoints(): Checkpoints {
       }
       const level = depths.reduce((least, depth) => Math.min(least, depth))
       replace(known, (path) => isIgnoreRules(path) && depthOf(path) === level)
-      known = listFiles()
+      known = listKnown()
       done = level
     }
     replace(known, (path) => !isIgnoreRules(path))
@@ -422,7 +537,8 @@ export function createCheckpoints(): Checkpoints {
   return {
     save: (run, id) => {
       try {
-        const { tree, entries } = currentTree(run, false)
+        const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
+        const { tree, entries } = currentTree(run, since)
         const commit = check(
           runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
           'The checkpoint could not be saved.'
@@ -466,7 +582,8 @@ export function createCheckpoints(): Checkpoints {
       }
     },
     commit: commitOf,
-    tree: (run, converted = false) => currentTree(run, converted).tree
+    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree,
+    commitTree
   }
 }
 
