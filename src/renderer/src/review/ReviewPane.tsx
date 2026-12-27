@@ -82,7 +82,8 @@ export function ReviewPane({
   version: unknown
   view: DiffViewPreferences
   onViewChange: (change: Partial<DiffViewPreferences>) => void
-  onComment: (comment: ReviewComment) => void
+  /** Missing when the agent of the thread does not work in the folder of the run. */
+  onComment: ((comment: ReviewComment) => void) | undefined
   onClose: () => void
 }): ReactElement {
   const [tab, setTab] = useState(target.file || runId === null ? 'files' : 'changes')

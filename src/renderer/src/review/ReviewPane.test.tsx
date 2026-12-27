@@ -168,6 +168,27 @@ describe('review comments', () => {
     expect(screen.queryByText(/^Comment: /)).not.toBeInTheDocument()
   })
 
+  it('cannot be written about a run that the agent of the thread does not work in', async () => {
+    // No thread has this run any more, so every thread shows it.
+    const { user, workspace, click, file, pane } = await setup(['Rename it'], [RUN, { ...RUN, id: 'lost', cwd: '/runs/lost' }])
+    workspace.history.mockResolvedValue({ ok: true, git: true, commits: [], bases: ['main'], base: 'main' })
+    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\ntwo\n') })
+    const [own, lost] = screen.getAllByRole('button', { name: 'Open changes' })
+    const comments = () => pane().queryAllByRole('button', { name: /^Comment/ })
+    await user.click(own!)
+    expect(workspace.diff.mock.lastCall?.[0].runId).toBe('run')
+    expect(comments()).not.toHaveLength(0)
+
+    await user.click(lost!)
+    await pane().findByRole('region', { name: 'Changes in app/page.tsx' })
+    expect(workspace.diff.mock.lastCall?.[0].runId).toBe('lost')
+    expect(file('app/page.tsx').getByText('return <New />')).toBeInTheDocument()
+    expect(comments()).toHaveLength(0)
+    await click('Open app/page.tsx', file('app/page.tsx'))
+    expect(pane().getByText('two')).toBeInTheDocument()
+    expect(comments()).toHaveLength(0)
+  })
+
   it('can be about a line of a file', async () => {
     const { api, user, workspace, click } = await setup()
     workspace.read.mockResolvedValue({ ok: true, file: textFile('one\ntwo\n') })

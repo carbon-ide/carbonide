@@ -41,7 +41,12 @@ function placeName(path: string, line: DiffLine | null): string {
   return line ? `${line.kind === 'removed' ? 'removed line' : 'line'} ${numberOf(line)} of ${path}` : path
 }
 
-type LineState = { query: string; current: DiffLine | null; onComment: (line: DiffLine) => void; path: string }
+type LineState = {
+  query: string
+  current: DiffLine | null
+  onComment: ((line: DiffLine) => void) | undefined
+  path: string
+}
 
 function Cell({
   line,
@@ -67,7 +72,7 @@ function Cell({
   ]
   return (
     <div className={classes.filter(Boolean).join(' ')}>
-      {canComment ? (
+      {onComment && canComment ? (
         <button
           type="button"
           className="diff__number"
@@ -109,7 +114,7 @@ function FileDiff({
   onToggle: () => void
   onOpenFile: () => void
   onCommenting: (place: Place | null) => void
-  onComment: (comment: ReviewComment) => void
+  onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const [full, setFull] = useState(false)
   const { path } = file
@@ -126,9 +131,14 @@ function FileDiff({
     [hunks, layout, open]
   )
   const shown = full || current ? rows : rows.slice(0, MAX_ROWS)
-  const state: LineState = { query, current, path, onComment: (line) => onCommenting({ path, line }) }
+  const state: LineState = {
+    query,
+    current,
+    path,
+    onComment: onComment && ((line) => onCommenting({ path, line }))
+  }
   const form = (line: DiffLine | null): ReactElement | null =>
-    samePlace(commenting, path, line) ? (
+    onComment && samePlace(commenting, path, line) ? (
       <CommentForm
         place={placeName(path, line)}
         onAdd={(text) =>
@@ -154,9 +164,11 @@ function FileDiff({
           <span className="diff__added">+{file.added}</span>
           <span className="diff__removed">-{file.removed}</span>
         </button>
-        <Button size="small" kind="ghost" aria-label={`Comment on ${path}`} onClick={() => onCommenting({ path, line: null })}>
-          Comment
-        </Button>
+        {onComment ? (
+          <Button size="small" kind="ghost" aria-label={`Comment on ${path}`} onClick={() => onCommenting({ path, line: null })}>
+            Comment
+          </Button>
+        ) : null}
         {file.status === 'deleted' ? null : (
           <Button size="small" kind="ghost" aria-label={`Open ${path}`} onClick={onOpenFile}>
             Open
@@ -240,7 +252,8 @@ export function ChangesView({
   view: DiffViewPreferences
   onViewChange: (change: Partial<DiffViewPreferences>) => void
   onOpenFile: (path: string) => void
-  onComment: (comment: ReviewComment) => void
+  /** Missing when the changes take no comments. */
+  onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const [chosen, setChosen] = useState<string | null>(startAt && `turn:${startAt}`)
   const [chosenBase, setChosenBase] = useState<string | null>(null)

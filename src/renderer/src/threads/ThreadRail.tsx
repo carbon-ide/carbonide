@@ -184,7 +184,10 @@ export function ThreadRail({
     const runId = state?.threads.find((entry) => entry.id === activeId)?.runId
     return cwd ?? runs.find((run) => run.id === runId)?.cwd ?? null
   }
-  /** Only the agent that works in the folder of a run knows its changes. */
+  /** Only the agent that works in the folder of a run knows its changes, so only its thread takes comments on them. */
+  const worksIn = (of: Chat, run: AgentRunSnapshot): boolean => run.cwd === folderOf(of)
+  const reviewedChat = [chat, sideChat].find(({ activeId }) => activeId !== null && activeId === reviewed?.id)
+  const takesComments = !reviewRun || (reviewedChat !== undefined && worksIn(reviewedChat, reviewRun))
   const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
@@ -194,7 +197,7 @@ export function ThreadRail({
       question={copyQuestions[run.id]?.text}
       onHideError={() => onHideRunError(run.id)}
       onComment={
-        of.enabled && run.cwd === folderOf(of) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
+        of.enabled && worksIn(of, run) ? (path, comment) => of.addChip(reviewChip(path, comment)) : undefined
       }
       onAction={(action, copyQuestionShown) => {
         // Stop and Discard both end the turn of a run that is still at work.
@@ -324,7 +327,7 @@ export function ThreadRail({
           version={reviewVersion}
           view={diffView}
           onViewChange={onDiffViewChange}
-          onComment={(comment) => manager.comment(reviewed.id, comment)}
+          onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
           onClose={() => setOpened(null)}
         />
       ) : null}

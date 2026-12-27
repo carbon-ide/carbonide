@@ -25,7 +25,7 @@ function Source({
   text: string
   /** The line to show first. */
   line: number | null
-  onComment: (comment: ReviewComment) => void
+  onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const lines = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n'), [text])
   const [range, setRange] = useState(() => windowAround(wanted, lines.length))
@@ -50,17 +50,21 @@ function Source({
         return (
           <div key={number}>
             <div className={number === wanted ? 'diff__cell is-current' : 'diff__cell'}>
-              <button
-                type="button"
-                className="diff__number"
-                aria-label={`Comment on line ${number} of ${path}`}
-                onClick={() => setCommenting(number)}
-              >
-                {number}
-              </button>
+              {onComment ? (
+                <button
+                  type="button"
+                  className="diff__number"
+                  aria-label={`Comment on line ${number} of ${path}`}
+                  onClick={() => setCommenting(number)}
+                >
+                  {number}
+                </button>
+              ) : (
+                <span className="diff__number">{number}</span>
+              )}
               <code className="diff__text">{code}</code>
             </div>
-            {commenting === number ? (
+            {onComment && commenting === number ? (
               <CommentForm
                 place={`line ${number} of ${path}`}
                 onAdd={(comment) => onComment({ path, line: number, side: 'new', code, text: comment })}
@@ -79,7 +83,7 @@ function Source({
   )
 }
 
-/** One file, to read and to comment on. */
+/** One file, to read and, with `onComment`, to comment on. */
 export function FileView({
   workspace,
   runId,
@@ -98,7 +102,7 @@ export function FileView({
   version: unknown
   /** The same file has another, shorter path. */
   onRename: (path: string) => void
-  onComment: (comment: ReviewComment) => void
+  onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
@@ -125,13 +129,13 @@ export function FileView({
             {source ? 'Show preview' : 'Show source'}
           </Button>
         ) : null}
-        {file ? (
+        {file && onComment ? (
           <Button size="small" kind="ghost" onClick={() => setCommenting(true)}>
             Comment on file
           </Button>
         ) : null}
       </div>
-      {commenting ? (
+      {onComment && commenting ? (
         <CommentForm
           place={path}
           onAdd={(text) => onComment({ path, line: null, side: 'new', code: '', text })}
