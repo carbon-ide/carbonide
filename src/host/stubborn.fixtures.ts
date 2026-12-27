@@ -28,12 +28,26 @@ function stubbornProgram(pidFile: string, withoutTags: boolean): string {
     eval(announce)`
 }
 
+/**
+ * A zombie does not count, as in the process list of the host. It has ended, but signal 0 still reaches it until its
+ * parent reads the exit code. For an orphan that is the init process, which can be late on a busy computer.
+ */
 export function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0)
-    return true
   } catch {
     return false
+  }
+  if (process.platform !== 'linux') {
+    return true
+  }
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'latin1')
+    // The command is in parentheses and can contain spaces and parentheses itself.
+    return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))
+  } catch (error) {
+    // It was removed after the signal. Any other failure does not show that it ended.
+    return !['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')
   }
 }
 

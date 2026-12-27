@@ -181,6 +181,20 @@ describe('ending processes', () => {
     expect(output).toBe('ready\ncleaned\n')
   })
 
+  it.runIf(process.platform === 'linux')('takes a zombie as gone, although signals still reach it', async () => {
+    // sleep takes the place of the shell and never reads the exit code of the process that the shell started.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 0 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    cleanUp.push(() => parent.kill('SIGKILL'))
+    let output = ''
+    parent.stdout.on('data', (chunk) => (output += chunk))
+    await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: 10_000 })
+    const pid = Number(output)
+    await vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: 10_000 })
+    expect(process.kill(pid, 0)).toBe(true)
+    expect(isRunning(parent.pid ?? 0)).toBe(true)
+    await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
+  })
+
   it('answers at once when nothing is left', async () => {
     await expect(endProcesses({ roots: [], tags: [`${AGENT_TAG}=nobody`] }, 10_000)).resolves.toBe('gone')
   })
