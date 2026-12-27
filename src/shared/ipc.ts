@@ -59,6 +59,7 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
 export type {
@@ -123,6 +124,8 @@ export const IPC_CHANNELS = {
   recentsGet: 'carbonide:recents:get',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
+  themeCurrent: 'carbonide:theme:current',
+  themeUpdated: 'carbonide:theme:updated',
   appAbout: 'carbonide:app:about',
   agentRunStart: 'carbonide:agent-run:start',
   agentRunStop: 'carbonide:agent-run:stop',
@@ -155,8 +158,6 @@ export const IPC_CHANNELS = {
   threadsFlush: 'carbonide:threads:flush',
   threadsTitle: 'carbonide:threads:title'
 } as const
-
-export type ThemeName = 'graphite' | 'docs'
 
 export type HeartbeatPayload = {
   at: number
@@ -223,7 +224,7 @@ export type ChatViewPreferences = {
 }
 
 export type CarbonideSettings = {
-  theme: ThemeName
+  theme: ThemeSettings
   /** How the composer behaves. The model choices are in `chat`. */
   composer: ChatSettings
   lastProjectPath: string | null
@@ -247,7 +248,8 @@ export type SavedPermissionMode = {
 }
 
 export type SettingsPatch = {
-  theme?: ThemeName
+  /** Changes only the fields it has. */
+  theme?: Partial<ThemeSettings>
   composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
@@ -289,6 +291,7 @@ export type CarbonideApi = {
     get: () => Promise<CarbonideSettings>
     set: (patch: SettingsPatch) => Promise<CarbonideSettings>
   }
+  theme: ThemeApi
   agentRun: {
     start: () => Promise<AgentRunStartResult>
     stop: (runId: string) => Promise<AgentRunActionResult>
@@ -440,7 +443,7 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
 }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
-  theme: 'graphite',
+  theme: DEFAULT_THEME_SETTINGS,
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
@@ -483,10 +486,6 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
 function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
   const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
   return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
-}
-
-export function isThemeName(value: unknown): value is ThemeName {
-  return value === 'graphite' || value === 'docs'
 }
 
 export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
@@ -667,7 +666,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
       : null
 
   return {
-    theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
+    // Older versions saved one name here, `graphite` or `docs`. It becomes the default.
+    theme: { ...DEFAULT_THEME_SETTINGS, ...parseThemeSettings(raw.theme) },
     composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0

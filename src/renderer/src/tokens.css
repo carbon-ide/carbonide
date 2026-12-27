@@ -1,28 +1,7 @@
-/* Carbonide tokens. Copy path for carbonide-app.
-   Dark graphite is the default. Light docs mode is [data-theme="docs"].
-   Hex values match docs/carbon-ui-design-direction.md (A1).
-   Fonts are Package E: Switzer + JetBrains Mono. */
+/* Sizes and the font. The colors come from the theme, see src/shared/themes.ts. */
 
-:root,
-[data-theme="graphite"] {
-  --color-bg: #101114;
-  --color-panel: #181a1e;
-  --color-raised: #202228;
-  --color-sunken: #0e0f12;
-  --color-stroke: #3a3e48;
-  --color-stroke-strong: #6e7686;
-  --color-text: #e2e4ea;
-  --color-text-weak: #949aa8;
-  --color-primary: #f4f5f7;
-  --color-on-primary: #121316;
-  --color-secondary: #3a3e48;
-  --color-on-secondary: #e2e4ea;
-  --color-danger: #c45454;
-  --color-on-danger: #ffffff;
-  --color-warning: #d6a448;
-  --color-success: #6eb082;
-  --font-ui: "Switzer", sans-serif;
-  --font-code: "JetBrains Mono", monospace;
+:root {
+  --font-ui: "Spline Sans Mono", monospace;
   --radius-button: 6px;
   --radius-control: 8px;
   --control-height: 28px;
@@ -33,23 +12,4 @@
   --text-sm: 11px;
   --text-md: 13px;
   --text-lg: 16px;
-}
-
-[data-theme="docs"] {
-  --color-bg: #f6f7fa;
-  --color-panel: #ffffff;
-  --color-raised: #ffffff;
-  --color-sunken: #f1f2f6;
-  --color-stroke: #d8dbe4;
-  --color-stroke-strong: #949aaa;
-  --color-text: #1c1e26;
-  --color-text-weak: #606676;
-  --color-primary: #121316;
-  --color-on-primary: #ffffff;
-  --color-secondary: #e8e9ee;
-  --color-on-secondary: #1c1e26;
-  --color-danger: #be3a44;
-  --color-on-danger: #ffffff;
-  --color-warning: #a87014;
-  --color-success: #248452;
 }

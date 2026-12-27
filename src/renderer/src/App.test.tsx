@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS } from '../../shared/ipc'
 import { App } from './App'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { Galleries, shouldShowGalleries } from './Galleries'
+import { stubThemeApi } from './theme.fixtures'
 import { memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
@@ -43,6 +44,7 @@ function stubApi(): void {
       get: vi.fn().mockResolvedValue(DEFAULT_SETTINGS),
       set: vi.fn()
     },
+    theme: stubThemeApi().api,
     agentRun: {
       start: vi.fn(),
       stop: vi.fn(),
