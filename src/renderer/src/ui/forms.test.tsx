@@ -274,6 +274,21 @@ describe('Select', () => {
     expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-1`)
   })
 
+  it('makes the option under a resting pointer active when the wheel scrolls the list, but not when the keys do', async () => {
+    const user = userEvent.setup()
+    render(<Select label="Theme" options={options} value="graphite" />)
+    const trigger = screen.getByRole('combobox', { name: 'Theme' })
+    await user.click(trigger)
+    const list = screen.getByRole('listbox')
+    const docs = screen.getByRole('option', { name: 'Docs' })
+    fireEvent.wheel(list)
+    fireEvent.mouseEnter(docs)
+    expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-1`)
+    await user.keyboard('{ArrowUp}')
+    fireEvent.mouseEnter(docs)
+    expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-0`)
+  })
+
   describe('with a list that is too long to show', () => {
     const OPTION = 30
     const LIST = 60

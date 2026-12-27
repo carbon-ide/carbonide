@@ -456,8 +456,8 @@ body,
   cursor: pointer;
 }
 
-.ui-select__option--active,
-.ui-select__option:hover {
+/* No :hover rule: the only highlighted option is the one that Enter picks. */
+.ui-select__option--active {
   background: var(--color-raised-background);
 }
 

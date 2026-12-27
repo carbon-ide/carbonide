@@ -41,6 +41,8 @@ export function Select({
   const triggerId = id ?? generatedId
   const listId = `${triggerId}-list`
   const rootRef = useRef<HTMLDivElement>(null)
+  // True while the last thing to move the list was the keys or its opening, not the pointer.
+  const ignorePointerEnter = useRef(false)
   const [open, setOpen] = useState(false)
   const selectedIndex = options.findIndex((option) => option.value === value)
   const enabledIndexes = useMemo(
@@ -69,6 +71,7 @@ export function Select({
   // The list opens at the chosen option. Pointing at an option does not scroll, or the list would move under the mouse.
   useEffect(() => {
     if (open) {
+      ignorePointerEnter.current = true
       revealInDialog(rootRef.current?.querySelector('.ui-select__list'))
       showOption(rootRef.current?.querySelector('.ui-select__option--active'))
     }
@@ -86,8 +89,15 @@ export function Select({
     const next = current === -1 ? 0 : (current + delta + enabledIndexes.length) % enabledIndexes.length
     const nextIndex = enabledIndexes[next]
     if (nextIndex !== undefined) {
+      ignorePointerEnter.current = true
       setActiveIndex(nextIndex)
       showOption(document.getElementById(`${listId}-${nextIndex}`))
+    }
+  }
+
+  function pointAt(index: number): void {
+    if (!options[index]?.disabled) {
+      setActiveIndex(index)
     }
   }
 
@@ -182,6 +192,9 @@ export function Select({
         role="listbox"
         aria-labelledby={triggerId}
         hidden={!open}
+        onWheel={() => {
+          ignorePointerEnter.current = false
+        }}
       >
         {options.map((option, index) => (
           <li
@@ -197,11 +210,15 @@ export function Select({
             ]
               .filter(Boolean)
               .join(' ')}
-            // Not onMouseEnter: that also fires when the keys scroll another option under a resting pointer.
-            onMouseMove={() => {
-              if (!option.disabled) {
-                setActiveIndex(index)
+            // This also fires when the list scrolls under a resting pointer. The wheel may do that, the keys may not.
+            onMouseEnter={() => {
+              if (!ignorePointerEnter.current) {
+                pointAt(index)
               }
+            }}
+            onMouseMove={() => {
+              ignorePointerEnter.current = false
+              pointAt(index)
             }}
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => choose(index)}
