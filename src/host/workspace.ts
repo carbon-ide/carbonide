@@ -26,7 +26,7 @@ import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agen
 import type { Checkpoints } from './checkpoints'
 import { canMergeLines, mergeLines } from './merge'
 import { readDiff, readHistory } from './run-diffs'
-import { canonicalPath, ensureParent, followInside, placeInside, RUN_SKIP_DIRS, type LinkRoot } from './run-files'
+import { canonicalPath, ensureParent, followInside, placeInside, RUN_SKIP_DIRS, type FollowedPath, type LinkRoot } from './run-files'
 import { git } from './run-git'
 import { MAX_ZIP_ENTRIES, readZipEntries } from './zip'
 
@@ -273,10 +273,17 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     return { absolute, path: toSlashes(run ? absolute : place), inProject: true }
   }
 
-  /** The open project as a place that links may lead into, also by the path that the user opened. */
-  function projectLinks(project: string): LinkRoot {
+  /**
+   * Follows the links of a path to read. They may lead into the copy of the run, and into the open project, also by the
+   * path that the user opened. Nothing is written to a path from here.
+   */
+  function followToRead(run: RunWorkspace | null, project: string | null, path: string): FollowedPath {
     const opened = openedRoot()
-    return { folder: project, names: opened === null ? [] : [opened] }
+    const roots: LinkRoot[] = run ? [{ folder: run.folder }] : []
+    if (project !== null) {
+      roots.push({ folder: project, names: opened === null ? [] : [opened] })
+    }
+    return followInside(roots, path)
   }
 
   function readFile({ runId, path }: WorkspaceRequest<'read'>): WorkspaceResult<'read'> {
@@ -293,8 +300,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     let absolute: string
     let content: Buffer | null
     try {
-      const inProject = projectLinks(project)
-      const found = followInside(run && !place.inProject ? [{ folder: run.folder }, inProject] : [inProject], place.absolute)
+      const found = followToRead(place.inProject ? null : run, project, place.absolute)
       if (!found.ok) {
         const reason = found.reason === 'loop' ? 'leads through too many links' : 'is behind a link to a place outside the workspace'
         return failed(`${path} ${reason}, so it cannot be opened here.`, '')
@@ -391,12 +397,14 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
   }
 
   /**
-   * What is at the path of an edit now. Null when the file is gone, also when the agent put a folder or a link out of the
-   * copy there.
+   * What is at the path of an edit now, as `readFile` shows it. Null when the file is gone, also when the agent put a
+   * folder or a link out of the workspace there.
    */
   function readAgentText(run: RunWorkspace, path: string): DiskText | null {
     try {
-      const found = followInside([{ folder: run.folder }], join(run.cwd, path))
+      // A turn can end while another project is open, and its links must not lead into that one.
+      const project = runFor(run.id) ? projectRoot() : null
+      const found = followToRead(run, project, join(run.cwd, path))
       return found.ok && !found.missing ? readDisk(found.path) : null
     } catch {
       return null

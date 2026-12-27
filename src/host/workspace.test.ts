@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
@@ -99,6 +99,25 @@ describe.skipIf(!canCreateSymlink())('a link in the copy of a run', () => {
       expect(call('save', { runId, path, text: 'x', base: hashOfText(text) })).toMatchObject({ ok: false })
     }
     expect(readFileSync(join(cwd, PAGE), 'utf8')).toBe('copy\n')
+  })
+
+  it('into the open project can be kept as the text of the agent, but nothing is written through it', () => {
+    const project = initGitProject('one')
+    const { runId, cwd, workspace, call, hashOf } = openWorkspace(project)
+    expect(call('save', { runId, path: PAGE, text: 'user\n', base: hashOf(PAGE) })).toMatchObject({ ok: true })
+    writeFileSync(join(project, PAGE), 'project\n')
+    rmSync(join(cwd, PAGE))
+    symlinkSync(join(project, PAGE), join(cwd, PAGE))
+    const hash = hashOf(PAGE)
+    expect(hash).toBe(hashOfText('project\n'))
+    expect(workspace.conflicts(runId)).toEqual([{ path: PAGE, mine: 'user\n', agent: 'project\n', hash }])
+
+    const answer = { runId, path: PAGE, text: 'user\n', hash }
+    const refusal = { ok: false, error: expect.stringContaining('Choose "Keep the text of the agent" instead') }
+    expect(call('resolve', { ...answer, keep: 'mine' })).toMatchObject(refusal)
+    expect(call('resolve', { ...answer, keep: 'agent' })).toEqual({ ok: true })
+    expect(workspace.conflicts(runId)).toEqual([])
+    expect(readFileSync(join(project, PAGE), 'utf8')).toBe('project\n')
   })
 
   it('that leads to itself is refused, and one to a missing file says so', () => {
