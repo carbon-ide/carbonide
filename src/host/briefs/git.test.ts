@@ -14,7 +14,7 @@ import {
   gitRunsUseWorktree,
   resolveGit
 } from './git'
-import { GREET, commitAll, git, makeProject, put } from './testkit'
+import { GREET, commitAll, git, interruptGit, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
 
@@ -105,6 +105,10 @@ describe('whether agent runs use a worktree', () => {
 })
 
 describe('which paths git ignores', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
   it('leaves out committed files, also when a rule matches them', async () => {
     const root = makeProject({ '.gitignore': 'lib/\ngen.ts\n' })
     git(root, 'init', '-q', '-b', 'main')
@@ -130,6 +134,17 @@ describe('which paths git ignores', () => {
     expect(existsSync(join(top, '.gitignore'))).toBe(false)
     const paths = ['package.json', 'gen.ts', '.carbon/briefs/files/gen.ts.json']
     expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: paths.slice(1), failed: false })
+
+    // Cone mode has that file on disk, so the first question does without the index.
+    // `set` knows `--cone` only since Git 2.35.
+    git(top, 'sparse-checkout', 'init', '--cone')
+    git(top, 'sparse-checkout', 'set', 'frontend')
+    expect(existsSync(join(top, '.gitignore'))).toBe(true)
+    expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: paths.slice(1), failed: false })
+    if (process.platform !== 'win32') {
+      interruptGit('*"check-ignore -z --no-index"*', 1, 'exit 128')
+      expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: [], failed: true })
+    }
   })
 
   it('is unknown without a repository', async () => {

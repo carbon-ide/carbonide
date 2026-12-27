@@ -343,8 +343,9 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   }
   // With the index, git compares every path with every entry of it, which is slow in a large repository. So only the few
   // paths that match a rule are asked about again that way, to leave out the ones that are committed. A sparse checkout
-  // can have a `.gitignore` only in the index, so there the first question needs it too.
-  const matching = await checkIgnore(root, own, (await isSparseCheckout(root)) ? [] : ['--no-index'])
+  // can have a `.gitignore` only in the index, so there the first question needs it too. In cone mode, the ones that count
+  // are on disk.
+  const matching = await checkIgnore(root, own, (await rulesNeedIndex(root)) ? [] : ['--no-index'])
   const result = matching.failed ? matching : await checkIgnore(root, matching.ignored)
   for (const [submodule, files] of inside) {
     const checkout = join(root, submodule)
@@ -359,8 +360,13 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return result
 }
 
-async function isSparseCheckout(root: string): Promise<boolean> {
-  return firstLine(await runGit(root, ['config', '--type=bool', '--get', 'core.sparseCheckout'])) === 'true'
+/** Whether a `.gitignore` that counts here can be missing on disk. */
+async function rulesNeedIndex(root: string): Promise<boolean> {
+  return (await isSet(root, 'core.sparseCheckout')) && !(await isSet(root, 'core.sparseCheckoutCone'))
+}
+
+async function isSet(root: string, setting: string): Promise<boolean> {
+  return firstLine(await runGit(root, ['config', '--type=bool', '--get', setting])) === 'true'
 }
 
 async function checkIgnore(root: string, paths: readonly string[], options: readonly string[] = []): Promise<IgnoredPaths> {
