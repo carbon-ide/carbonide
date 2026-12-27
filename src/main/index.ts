@@ -1,20 +1,10 @@
-import {
-  app,
-  BrowserWindow,
-  dialog,
-  nativeTheme,
-  protocol,
-  safeStorage,
-  shell,
-  type MessageBoxSyncOptions
-} from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
-  APP_NAME,
   isAllowedRendererUrl,
   launchTokenMatches,
   rendererLaunchProbeUrl,
@@ -32,6 +22,7 @@ import { readSettings, updateSettings } from './persist'
 import { createQuit } from './quit'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
+import { createUnsavedTheme } from './unsaved-theme'
 import { createMainWindowOptions, showTextSize } from './window'
 
 let mainWindow: BrowserWindow | null = null
@@ -63,13 +54,13 @@ function themes(): Themes {
   return openThemes
 }
 
+const unsavedTheme = createUnsavedTheme({
+  show: (question) =>
+    mainWindow ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question),
+  isQuitting: () => quit.isQuitting()
+})
 const quit = createQuit({
-  closeWindow: () => {
-    // It can be gone as soon as it is asked to close.
-    const window = mainWindow
-    window?.close()
-    return window !== null
-  },
+  mayQuit: unsavedTheme.mayQuit,
   stop: () => {
     void openThemes?.close()
     return host.stop()
@@ -200,36 +191,19 @@ function createWindow(): void {
     }
   })
 
+  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
+  const pageGone = (): void => {
+    unsavedTheme.set(false)
+    host.stopAllChats()
+  }
+  webContents.on('did-navigate', pageGone)
+  webContents.on('render-process-gone', pageGone)
   mainWindow.on('closed', () => {
     mainWindow = null
-    host.stopAllChats()
-    quit.windowClosed()
+    pageGone()
   })
+  webContents.on('will-prevent-unload', unsavedTheme.willPreventUnload)
 
-  // The page asks to stay while the text of a theme is not saved. Electron would keep it open without a word.
-  webContents.on('will-prevent-unload', (event) => {
-    const options: MessageBoxSyncOptions = {
-      type: 'warning',
-      title: APP_NAME,
-      message: 'Leave without saving?',
-      detail:
-        'The text of a theme file is not a working theme yet, or another app changed the file. Closing or reloading the window loses what you wrote.',
-      buttons: ['Leave anyway', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1
-    }
-    const answer = mainWindow ? dialog.showMessageBoxSync(mainWindow, options) : 0
-    if (answer === 0) {
-      // This lets the page go.
-      event.preventDefault()
-    } else {
-      quit.cancel()
-    }
-  })
-
-  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
-  mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
-  mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
   // Electron does not remember a zoom of 1, so a reload would bring back the one that the window was made with.
   mainWindow.webContents.on('dom-ready', () => {
     if (mainWindow) {
@@ -301,6 +275,7 @@ app.whenReady().then(() => {
     userDataDir,
     host,
     themes: themes(),
+    onUnsavedTheme: unsavedTheme.set,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }

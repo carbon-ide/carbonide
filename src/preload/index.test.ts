@@ -11,6 +11,7 @@ vi.mock('electron', () => ({
     invoke: vi.fn(),
     on: vi.fn(),
     removeListener: vi.fn(),
+    send: vi.fn(),
     sendSync: vi.fn()
   },
   webUtils: {
@@ -66,6 +67,14 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.on).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
     stop()
     expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
+  })
+
+  it('says when theme text is unsaved', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    createCarbonideApi().theme.setUnsaved(true)
+    expect(ipcRenderer.send).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUnsaved, true)
   })
 
   it('names the system, and gives the title bar only named actions', async () => {

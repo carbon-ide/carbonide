@@ -21,6 +21,7 @@ const NOT_VALID: ThemeFailure = { ok: false, error: 'That theme is not valid.' }
 export function registerThemeIpc(
   context: {
     themes: Pick<Themes, 'state' | 'folder' | 'files' | 'restoreFolder'>
+    onUnsavedTheme: (unsaved: boolean) => void
     getWindow: () => BrowserWindow | null
   },
   vsCode: VsCodeThemes = createVsCodeThemes()
@@ -43,6 +44,8 @@ export function registerThemeIpc(
     // The page waits for this, so it never paints with other colors first.
     event.returnValue = state()
   })
+
+  ipcMain.on(IPC_CHANNELS.themeUnsaved, (_event, unsaved: unknown) => context.onUnsavedTheme(unsaved === true))
 
   ipcMain.handle(IPC_CHANNELS.themeCreate, (): ThemeMade => inFolder(() => files.create(state().active)))
 

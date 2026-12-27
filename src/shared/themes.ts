@@ -79,6 +79,8 @@ export type ThemeApi = {
   onUpdated: (listener: (state: ThemeState) => void) => () => void
   /** Says that files in the themes folder may have changed, also when no color did. */
   onFilesChanged: (listener: () => void) => () => void
+  /** Says whether the window holds text that is not saved, so that quitting asks first. */
+  setUnsaved: (unsaved: boolean) => void
   /** Makes a copy of the theme that is chosen now. */
   create: () => Promise<ThemeMade>
   read: (id: string) => Promise<ThemeText>

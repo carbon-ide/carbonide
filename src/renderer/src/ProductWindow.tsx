@@ -192,7 +192,8 @@ export function ProductWindow(): ReactElement {
     }
   }, [paletteOpen, refreshSkills])
 
-  // Closing and reloading the window ask first, like closing the tab does. The main process shows the question.
+  // Quitting, and closing or reloading the window, ask first, like closing the tab does. The main process shows the
+  // question. A quit asks before the window closes, so the main process has to know about the text by then.
   const losesThemeText = unsavedThemes.length > 0
   useEffect(() => {
     if (!losesThemeText) {
@@ -200,8 +201,12 @@ export function ProductWindow(): ReactElement {
     }
     const stay = (event: BeforeUnloadEvent): void => event.preventDefault()
     window.addEventListener('beforeunload', stay)
-    return () => window.removeEventListener('beforeunload', stay)
-  }, [losesThemeText])
+    api?.theme.setUnsaved(true)
+    return () => {
+      window.removeEventListener('beforeunload', stay)
+      api?.theme.setUnsaved(false)
+    }
+  }, [api, losesThemeText])
 
   const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */

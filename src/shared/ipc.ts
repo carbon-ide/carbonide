@@ -138,6 +138,7 @@ export const IPC_CHANNELS = {
   themeCurrent: 'carbonide:theme:current',
   themeUpdated: 'carbonide:theme:updated',
   themeFilesChanged: 'carbonide:theme:files-changed',
+  themeUnsaved: 'carbonide:theme:unsaved',
   themeCreate: 'carbonide:theme:create',
   themeRead: 'carbonide:theme:read',
   themeSave: 'carbonide:theme:save',

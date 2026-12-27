@@ -31,6 +31,7 @@ describe('theme IPC', () => {
   let dir: string
   let themes: Themes
   const onFiles = vi.fn()
+  const onUnsavedTheme = vi.fn()
   const call = async (channel: string, ...args: unknown[]): Promise<unknown> => handlers.get(channel)?.({}, ...args)
 
   beforeEach(() => {
@@ -47,7 +48,7 @@ describe('theme IPC', () => {
       JSON.stringify({ name: 'nord', contributes: { themes: [{ label: 'Nord', uiTheme: 'vs-dark', path: 'n.json' }] } })
     )
     writeFileSync(join(extension, 'n.json'), JSON.stringify({ colors: { 'editor.background': '#2E3440' } }))
-    registerThemeIpc({ themes, getWindow: () => null }, createVsCodeThemes([join(dir, 'extensions')]))
+    registerThemeIpc({ themes, onUnsavedTheme, getWindow: () => null }, createVsCodeThemes([join(dir, 'extensions')]))
     return () => themes.close()
   })
 
@@ -70,6 +71,13 @@ describe('theme IPC', () => {
     ] as const) {
       expect(await call(channel, ...args), channel).toMatchObject({ ok: false })
     }
+  })
+
+  it('passes on whether theme text is unsaved', async () => {
+    for (const unsaved of [true, false, 'yes']) {
+      await call(IPC_CHANNELS.themeUnsaved, unsaved)
+    }
+    expect(onUnsavedTheme.mock.calls).toEqual([[true], [false], [false]])
   })
 
   it('shares a copy only where the user chooses', async () => {

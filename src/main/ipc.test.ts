@@ -57,6 +57,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
+    onUnsavedTheme: () => undefined,
     themes: {
       state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
       folder: themesFolder(dir),

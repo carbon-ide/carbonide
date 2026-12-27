@@ -68,6 +68,8 @@ export type IpcContext = {
   userDataDir: string
   host: HostRuntime
   themes: Pick<Themes, 'state' | 'folder' | 'files' | 'restoreFolder' | 'settingsChanged'>
+  /** Hears whether the window holds theme text that is not saved. */
+  onUnsavedTheme: (unsaved: boolean) => void
   getWindow: () => BrowserWindow | null
   mcp: McpStore
 }

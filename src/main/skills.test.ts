@@ -101,6 +101,7 @@ describe('skills IPC', () => {
     registerIpc({
       userDataDir: person,
       host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
+      onUnsavedTheme: () => undefined,
       getWindow: () => null,
       mcp: testStore(person),
       themes: {

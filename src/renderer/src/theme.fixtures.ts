@@ -33,6 +33,7 @@ export function stubThemeApi(state = themeState()): {
         fileListeners.add(listener)
         return () => fileListeners.delete(listener)
       }),
+      setUnsaved: vi.fn(),
       create: vi.fn(async () => none),
       read: vi.fn(async () => none),
       save: vi.fn(async () => none),

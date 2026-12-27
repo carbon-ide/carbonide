@@ -1,51 +1,43 @@
 export type Quit = {
+  /** True once nothing keeps the app open any more. */
   isQuitting: () => boolean
   beforeQuit: (event: { preventDefault: () => void }) => void
-  /** The window is gone, so a quit that waited for it goes on. */
-  windowClosed: () => void
-  /** The user wants to keep the window. */
-  cancel: () => void
 }
 
 /**
- * Quits in steps: first the window closes, which the user can still refuse, and only then the host stops. The other way
- * around, a window that stays open would have no host.
+ * Quits in steps: first the user can refuse, then the host stops, and only then the window closes. The window stays open
+ * while the host stops, because it saves the last output and the end of the turns.
  */
 export function createQuit(options: {
-  /** Asks the window to close. False when there is none. */
-  closeWindow: () => boolean
+  /** Asks the user when something would be lost. False keeps the app open. */
+  mayQuit: () => boolean
   /** Ends the work of the app, so an agent does not keep editing after the app is gone. */
   stop: () => Promise<unknown>
   quit: () => void
 }): Quit {
-  let quitting = false
-  let stopping = false
-  let stopped = false
+  let step: 'open' | 'asking' | 'stopping' | 'stopped' = 'open'
   return {
-    isQuitting: () => quitting,
+    isQuitting: () => step === 'stopping' || step === 'stopped',
     beforeQuit: (event) => {
-      quitting = true
-      if (stopped) {
+      if (step === 'stopped') {
         return
       }
       event.preventDefault()
-      if (stopping || options.closeWindow()) {
+      // Another quit can come while the question is open or the host stops.
+      if (step !== 'open') {
         return
       }
-      stopping = true
+      step = 'asking'
+      if (!options.mayQuit()) {
+        step = 'open'
+        return
+      }
+      step = 'stopping'
       const done = (): void => {
-        stopped = true
+        step = 'stopped'
         options.quit()
       }
       void options.stop().then(done, done)
-    },
-    windowClosed: () => {
-      if (quitting) {
-        options.quit()
-      }
-    },
-    cancel: () => {
-      quitting = false
     }
   }
 }
