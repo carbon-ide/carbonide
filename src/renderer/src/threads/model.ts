@@ -346,9 +346,11 @@ export function goesOnFrom(
 export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
   const known = new Set(reader ? historyOf(reader).flatMap(({ id }) => id ?? []) : [])
+  // A context that was saved before messages had ids cannot be compared. It came from the conversation of the reader.
+  const context = reader ? thread.context.filter(({ id }) => id !== undefined) : thread.context
   return [
     { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
-    ...historyOf(thread)
+    ...historyOf({ ...thread, context })
       .filter(({ id, linked }) => !linked && (id === undefined || !known.has(id)))
       .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]

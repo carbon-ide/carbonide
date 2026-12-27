@@ -69,6 +69,21 @@ describe('a reference to another thread', () => {
     // The names stay the same when the file is read again.
     expect(said(withMessageIds({ ...main, items }))).toEqual(['Same words'])
   })
+
+  it('leaves out a context that was saved without message ids, but only for a reader', () => {
+    const main = withMessageIds(newThread({ now: NOW, items: [{ kind: 'user', text: 'Main' }] }))
+    const side = withMessageIds({
+      ...newThread({ now: NOW, items: [{ kind: 'user', text: 'Side' }] }),
+      parentId: main.id,
+      context: [
+        { from: 'user', text: 'Main' },
+        { from: 'agent', text: 'Added in between', id: 'between' }
+      ]
+    })
+    const said = (reader: Thread | null) => linkedThread(side, reader).slice(1).map(({ text }) => text.split('\n').at(-1))
+    expect(said(main)).toEqual(['Added in between', 'Side'])
+    expect(said(null)).toEqual(['Main', 'Added in between', 'Side'])
+  })
 })
 
 describe('time', () => {
