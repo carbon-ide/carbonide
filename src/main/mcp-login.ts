@@ -147,6 +147,7 @@ export function createMcpSignIn(
         return login
       }
       const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
+      const { InvalidGrantError } = await import('@modelcontextprotocol/sdk/server/auth/errors.js')
       const renewing = createProvider(login.redirectUrl, {
         login,
         redirect: () => {
@@ -154,18 +155,24 @@ export function createMcpSignIn(
         }
       })
       const signal = AbortSignal.timeout(renewTimeoutMs)
-      // The library hides why the last request failed, and goes on to the sign-in page instead.
-      let answered = true
+      // The library hides a request that failed, and goes on with another server or with the sign-in page instead. So
+      // after any such request, only a clear refusal of the login counts as one.
+      let unanswered = false
       const fetchFn: FetchLike = async (url, init) => {
-        answered = false
-        const response = await fetch(url, { ...init, signal })
-        answered = response.status < 500 && response.status !== 429
-        return response
+        try {
+          const response = await fetch(url, { ...init, signal })
+          unanswered ||= response.status >= 500 || response.status === 429
+          return response
+        } catch (error) {
+          unanswered = true
+          throw error
+        }
       }
       try {
         await auth(renewing.provider, { serverUrl, fetchFn })
       } catch (error) {
-        throw answered && !signal.aborted ? error : new NoAnswerError('The server did not answer.', { cause: error })
+        const refused = error instanceof InvalidGrantError || !(unanswered || signal.aborted)
+        throw refused ? error : new NoAnswerError('The server did not answer.', { cause: error })
       }
       return renewing.login() ?? login
     }

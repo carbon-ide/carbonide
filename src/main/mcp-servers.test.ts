@@ -122,14 +122,21 @@ describe('a server with a sign-in page', () => {
     server = null
   })
 
-  /** An MCP server that is also its own authorization server. */
+  /** An MCP server that is also its own authorization server, unless that one is `elsewhere`. */
   async function startServer(
     expiresIn = 3600,
     /** `renewal` answers a refresh with this status, or never. */
-    { page = '', renewal = 200 }: { page?: string; renewal?: number | 'never' } = {}
-  ): Promise<{ url: string; grants: string[] }> {
+    {
+      page = '',
+      renewal = 200,
+      elsewhere = false
+    }: { page?: string; renewal?: number | 'never'; elsewhere?: boolean } = {}
+  ): Promise<{ url: string; grants: string[]; hideLoginServer: () => void }> {
     const grants: string[] = []
+    let hidden = false
     let origin = ''
+    /** The same server under another name. */
+    let loginOrigin = ''
     // Each refresh token counts only once.
     let refresh = ''
     server = createServer((request, response) => {
@@ -142,13 +149,15 @@ describe('a server with a sign-in page', () => {
       request.on('data', (chunk: Buffer) => (body += chunk.toString()))
       request.on('end', () => {
         if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
-          json({ resource: `${origin}/mcp`, authorization_servers: [origin] })
+          json(hidden ? {} : { resource: `${origin}/mcp`, authorization_servers: [loginOrigin] }, hidden ? 503 : 200)
+        } else if (`http://${request.headers.host}` !== loginOrigin) {
+          json({}, 404)
         } else if (url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
           json({
-            issuer: origin,
-            authorization_endpoint: page || `${origin}/authorize`,
-            token_endpoint: `${origin}/token`,
-            registration_endpoint: `${origin}/register`,
+            issuer: loginOrigin,
+            authorization_endpoint: page || `${loginOrigin}/authorize`,
+            token_endpoint: `${loginOrigin}/token`,
+            registration_endpoint: `${loginOrigin}/register`,
             response_types_supported: ['code'],
             code_challenge_methods_supported: ['S256'],
             token_endpoint_auth_methods_supported: ['none']
@@ -161,7 +170,7 @@ describe('a server with a sign-in page', () => {
           grants.push(grant)
           if (grant === 'refresh_token' && renewal !== 200) {
             if (renewal !== 'never') {
-              json({}, renewal)
+              json(renewal === 400 ? { error: 'invalid_grant' } : {}, renewal)
             }
             return
           }
@@ -183,7 +192,8 @@ describe('a server with a sign-in page', () => {
     })
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    return { url: `${origin}/mcp`, grants }
+    loginOrigin = elsewhere ? origin.replace('127.0.0.1', 'localhost') : origin
+    return { url: `${origin}/mcp`, grants, hideLoginServer: () => (hidden = true) }
   }
 
   /** The user signs in, and the server sends the browser back to Carbonide. */
@@ -242,23 +252,33 @@ describe('a server with a sign-in page', () => {
     await expect(store.resolve()).resolves.toMatchObject({ problems: [] })
   })
 
-  it.each([
-    ['fails', 503 as const],
-    ['never comes', 'never' as const]
-  ])('keeps a login that still works when the answer to its renewal %s', async (_what, renewal) => {
+  const LATER = 'did not answer'
+  const SIGN_IN = 'Sign in again'
+  type Failure = { renewal?: number | 'never'; elsewhere?: boolean; hides?: boolean }
+  it.each<[string, Failure, string]>([
+    // Signing in again would not help.
+    ['an error of the server', { renewal: 503 }, LATER],
+    ['too many requests', { renewal: 429 }, LATER],
+    ['no answer', { renewal: 'never' }, LATER],
+    ['a refusal', { renewal: 400 }, SIGN_IN],
+    ['no word of where the login server is', { elsewhere: true, hides: true }, LATER],
+    ['a refusal from a server that cannot say where it is', { renewal: 400, hides: true }, SIGN_IN]
+  ])('keeps a login that still works when its renewal gets %s', async (_what, { hides = false, ...options }, problem) => {
     const signIn = createMcpSignIn(browser((state) => `code=ok&state=${state}`), 200)
-    const { url } = await startServer(60, { renewal })
+    const { url, hideLoginServer } = await startServer(60, options)
     const store = testStore(newDir(), { signIn })
     store.save(site({ url }))
-    await store.signIn('web')
+    await expect(store.signIn('web')).resolves.toMatchObject({ ok: true })
+    if (hides) {
+      hideLoginServer()
+    }
     await expect(store.resolve()).resolves.toMatchObject({
       servers: { web: { headers: { Authorization: `Bearer ${SECRET}-1` } } },
       problems: []
     })
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
     try {
-      // Signing in again would not help.
-      await expect(store.resolve()).resolves.toEqual({ servers: {}, problems: [expect.stringContaining('did not answer')] })
+      await expect(store.resolve()).resolves.toEqual({ servers: {}, problems: [expect.stringContaining(problem)] })
     } finally {
       vi.mocked(Date.now).mockRestore()
     }
