@@ -11,7 +11,13 @@ export type Listing = {
 }
 
 /** What was read of one folder that the list does not have completely. */
-export type FolderPage = { files: string[]; more: boolean; failed: boolean }
+export type FolderPage = {
+  files: string[]
+  more: boolean
+  failed: boolean
+  /** The folder was not read yet. The page only keeps the row of a folder with a change. */
+  unread?: boolean
+}
 
 /** Tells which folders have to be read one by one. A folder that is not in a list with gaps was found in such a folder. */
 export function incompleteFolders(listing: Listing | null): (folder: string) => boolean {
@@ -38,7 +44,7 @@ export function filesWithPages(
   const all = new Set(files)
   const isCut = (folder: string): boolean => {
     const page = pages.get(folder)
-    return incomplete(folder) && (!page || page.more || page.failed)
+    return incomplete(folder) && (!page || page.more || page.failed || page.unread === true)
   }
   const canExist = (folder: string): boolean =>
     folder === '' || all.has(folder) || (isCut(parentOf(folder)) && canExist(parentOf(folder)))
@@ -53,24 +59,59 @@ export function filesWithPages(
   return [...all]
 }
 
+type WantedPage = [folder: string, limit: number, hasChanges: boolean]
+
 /** The incomplete folders on screen, with how many entries to read of each. The top one is read when more is asked for. */
 export function pagesToRead(
   nodes: FileNode[],
   open: ReadonlySet<string>,
   incomplete: (folder: string) => boolean,
   limits: ReadonlyMap<string, number>
-): Array<[folder: string, limit: number]> {
-  const inside = (level: FileNode[]): Array<[string, number]> =>
-    level.flatMap(({ path, children }) =>
+): WantedPage[] {
+  const inside = (level: FileNode[]): WantedPage[] =>
+    level.flatMap(({ path, children, hasChanges }) =>
       children && open.has(path)
         ? [
-            ...(incomplete(path) ? [[path, limits.get(path) ?? MAX_CATALOG_FILES] as [string, number]] : []),
+            ...(incomplete(path) ? [[path, limits.get(path) ?? MAX_CATALOG_FILES, hasChanges] as WantedPage] : []),
             ...inside(children)
           ]
         : []
     )
   const top = limits.get('')
-  return [...(top !== undefined && incomplete('') ? [['', top] as [string, number]] : []), ...inside(nodes)]
+  return [...(top !== undefined && incomplete('') ? [['', top, false] as WantedPage] : []), ...inside(nodes)]
+}
+
+/** The incomplete folders with a change somewhere in them. */
+function changedFolders(nodes: FileNode[], incomplete: (folder: string) => boolean): string[] {
+  return nodes.flatMap(({ path, children, hasChanges }) =>
+    children && hasChanges ? [...(incomplete(path) ? [path] : []), ...changedFolders(children, incomplete)] : []
+  )
+}
+
+/**
+ * Gives each incomplete folder with a change a page that names at least the folder. Without it, a new folder whose
+ * files were not read yet loses its row when the change is accepted.
+ */
+export function useChangedFolderPages(
+  nodes: FileNode[],
+  incomplete: (folder: string) => boolean,
+  setPages: Dispatch<SetStateAction<ReadonlyMap<string, FolderPage>>>
+): void {
+  useEffect(() => {
+    const changed = changedFolders(nodes, incomplete)
+    setPages((before) => {
+      const missing = changed.filter((folder) => !before.get(folder)?.files.length)
+      if (missing.length === 0) {
+        return before
+      }
+      const pages = new Map(before)
+      for (const folder of missing) {
+        const page = before.get(folder) ?? { more: false, failed: false, unread: true }
+        pages.set(folder, { ...page, files: [folder] })
+      }
+      return pages
+    })
+  }, [incomplete, nodes, setPages])
 }
 
 /** The pages without those of folders that are gone from the complete list of `folder`. Those in `kept` stay. */
@@ -92,7 +133,8 @@ function withoutGone(
 /**
  * Reads the folders in `wanted`, the JSON of `pagesToRead`, and reads them again with each new list. The page of a
  * folder that closes stays, because it can be all that keeps the row of a folder past the limit. If that folder is
- * deleted, its row stays until the user opens it and the host has no entries for it.
+ * deleted, its row stays until the user opens it and the host has no entries for it. No entries do not remove a folder
+ * with a change, because the change can be what creates it.
  */
 export function useFolderPages(
   api: { chat: Pick<ChatApi, 'folder'> } | undefined,
@@ -108,7 +150,7 @@ export function useFolderPages(
     let stopped = false
     const folders = JSON.parse(wanted) as ReturnType<typeof pagesToRead>
     const open = new Set(folders.map(([folder]) => folder))
-    for (const [folder, limit] of folders) {
+    for (const [folder, limit, hasChanges] of folders) {
       void api.chat
         .folder(root, folder, limit)
         .catch(() => null)
@@ -122,7 +164,8 @@ export function useFolderPages(
               const { files, more } = before.get(folder) ?? { files: [], more: false }
               return new Map(before).set(folder, { files, more, failed: true })
             }
-            const { files, more } = read
+            const { more } = read
+            const files = read.files.length === 0 && hasChanges ? [folder] : read.files
             const pages = more ? new Map(before) : withoutGone(before, folder, files, open)
             return pages.set(folder, { files, more, failed: false })
           })

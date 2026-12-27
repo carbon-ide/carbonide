@@ -17,6 +17,7 @@ import {
   filesWithPages,
   incompleteFolders,
   pagesToRead,
+  useChangedFolderPages,
   useFolderPages,
   type FolderPage,
   type Listing
@@ -104,11 +105,12 @@ const MORE = '//more'
 
 /** The last row of a folder that is not complete. */
 function restOf(folder: string, page: FolderPage | undefined): TreeNode[] {
+  const isRead = page !== undefined && !page.unread
   // The list already has the start of the top folder.
-  if (page ? page.more : folder === '') {
+  if (isRead ? page.more : folder === '') {
     return [{ id: `${folder}${MORE}`, label: 'Show more files' }]
   }
-  return page ? [] : [{ id: `${folder}//reading`, label: 'Reading the files', disabled: true }]
+  return isRead ? [] : [{ id: `${folder}//reading`, label: 'Reading the files', disabled: true }]
 }
 
 function treeNodes(
@@ -183,6 +185,7 @@ export function FilesPanel({
     return paths
   }, [chosen, incomplete, nodes])
   const wanted = useMemo(() => pagesToRead(nodes, open, incomplete, limits), [incomplete, limits, nodes, open])
+  useChangedFolderPages(nodes, incomplete, setPages)
   useFolderPages(visible ? api : undefined, root, listing, JSON.stringify(wanted), setPages)
   const shown = useMemo(() => {
     const rest = (folder: string): TreeNode[] => (incomplete(folder) ? restOf(folder, pages.get(folder)) : [])

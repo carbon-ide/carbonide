@@ -217,6 +217,29 @@ it.each([
   expect(screen.getByRole('treeitem', { name: focus })).toHaveFocus()
 })
 
+it.each([
+  { state: 'was read as empty', first: async () => ({ files: [], more: false }) },
+  { state: 'was not read yet', first: () => new Promise<never>(() => undefined) }
+])('keeps a new folder past the limit that $state when Accept closes it', async ({ first }) => {
+  read.mockImplementation(first)
+  const listed = { files: ['a.ts'], partial: [''] }
+  const { change, setChanges, user } = await setup(listed, { 'zebra/new.mdx': [{ runId: 'run', cwd: '/copies/1' }] })
+  act(() => screen.getByRole('treeitem', { name: /new\.mdx/ }).focus())
+  await setChanges({})
+  await change(listed)
+  expect(rows()).toEqual(['zebra', 'a.ts', 'Show more files'])
+  expect(screen.getByRole('treeitem', { name: 'zebra' })).toHaveFocus()
+  read.mockResolvedValue({ files: ['zebra/new.mdx'], more: false })
+  await user.keyboard('{Enter}')
+  expect(rows()).toEqual(['zebra', 'new.mdx', 'a.ts', 'Show more files'])
+
+  // The row does not outlive a folder that is gone when it is opened.
+  await user.keyboard('{Enter}')
+  read.mockResolvedValue({ files: [], more: false })
+  await user.keyboard('{Enter}')
+  expect(rows()).toEqual(['a.ts', 'Show more files'])
+})
+
 it('leaves out what was read in a folder whose parent is gone', async () => {
   const contents: Record<string, string[]> = {
     'z/': ['z/deep/'],
