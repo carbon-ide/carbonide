@@ -6,6 +6,7 @@ import { FRAME_URL } from '../../shared/visual'
 const TOKENS = [...THEME_COLORS.map(colorVariable), '--font-ui']
 
 const MIN_HEIGHT = 40
+/** A page that grows with its frame, such as one with 100vh and a margin, ends here. */
 const MAX_HEIGHT = 720
 
 export type FrameTheme = { dark: boolean; tokens: Record<string, string> }
@@ -31,28 +32,12 @@ addEventListener('message', ({ source, data }) => {
     for (const [name, value] of Object.entries(data.tokens)) style.setProperty(name, value)
   }
 })
-const post = (height) => parent.postMessage({ type: 'carbonide.size', height }, '*')
-let frame = innerHeight
 let page = 0
-// How much the frame just grew. Growth of the page soon after that can come from the frame.
-let grown = 0
-let settled
-let loops = 0
-addEventListener('resize', () => {
-  grown = innerHeight - frame
-  frame = innerHeight
-  clearTimeout(settled)
-  settled = setTimeout(() => { grown = 0 }, 100)
-})
 new ResizeObserver(() => {
   const height = Math.ceil(document.documentElement.getBoundingClientRect().height)
   if (height === page) return
-  // A page with a height such as 100vh and a margin grows with the frame each time, and never fits.
-  loops = grown > 0 && height - page >= grown ? loops + 1 : 0
   page = height
-  if (loops < 2) post(height)
-  // A page that grew on its own at the same moments fits after this. One that follows the frame grows only once more.
-  else if (loops === 2) setTimeout(() => post(page), 300)
+  parent.postMessage({ type: 'carbonide.size', height }, '*')
 }).observe(document.documentElement)
 }`
 
