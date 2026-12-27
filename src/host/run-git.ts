@@ -33,6 +33,19 @@ function gitEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
 export function git(
   repoCwd: string,
   args: string[],
+  timeout?: number,
+  input?: string,
+  env?: NodeJS.ProcessEnv
+): GitResult {
+  const result = gitUntrimmed(repoCwd, args, timeout, input, env)
+  // Porcelain -z records can start with a space. Trimming would drop that status byte.
+  return args.includes('-z') ? result : { ...result, stdout: result.stdout.trim() }
+}
+
+/** Like `git`, for output where the spaces at the end count, such as a patch. */
+export function gitUntrimmed(
+  repoCwd: string,
+  args: string[],
   timeout = 20_000,
   input?: string,
   env: NodeJS.ProcessEnv = {}
@@ -46,13 +59,11 @@ export function git(
     maxBuffer: MAX_OUTPUT_BYTES,
     windowsHide: true
   })
-  const stdout = result.stdout ?? ''
   const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
   return {
     ok: result.status === 0,
     status: result.status,
-    // Porcelain -z records can start with a space. Trimming would drop that status byte.
-    stdout: args.includes('-z') ? stdout : stdout.trim(),
+    stdout: result.stdout ?? '',
     stderr:
       errorCode === 'ETIMEDOUT'
         ? `Git took longer than ${timeout / 1000} seconds.`

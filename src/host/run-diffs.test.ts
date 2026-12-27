@@ -193,6 +193,15 @@ it.runIf(canLinkToDevice)('does not read what a link in the place of a git-lfs f
   expect(hashRegularFile('/dev/zero')).toBeNull()
 })
 
+it('keeps the spaces at the end of the last patch', () => {
+  const project = initGitProject('one')
+  commitFiles(project, { 'last.txt': 'old\n\n' })
+  const opened = openCheckpoints(project)
+  writeFileSync(join(opened.cwd, 'last.txt'), 'new  \n\n')
+  const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+  expect(diff.ok && diff.files[0]?.patch).toBe('@@ -1,2 +1,2 @@\n-old\n+new  \n ')
+})
+
 describe('the commits of a run', () => {
   it.skipIf(process.platform === 'win32')('are read without the program that the project names for signatures', () => {
     const project = initGitProject('one')

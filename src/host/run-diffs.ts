@@ -5,7 +5,7 @@ import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, repositoryArgs, type Checkpoints } from './checkpoints'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
-import { git } from './run-git'
+import { git, gitUntrimmed } from './run-git'
 
 const TIMEOUT_MS = 60_000
 const MAX_COMMITS = 50
@@ -24,8 +24,8 @@ type RawChange = {
   sameContent?: boolean
 }
 
-function read(run: RunWorkspace, args: string[], fallback: string): string {
-  const result = git(run.folder, [...repositoryArgs(run), ...args], TIMEOUT_MS)
+function read(run: RunWorkspace, args: string[], fallback: string, runGit = git): string {
+  const result = runGit(run.folder, [...repositoryArgs(run), ...args], TIMEOUT_MS)
   if (!result.ok) {
     throw new Error(result.stderr || fallback)
   }
@@ -198,7 +198,7 @@ function diffTrees(
     '--dst-prefix=b/',
     ...(hideWhitespace ? ['--ignore-all-space'] : [])
   ]
-  const sections = patchSections(read(run, [...args, from, to], 'The changes could not be read.'))
+  const sections = patchSections(read(run, [...args, from, to], 'The changes could not be read.', gitUntrimmed))
   let total = 0
   return changes.flatMap((change) => {
     const shown = shownPath(run.prefix, change.path)
