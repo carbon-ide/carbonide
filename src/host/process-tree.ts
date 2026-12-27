@@ -397,8 +397,11 @@ export type ProcessTree = {
    * processes whose number is still in use.
    */
   left: () => ProcessRoot[]
-  /** What the last call of `end` saw of the target. Null when it got no complete list. */
-  shown: () => ProcessEntry[] | null
+  /**
+   * What was left in the last complete list of `end` that was begun after the last signal. Empty without such a list,
+   * because what just got a signal can be gone.
+   */
+  shown: () => ProcessEntry[]
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
@@ -421,7 +424,9 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   let last: ProcessEntry[] = []
   /** The processes of the target in the last complete list. */
   let leftover: ProcessEntry[] = []
-  let shown: ProcessEntry[] | null = null
+  let shown: ProcessEntry[] = []
+  /** Whether a signal was sent since the last list was begun. */
+  let signalled = false
   /**
    * Takes the place of the roots of the target after a `later` call. A complete list leaves only what it found. Without
    * a list, a root whose number was free counts as ended for good, whoever gets that number afterwards.
@@ -486,6 +491,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return { found, sure }
   }
 
+  function send(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
+    signalled = true
+    shown = []
+    signal(pid, name)
+  }
+
   function wasKilled(pid: number, started: string | undefined): boolean {
     const starts = killed.get(pid) ?? []
     // Without both starts, nothing tells the process that was killed from a later one.
@@ -496,7 +507,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   function kill(pid: number, started: string | undefined): void {
     if (!wasKilled(pid, started)) {
       killed.set(pid, [...(killed.get(pid) ?? []), started])
-      signal(pid, 'SIGKILL')
+      send(pid, 'SIGKILL')
     }
   }
 
@@ -541,7 +552,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       kill(pid, started)
     } else if (!asked.has(id) && !wasKilled(pid, started)) {
       asked.add(id)
-      signal(pid, 'SIGTERM')
+      send(pid, 'SIGTERM')
     }
   }
 
@@ -549,7 +560,6 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     const deadline = Date.now() + timeoutMs
     const timeLeft = (): number => Math.max(1, deadline - Date.now())
     let killing: Promise<unknown> = Promise.resolve()
-    shown = null
     if (force) {
       killFrom = 0
     }
@@ -580,6 +590,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       timeoutMs - Math.min(ROOT_CHECK_MS, timeoutMs / 2)
     )
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
+      signalled = false
       const listing = find(deadline - Date.now(), later)
       // A slow list must not hold back a SIGKILL that is due.
       const timer =
@@ -624,7 +635,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       const { found, sure } = list
       hasList = true
       completeLists += 1
-      shown = found
+      shown = signalled ? [] : found
       if (found.length === 0) {
         last = []
         return 'gone'

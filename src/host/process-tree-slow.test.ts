@@ -1,6 +1,8 @@
 import type { ChildProcess, execFile } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createHostRuntime } from '../main/host'
+import { HOST_MESSAGE } from '../shared/ipc'
 import { onAgentProcesses, startAgentProcess } from './adapters/agent-process'
 import { attachHarnessChild } from './adapters/child'
 import {
@@ -691,14 +693,72 @@ describe('ending processes where the list is made by a program', () => {
       expect(signals().filter(([pid]) => pid === 503)).toEqual([[503, 'SIGTERM'], [503, 'SIGKILL']])
     })
 
-    it('names what a complete list showed, and nothing when the last look got no list', async () => {
+    it('names nothing that just got a signal until a newer list shows it', async () => {
       const tree = processTree(() => ({ roots: [root], tags: [] }))
+      show('501 4 1000 node.exe')
+      listTimes = [50, Infinity]
+      await result(tree.end(1500, { later: true }))
+      expect(signals()).not.toEqual([])
+      expect(tree.shown()).toEqual([])
+      listTimes = [50]
+      await result(tree.end(1500, { later: true }))
+      expect(tree.shown()).toMatchObject([{ pid: 501, name: 'node.exe' }])
+    })
+
+    it('names what is left when an action is refused again, although each list takes longer than the action', async () => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const children: EventEmitter[] = []
+      const ports: EventEmitter[] = []
+      const runtime = createHostRuntime({
+        processTree,
+        fork: () => {
+          const child = Object.assign(new EventEmitter(), { postMessage: () => undefined, kill: () => true })
+          children.push(child)
+          return child
+        },
+        createChannel: () => {
+          const port = Object.assign(new EventEmitter(), { start: () => undefined, postMessage: () => undefined })
+          ports.push(port)
+          return { port1: {} as never, port2: port as never }
+        }
+      })
       show('501 4 1000 sudo.exe')
-      await result(tree.end(1500, { later: true }))
-      expect(tree.shown()).toMatchObject([{ pid: 501, name: 'sudo.exe' }])
-      listTimes = [Infinity]
-      await result(tree.end(1500, { later: true }))
-      expect(tree.shown()).toBeNull()
+      listTimes = [5000]
+      vi.mocked(process.kill).mockImplementation(() => {
+        throw Object.assign(new Error('not allowed'), { code: 'EPERM' })
+      })
+      runtime.start()
+      const processes = { type: HOST_MESSAGE.processes, host: { pid: 500, startedAt: 500, started: '500' }, agents: [root] }
+      children[0]?.emit('message', processes)
+      const run = {
+        id: 'run-1',
+        projectRoot: '/tmp/project',
+        canonicalRoot: '/tmp/project',
+        cwd: '/tmp/runs/run-1/tree',
+        isolation: 'copy',
+        warning: null,
+        status: 'review',
+        changed: [],
+        changes: [],
+        settled: null,
+        copyLeft: false,
+        backups: [],
+        projectMissing: false
+      }
+      const event = { type: 'agent-run.updated', payload: { runs: [run] } }
+      ports[0]?.emit('message', { data: { type: HOST_MESSAGE.event, event } })
+      children[0]?.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(ports).toHaveLength(2)
+
+      for (const named of ['end the process of that agent yourself', 'end sudo.exe (process 501) yourself']) {
+        const accepted = runtime.acceptAgentRun('run-1')
+        await vi.advanceTimersByTimeAsync(4000)
+        await expect(accepted).resolves.toEqual({ ok: false, error: expect.stringContaining(named) })
+        // The look goes on and ends, so the next try starts a new one.
+        await vi.advanceTimersByTimeAsync(1500)
+      }
+      report.mockRestore()
     })
 
     it('ends what the host started once its exit is seen, also when a look came before that', async () => {

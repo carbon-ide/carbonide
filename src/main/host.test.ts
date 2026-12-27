@@ -425,8 +425,8 @@ describe('createHostRuntime', () => {
       const targets: Array<() => ProcessTarget> = []
       /** What the process trees know to be left. */
       const left: ProcessRoot[] = []
-      /** What the last look saw, or null when it got no complete list. */
-      const list: { shown: ProcessEntry[] | null } = { shown: null }
+      /** What a list showed to be left after the last signals. */
+      const list: { shown: ProcessEntry[] } = { shown: [] }
       /** One for each call of `endProcesses`. */
       const finishers: Array<(result: EndResult) => void> = []
       const endProcesses = vi.fn(

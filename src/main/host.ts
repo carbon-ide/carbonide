@@ -192,7 +192,7 @@ type HostProcesses = {
 
 type HostTree = Pick<ProcessTree, 'end' | 'left' | 'shown'>
 
-/** What the last look showed to be left, so that the user can find and end it. */
+/** What is known to be left, so that the user can find and end it. */
 function processNames(hosts: HostProcesses[]): string {
   const shown = hosts.flatMap(({ tree }) => tree?.shown() ?? [])
   if (shown.length === 0) {
@@ -440,12 +440,12 @@ export function createHostRuntime(options: {
     return result
   }
 
-  /** After a look that got no complete list, the next one has more time, for a computer that lists slowly. */
+  /** Each look has more time than the last one, for a computer that is slow to list its processes. */
   function noteWriters(left: HostProcesses, gone: boolean, lastMs: number): void {
     if (gone) {
       oldWriters.delete(left)
     } else {
-      oldWriters.set(left, left.tree?.shown() ? lastMs : Math.min(lastMs * 2, LONGEST_LIST_MS))
+      oldWriters.set(left, Math.min(lastMs * 2, LONGEST_LIST_MS))
     }
   }
 
