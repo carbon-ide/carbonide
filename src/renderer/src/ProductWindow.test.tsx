@@ -1040,7 +1040,7 @@ describe('ProductWindow', () => {
       window.carbonide.briefs.get = vi.fn().mockResolvedValue(first)
       const user = userEvent.setup()
       render(<ProductWindow />)
-      await user.click(screen.getByRole('button', { name: 'Open project' }))
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
       await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
       const update = (fields: Partial<BriefSnapshot>): void =>
         act(() => {
