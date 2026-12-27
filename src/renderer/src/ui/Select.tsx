@@ -212,9 +212,27 @@ export function Select({
   )
 }
 
-/** The focus stays on the button, so the browser does not scroll the list by itself. */
+/**
+ * The focus stays on the button, so the browser does not scroll the list by itself. `scrollIntoView` would also scroll
+ * the panels around the list, and from a sticky toolbar it can send the chat back to its start.
+ */
 function showOption(option: Element | null | undefined): void {
-  option?.scrollIntoView?.({ block: 'nearest' })
+  const list = option?.closest('.ui-select__list')
+  if (option && list) {
+    scrollInside(list, option)
+  }
+}
+
+/** Scrolls only the box, and only as far as the target needs. */
+function scrollInside(box: Element, target: Element): void {
+  const top = box.getBoundingClientRect().top + box.clientTop
+  const bottom = top + box.clientHeight
+  const rect = target.getBoundingClientRect()
+  if (rect.top < top) {
+    box.scrollTop -= top - rect.top
+  } else if (rect.bottom > bottom) {
+    box.scrollTop += rect.bottom - bottom
+  }
 }
 
 function firstEnabled(options: SelectOption[], value: string): number | null {

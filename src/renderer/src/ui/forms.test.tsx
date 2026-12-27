@@ -1,6 +1,6 @@
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Button } from './Button'
 import { Checkbox } from './Checkbox'
 import { Field } from './Field'
@@ -260,27 +260,56 @@ describe('Select', () => {
     expect(screen.getByRole('button', { name: 'After' })).toHaveFocus()
   })
 
-  it('scrolls to the chosen option when it opens and to each one that the keys reach', async () => {
-    const user = userEvent.setup()
-    const scrolled: Array<string | null> = []
-    const original = Element.prototype.scrollIntoView
-    Element.prototype.scrollIntoView = function (this: Element) {
-      scrolled.push(this.textContent)
+  describe('with a list that is too long to show', () => {
+    const OPTION = 30
+    const LIST = 60
+    const PANEL = 100
+    const many = Array.from({ length: 6 }, (_, index) => ({ value: `${index}`, label: `Option ${index}` }))
+
+    // jsdom has no layout. The list shows two options at a time and starts 80px down a panel that shows 100px.
+    function layOut(): void {
+      vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
+        return this.matches('.ui-select__list') ? LIST : PANEL
+      })
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        const list = this.closest('.ui-select__list')
+        if (!list) {
+          return { top: 0, bottom: PANEL } as DOMRect
+        }
+        const start = 80 - screen.getByTestId('panel').scrollTop
+        if (this === list) {
+          return { top: start, bottom: start + LIST } as DOMRect
+        }
+        const top = start + [...list.children].indexOf(this) * OPTION - list.scrollTop
+        return { top, bottom: top + OPTION } as DOMRect
+      })
     }
-    try {
-      render(<Select label="Theme" options={options} value="docs" />)
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('scrolls the list, but not the panel around it, to the chosen option and to those the keys reach', async () => {
+      const user = userEvent.setup()
+      layOut()
+      render(
+        <div data-testid="panel">
+          <Select label="Theme" options={many} value="3" />
+        </div>
+      )
       screen.getByRole('combobox', { name: 'Theme' }).focus()
-      expect(scrolled).toEqual([])
       await user.keyboard('{ArrowDown}')
-      expect(scrolled).toEqual(['Docs'])
+      const list = screen.getByRole('listbox')
+      expect(list.scrollTop).toBe(60)
       await user.keyboard('{ArrowDown}')
-      expect(scrolled).toEqual(['Docs', 'Graphite'])
+      expect(list.scrollTop).toBe(90)
+      await user.keyboard('{ArrowUp}{ArrowUp}')
+      expect(list.scrollTop).toBe(60)
       // The list must not move under the mouse.
-      await user.hover(screen.getByRole('option', { name: 'Docs' }))
-      expect(scrolled).toHaveLength(2)
-    } finally {
-      Element.prototype.scrollIntoView = original
-    }
+      await user.hover(screen.getByRole('option', { name: 'Option 0' }))
+      expect(list.scrollTop).toBe(60)
+      expect(screen.getByTestId('panel').scrollTop).toBe(0)
+    })
   })
 
   it('does not point at a missing option when none are enabled', async () => {
