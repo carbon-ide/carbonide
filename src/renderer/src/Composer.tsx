@@ -217,7 +217,9 @@ export function Composer({
   }
 
   /** `pasted` is the message and its selection at the time of the paste, when the text comes later than that. */
-  const insertText = (text: string, pasted?: Selection & { value: string }): void => {
+  const insertText = (inserted: string, pasted?: Selection & { value: string }): void => {
+    // The text field has only this kind of line break, and the cursor is counted in its text.
+    const text = inserted.replace(/\r\n?/g, '\n')
     const caret = input.current?.selectionStart ?? latest.current.text.length
     const selected = { start: caret, end: input.current?.selectionEnd ?? caret }
     // When the user edited that very place, nothing is replaced and the text goes to the caret.
@@ -302,8 +304,7 @@ export function Composer({
       event.preventDefault()
       setDraft((current) => withThreads(current, threads))
       if (!text || !attachLarge(text, at)) {
-        // The text field has only this kind of line break, and the cursor is counted in its text.
-        insertText(text.replace(/\r\n?/g, '\n'))
+        insertText(text)
       }
       return
     }

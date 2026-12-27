@@ -237,6 +237,22 @@ describe('attachments', () => {
     expect(api.send).not.toHaveBeenCalled()
   })
 
+  it('pastes line breaks from Windows with the shortcut, and the next paste lands at the cursor', async () => {
+    const { api, user } = await setup()
+    vi.spyOn(navigator.clipboard, 'readText').mockResolvedValue('a\r\nb\r')
+    await user.type(message(), 'Do now')
+    message().setSelectionRange(3, 3)
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(message()).toHaveValue('Do a\nb\nnow'))
+    expect([message().selectionStart, message().selectionEnd]).toEqual([7, 7])
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    await waitFor(() => expect(message()).toHaveValue('Do a\nb\na\nb\nnow'))
+    expect([message().selectionStart, message().selectionEnd]).toEqual([11, 11])
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    // The text field hides a wrong line break, and the agent would get it.
+    expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Do a\nb\na\nb\nnow' }))
+  })
+
   it('waits for the clipboard before it sends, and drops its text when another project opens', async () => {
     const { api, user, openProject } = await setup()
     let answer: (text: string) => void = () => undefined
