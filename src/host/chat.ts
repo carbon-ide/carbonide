@@ -35,6 +35,7 @@ import {
   type ModelChoice
 } from '../shared/chat'
 import { OWN_MCP_SERVER } from '../shared/mcp'
+import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import { visualMessage } from '../shared/visual'
 import type { SessionHost } from './adapters/session'
 import type { AgentRunHost } from './agent-runs'
@@ -55,6 +56,8 @@ import {
   windowRoom,
   type HistoryMessage
 } from './handoff'
+import { createMcpApps } from './mcp-apps'
+import { connectMcp, type ConnectMcp } from './mcp-client'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
 import { buildVisual, type VisualInput } from './visuals'
@@ -66,6 +69,8 @@ export type ChatHost = {
   control: (request: ChatControlRequest) => Promise<ChatResult>
   stop: (chatId: string) => ChatResult
   answer: (request: ChatAnswerRequest) => ChatResult
+  /** Does what the page of an MCP server asks for. Resolves when it is done, which can wait for the user. */
+  app: (request: ChatAppRequest) => Promise<ChatAppResult>
   /** The agent of the chat, or the one its first turn would use. */
   agent: (chatId: string) => Promise<ChatAgentResult>
   /** Handles an event of a chat's session. Returns false when no chat owns that session. */
@@ -88,6 +93,7 @@ export type ChatHostOptions = {
   home?: string
   /** How long a delegate tool waits for its task before the agent has to ask again. */
   delegateWaitMs?: number
+  connectMcp?: ConnectMcp
 }
 
 type ReadyAgent = ChatAgent & { capabilities: AdapterCapabilities }
@@ -174,6 +180,8 @@ type Turn = {
   permissionMode: PermissionMode
   /** The models that the user named for child threads. */
   delegateTo: ModelChoice[]
+  /** The servers from the settings whose pages the thread can show. */
+  appServers: AdapterMcpServers
 }
 
 type Started = {
@@ -341,6 +349,19 @@ function offeredServers(
   }
 }
 
+/** The window gets the input and the result of an MCP call only together with a page that shows them. */
+function withoutMcpData(event: AdapterEvent): AdapterEvent {
+  if (event.type === 'tool') {
+    const { mcp: _mcp, ...rest } = event
+    return rest
+  }
+  if (event.type === 'tool.ended') {
+    const { result: _result, ...rest } = event
+    return rest
+  }
+  return event
+}
+
 /** Null for a detached HEAD, and without git. */
 async function projectBranch(root: string): Promise<string | null> {
   return /^refs\/heads\/(\S+)/.exec((await gitHead(root)) ?? '')?.[1] ?? null
@@ -422,6 +443,23 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     stop: (chatId) => stopTurn(chatId),
     lastReply: (chatId) => chats.get(chatId)?.history.filter(({ role }) => role === 'agent').at(-1)?.text ?? null,
     show: showVisual
+  })
+
+  const apps = createMcpApps({
+    connect: options.connectMcp ?? connectMcp,
+    turnOf: (chatId) => {
+      const turn = chats.get(chatId)?.turn
+      const cwd = turn?.runId ? agentRuns.folder(turn.runId) : null
+      return turn?.sessionId && !turn.cancelled && cwd
+        ? { key: turn.key, sessionId: turn.sessionId, cwd, servers: turn.appServers }
+        : null
+    },
+    publish: (event) => {
+      // A page can arrive after its turn, and then the project may be closed.
+      if (chats.has(event.chatId)) {
+        publish(event)
+      }
+    }
   })
 
   /** The agent waits for the reply, so it hears at once which images are missing. */
@@ -829,6 +867,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const takesServers = sessions.takesMcpServers(next.provider)
     const offered = offeredServers(request, next, takesServers)
+    // Only these two say which server a call went to and what it got back.
+    turn.appServers = next.provider === 'claude' || next.provider === 'codex' ? offered.servers : {}
     const [branch, ownServers] = await Promise.all([
       projectBranch(chat.root),
       (request.delegates || request.visuals) && takesServers
@@ -905,7 +945,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       files: new Map(),
       answers: new Map(),
       permissionMode: request?.permissionMode ?? DEFAULT_MODE,
-      delegateTo: request?.delegateTo ?? []
+      delegateTo: request?.delegateTo ?? [],
+      appServers: {}
     }
     chat.turn = turn
     return turn
@@ -999,6 +1040,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (chat.turn === turn) {
         chat.turn = null
       }
+      apps.ended(chat.id, turn.key)
     }
     if (!result.ok && !chat.session && !chat.turn) {
       // Nothing started, so the next turn can go to another vendor.
@@ -1072,7 +1114,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       const stopped = [stopTurn(chatId), delegation.stopTasks(chatId)]
       return stopped.includes(true) ? { ok: true } : failed(NO_TURN)
     },
+    app: apps.run,
     answer: (request) => {
+      const forApp = apps.answer(request)
+      if (forApp) {
+        return forApp
+      }
       const asking = chats.get(request.chatId)
       const delegated = delegation.answer(request)
       if (delegated) {
@@ -1200,12 +1247,16 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (chat.turn === turn) {
           chat.turn = null
         }
+        apps.ended(chat.id, turn.key)
         if (turn.runId) {
           void reviewRun(turn.runId, turn)
         }
       }
+      if (event.type === 'tool' || event.type === 'tool.ended') {
+        apps.follow(chat.id, event)
+      }
       if (!chat.released) {
-        publish({ chatId: chat.id, event })
+        publish({ chatId: chat.id, event: withoutMcpData(event) })
       }
       if (event.type === 'session.ended') {
         delegation.ended(chat.id, event)
@@ -1233,6 +1284,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     },
     close: () => {
       delegation.close()
+      apps.close()
       for (const chat of chats.values()) {
         forgetHistory(chat)
       }

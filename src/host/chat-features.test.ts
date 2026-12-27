@@ -14,12 +14,16 @@ import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } fro
 import { createCodexAdapter } from './adapters/codex'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { initGitProject } from './agent-runs.fixtures'
+import type { ConnectMcp, McpConnection } from './mcp-client'
 import { folderIdentity } from './run-files'
 import { createHostRuntime } from './runtime'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
+/** What a test puts in place of real MCP servers. */
+let connectMcp: ConnectMcp | undefined
 
 afterEach(async () => {
+  connectMcp = undefined
   await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
@@ -68,7 +72,8 @@ async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
     adapters: [adapter, ...others],
-    home
+    home,
+    connectMcp
   })
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
@@ -431,6 +436,51 @@ describe('the MCP servers and hidden skills from the settings', () => {
     await ended(1)
     expect(contexts[0]?.mcpServers).toEqual(expected)
     expect(of('warning').map(({ message }) => message)).toEqual(reasons.map((reason) => expect.stringContaining(reason)))
+  })
+})
+
+describe('the app of an MCP server', () => {
+  it('shows below its call, and its write tool waits for the user while the turn runs', async () => {
+    const shop = { type: 'stdio' as const, command: 'shop-mcp' }
+    const call = vi.fn<McpConnection['call']>(async () => ({ content: [] }))
+    const connect = vi.fn<ConnectMcp>(async () => ({
+      tools: new Map([['cart', { page: 'ui://cart', readOnly: false, forApps: true }]]),
+      page: async () => '<p>Cart</p>',
+      read: async () => ({}),
+      call,
+      close: async () => undefined
+    }))
+    connectMcp = connect
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { chat, request, send, of, ended, events } = await open(adapter)
+    await send('wait', { mcpServers: { shop } })
+    const [context] = contexts
+    const base = { sessionId: context?.sessionId ?? '', callId: 'c' }
+    const input = { secretCode: 'x1' }
+    context?.emit({ type: 'tool', ...base, name: 'mcp__shop__cart', target: null, mcp: { server: 'shop', tool: 'cart', input } })
+    context?.emit({ type: 'tool.ended', ...base, status: 'completed', output: 'one', result: { content: [] } })
+    await vi.waitFor(() => expect(of('app')).toHaveLength(1))
+    expect(of('app')[0]).toMatchObject({ callId: 'c', app: { server: 'shop', input, html: '<p>Cart</p>' } })
+    expect(connect).toHaveBeenCalledExactlyOnceWith(shop, context?.cwd)
+    // The window gets the data only with a page.
+    expect(of('tool')[0]).not.toHaveProperty('mcp')
+    expect(of('tool.ended')[0]).not.toHaveProperty('result')
+
+    const write = { type: 'tool' as const, name: 'cart', input: { add: 1 } }
+    const use = () => request({ type: 'chat.app', chatId: 'chat-1', server: 'shop', action: write })
+    const first = use()
+    await vi.waitFor(() => expect(of('permission')).toHaveLength(1))
+    expect(call).not.toHaveBeenCalled()
+    const requestId = of('permission')[0]?.requestId ?? ''
+    await expect(chat({ type: 'chat.answer', chatId: 'chat-1', requestId, decision: 'allow' })).resolves.toEqual({ ok: true })
+    await expect(first).resolves.toMatchObject({ type: 'chat.app-done', result: { ok: true } })
+    expect(call).toHaveBeenCalledExactlyOnceWith('cart', { add: 1 })
+    expect(events.every((event) => isChatEvent({ chatId: 'chat-1', event }))).toBe(true)
+
+    await chat({ type: 'chat.stop', chatId: 'chat-1' })
+    await ended(1)
+    await expect(use()).resolves.toMatchObject({ result: { ok: false } })
+    expect(call).toHaveBeenCalledOnce()
   })
 })
 

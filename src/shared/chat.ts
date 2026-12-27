@@ -17,6 +17,7 @@ import {
   type PermissionMode
 } from './adapters'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import type { ChatAppRequest, ChatAppResult } from './mcp-apps'
 
 /** The longest message a user can type, in characters. */
 export const MESSAGE_LIMIT = 120_000
@@ -323,6 +324,8 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  /** Does what the page of an MCP server asks for. It can wait for the user, who gets a permission request. */
+  app: (request: ChatAppRequest) => Promise<ChatAppResult>
   catalog: (root: string) => Promise<ChatCatalog>
   /** The agents on this computer and their models. This asks each vendor, so it can take a few seconds. */
   agents: () => Promise<AdapterDescriptor[]>
@@ -371,6 +374,8 @@ export type FilesApi = {
   /** Saves contents that have no file yet, so the agent can open them by path. */
   save: (name: string, data: Uint8Array) => Promise<FilesResult>
   pick: (what: 'files' | 'folder') => Promise<FilesResult>
+  /** Asks the user where to save a file from the page of an MCP server. `data` is Base64. */
+  export: (name: string, data: string) => Promise<ChatResult>
   preview: (request: PreviewRequest) => Promise<PreviewResult>
 }
 

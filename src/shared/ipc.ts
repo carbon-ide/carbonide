@@ -37,6 +37,7 @@ import {
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { parseChatKeys, type ChatKeyChanges } from './keys'
 import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
+import { isChatAppRequest, type ChatAppRequest, type ChatAppResult } from './mcp-apps'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -147,6 +148,7 @@ export const IPC_CHANNELS = {
   chatControl: 'carbonide:chat:control',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
+  chatApp: 'carbonide:chat:app',
   chatCatalog: 'carbonide:chat:catalog',
   chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
@@ -155,6 +157,7 @@ export const IPC_CHANNELS = {
   filesDescribe: 'carbonide:files:describe',
   filesSave: 'carbonide:files:save',
   filesPick: 'carbonide:files:pick',
+  filesExport: 'carbonide:files:export',
   filesPreview: 'carbonide:files:preview',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
@@ -365,6 +368,7 @@ export type HostRequest =
   | { id: string; type: 'chat.catalog'; root: string }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
+  | ({ id: string; type: 'chat.app' } & ChatAppRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
@@ -419,6 +423,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatSendResult }
+  | { id: string; type: 'chat.app-done'; result: ChatAppResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   /** The catalog was not read. An empty one would say that there are no files and skills. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }
@@ -564,7 +569,8 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
-    (request.type === 'chat.answer' && isChatAnswerRequest(request))
+    (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
+    (request.type === 'chat.app' && isChatAppRequest(request))
   )
 }
 

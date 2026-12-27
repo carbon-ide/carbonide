@@ -2,6 +2,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   readdirSync,
   realpathSync,
   rmSync,
@@ -28,9 +29,11 @@ const { handlers } = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
+  app: { getPath: () => '/downloads' },
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
+    showSaveDialog: vi.fn(),
     showMessageBox: vi.fn(),
     showMessageBoxSync: vi.fn()
   },
@@ -82,6 +85,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
+      useChatApp: async () => ({ ok: true }),
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
       onChatEvent: () => undefined
     }
@@ -411,6 +415,36 @@ describe('chat IPC', () => {
     expect(answerChat).not.toHaveBeenCalled()
     await handlers.get(IPC_CHANNELS.chatAnswer)?.({}, { chatId: 'chat-1', requestId: 'r', answer: '', files: ['/a.png'] })
     expect(answerChat).toHaveBeenCalledOnce()
+  })
+
+  it('passes the wishes of an app on, and saves its file only where the user chooses', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const useChatApp = vi.fn(async () => ({ ok: true as const, result: 1 }))
+    context.host.useChatApp = useChatApp
+    handlers.clear()
+    registerIpc(context)
+    const call = (channel: string, ...args: unknown[]) => handlers.get(channel)?.({}, ...args)
+
+    const wish = { chatId: 'c', server: 'shop', action: { type: 'tool', name: 'order', input: {} } }
+    await expect(call(IPC_CHANNELS.chatApp, wish)).resolves.toEqual({ ok: true, result: 1 })
+    for (const action of [{ type: 'shell' }, { type: 'tool', name: 'order' }, { type: 'message', text: ' ' }, null]) {
+      await expect(call(IPC_CHANNELS.chatApp, { ...wish, action })).resolves.toMatchObject({ ok: false })
+    }
+    expect(useChatApp).toHaveBeenCalledExactlyOnceWith(wish)
+    useChatApp.mockRejectedValueOnce(new Error('The host exited'))
+    await expect(call(IPC_CHANNELS.chatApp, wish)).resolves.toEqual({ ok: false, error: 'The host exited' })
+
+    const save = vi.mocked(dialog.showSaveDialog)
+    const path = join(dir, 'chosen.txt')
+    save.mockResolvedValueOnce({ canceled: false, filePath: path })
+    await expect(call(IPC_CHANNELS.filesExport, '../../.bashrc', 'SGk=')).resolves.toEqual({ ok: true })
+    expect(readFileSync(path, 'utf8')).toBe('Hi')
+    expect(save).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: join('/downloads', 'bashrc') }))
+    save.mockResolvedValueOnce({ canceled: true, filePath: '' })
+    await expect(call(IPC_CHANNELS.filesExport, 'a.txt', 'SGk=')).resolves.toMatchObject({ ok: false })
+    await expect(call(IPC_CHANNELS.filesExport, 'a.txt', 'not base64!')).resolves.toMatchObject({ ok: false })
+    expect(save).toHaveBeenCalledTimes(2)
   })
 
   it('returns the chosen files, or none when the user cancels', async () => {

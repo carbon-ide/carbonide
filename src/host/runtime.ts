@@ -45,6 +45,7 @@ import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
 import { readChatCatalog } from './chat-catalog'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
@@ -85,6 +86,7 @@ export type HostRuntimeOptions = {
   briefMarkDelayMs?: number
   gitPollMs?: number
   delegateWaitMs?: number
+  connectMcp?: ConnectMcp
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
   /** The home folder with the user's own skills and MCP servers. */
@@ -187,7 +189,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     },
     publishRuns,
     home: options.home,
-    delegateWaitMs: options.delegateWaitMs
+    delegateWaitMs: options.delegateWaitMs,
+    connectMcp: options.connectMcp
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -597,6 +600,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'chat.answer') {
       send({ id: request.id, type: 'chat.done', result: chat.answer(request) })
+      return
+    }
+
+    if (request.type === 'chat.app') {
+      send({ id: request.id, type: 'chat.app-done', result: await chat.app(request) })
       return
     }
 

@@ -1,3 +1,4 @@
+import { isMcpApp, type McpApp, type McpCall, type McpToolResult } from './mcp-apps'
 import { isVisual, type Visual } from './visual'
 
 export const ADAPTER_PROVIDERS =['claude', 'codex', 'cursor', 'fake'] as const
@@ -243,6 +244,8 @@ export type AdapterEvent =
       target: string | null
       /** The subagent that made the call, when the vendor names it. */
       subagentId?: string
+      /** Set for a tool of an MCP server. It is only for the host, and the window does not get it. */
+      mcp?: McpCall
     }
   /** More output of a call that still runs. */
   | { type: 'tool.output'; sessionId: string; callId: string; text: string }
@@ -256,7 +259,11 @@ export type AdapterEvent =
       exitCode?: number
       /** What the call changed in files, as a unified diff. */
       diff?: string
+      /** What the MCP server answered. Like `mcp` of the call, it is only for the host. */
+      result?: McpToolResult
     }
+  /** The MCP server has a page for this call. It can come after the end of the turn. */
+  | { type: 'app'; sessionId: string; callId: string; app: McpApp }
   | {
       type: 'subagent'
       sessionId: string
@@ -275,6 +282,8 @@ export type AdapterEvent =
       subagent?: string
       /** Carbonide asks whether the agent may start a child thread. */
       delegate?: true
+      /** What the page of an MCP server wants to do, such as "save a file". `tool` is then the name of the server. */
+      app?: string
     }
   | {
       type: 'question'
@@ -636,7 +645,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       typeof event.tool === 'string' &&
       typeof event.detail === 'string' &&
       (event.subagent === undefined || typeof event.subagent === 'string') &&
-      (event.delegate === undefined || event.delegate === true)
+      (event.delegate === undefined || event.delegate === true) &&
+      (event.app === undefined || isNonEmptyString(event.app))
     )
   }
   if (event.type === 'question') {
@@ -676,6 +686,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'media') {
     return typeof event.path === 'string' && event.path.length > 0
+  }
+  if (event.type === 'app') {
+    return isNonEmptyString(event.callId) && isMcpApp(event.app)
   }
   if (event.type === 'visual') {
     return isVisual(event)

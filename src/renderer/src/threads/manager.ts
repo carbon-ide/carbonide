@@ -27,6 +27,7 @@ import {
   type ModelChoice
 } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
+import type { ChatAppResult, McpAppAction } from '../../../shared/mcp-apps'
 import {
   EMPTY_DRAFT,
   EMPTY_THREAD_STORE,
@@ -167,6 +168,8 @@ const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
 /** These say something about the agent of a thread, and nothing about a turn that may be over. */
 const WITHOUT_TURN: ReadonlyArray<ChatEvent['event']['type']> = [
   'warning',
+  // The page of a call can arrive after the turn that made the call.
+  'app',
   'chat.agent',
   'context-usage',
   'goal',
@@ -2152,6 +2155,25 @@ export function createThreadManager(options: ThreadManagerOptions) {
           }
         }
       }
+    },
+
+    /** Does what the page of an MCP server asks for. The host asks the user first when that is needed. */
+    useApp: async (id: string, server: string, action: McpAppAction): Promise<ChatAppResult> => {
+      const over = { ok: false as const, error: 'The session is not running.' }
+      if (!find(id)?.running) {
+        return over
+      }
+      const result = await chat
+        .app({ chatId: id, server, action })
+        .catch((error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))
+      if (result.ok && action.type === 'message') {
+        // The user allowed it for this turn and not for a new one.
+        if (disposed || !find(id)?.running) {
+          return over
+        }
+        dispatch(id, { ...EMPTY_MESSAGE, text: action.text }, 'steer')
+      }
+      return result
     },
 
     /** Declines a request with the message that the user is writing. */

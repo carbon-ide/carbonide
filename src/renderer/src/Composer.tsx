@@ -134,7 +134,10 @@ export function Composer({
   const delegateModels = isSideQuestion ? [] : suggestedModels(draft.text, chat.delegateModels).slice(0, MAX_SUGGESTED)
   /** A typed message declines this request and says what to do instead. */
   const approval =
-    status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
+    status === 'running' && !isSideQuestion
+      ? // The page of an MCP server takes no words, and the message is meant for the agent.
+        asks.find((ask) => ask.type === 'permission' && !ask.app)
+      : undefined
   const declining = approval !== undefined && answering.includes(approval.requestId)
   const [caret, setCaret] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)

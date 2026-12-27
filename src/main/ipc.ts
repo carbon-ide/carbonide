@@ -1,5 +1,6 @@
-import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
-import { isAbsolute } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
+import { writeFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import {
   IPC_CHANNELS,
   isChatAnswerRequest,
@@ -29,6 +30,7 @@ import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
 import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
+import { isChatAppRequest, isFileData, safeFileName, type ChatAppResult } from '../shared/mcp-apps'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -416,6 +418,17 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
 
+  ipcMain.handle(IPC_CHANNELS.chatApp, async (_event, request: unknown): Promise<ChatAppResult> => {
+    if (!isChatAppRequest(request)) {
+      return { ok: false, error: 'That request of the app is not valid.' }
+    }
+    try {
+      return await context.host.useChatApp(request)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not answer the app.' }
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.chatSteer, (_event, request: unknown) =>
     isChatSteerRequest(request)
       ? chatRequest(() => context.host.steerChat(request))
@@ -463,6 +476,30 @@ export function registerIpc(context: IpcContext): void {
         : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     return describeFiles(result.canceled ? [] : result.filePaths)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesExport, async (_event, name: unknown, data: unknown): Promise<ChatResult> => {
+    if (typeof name !== 'string' || !isFileData(data)) {
+      return { ok: false, error: 'That file is not valid.' }
+    }
+    const window = context.getWindow()
+    // Only the user chooses the place. A name alone would let a page write next to the app.
+    const options: SaveDialogOptions = {
+      title: 'Save a file from an app',
+      defaultPath: join(app.getPath('downloads'), safeFileName(name))
+    }
+    const { canceled, filePath } = window
+      ? await dialog.showSaveDialog(window, options)
+      : await dialog.showSaveDialog(options)
+    if (canceled || !filePath) {
+      return { ok: false, error: 'The file was not saved.' }
+    }
+    try {
+      await writeFile(filePath, Buffer.from(data, 'base64'))
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The file could not be saved.' }
+    }
   })
 
   /** The folders of the runs. The host sends the list before the agent of a new run starts. */

@@ -8,6 +8,7 @@ import {
   type PermissionMode
 } from '../../shared/adapters'
 import { isSentAsImage, type ChatAgent, type ChatCatalog, type ModelChoice } from '../../shared/chat'
+import type { ChatAppResult, McpAppAction } from '../../shared/mcp-apps'
 import type { Thread, ThreadLink } from '../../shared/threads'
 import type { ChatAsk, ChatState, ChatText } from './chatState'
 import { draftModel, filesOf, toMessage, type ContextChip, type Draft } from './draft'
@@ -158,6 +159,8 @@ export type Chat = {
   resume: () => void
   stop: () => void
   answer: (ask: ChatAsk, reply: ChatReply) => void
+  /** Does what the page of an MCP server asks for, after the user allowed it where that is needed. */
+  useApp: (server: string, action: McpAppAction) => Promise<ChatAppResult>
   /** Declines a request with this draft, which gets the skills that it names. What the host took leaves the composer. */
   decline: (ask: ChatAsk, draft: Draft) => void
   attach: (ask: ChatAsk) => void

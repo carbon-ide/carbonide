@@ -25,6 +25,7 @@ import {
   type PermissionMode,
   type SubagentStatus
 } from '../../shared/adapters'
+import { isRecord, type McpCall } from '../../shared/mcp-apps'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
@@ -173,6 +174,16 @@ function toolTarget(input: unknown): string | null {
     }
   }
   return null
+}
+
+/** A server name can have `__` in it too, so the longest known name that fits is the right one. */
+function mcpCall(name: string, input: unknown, servers: AdapterMcpServers = {}): { mcp?: McpCall } {
+  const [server] = Object.keys(servers)
+    .filter((known) => name.startsWith(`mcp__${known}__`))
+    .sort((left, right) => right.length - left.length)
+  return server === undefined
+    ? {}
+    : { mcp: { server, tool: name.slice(`mcp__${server}__`.length), input: isRecord(input) ? input : {} } }
 }
 
 /** The whole input, because the user approves all of it. A lone field that names the target is shown as it is. */
@@ -870,7 +881,8 @@ export function createClaudeAdapter(
             ...(block.id ? { callId: block.id } : {}),
             name: block.name,
             target: toolTarget(block.input),
-            ...(message.agent_id ? { subagentId: message.agent_id } : {})
+            ...(message.agent_id ? { subagentId: message.agent_id } : {}),
+            ...mcpCall(block.name, block.input, context.mcpServers)
           })
         }
       }

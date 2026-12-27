@@ -498,6 +498,14 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
   if (event.type === 'context-usage') {
     return { ...current, context: event }
   }
+  if (event.type === 'app') {
+    // The page comes after the end of its call, and sometimes after the end of the turn.
+    const index = current.items.findLastIndex((item) => item.kind === 'tool' && item.callId === event.callId)
+    const call = current.items[index]
+    return call?.kind === 'tool'
+      ? { ...current, items: current.items.with(index, { ...call, app: event.app }) }
+      : current
+  }
   if (event.type === 'instructions') {
     return { ...current, instructions: event.files }
   }

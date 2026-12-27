@@ -80,6 +80,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
       agents: vi.fn<ChatApi['agents']>(async () => []),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+      app: vi.fn<ChatApi['app']>(async () => ({ ok: true })),
       /** An empty list means that the vendors could not be asked, so a message names none. */
       options: vi.fn<ChatApi['options']>(options),
       limits: vi.fn<ChatApi['limits']>(async () => []),

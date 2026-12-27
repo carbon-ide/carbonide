@@ -23,11 +23,20 @@ import {
   type ChatText,
   type ChatTool
 } from './chatState'
-import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
+import {
+  TOOL_DISPLAY_LABELS,
+  announcements,
+  callStatus,
+  chatEntries,
+  chatStatus,
+  matches,
+  permissionText
+} from './chatView'
 import { CommentForm } from './CommentForm'
 import { Composer } from './Composer'
 import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
+import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
@@ -61,10 +70,7 @@ function PermissionCard({
 }): ReactElement {
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
-      <p className="chat-rail__item">
-        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to{' '}
-        {ask.delegate ? 'start a child thread' : `use ${ask.tool}`}.
-      </p>
+      <p className="chat-rail__item">{permissionText(ask)}</p>
       <pre className="chat-rail__detail">{ask.detail}</pre>
       <div className="chat-rail__actions">
         <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
@@ -478,6 +484,20 @@ export function ChatTranscript({
               ) : (
                 renderText(entry.item, entry.index)
               )}
+              {/* Outside of the group, so a page is there without opening the call, and closing the call keeps it. */}
+              {entry.kind === 'group'
+                ? entry.calls.map(({ index, item }) =>
+                    item.kind === 'tool' && item.app ? (
+                      <McpAppFrame
+                        key={index}
+                        app={item.app}
+                        running={enabled && status === 'running'}
+                        onAction={chat.useApp}
+                        files={files}
+                      />
+                    ) : null
+                  )
+                : null}
               {canFork ? (
                 <Button
                   size="small"

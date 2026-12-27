@@ -37,6 +37,7 @@ import {
 } from '../shared/ipc'
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
 import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import {
@@ -109,6 +110,7 @@ export type HostRuntime = {
   /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
   stopAllChats: () => void
   answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  useChatApp: (request: ChatAppRequest) => Promise<ChatAppResult>
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
@@ -770,6 +772,12 @@ export function createHostRuntime(options: {
       }
     },
     answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    useChatApp: async (wish) => {
+      const response = await request({ ...wish, id: randomUUID(), type: 'chat.app' })
+      return response.type === 'chat.app-done'
+        ? response.result
+        : { ok: false, error: 'The host could not answer the app.' }
+    },
     chatAgent: async (chatId) => {
       const response = await request({ id: randomUUID(), type: 'chat.agent', chatId })
       return response.type === 'chat.agent'

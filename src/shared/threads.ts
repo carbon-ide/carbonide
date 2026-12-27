@@ -19,6 +19,7 @@ import {
   type ModelPreferences
 } from './chat'
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { isMcpApp, type McpApp } from './mcp-apps'
 import { isVisual, type Visual } from './visual'
 
 export const THREADS_VERSION = 1
@@ -80,6 +81,8 @@ export type ThreadTool = {
   output: string
   exitCode: number | null
   diff: string | null
+  /** The page that the MCP server has for the call. */
+  app?: McpApp
 }
 
 export type ThreadSubagent = {
@@ -355,7 +358,8 @@ function isThreadItem(value: unknown): value is ThreadItem {
       CALL_STATUSES.includes(value.status) &&
       typeof value.output === 'string' &&
       (value.exitCode === null || typeof value.exitCode === 'number') &&
-      isTextOrNull(value.diff)
+      isTextOrNull(value.diff) &&
+      (value.app === undefined || isMcpApp(value.app))
     )
   }
   if (value.kind === 'subagent') {

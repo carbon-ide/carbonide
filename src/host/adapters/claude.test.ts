@@ -397,6 +397,32 @@ describe('createClaudeAdapter', () => {
     expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
   })
 
+  it('says which server a tool belongs to, and what it answered', async () => {
+    const structuredContent = { items: 1 }
+    const { events, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(assistant([{ type: 'tool_use', id: 'm1', name: 'mcp__my__shop__cart', input: { id: 1 } }]))
+        turn.send({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'm1', content: 'one' }] },
+          tool_use_result: { structuredContent }
+        })
+        turn.send(assistant([{ type: 'tool_use', id: 'm2', name: 'mcp__own__cart', input: {} }]))
+        turn.result()
+      }
+    })
+    const server = { type: 'stdio' as const, command: 'x' }
+    await start({ mcpServers: { my: server, my__shop: server } })
+    await waitFor('session.ended')
+    const [first, second] = events.filter((event) => event.type === 'tool')
+    expect(first).toMatchObject({ callId: 'm1', mcp: { server: 'my__shop', tool: 'cart', input: { id: 1 } } })
+    // The servers of the user's own setup are not known here.
+    expect(second).not.toHaveProperty('mcp')
+    expect(events.find((event) => event.type === 'tool.ended')).toMatchObject({
+      result: { content: [{ type: 'text', text: 'one' }], structuredContent }
+    })
+  })
+
   it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
     const use = (id: string, name: string, input: Record<string, unknown>): Record<string, unknown> =>
       assistant([{ type: 'tool_use', id, name, input }])
