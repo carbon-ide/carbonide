@@ -2,7 +2,7 @@
 
 TypeScript + Electron shell for Carbonide.
 
-This is the Stage 2 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and draws the project graph on the center canvas. The panel on the right is a chat with a coding agent. The editor and the terminal come later.
+This is the Stage 2 product window: a branded Carbonide app that talks to a local Node host, opens a Next.js folder, and draws the project graph on the center canvas. The panel on the right is a chat with a coding agent, and the panel at the bottom has your terminals. The editor comes later.
 
 ## Requirements
 
@@ -39,7 +39,7 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 
 - **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands, but the **Edit** commands are not in the palette. **Settings** is in the **File** menu. The status of the chat stands next to the menus when you turn that on.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file read-only and says which run's version it is. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Threads** lists the threads of the project.
-- **Bottom panel.** The console and the problems.
+- **Bottom panel.** Your terminals, the console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
 - **Sizes.** Drag the edge between two panels. A double-click on it, or Enter, brings back the default size. Arrow keys move it, and Home and End go to the limits. A panel that you drag far below its smallest size closes, and its button brings it back at its last size. Carbonide remembers this for each project. In a small window the panels give way before the center does, without changing the saved sizes.
 
@@ -51,6 +51,7 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 | Ctrl+N | Start a new thread |
 | Ctrl+B | Show or hide the sidebar |
 | Ctrl+J | Show or hide the bottom panel |
+| Ctrl+` (also on macOS) | Show or hide the terminal |
 | Ctrl+Shift+B | Show or hide the chat |
 
 `src/shared/panels.ts` has the default sizes and limits, `src/renderer/src/shell` the parts of the window, and `src/renderer/src/mapView.ts` keeps the same part of the map on screen when the center changes size.
@@ -75,8 +76,23 @@ To add a theme, save a JSON file in the `themes` folder of Carbonide's user fold
 - `name` and `type` (`light` or `dark`) are required.
 - `extends` is the file name of another theme without `.json`, or `carbonide-light`, `carbonide-dark`, `graphite` or `docs`. Colors that you leave out come from there. Without `extends` they come from Carbonide Light or Carbonide Dark, by `type`.
 - The names of the colors are in `THEME_SECTIONS` in `src/shared/themes.ts`. A color is `#RGB` or `#RRGGBB`. Other names are ignored, and **Settings** says so.
+- `terminal` can set the 16 terminal colors, for example `"terminal": { "ansiRed": "#F28B82", "ansiBrightRed": "#FFB4AB" }`. The names are in `TERMINAL_COLORS` in the same file. Colors that you leave out come from the other colors of the theme.
 - Saving the file updates the open app. If the file is broken, the last working colors stay, and **Settings** and the console say which file and value is wrong.
 - A file can have 64 KB. A link that leads out of the folder is not read.
+
+### Terminal
+
+A terminal runs your own shell in the project folder. The list at the right of the panel has all terminals of the project, up to 20. A green dot marks one with a running program, and the terminal is called after that program until you rename it (double-click, F2 or the pencil).
+
+- **Keys.** The shell gets every key that it can use, also Ctrl with a letter, Alt and the F keys. The shortcuts of the window work again when the focus is elsewhere. Ctrl+` hides the terminal and gives the keyboard back to where it was, so use it to leave the terminal without a mouse.
+- **Copy, paste and search.** Ctrl+Shift+C, Ctrl+Shift+V and Ctrl+Shift+F, or Cmd+C, Cmd+V and Cmd+F on macOS. On Windows, Ctrl+V pastes too, and Ctrl+C copies when something is selected. Carbonide asks before it pastes several lines, unless the program takes them as one text.
+- **Links.** Ctrl+click, or Cmd+click on macOS, opens a link in the browser. Only `http` and `https` links open.
+- **Closing.** Programs go on while the panel is hidden or shows another tab. When a program still runs, closing the terminal, the project or the app asks first and then stops the program with everything it started. Reloading the window ends all terminals. On Windows, a background program is not found once the program that started it has exited.
+- **Agents.** Agents cannot read a terminal or type in it. Select a part of the output and choose **Add to chat** to attach it to your message.
+- **Secrets.** API keys that Carbonide uses for agents or thread titles are not in the environment of the shell.
+- **Limits.** A terminal keeps the last 10,000 lines. The output is not saved to disk.
+
+The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so a package of the app must have it in `node_modules`, outside of an asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
 
 ### Chat
 
