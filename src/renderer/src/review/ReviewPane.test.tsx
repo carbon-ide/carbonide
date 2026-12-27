@@ -456,7 +456,8 @@ describe('Edit from here', () => {
   it('says which files stay as they are', async () => {
     await editFrom(await setup(), 0)
     const text = screen.getByText(/Tool folders such as node_modules stay as they are/)
-    expect(text).toHaveTextContent('Files that the earlier rules ignore stay as they are.')    expect(text).toHaveTextContent(/Carbonide changes only the isolated copy, not the open project\.$/)
+    expect(text).toHaveTextContent('Files that the earlier rules ignore stay as they are.')
+    expect(text).toHaveTextContent('Commits and staged edits stay too')    expect(text).toHaveTextContent(/Carbonide changes only the isolated copy, not the open project\.$/)
   })
 
   it('cannot put files back once the run was accepted', async () => {

@@ -259,7 +259,9 @@ function RewindDialog({
               plainCopy
                 ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
                 : 'a rule added to .gitignore since then ignores them. Files that the earlier rules ignore stay as they are.'
-            } Tool folders such as node_modules stay as they are. Carbonide changes only the isolated copy, not the open project.`
+            } Tool folders such as node_modules stay as they are.${
+              plainCopy ? '' : ' Commits and staged edits stay too, so tell the agent when it should undo a commit.'
+            } Carbonide changes only the isolated copy, not the open project.`
           : 'The files from before this message are not available, so the files stay as they are.'}
       </p>
     </Dialog>
