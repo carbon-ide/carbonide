@@ -401,6 +401,7 @@ export function StartScreen({
   preferences,
   savePreferences,
   sendKey,
+  takesFocus,
   onOpenFolder,
   onOpenRecent,
   onOpened,
@@ -415,6 +416,8 @@ export function StartScreen({
   preferences: ChatPreferences
   savePreferences: (change: (preferences: ChatPreferences) => ChatPreferences) => void
   sendKey: string | null
+  /** True while no other tab is open. The message field then has the focus, also after the last other tab was closed. */
+  takesFocus: boolean
   onOpenFolder: () => Promise<unknown>
   onOpenRecent: (path: string) => Promise<unknown>
   /** Shows the project, or why there is none. */
@@ -463,7 +466,11 @@ export function StartScreen({
       }),
     [api]
   )
-  useEffect(() => input.current?.focus(), [])
+  useEffect(() => {
+    if (takesFocus) {
+      input.current?.focus()
+    }
+  }, [takesFocus])
   // Another project can be opened from the menu, and nobody waits for the clone then.
   useEffect(
     () => () => {

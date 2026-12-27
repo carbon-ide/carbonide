@@ -11,7 +11,8 @@ import {
   type ThemeState
 } from '../shared/themes'
 import { readSettings, settingsPath, updateSettings } from './persist'
-import { createThemeReader, createThemes, MAX_THEME_BYTES, themesFolder, type SystemTheme, type Themes } from './themes'
+import { MAX_THEME_BYTES } from './theme-files'
+import { createThemeReader, createThemes, themesFolder, type SystemTheme, type Themes } from './themes'
 
 vi.mock('../host/contained-file', async (original) => {
   const real = await original<typeof import('../host/contained-file')>()
@@ -354,5 +355,26 @@ describe('createThemes', () => {
 
     rmSync(join(themesFolder(dir), 'kelp.json'))
     await vi.waitFor(() => expect(themes.state().active.id).toBe('carbonide-dark'), wait)
+  })
+
+  it.each([
+    ['at once', false],
+    ['later', true]
+  ])('sees the files of a themes folder that something else deleted and made again %s', async (_, later) => {
+    const { dir, save } = userFolder({ 'old.json': { ...KELP, name: 'Old' } })
+    const { themes } = start(dir)
+    await themes.watching
+    const names = (): string[] => themes.state().themes.map(({ name }) => name)
+    const wait = { timeout: 5000 }
+
+    rmSync(themesFolder(dir), { recursive: true })
+    if (later) {
+      await vi.waitFor(() => expect(names()).not.toContain('Old'), wait)
+    }
+    mkdirSync(themesFolder(dir))
+    save('kelp.json', KELP)
+    await vi.waitFor(() => expect(names()).toContain('Kelp'), wait)
+    save('kelp.json', { ...KELP, name: 'Kelp two' })
+    await vi.waitFor(() => expect(names()).toContain('Kelp two'), wait)
   })
 })

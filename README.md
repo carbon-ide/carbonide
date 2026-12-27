@@ -37,7 +37,7 @@ An agent run edits a git worktree, or a copied folder when the project is not a 
 
 ### Start screen
 
-While no project is open, one panel fills the window. The sidebar, the chat and the bottom panel stay closed until a project opens. When the folder of an open project goes missing, its threads stay on screen instead.
+While no project is open, one panel fills the window. The sidebar, the chat and the bottom panel stay closed until a project opens. When the folder of an open project goes missing, its threads stay on screen instead. The settings and the themes that you edit open in tabs next to the start screen, and stay open when a project opens.
 
 - **New project.** Describe what you want to build, and choose where the folder goes, the model and the effort. New folders go in `~/projects` until you choose another place. The exact folder is shown before you send. Sending creates it with `git init`, opens it, and starts a thread with your message in the normal default mode, Supervised. If the agent does not have that mode, the message waits in the composer until you choose one. Carbonide only opens Next.js apps, so while the project has no code, the agent is told to build one with its `package.json` in the root of the project. A folder that already has files is never used. A number is added to the name instead.
 - **Open a folder.** The folder must be a Next.js app, or a new Git repository without any code yet. A repository without a `package.json` counts as new while its root holds only entries that start with a dot, `.md`, `.mdx` and `.txt` files, and files such as `LICENSE`, `NOTICE` and `README`. You can also drop a folder on the window.
@@ -52,6 +52,8 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 ### Window
 
 - **Title bar.** The menus, the field in the middle, which opens the command palette, and the buttons that show or hide the sidebar, the bottom panel and the chat. The menus, the palette and the shortcuts share one list of commands, but the **Edit** commands are not in the palette. **Settings** is in the **File** menu. The status of the chat stands next to the menus when you turn that on.
+- **Center.** The map, and tabs for the settings and for each theme that you edit. The button on a tab or the Delete key closes it.
+- **Settings.** Every change counts at once and is remembered. The search looks through all sections. **Appearance** also has the code font, the text size, which changes the whole window, and a button that gives the panels of the open project their first sizes. The list of fonts has only the ones that this computer has.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file read-only and says which run's version it is. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Threads** lists the threads of the project.
 - **Bottom panel.** The console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
@@ -71,9 +73,15 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 
 ### Themes
 
-**Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. Carbonide Light, Carbonide Dark, Graphite and Docs are built in.
+**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Carbonide Light, Carbonide Dark, Graphite and Docs are built in. They cannot be changed, only copied.
 
-To add a theme, save a JSON file in the `themes` folder of Carbonide's user folder (Electron's `userData`, where `carbonide-state.json` is too), for example `themes/kelp.json`:
+- **New theme** makes a theme file that builds on the current theme and opens it in a tab, with the colors on the left and the file on the right. The whole window wears it until you close the tab or go to the settings. Both sides save the same file, and what you save in another editor shows up here too. A text that is not a working theme is not saved until it is one. When another app changed the file in the meantime, you choose which text counts. Closing the tab, closing or reloading the window, and quitting ask first when that would lose a text that is not saved.
+- **Contrast.** Text with a contrast under 4.5 to 1 on its background gets a warning. It is saved all the same.
+- **Share** saves a copy of the file where you choose. To use a theme that you got, put it in the folder that **Open themes folder** shows.
+- **Add from VS Code** takes a theme file or a theme of a VS Code extension on this computer, and says how many colors were matched. The other colors come from Carbonide Light or Carbonide Dark. Carbonide looks at the extensions only when you open this dialog. It reads only theme data, runs no code of an extension, follows no `include` out of the extension's folder, and loads nothing from the internet.
+- **Ask an agent.** You can ask for a theme in chat when the agent takes MCP servers. It gets the format from Carbonide and writes the file with its own tools, under the permission mode of the thread.
+
+You can also write a theme yourself. Save a JSON file in the `themes` folder of Carbonide's user folder (Electron's `userData`, where `carbonide-state.json` is too), for example `themes/kelp.json`:
 
 ```json
 {
@@ -91,6 +99,8 @@ To add a theme, save a JSON file in the `themes` folder of Carbonide's user fold
 - The names of the colors are in `THEME_SECTIONS` in `src/shared/themes.ts`. A color is `#RGB` or `#RRGGBB`. Other names are ignored, and **Settings** says so.
 - Saving the file updates the open app. If the file is broken, the last working colors stay, and **Settings** and the console say which file and value is wrong.
 - A file can have 64 KB. A link that leads out of the folder is not read.
+
+`src/main/themes.ts` reads the folder, `src/main/theme-files.ts` makes and saves files, and `src/main/vscode-themes.ts` reads VS Code themes. The settings and the editor are in `src/renderer/src/settings`.
 
 ### Chat
 
@@ -116,7 +126,7 @@ Write in the panel on the right to start a turn, for example to ask for a change
 - **Stopping and going on.** Escape stops the turn too, unless a dialog is open or a text field has the focus. After an error, **Retry** sends the message again, or asks the agent to continue when it had already begun. When the agent cannot resume its session, for example after an Accept or Discard, it gets the original request again too. If the project folder is missing, put it back and choose **Retry**. At a usage limit, **Resume** appears when the agent can resume its conversation.
 - **Accessibility.** A screen reader hears when a turn starts, needs approval, asks something, and ends. **Settings** can add agent messages and the current step, and show the chat status in the window title. From a thread that is not on screen, only its start, its requests and its end are read.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them. It is told not to use one that you turned off.
-- **Leaving the project.** Opening another project stops the running turns. So does closing or reloading the window. The threads and their runs are there again when you open the project, and so is the message that you were writing in each thread. Messages that waited in the queue are then a part of that message.
+- **Leaving the project.** Opening another project stops the running turns. So does closing or reloading the window. Quitting stops them too, and the window stays open meanwhile, so it still saves their last output. The threads and their runs are there again when you open the project, and so is the message that you were writing in each thread. Messages that waited in the queue are then a part of that message.
 - **Skills, plugins, and MCP servers.** When the ones that the agent loads from your own setup change, it restarts with them on the next message and keeps the conversation. Claude and Codex each load their own, and Cursor loads none. From a project, chat never loads the MCP servers or plugins of Claude and Cursor, not even in a new run. Codex loads the MCP servers in the project's `.codex/config.toml` when you told Codex to trust the project. These servers and the project's skills reach the agent only with a new run, because it works in an isolated copy. Accept or discard its edits, or start a new thread.
 
 #### Composer
@@ -150,7 +160,7 @@ Write in the panel on the right to start a turn, for example to ask for a change
 
 Threads are stored in Carbonide's app data, not in the project. Each project has a folder with one file per thread and a small index, and only the threads that changed are written. A damaged file is set aside with a notice in the console, and the other threads stay.
 
-`src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/host/delegation.ts` starts and stops child threads, `src/host/delegate-server.ts` offers the tool for that to the agents on this machine, and `src/shared/chat.ts` holds the messages between the host and the window. In `src/renderer/src`, `threads/manager.ts` holds the threads with their drafts and queues, `chat.ts` the rules for where a message goes, `modelChoice.ts` the model that it goes to, and `Composer.tsx` the message field. `src/host/checkpoints.ts` saves and restores the files of a run, `src/host/run-diffs.ts` compares them, `src/host/workspace.ts` reads single files, and `src/renderer/src/review` shows all of it.
+`src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/host/delegation.ts` starts and stops child threads, `src/host/delegate-server.ts` offers the tools for that, for visuals and for the theme format to the agents on this machine, and `src/shared/chat.ts` holds the messages between the host and the window. In `src/renderer/src`, `threads/manager.ts` holds the threads with their drafts and queues, `chat.ts` the rules for where a message goes, `modelChoice.ts` the model that it goes to, and `Composer.tsx` the message field. `src/host/checkpoints.ts` saves and restores the files of a run, `src/host/run-diffs.ts` compares them, `src/host/workspace.ts` reads single files, and `src/renderer/src/review` shows all of it.
 
 ### Claude
 

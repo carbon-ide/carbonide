@@ -12,6 +12,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     expect(readSettings(dir)).toEqual({
       theme: { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' },
+      appearance: { font: 'Spline Sans Mono', textSize: 12 },
       composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: null,
       recentProjects: [],
@@ -33,6 +34,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     const settings: CarbonideSettings = {
       theme: { mode: 'light', light: 'docs', dark: 'kelp' },
+      appearance: { font: 'Hack', textSize: 14 },
       composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],

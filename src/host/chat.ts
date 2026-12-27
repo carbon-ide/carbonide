@@ -1111,10 +1111,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     turn.appServers = next.provider === 'claude' || next.provider === 'codex' ? offered.servers : {}
     const [branch, ownServers] = await Promise.all([
       projectBranch(chat.root),
-      (request.delegates || request.visuals) && takesServers
+      (request.delegates || request.visuals || request.themesFolder) && takesServers
         ? // The turn goes on without the tools when their server cannot start.
           delegation
-            .serversFor(chat.id, { delegates: request.delegates === true, visuals: request.visuals === true })
+            .serversFor(chat.id, {
+              delegates: request.delegates === true,
+              visuals: request.visuals === true,
+              themesFolder: request.themesFolder
+            })
             .catch(() => undefined)
         : undefined
     ])
@@ -1290,12 +1294,13 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     let result: ChatSendResult
     try {
       const request = setup ? { ...message, ...(await setup()) } : message
-      const { mcpServers, mcpLogins, hiddenSkills, visuals } = request
+      const { mcpServers, mcpLogins, hiddenSkills, visuals, themesFolder } = request
       lastSetup = {
         ...(mcpServers ? { mcpServers } : {}),
         ...(mcpLogins ? { mcpLogins } : {}),
         ...(hiddenSkills ? { hiddenSkills } : {}),
-        ...(visuals ? { visuals } : {})
+        ...(visuals ? { visuals } : {}),
+        ...(themesFolder ? { themesFolder } : {})
       }
       result = await runTurn(request, turn)
     } catch (error) {
