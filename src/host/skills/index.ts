@@ -148,19 +148,9 @@ export function checkSkills(root: string, linkInGit: GitLinkAnswer): SkillsState
   return { root, folder, version: SKILLS_VERSION, ...state, notices, ...askRefusal }
 }
 
-/** Whether the file is there but really is in another place than `top`, because of a link. */
-function leadsOutside(top: string, full: string): boolean {
-  try {
-    return containedPath(top, full) === null
-  } catch {
-    // There is no such file.
-    return false
-  }
-}
-
 /**
- * The full paths of the links on the way to the file, also of links that other links lead to, and of the file that they
- * lead to. No path has a link above it, so git can answer for each of them. Empty when there are no links.
+ * The full paths of the links on the way to the file, as an agent's copy has them, and of the file that they lead to. No
+ * path has a link above it, so git can answer for each of them. Empty when there are no links.
  */
 function linkedEntries(folder: string, path: string): string[] {
   const entries: string[] = []
@@ -175,8 +165,9 @@ function linkedEntries(folder: string, path: string): string[] {
       }
       entries.push(next)
       const target = readlinkSync(next)
-      if (isAbsolute(target) || entries.length > MAX_LINKS) {
-        // A run makes an absolute link lead right to the real place, so the links after it do not count.
+      if (!isOutside(folder, next) || isAbsolute(target) || entries.length > MAX_LINKS) {
+        // A run makes each link in the project, and each absolute one, lead right to the real place, so the links after
+        // it do not count. Other links in the repository stay as they are committed.
         full = realpathSync(next)
       } else {
         names.unshift(...target.split(sep === '/' ? '/' : /[\\/]/))
@@ -204,7 +195,6 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
   const lost = ignored
     .filter((path) => path === BRIEF_PROBE || NEEDED_SKILL_FILES.includes(path))
     .map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
-  let left = NEEDED_SKILL_FILES.filter((path) => leadsOutside(folder, join(folder, path)))
   const links = new Map(NEEDED_SKILL_FILES.map((path) => [path, linkedEntries(folder, path)]))
   const linked = [...new Set([...links.values()].flat())]
   if (lost.length === 0 && linked.length === 0 && !failed) {
@@ -214,28 +204,30 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
   if (useWorktree === null) {
     return COPY_UNKNOWN
   }
-  let linksFailed = false
+  let top = folder
   if (useWorktree && linked.length > 0) {
+    // A worktree has the whole repository, so a link to another folder of it still works there.
     const found = await gitTopFolder(folder)
     if (found === null) {
       return COPY_UNKNOWN
     }
-    const top = canonicalRoot(found)
-    // A worktree has the whole repository, so a link to another folder of it still works there.
-    // It does not work when it leads out of the repository, also when another link leads back in from there.
-    left = NEEDED_SKILL_FILES.filter((path) => links.get(path)?.some((full) => isOutside(top, full)))
-    if (left.length === 0) {
-      // Git does not look below a link, so it is asked about the link itself and about where the files really are.
-      const answer = await gitIgnoredPaths(top, linked.map((full) => relative(top, full).replaceAll(sep, '/')))
-      lost.push(...answer.ignored.map((path) => relative(folder, join(top, path)).replaceAll(sep, '/')))
-      linksFailed = answer.failed
-    }
+    top = canonicalRoot(found)
   }
+  const behindLink = (isLeftOut: (full: string) => boolean): string[] =>
+    NEEDED_SKILL_FILES.filter((path) => links.get(path)?.some(isLeftOut))
+  const left = behindLink((full) => isOutside(top, full))
   if (left.length > 0) {
     return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
   }
   if (!useWorktree) {
     return null
+  }
+  let linksFailed = false
+  if (linked.length > 0) {
+    // Git does not look below a link, so it is asked about the link itself and about where the files really are.
+    const answer = await gitIgnoredPaths(top, linked.map((full) => relative(top, full).replaceAll(sep, '/')))
+    lost.push(...answer.ignored.map((path) => relative(folder, join(top, path)).replaceAll(sep, '/')))
+    linksFailed = answer.failed
   }
   if (lost.length > 0) {
     // A needed file can be a link itself, and then it is in both answers.

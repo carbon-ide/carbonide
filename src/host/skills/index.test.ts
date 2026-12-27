@@ -719,20 +719,28 @@ describe('why an agent cannot write briefs', () => {
     folders.push(top, outside)
     const root = join(top, 'packages/web')
     const link = join(root, '.carbon/skills')
-    const askRefusal = async (target: string): Promise<string | undefined> => {
+    const refusalFor = async (target: string, committed: boolean): Promise<string | undefined> => {
       symlinkSync(target, link)
-      commitAll(top)
-      // A run copies the committed links, so this is what the agent gets.
+      if (committed) {
+        commitAll(top)
+      }
       const runs = createAgentRunHost({ runsDir: mkdtempSync(join(outside, 'runs-')) })
       const started = runs.start(root)
       if (!started.ok) {
         throw new Error(started.error)
       }
-      const inCopy = existsSync(join(started.run.cwd, INITIALIZE))
+      const inCopy = [INITIALIZE, UPDATE, SCRIPT].every((path) => existsSync(join(started.run.cwd, path)))
       runs.discard(started.run.id)
       const refusal = (await checkSkills(root)).askRefusal
       unlinkSync(link)
       expect(refusal === undefined).toBe(inCopy)
+      return refusal
+    }
+    /** The answer must be the same for a new link and for a committed one. */
+    const askRefusal = async (target: string): Promise<string | undefined> => {
+      commitAll(top)
+      const refusal = await refusalFor(target, false)
+      expect(await refusalFor(target, true)).toBe(refusal)
       return refusal
     }
     put(root, 'package.json', '{}')
@@ -745,11 +753,17 @@ describe('why an agent cannot write briefs', () => {
     symlinkSync('packages/skills', join(top, 'shared'))
     symlinkSync(join(top, 'packages/skills'), join(outside, 'skills'))
 
-    expect(await askRefusal('../../../node_modules/@acme/skills')).toContain('Git ignores ../../node_modules/@acme/skills, so')
+    // A run makes the link in the project lead right to the real folder, whatever is in between.
+    expect(await askRefusal('../../../node_modules/@acme/skills')).toBeUndefined()
     expect(await askRefusal('../../../shared')).toBeUndefined()
     expect(await askRefusal(join(top, 'node_modules/@acme/skills'))).toBeUndefined()
-    const around = relative(join(root, '.carbon'), join(outside, 'skills'))
-    expect(await askRefusal(around)).toContain('but a link leads from there out of the project')
+    expect(await askRefusal(relative(join(root, '.carbon'), join(outside, 'skills')))).toBeUndefined()
+
+    // A committed link outside of the opened project stays as it is.
+    renameSync(join(top, 'packages/skills/update'), join(top, 'packages/update'))
+    symlinkSync('../../packages/update', join(top, 'node_modules/@acme/update'))
+    symlinkSync('../../node_modules/@acme/update', join(top, 'packages/skills/update'))
+    expect(await askRefusal('../../../packages/skills')).toContain('Git ignores ../../node_modules/@acme/update, so')
   })
 })
 
