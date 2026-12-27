@@ -28,7 +28,14 @@ import {
   type SkillsState
 } from '../../shared/skills'
 import { BRIEFS_DIR } from '../briefs/format'
-import { gitIgnoredPaths, gitLinkAsFile, gitRunsUseWorktree, type GitLink, type GitLinkAnswer } from '../briefs/git'
+import {
+  gitIgnoredPaths,
+  gitLinkAsFile,
+  gitRunsUseWorktree,
+  type GitLink,
+  type GitLinkAnswer,
+  type IgnoredPaths
+} from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
@@ -93,7 +100,7 @@ const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
 
 const runningLinks = new Map<string, Promise<GitLinkAnswer>>()
-const runningIgnored = new Map<string, Promise<string[]>>()
+const runningIgnored = new Map<string, Promise<IgnoredPaths>>()
 
 /** Joins the same question to git while that still runs, so checks do not pile up processes when git hangs. */
 function joinRunning<T>(running: Map<string, Promise<T>>, key: string, ask: () => Promise<T>): Promise<T> {
@@ -150,7 +157,7 @@ export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState>
   const needed = [...NEEDED_SKILL_FILES, BRIEF_PROBE]
   const paths = [...new Set([...texts, ...needed])]
   const key = JSON.stringify([folder, ...paths])
-  const ignored = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
+  const { ignored } = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
   const ignoredTexts = ignored.filter((path) => texts.has(path))
   const result =
     ignoredTexts.length === 0

@@ -407,7 +407,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
 
   /** The files that an agent's copy of the project does not have, because git ignores them. */
   async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
-    const ignored = await gitIgnoredPaths(root, paths)
+    const { ignored, failed } = await gitIgnoredPaths(root, paths)
+    gitFailed ||= failed
     return new Set(ignored.length > 0 && (await gitRunsUseWorktree(root)) ? ignored : [])
   }
 

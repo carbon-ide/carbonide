@@ -302,10 +302,88 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
   return code === 0
 }
 
-/** The paths that git rules ignore. A file that is committed anyway is not ignored. */
-export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<string[]> {
+/** `failed` means that git did not answer for every path, so more of them can be ignored. */
+export type IgnoredPaths = { ignored: string[]; failed: boolean }
+
+/**
+ * The paths that git rules ignore. A file that is committed anyway is not ignored. A file in a submodule follows the
+ * rules of that submodule. Paths below a link are never named, because git does not look there.
+ */
+export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<IgnoredPaths> {
+  const { refused, ...answer } = await checkIgnore(root, paths)
+  if (!refused) {
+    return answer
+  }
+  // One path in a submodule or below a link makes git refuse the whole list, so ask again without those.
+  const submodules = await submodulePaths(root)
+  if (!submodules) {
+    return answer
+  }
+  const own: string[] = []
+  const inside = new Map<string, string[]>()
+  const links = new Map<string, boolean>()
+  for (const path of paths) {
+    if (isBelowLink(root, path, links)) {
+      continue
+    }
+    const submodule = submodules.find((folder) => path.startsWith(`${folder}/`))
+    if (submodule === undefined) {
+      own.push(path)
+      continue
+    }
+    const files = inside.get(submodule) ?? []
+    files.push(path.slice(submodule.length + 1))
+    inside.set(submodule, files)
+  }
+  const { ignored, failed } = await checkIgnore(root, own)
+  const result: IgnoredPaths = { ignored, failed }
+  for (const [submodule, files] of inside) {
+    const checkout = join(root, submodule)
+    // Without a `.git` of its own, this repository would answer again.
+    if (!existsSync(join(checkout, '.git'))) {
+      continue
+    }
+    const nested = await gitIgnoredPaths(checkout, files)
+    result.ignored.push(...nested.ignored.map((path) => `${submodule}/${path}`))
+    result.failed ||= nested.failed
+  }
+  return result
+}
+
+/** `refused` means that git ran but stopped at a path or at the repository. */
+async function checkIgnore(root: string, paths: readonly string[]): Promise<IgnoredPaths & { refused: boolean }> {
+  if (paths.length === 0) {
+    return { ignored: [], failed: false, refused: false }
+  }
   const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
-  return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+  const ignored = code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+  // Git answers 1 when it ignores none of them.
+  return { ignored, failed: code !== 0 && code !== 1, refused: code === 128 }
+}
+
+/** The submodules below this folder, as git's index has them. Null when git could not tell. */
+async function submodulePaths(root: string): Promise<string[] | null> {
+  const { code, output } = await runGit(root, ['ls-files', '--stage', '-z'])
+  if (code !== 0) {
+    return null
+  }
+  // `<mode> <id> <stage>\t<path>`
+  const entries = output.toString('utf8').split('\0').filter((entry) => entry.startsWith('160000 '))
+  return entries.map((entry) => entry.slice(entry.indexOf('\t') + 1))
+}
+
+/** Whether a folder on the way to the path is a link. `known` keeps the answer for each folder. */
+function isBelowLink(root: string, path: string, known: Map<string, boolean>): boolean {
+  const folder = dirname(path)
+  if (folder === '.') {
+    return false
+  }
+  const answer =
+    known.get(folder) ??
+    (isBelowLink(root, folder, known) ||
+      lstatSync(join(root, folder), { throwIfNoEntry: false })?.isSymbolicLink() === true)
+  known.set(folder, answer)
+  return answer
 }
 
 /**
@@ -318,7 +396,7 @@ export async function gitRunsUseWorktree(root: string): Promise<boolean> {
   if (prefix === undefined) {
     return false
   }
-  return prefix === '' || (await gitIgnoredPaths(root, ['package.json'])).length === 0
+  return prefix === '' || (await gitIgnoredPaths(root, ['package.json'])).ignored.length === 0
 }
 
 /** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */

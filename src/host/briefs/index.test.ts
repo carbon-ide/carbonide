@@ -106,6 +106,11 @@ async function open(
   return { ...index, updates, reload, status: (id) => index.snapshot()?.briefs[id]?.status }
 }
 
+/** The cards that requests to agents leave out. */
+function ignoredIds(index: BriefIndex): string[] {
+  return Object.entries(index.snapshot()?.briefs ?? {}).flatMap(([id, brief]) => (brief.ignored ? [id] : []))
+}
+
 function read(root: string, path: string): string {
   return readFileSync(join(root, path), 'utf8')
 }
@@ -476,18 +481,40 @@ describe('marking briefs', () => {
     })
     git(root, 'init', '-q', '-b', 'main')
     const index = await open(root)
-    const ignored = (): string[] =>
-      Object.entries(index.snapshot()?.briefs ?? {}).flatMap(([id, brief]) => (brief.ignored ? [id] : []))
     // Without commits, a run copies the whole folder.
-    expect(ignored()).toEqual([])
+    expect(ignoredIds(index)).toEqual([])
 
     commitAll(root)
     await index.reload()
-    expect(ignored()).toEqual(
+    expect(ignoredIds(index)).toEqual(
       expect.arrayContaining(['cap:shared', 'file:next-env.d.ts', 'file:lib/client.ts', 'fn:lib/client.ts::load:0'])
     )
-    expect(ignored()).not.toContain(FILE)
-    expect(ignored()).not.toContain('cap:pages')
+    expect(ignoredIds(index)).not.toContain(FILE)
+    expect(ignoredIds(index)).not.toContain('cap:pages')
+  })
+
+  it('names ignored files in a project with a submodule, which has its own rules', async () => {
+    const library = makeProject({ '.gitignore': 'gen.ts\n', 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\nindex.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'libs/ui')
+    commitAll(root)
+    put(root, 'libs/ui/gen.ts', 'export const gen = 1\n')
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/ui/index.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/gen.ts', 'file:next-env.d.ts'])
+  })
+
+  it('asks again later when git could not tell which files it ignores', async () => {
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    interruptGit('*"check-ignore -z"*', 1, 'exit 128')
+    // The second question, without submodules, has to fail as well.
+    interruptGit('*"ls-files --stage"*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(ignoredIds(index)).toEqual([])
+    await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
   })
 
   it('never lists .carbon files in the inventory', () => {
