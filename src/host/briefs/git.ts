@@ -345,7 +345,11 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   // paths that match a rule are asked about again that way, to leave out the ones that are committed. A sparse checkout
   // can have a `.gitignore` only in the index, so there the first question needs it too. In cone mode, the ones that count
   // are on disk.
-  const matching = await checkIgnore(root, own, (await rulesNeedIndex(root)) ? [] : ['--no-index'])
+  const needIndex = await rulesNeedIndex(root)
+  if (needIndex === null) {
+    return { ignored: [], failed: true }
+  }
+  const matching = await checkIgnore(root, own, needIndex ? [] : ['--no-index'])
   const result = matching.failed ? matching : await checkIgnore(root, matching.ignored)
   for (const [submodule, files] of inside) {
     const checkout = join(root, submodule)
@@ -360,13 +364,21 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return result
 }
 
-/** Whether a `.gitignore` that counts here can be missing on disk. */
-async function rulesNeedIndex(root: string): Promise<boolean> {
-  return (await isSet(root, 'core.sparseCheckout')) && !(await isSet(root, 'core.sparseCheckoutCone'))
+/** Whether a `.gitignore` that counts here can be missing on disk. Null when git could not tell. */
+async function rulesNeedIndex(root: string): Promise<boolean | null> {
+  const sparse = await isSet(root, 'core.sparseCheckout')
+  if (!sparse) {
+    return sparse
+  }
+  const cone = await isSet(root, 'core.sparseCheckoutCone')
+  return cone === null ? null : !cone
 }
 
-async function isSet(root: string, setting: string): Promise<boolean> {
-  return firstLine(await runGit(root, ['config', '--type=bool', '--get', setting])) === 'true'
+/** Null when git could not tell. */
+async function isSet(root: string, setting: string): Promise<boolean | null> {
+  const result = await runGit(root, ['config', '--type=bool', '--get', setting])
+  // Git answers 1 without the setting.
+  return result.code === 0 || result.code === 1 ? firstLine(result) === 'true' : null
 }
 
 async function checkIgnore(root: string, paths: readonly string[], options: readonly string[] = []): Promise<IgnoredPaths> {

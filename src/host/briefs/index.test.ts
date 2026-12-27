@@ -551,6 +551,19 @@ describe('marking briefs', () => {
     await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
   })
 
+  it.skipIf(process.platform === 'win32').each(['core.sparseCheckout', 'core.sparseCheckoutCone'])(
+    'asks again later when git could not tell %s',
+    async (setting) => {
+      const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+      commitAll(root)
+      git(root, 'config', 'core.sparseCheckout', 'true')
+      interruptGit(`*"--get ${setting}"`, 1, 'exit 128')
+      const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+      expect(ignoredIds(index)).toEqual([])
+      await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+    }
+  )
+
   it.skipIf(process.platform === 'win32')('asks again later when git could not tell whether runs use a worktree', async () => {
     const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
     commitAll(root)
