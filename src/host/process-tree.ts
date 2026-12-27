@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { TERM_GRACE_MS } from './stop-times'
 
 /** In the environment of the host, and so of everything it starts. A new value for each host. */
@@ -45,6 +45,8 @@ export type EndResult = 'gone' | 'running' | 'unknown'
 
 export type ProcessEntry = {
   pid: number
+  /** The program, for the user to recognise it. Empty when the list does not say. */
+  name: string
   parent: number
   /** Null on Windows, which has no process groups. */
   group: number | null
@@ -101,6 +103,7 @@ function listFromProc(tags: string[], pids?: number[]): ProcessEntry[] | null {
       }
       entries.push({
         pid: Number(name),
+        name: stat.slice(stat.indexOf('(') + 1, stat.lastIndexOf(')')),
         parent: Number(fields[1]),
         group: Number(fields[2]),
         started: fields[19] ?? '',
@@ -121,10 +124,12 @@ export function parsePs(output: string, tags: string[]): ProcessEntry[] {
     if (!match || match[4]?.startsWith('Z')) {
       return []
     }
-    const words = (match[6] ?? '').split(/\s+/)
+    const words = (match[6] ?? '').trim().split(/\s+/)
     return [
       {
         pid: Number(match[1]),
+        // Only the program, because the arguments and the environment can hold secrets.
+        name: basename(words[0] ?? ''),
         parent: Number(match[2]),
         group: Number(match[3]),
         started: match[5] ?? '',
@@ -138,20 +143,21 @@ export function parsePs(output: string, tags: string[]): ProcessEntry[] {
 function windowsList(pids?: number[]): string {
   const filter = pids ? ` -Filter "${pids.map((pid) => `ProcessId=${pid}`).join(' OR ')}"` : ''
   return [
-    `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate${filter}`,
+    `Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate,Name${filter}`,
     'Where-Object CreationDate',
-    'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }'
+    'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds()) $($_.Name)" }'
   ].join(' | ')
 }
 
-/** Reads the lines of `windowsList`: number, parent, start time. */
+/** Reads the lines of `windowsList`: number, parent, start time, program. */
 export function parseWindowsList(output: string): ProcessEntry[] {
   return output.split('\n').flatMap((line) => {
-    const match = /^\s*(\d+) (\d+) (\d+)\s*$/.exec(line)
+    const match = /^\s*(\d+) (\d+) (\d+)(?: (.*?))?\s*$/.exec(line)
     return match
       ? [
           {
             pid: Number(match[1]),
+            name: match[4] ?? '',
             parent: Number(match[2]),
             group: null,
             started: match[3] ?? '',
@@ -391,6 +397,8 @@ export type ProcessTree = {
    * processes whose number is still in use.
    */
   left: () => ProcessRoot[]
+  /** What the last call of `end` saw of the target. Null when it got no complete list. */
+  shown: () => ProcessEntry[] | null
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
@@ -413,6 +421,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   let last: ProcessEntry[] = []
   /** The processes of the target in the last complete list. */
   let leftover: ProcessEntry[] = []
+  let shown: ProcessEntry[] | null = null
   /**
    * Takes the place of the roots of the target after a `later` call. A complete list leaves only what it found. Without
    * a list, a root whose number was free counts as ended for good, whoever gets that number afterwards.
@@ -540,6 +549,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     const deadline = Date.now() + timeoutMs
     const timeLeft = (): number => Math.max(1, deadline - Date.now())
     let killing: Promise<unknown> = Promise.resolve()
+    shown = null
     if (force) {
       killFrom = 0
     }
@@ -614,6 +624,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       const { found, sure } = list
       hasList = true
       completeLists += 1
+      shown = found
       if (found.length === 0) {
         last = []
         return 'gone'
@@ -643,6 +654,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       await find(LIST_TIMEOUT_MS)
     },
     end,
-    left: () => followed?.filter(({ ended }) => !ended) ?? leftover.map(toRoot)
+    left: () => followed?.filter(({ ended }) => !ended) ?? leftover.map(toRoot),
+    shown: () => shown
   }
 }

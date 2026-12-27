@@ -20,7 +20,7 @@ function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResu
 }
 
 function entry(pid: number, parent: number, fields: Partial<ProcessEntry> = {}): ProcessEntry {
-  return { pid, parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
+  return { pid, name: 'node', parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
 }
 
 function select(entries: ProcessEntry[], roots: ProcessRoot[], known?: Map<number, string>): number[] {
@@ -130,16 +130,42 @@ describe('reading the process list', () => {
       '  503     1   503 S    Fri Dec 26 10:00:03 2026     node CARBONIDE_AGENT_TAG=one-more'
     ].join('\n')
     expect(parsePs(output, [`${AGENT_TAG}=one`])).toEqual([
-      { pid: 1, parent: 0, group: 1, started: 'Fri Dec 26 10:00:00 2026', startedAt: null, tagged: false },
-      { pid: 501, parent: 1, group: 500, started: 'Sat Dec  6 09:01:02 2026', startedAt: null, tagged: true },
-      { pid: 503, parent: 1, group: 503, started: 'Fri Dec 26 10:00:03 2026', startedAt: null, tagged: false }
+      {
+        pid: 1,
+        name: 'launchd',
+        parent: 0,
+        group: 1,
+        started: 'Fri Dec 26 10:00:00 2026',
+        startedAt: null,
+        tagged: false
+      },
+      {
+        pid: 501,
+        name: 'node',
+        parent: 1,
+        group: 500,
+        started: 'Sat Dec  6 09:01:02 2026',
+        startedAt: null,
+        tagged: true
+      },
+      {
+        pid: 503,
+        name: 'node',
+        parent: 1,
+        group: 503,
+        started: 'Fri Dec 26 10:00:03 2026',
+        startedAt: null,
+        tagged: false
+      }
     ])
   })
 
   it('reads the list of Windows', () => {
-    expect(parseWindowsList('4 0 1766743200000\r\n812 4 1766743201500\r\nGet-CimInstance : failed\r\n')).toEqual([
-      { pid: 4, parent: 0, group: null, started: '1766743200000', startedAt: 1766743200000, tagged: false },
-      { pid: 812, parent: 4, group: null, started: '1766743201500', startedAt: 1766743201500, tagged: false }
+    const list = '4 0 1766743200000 \r\n812 4 1766743201500 My Agent.exe\r\nGet-CimInstance : failed\r\n'
+    const fields = { group: null, tagged: false }
+    expect(parseWindowsList(list)).toEqual([
+      { ...fields, pid: 4, name: '', parent: 0, started: '1766743200000', startedAt: 1766743200000 },
+      { ...fields, pid: 812, name: 'My Agent.exe', parent: 4, started: '1766743201500', startedAt: 1766743201500 }
     ])
   })
 })

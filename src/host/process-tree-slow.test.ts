@@ -691,6 +691,16 @@ describe('ending processes where the list is made by a program', () => {
       expect(signals().filter(([pid]) => pid === 503)).toEqual([[503, 'SIGTERM'], [503, 'SIGKILL']])
     })
 
+    it('names what a complete list showed, and nothing when the last look got no list', async () => {
+      const tree = processTree(() => ({ roots: [root], tags: [] }))
+      show('501 4 1000 sudo.exe')
+      await result(tree.end(1500, { later: true }))
+      expect(tree.shown()).toMatchObject([{ pid: 501, name: 'sudo.exe' }])
+      listTimes = [Infinity]
+      await result(tree.end(1500, { later: true }))
+      expect(tree.shown()).toBeNull()
+    })
+
     it('ends what the host started once its exit is seen, also when a look came before that', async () => {
       const host: ProcessRoot = { ...root }
       const tree = processTree(() => ({ roots: [host], tags: [] }))

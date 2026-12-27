@@ -165,12 +165,14 @@ const STOPPED = 'The turn was stopped before the agent started.'
 const HOST_RESTART_TRIES = 3
 /** How long a restart waits before it looks again for processes that are left. */
 const RESTART_PAUSE_MS = 1000
-const RESTART_WAITS =
-  'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying. If this takes long, end the process of that agent yourself, or restart Carbonide.'
+const restartWaits = (left: HostProcesses): string =>
+  `The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying. If this takes long, end ${processNames([left])} yourself, or restart Carbonide.`
 /** The pauses between the looks for old agents after a restart. Later, only an action looks for them. */
 const WRITER_LOOK_PAUSES_MS = [1000, 5000, 15_000, 30_000, 60_000]
-const oldAgentWrites = (result: string): string =>
-  `An agent from before the background process restarted can still be writing in the folder of its run, so ${result}. Try again in a moment. If this message stays, end the process of that agent yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.`
+/** More names than this would hide the rest of the message. */
+const MAX_NAMED_PROCESSES = 3
+const oldAgentWrites = (writers: HostProcesses[], result: string): string =>
+  `An agent from before the background process restarted can still be writing in the folder of its run, so ${result}. Try again in a moment. If this message stays, end ${processNames(writers)} yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.`
 const RESTART_UNSURE =
   'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
@@ -186,7 +188,20 @@ type HostProcesses = {
   tree: HostTree | null
 }
 
-type HostTree = Pick<ProcessTree, 'end' | 'left'>
+type HostTree = Pick<ProcessTree, 'end' | 'left' | 'shown'>
+
+/** What the last look showed to be left, so that the user can find and end it. */
+function processNames(hosts: HostProcesses[]): string {
+  const shown = hosts.flatMap(({ tree }) => tree?.shown() ?? [])
+  if (shown.length === 0) {
+    return 'the process of that agent'
+  }
+  const names = shown
+    .slice(0, MAX_NAMED_PROCESSES)
+    .map(({ name, pid }) => (name ? `${name} (process ${pid})` : `process ${pid}`))
+  const more = shown.length - names.length
+  return `${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+}
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
   const root = value as ProcessRoot | null | undefined
@@ -218,7 +233,7 @@ export function createHostRuntime(options: {
   let restarting: Promise<void> | null = null
   let processes: HostProcesses = { tag: '', host: null, agents: [], released: false, tree: null }
   /**
-   * Earlier hosts with agents that can still write, and how long the last look for them could take. The running host
+   * Earlier hosts with agents that can still write, and how long the next look for them may take. The running host
    * does not know these agents, so everything that touches an existing run is held back here.
    */
   const oldWriters = new Map<HostProcesses, number>()
@@ -413,19 +428,19 @@ export function createHostRuntime(options: {
     return result
   }
 
-  function noteWriters(left: HostProcesses, gone: boolean, timeoutMs: number): void {
+  /** After a look that got no complete list, the next one has more time, for a computer that lists slowly. */
+  function noteWriters(left: HostProcesses, gone: boolean, lastMs: number): void {
     if (gone) {
       oldWriters.delete(left)
     } else {
-      oldWriters.set(left, timeoutMs)
+      oldWriters.set(left, left.tree?.shown() ? lastMs : Math.min(lastMs * 2, LONGEST_LIST_MS))
     }
   }
 
-  /** Tries again to end the agents of earlier hosts. Each try has more time, for a computer that lists slowly. */
+  /** Tries again to end the agents of earlier hosts. */
   function endOldWriters(): Promise<void> {
     checkingWriters ??= Promise.all(
-      [...oldWriters].map(async ([left, lastMs]) => {
-        const timeoutMs = Math.min(lastMs * 2, LONGEST_LIST_MS)
+      [...oldWriters].map(async ([left, timeoutMs]) => {
         const result = await endLeftovers(left, timeoutMs, true)
         // Without a process list, the end of the processes that are known by number has to do.
         const gone = result === 'gone' || (result === 'unknown' && left.tree?.left().length === 0)
@@ -463,7 +478,8 @@ export function createHostRuntime(options: {
     do {
       // After a crash it is only known who can still write once the processes were looked for.
       await restarting
-      await endOldWriters()
+      // A look that takes longer goes on in the background, so the next try can use what it finds.
+      await atMost(CRASH_END_MS, endOldWriters())
     } while (restarting)
     return oldWriters.size === 0
   }
@@ -504,7 +520,7 @@ export function createHostRuntime(options: {
         // Without a process list, the end of the host itself is all that can be known.
         const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exitedAt !== undefined)
         if (!canStart() && !stopped) {
-          notice(RESTART_WAITS)
+          notice(restartWaits(left))
         }
         // Each round has more time, for a computer that is slow to list its processes.
         for (let round = CRASH_END_MS; !canStart() && !stopped; round = Math.min(round * 2, LONGEST_LIST_MS)) {
@@ -611,11 +627,11 @@ export function createHostRuntime(options: {
     return result
   }
 
-  /** A later round of a restart can take longer than closing the app may take. */
-  async function atMostCloseLimit(work: Promise<unknown>): Promise<void> {
+  /** Waits for the work, but not longer than this. The work itself goes on. */
+  async function atMost(limitMs: number, work: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const limit = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, CLOSE_LIMIT_MS)
+      timer = setTimeout(resolve, limitMs)
     })
     await Promise.race([work, limit])
     clearTimeout(timer)
@@ -713,7 +729,7 @@ export function createHostRuntime(options: {
         return { ok: false, error: STOPPED }
       }
       if (!ended) {
-        return { ok: false, error: oldAgentWrites('the message was not sent') }
+        return { ok: false, error: oldAgentWrites([...oldWriters.keys()], 'the message was not sent') }
       }
     }
     return deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.send' }))
@@ -790,7 +806,7 @@ export function createHostRuntime(options: {
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
     if (mustLookFirst() && !(await oldWritersEnded())) {
-      return { ok: false, error: oldAgentWrites('nothing was changed') }
+      return { ok: false, error: oldAgentWrites([...oldWriters.keys()], 'nothing was changed') }
     }
     try {
       const response = await request({ ...work, id: randomUUID(), runId })
@@ -943,7 +959,8 @@ export function createHostRuntime(options: {
       const old = [...oldWriters.keys()].map((left) => endLeftovers(left, CLOSE_LIMIT_MS, true))
       stopping = Promise.all([
         ending ? stopHost(ending, processes) : undefined,
-        atMostCloseLimit(Promise.all([restarting, ...old]))
+        // A later round of a restart can take longer than closing the app may take.
+        atMost(CLOSE_LIMIT_MS, Promise.all([restarting, ...old]))
       ]).then(() => undefined)
       return stopping
     },

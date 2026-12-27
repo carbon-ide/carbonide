@@ -3,7 +3,14 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
-import { HOST_TAG, LONGEST_LIST_MS, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
+import {
+  HOST_TAG,
+  LONGEST_LIST_MS,
+  type EndResult,
+  type ProcessEntry,
+  type ProcessRoot,
+  type ProcessTarget
+} from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { createHostRuntime, type HostChild } from './host'
 
@@ -396,6 +403,8 @@ describe('createHostRuntime', () => {
       const targets: Array<() => ProcessTarget> = []
       /** What the process trees know to be left. */
       const left: ProcessRoot[] = []
+      /** What the last look saw, or null when it got no complete list. */
+      const list: { shown: ProcessEntry[] | null } = { shown: null }
       /** One for each call of `endProcesses`. */
       const finishers: Array<(result: EndResult) => void> = []
       const endProcesses = vi.fn(
@@ -418,7 +427,11 @@ describe('createHostRuntime', () => {
         },
         processTree: (target) => {
           targets.push(target)
-          return { end: (timeoutMs, { later } = {}) => endProcesses(target(), timeoutMs, later), left: () => left }
+          return {
+            end: (timeoutMs, { later } = {}) => endProcesses(target(), timeoutMs, later),
+            left: () => left,
+            shown: () => list.shown
+          }
         }
       })
       runtime.start()
@@ -430,6 +443,7 @@ describe('createHostRuntime', () => {
         tags,
         targets,
         left,
+        list,
         endProcesses,
         /** Answers the last call, or the one with this index. */
         finish: (result: EndResult, call = -1) => finishers.at(call)?.(result)
@@ -547,6 +561,63 @@ describe('createHostRuntime', () => {
         await vi.waitFor(() => expect(endProcesses).toHaveBeenCalledTimes(2))
         finish('gone')
         await vi.waitFor(() => expect(sentTypes(ports[1])).toEqual(['agent-run.accept', 'agent-run.discard']))
+        expect(endProcesses).toHaveBeenCalledTimes(2)
+      })
+
+      it('get no more time for a look after a complete list, and are named when an action is refused', async () => {
+        const { runtime, ports, list, endProcesses, finish } = crash()
+        const entry = (pid: number, name: string): ProcessEntry => ({
+          pid,
+          name,
+          parent: 1,
+          group: null,
+          started: '1',
+          startedAt: 1,
+          tagged: false
+        })
+        list.shown = [entry(51, 'sudo'), entry(52, '')]
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        for (const [named, rest] of [
+          ['sudo (process 51), process 52', []],
+          ['sudo (process 51), process 52, node (process 53) and 1 more', [entry(53, 'node'), entry(54, 'node')]]
+        ] as const) {
+          list.shown.push(...rest)
+          const accepted = runtime.acceptAgentRun('run-1')
+          await vi.advanceTimersByTimeAsync(0)
+          finish('running')
+          await expect(accepted).resolves.toEqual({
+            ok: false,
+            error: expect.stringContaining(`end ${named} yourself`)
+          })
+        }
+        expect(endProcesses.mock.calls.map(([, timeoutMs]) => timeoutMs)).toEqual([
+          CRASH_END_MS,
+          CRASH_END_MS,
+          CRASH_END_MS
+        ])
+      })
+
+      it('hold up an action only for a short time when a look takes long, and the look goes on', async () => {
+        const { runtime, ports, endProcesses, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        // The first look in the background got more time, because there was no list yet.
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(endProcesses.mock.calls.at(-1)?.[1]).toBe(2 * CRASH_END_MS)
+        const accepted = vi.fn()
+        void runtime.acceptAgentRun('run-1').then(accepted)
+        await vi.advanceTimersByTimeAsync(CRASH_END_MS - 1)
+        expect(accepted).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(accepted).toHaveBeenCalledExactlyOnceWith({
+          ok: false,
+          error: expect.stringContaining('end the process of that agent yourself')
+        })
+        finish('gone')
+        await vi.advanceTimersByTimeAsync(0)
+        void runtime.acceptAgentRun('run-1')
+        expect(sentTypes(ports[1])).toEqual(['agent-run.accept'])
         expect(endProcesses).toHaveBeenCalledTimes(2)
       })
 
