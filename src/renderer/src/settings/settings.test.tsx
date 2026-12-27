@@ -256,6 +256,17 @@ describe('ThemeEditor', () => {
     expect(onUnsaved.mock.calls).toEqual([[true], [false]])
   })
 
+  it('says that a color was not changed only until the text changes', async () => {
+    const { user } = openEditor()
+    const text = await field()
+    fireEvent.change(text, { target: { value: '{' } })
+    await user.click(color('text'))
+    fireEvent.change(screen.getByLabelText('Hex color'), { target: { value: '#ABCDEF' } })
+    expect(screen.getByRole('alert')).toHaveTextContent('The color was not changed. kelp.json:')
+    fireEvent.change(text, { target: { value: FILE } })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
   it('asks which text counts when both sides changed the file', async () => {
     const { disk, write, user } = openEditor()
     const text = await field()

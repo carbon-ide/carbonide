@@ -134,6 +134,8 @@ export function ThemeEditor({
   useEffect(() => {
     latestUnsaved.current(unsaved)
   }, [unsaved])
+  // The problem was one of the text before.
+  useEffect(() => setColorProblem(null), [text])
 
   const fileName = `${id}.json`
   const theme = themes.themes.find((entry) => entry.id === id)
@@ -152,7 +154,6 @@ export function ThemeEditor({
     }
     try {
       file.change(setThemeColor(text, name, value))
-      setColorProblem(null)
     } catch (error) {
       setColorProblem(
         `The color was not changed. ${fileName}: ${error instanceof Error ? error.message : 'it cannot be read.'}`
