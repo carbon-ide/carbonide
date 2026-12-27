@@ -71,6 +71,8 @@ export function ThemeCards({
   useEffect(
     () => () => {
       if (latestPreview.current !== null) {
+        // A choice that is saved later must not end the preview of the next cards.
+        latestPreview.current = null
         wearTheme('preview', null)
       }
     },

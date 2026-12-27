@@ -103,6 +103,19 @@ describe('ThemeCards', () => {
     await user.click(card(/Graphite/))
     expect(onChoose).toHaveBeenLastCalledWith('graphite')
   })
+
+  it('does not end the preview of new cards when a choice of closed ones is saved', async () => {
+    let saved: () => void = () => undefined
+    const { user, unmount } = show(vi.fn(() => new Promise<undefined>((resolve) => (saved = () => resolve(undefined)))))
+    await user.tab()
+    await user.keyboard('{ArrowLeft}{Enter}')
+    unmount()
+    show()
+    await user.tab()
+    await user.keyboard('{ArrowLeft}')
+    await act(async () => saved())
+    expect(shownText()).toBe(KELP.colors.text)
+  })
 })
 
 describe('colors', () => {
