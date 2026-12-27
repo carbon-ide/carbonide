@@ -109,7 +109,8 @@ async function setup(
     end: (reason: 'completed' | 'cancelled' = 'completed') => emit({ type: 'session.ended', reason }),
     /** Starts a turn and says which agent answers. */
     begin: async (text = 'Work') => {
-      await user.type(message(), `${text}{Enter}`)
+      const send = options.settings?.sendKey === 'mod-enter' ? '{Control>}{Enter}{/Control}' : '{Enter}'
+      await user.type(message(), text + send)
       act(() => {
         for (const listener of listeners) {
           listener({
@@ -464,10 +465,13 @@ describe('follow-ups', () => {
   })
 
   it('has an opposite shortcut when mod+Enter sends', async () => {
-    const { api, user, begin } = await setup()
+    const { api, user, begin } = await setup({ settings: { sendKey: 'mod-enter' } })
     await begin()
+    await user.type(message(), 'Later{Control>}{Enter}{/Control}')
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(queue()).toHaveTextContent('Later')
     await user.type(message(), 'Use tabs{Control>}{Shift>}{Enter}{/Shift}{/Control}')
-    expect(api.steer).toHaveBeenCalledOnce()
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use tabs' }))
   })
 
   it('queues when the agent cannot be steered, and keeps a message that it refused', async () => {
