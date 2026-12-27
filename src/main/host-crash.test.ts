@@ -43,7 +43,7 @@ function startHost(logsDir: string) {
   const notices: string[] = []
   const runtime = createHostRuntime({
     logsDir,
-    processTree: () => ({ end: async () => 'gone', left: () => [], shown: () => [] }),
+    processTree: () => ({ remember: async () => undefined, end: async () => 'gone', left: () => [], shown: () => [] }),
     createChannel: () => {
       const port = Object.assign(new EventEmitter(), {
         start: () => undefined,

@@ -450,6 +450,7 @@ describe('createHostRuntime', () => {
         processTree: (target) => {
           targets.push(target)
           return {
+            remember: async () => undefined,
             end: (timeoutMs, { later } = {}) => endProcesses(target(), timeoutMs, later),
             left: () => left,
             shown: () => list.shown

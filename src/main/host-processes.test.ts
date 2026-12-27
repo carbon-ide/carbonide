@@ -158,6 +158,28 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
     return { runtime, hosts, tags, pids, runningAtFork, hostLoaded }
   }
 
+  /** Lets neither the host nor this process end what the agent started. `endServer` ends it after all. */
+  function protectServer(host: ChildProcess | undefined, pids: number[]): { server: number; endServer: () => void } {
+    const parentOf = (pid: number): number =>
+      Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }))
+    const server = pids.find((pid) => pids.includes(parentOf(pid))) ?? 0
+    expect(server).toBeGreaterThan(0)
+    const kill = process.kill.bind(process)
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
+      if (pid === server && signal !== 0) {
+        throw new Error('EPERM')
+      }
+      return kill(pid, signal)
+    })
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    cleanUp.push(() => {
+      blocked.mockRestore()
+      report.mockRestore()
+    })
+    host?.send({ protect: server })
+    return { server, endServer: () => void kill(server, 'SIGKILL') }
+  }
+
   it('are gone before the host exits when the app closes', async () => {
     const { runtime, hosts, pids } = await startAgent()
     let left: number[] | null = null
@@ -201,23 +223,7 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
     'hold up a restart while one runs that only the old host could connect to them',
     async () => {
       const { runtime, hosts, tags, pids, runningAtFork } = await startAgent({ withoutTags: true })
-      const parentOf = (pid: number): number =>
-        Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { encoding: 'utf8' }))
-      const server = pids.find((pid) => pids.includes(parentOf(pid))) ?? 0
-      expect(server).toBeGreaterThan(0)
-      const kill = process.kill.bind(process)
-      const blocked = vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
-        if (pid === server && signal !== 0) {
-          throw new Error('EPERM')
-        }
-        return kill(pid, signal)
-      })
-      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-      cleanUp.push(() => {
-        blocked.mockRestore()
-        report.mockRestore()
-      })
-      hosts[0]?.send({ protect: server })
+      const { server, endServer } = protectServer(hosts[0], pids)
       const notices: string[] = []
       runtime.onNotice((text) => notices.push(text))
       const restarting = runtime.restart(tags[0] ?? '')
@@ -226,7 +232,29 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
       expect(pids.filter(isRunning)).toEqual([server])
       expect(hosts).toHaveLength(1)
 
-      kill(server, 'SIGKILL')
+      endServer()
+      await restarting
+      expect(hosts).toHaveLength(2)
+      expect(runningAtFork[1]).toEqual([])
+      await runtime.stop()
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'hold up a restart also when the old host hangs before it reports what it could not end',
+    async () => {
+      const { runtime, hosts, tags, pids, runningAtFork } = await startAgent({ withoutTags: true })
+      const { server, endServer } = protectServer(hosts[0], pids)
+      const notices: string[] = []
+      runtime.onNotice((text) => notices.push(text))
+      const restarting = runtime.restart(tags[0] ?? '')
+      // With the agent gone, nothing in the process list connects the other process to it any more.
+      await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([server]), { timeout: 10_000, interval: 5 })
+      hosts[0]?.kill('SIGSTOP')
+      await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')]), { timeout: 15_000 })
+      expect(hosts).toHaveLength(1)
+
+      endServer()
       await restarting
       expect(hosts).toHaveLength(2)
       expect(runningAtFork[1]).toEqual([])

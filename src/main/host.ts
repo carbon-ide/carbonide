@@ -190,7 +190,7 @@ type HostProcesses = {
   tree: HostTree | null
 }
 
-type HostTree = Pick<ProcessTree, 'end' | 'left' | 'shown'>
+type HostTree = Pick<ProcessTree, 'remember' | 'end' | 'left' | 'shown'>
 
 /** What is known to be left, so that the user can find and end it. */
 function processNames(hosts: HostProcesses[]): string {
@@ -633,6 +633,9 @@ export function createHostRuntime(options: {
 
   /** Returns what is known about the end of the host and of everything that it started. */
   async function stopHost(ending: HostChild, left: HostProcesses): Promise<EndResult> {
+    // The host ends the agents first. If it then hangs before it reports what is left, nothing connects that to an agent
+    // any more, so it is looked for while the agents still run.
+    const remembered = atMost(HOST_STOP_TIMEOUT_MS, left.tree?.remember().catch(() => undefined) ?? Promise.resolve())
     const code = await new Promise<number | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), HOST_STOP_TIMEOUT_MS)
       ending.on('exit', (exitCode) => {
@@ -641,6 +644,9 @@ export function createHostRuntime(options: {
       })
       ending.postMessage({ type: HOST_MESSAGE.shutdown })
     })
+    if (code !== 0) {
+      await remembered
+    }
     // A host exits with 0 only when it saw that all of its processes are gone.
     const result = code === 0 ? 'gone' : await endLeftovers(left, LEFTOVER_END_MS)
     if (code === null) {
