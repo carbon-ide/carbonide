@@ -398,6 +398,20 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || typeof value === 'number'
 }
 
+export function isUsageWindows(value: unknown): value is AdapterUsageWindow[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (window: Partial<AdapterUsageWindow> | null) =>
+        !!window &&
+        typeof window.label === 'string' &&
+        typeof window.usedPercent === 'number' &&
+        isNullableNumber(window.windowMinutes) &&
+        isNullableNumber(window.resetsAt)
+    )
+  )
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -700,17 +714,7 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return isNullableString(event.objective) && isNullableString(event.status)
   }
   if (event.type === 'usage-limits') {
-    return (
-      Array.isArray(event.windows) &&
-      event.windows.every(
-        (window) =>
-          !!window &&
-          typeof window.label === 'string' &&
-          typeof window.usedPercent === 'number' &&
-          isNullableNumber(window.windowMinutes) &&
-          isNullableNumber(window.resetsAt)
-      )
-    )
+    return isUsageWindows(event.windows)
   }
   if (event.type === 'context-usage') {
     return Number.isFinite(event.usedTokens) && Number.isFinite(event.maxTokens) && event.maxTokens > 0

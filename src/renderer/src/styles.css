@@ -3132,6 +3132,49 @@ video.chat-media {
   list-style: none;
 }
 
+.ui-dialog.usage-dialog {
+  width: min(880px, 100%);
+}
+
+.usage-dialog__thread {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--gap-1) 16px;
+  margin: 0 0 16px;
+}
+
+.usage-dialog__thread dt,
+.usage-dialog__history caption {
+  color: var(--color-text-weak);
+}
+
+.usage-dialog__thread dd {
+  margin: 0;
+}
+
+.usage-dialog__history {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.usage-dialog__history caption {
+  padding-bottom: 4px;
+  text-align: left;
+}
+
+.usage-dialog__history th,
+.usage-dialog__history td {
+  padding: 4px 8px;
+  border: 1px solid var(--color-stroke);
+  text-align: left;
+  vertical-align: top;
+}
+
+.usage-dialog__history tbody th {
+  font-weight: normal;
+  overflow-wrap: anywhere;
+}
+
 .chat-rail__more summary {
   color: var(--color-text-weak);
   font-size: 12px;

@@ -1517,6 +1517,19 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (event.type === 'permission' || event.type === 'question') {
       return { snoozedUntil: null, settledAt: null }
     }
+    if (event.type === 'context-usage' || event.type === 'usage-limits') {
+      const provider = state.live[thread.id]?.agent?.provider ?? thread.provider
+      if (!provider) {
+        return {}
+      }
+      // The numbers of another agent do not belong together with these.
+      const known = thread.usage?.provider === provider ? thread.usage : { context: null, limits: null }
+      const reported =
+        event.type === 'context-usage'
+          ? { context: { usedTokens: event.usedTokens, maxTokens: event.maxTokens } }
+          : { limits: event.windows }
+      return { usage: { ...known, ...reported, provider, at: now() } }
+    }
     if (event.type !== 'session.ended') {
       return {}
     }

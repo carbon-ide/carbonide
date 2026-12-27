@@ -53,6 +53,7 @@ import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
 import { ReplyText, selectedSource } from './ReplyText'
 import { shownMedia } from './transcriptText'
+import { UsageDialog } from './UsageDialog'
 import { Button, Checkbox, Field, IconButton, Select, dialogJustClosed } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
 
@@ -877,6 +878,7 @@ export function ThreadPane({
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
+  const [usageOpen, setUsageOpen] = useState(false)
   // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const { isSide, root } = chat
@@ -938,6 +940,14 @@ export function ThreadPane({
           <IconButton label="Copy thread reference" onClick={() => onCopy(manager.reference(thread.id))}>
             <CopyIcon size={16} />
           </IconButton>
+        ) : null}
+        {thread && state && !isSide ? (
+          <Button size="small" kind="ghost" onClick={() => setUsageOpen(true)}>
+            Usage
+          </Button>
+        ) : null}
+        {thread && state && usageOpen ? (
+          <UsageDialog thread={thread} threads={state.threads} models={models} onClose={() => setUsageOpen(false)} />
         ) : null}
         {isSide && manager ? (
           <>

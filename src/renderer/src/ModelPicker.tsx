@@ -45,11 +45,16 @@ function notReadyText({ provider, available, login }: AdapterDescriptor): string
   return `${label}: ${login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')}`
 }
 
+export function contextText({ usedTokens, maxTokens }: { usedTokens: number; maxTokens: number }): string {
+  const share = maxTokens > 0 ? ` (${Math.round((usedTokens / maxTokens) * 100)}%)` : ''
+  return `${shortCount(usedTokens)} of ${shortCount(maxTokens)} tokens${share}`
+}
+
 function shortCount(tokens: number): string {
   return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`
 }
 
-function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string {
+export function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string {
   const resets =
     resetsAt === null
       ? ''
@@ -250,10 +255,7 @@ export function ModelPicker({
         <p className="chat-rail__hint">Choose an effort to change it with the shortcuts.</p>
       ) : null}
       {context ? (
-        <p className="chat-rail__hint">
-          Context: {shortCount(context.usedTokens)} of {shortCount(context.maxTokens)} tokens
-          {context.maxTokens > 0 ? ` (${Math.round((context.usedTokens / context.maxTokens) * 100)}%)` : ''}
-        </p>
+        <p className="chat-rail__hint">Context: {contextText(context)}</p>
       ) : null}
       {models.limits.length > 0 ? (
         <ul className="chat-rail__limits" aria-label="Usage limits">

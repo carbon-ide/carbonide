@@ -1,7 +1,9 @@
 import {
   isAdapterProvider,
   isPermissionMode,
+  isUsageWindows,
   type AdapterProvider,
+  type AdapterUsageWindow,
   type PermissionMode,
   type SubagentStatus
 } from './adapters'
@@ -119,6 +121,15 @@ export type ThreadDraft = {
 /** With `send`, it goes with the next message. */
 export type ThreadLeftOut = LeftOutContext & { send: boolean }
 
+/** The numbers as the vendor gave them. Null for what it did not report. */
+export type ThreadUsage = {
+  provider: AdapterProvider
+  /** Unix milliseconds. */
+  at: number
+  context: { usedTokens: number; maxTokens: number } | null
+  limits: AdapterUsageWindow[] | null
+}
+
 /** All times are Unix milliseconds. */
 export type Thread = {
   /** Also the id of its chat in the host. */
@@ -171,6 +182,8 @@ export type Thread = {
    * resets, but only with that provider.
    */
   limit: { resetsAt: number | null; resume: boolean; provider?: AdapterProvider } | null
+  /** What the vendor last reported about the usage of this thread. */
+  usage?: ThreadUsage
   /** Set on a side chat and on a child thread. */
   parentId: string | null
   /** The thread whose conversation this one goes on from, when `parentId` does not name it. */
@@ -412,6 +425,17 @@ function isThreadLimit(value: unknown): value is Thread['limit'] {
   )
 }
 
+function isThreadUsage(value: unknown): value is ThreadUsage {
+  return (
+    isRecord(value) &&
+    isAdapterProvider(value.provider) &&
+    isTime(value.at) &&
+    (value.context === null ||
+      (isRecord(value.context) && isTime(value.context.usedTokens) && isTime(value.context.maxTokens))) &&
+    (value.limits === null || isUsageWindows(value.limits))
+  )
+}
+
 function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
@@ -454,6 +478,7 @@ export function isThread(value: unknown): value is Thread {
     isTimeOrNull(value.snoozedUntil) &&
     isTimeOrNull(value.archivedAt) &&
     isThreadLimit(value.limit) &&
+    (value.usage === undefined || isThreadUsage(value.usage)) &&
     isTextOrNull(value.parentId) &&
     (value.forkOf === undefined || (isRecord(value.forkOf) && isChatId(value.forkOf.id))) &&
     (value.delegated === undefined || value.delegated === true)
