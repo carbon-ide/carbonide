@@ -442,7 +442,7 @@ exec '${real}' "$@"
   }
 
   const LINK_LOOKUP = '*ls-files*AGENTS.md*'
-  const IGNORED_LOOKUP = '*check-ignore*--stdin*'
+  const IGNORED_LOOKUP = '*"ls-files --stage -z"'
 
   function startHost(): { recorder: ReturnType<typeof createRecorder>; ask: ReturnType<typeof askThroughPort> } {
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))

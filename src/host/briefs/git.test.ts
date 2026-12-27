@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentRunHost } from '../agent-runs'
-import { createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, gitRunsUseWorktree, resolveGit } from './git'
+import { createGitHistory, findGitDir, gitHeadStamp, gitIgnoredPaths, gitLinkAsFile, gitRunsUseWorktree, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -92,6 +92,28 @@ describe('whether agent runs use a worktree', () => {
   it('is not so when git ignores only what is in the folder', async () => {
     const { root } = subfolder('sandbox/app', 'sandbox/app/*\n')
     expect(await usesWorktree(root)).toBe(false)
+  })
+})
+
+describe('which paths git ignores', () => {
+  it('leaves out committed files, also when a rule matches them', async () => {
+    const root = makeProject({ '.gitignore': 'lib/\ngen.ts\n' })
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-f', GREET_PATH)
+    commitAll(root)
+    const paths = ['app/page.tsx', GREET_PATH, 'lib/new.ts', 'gen.ts']
+    expect(await gitIgnoredPaths(root, paths)).toEqual({ ignored: ['lib/new.ts', 'gen.ts'], failed: false })
+  })
+
+  it('answers when a file is in the place of a folder', async () => {
+    const root = makeProject({ '.gitignore': 'gen.ts\n', '.carbon': '' })
+    commitAll(root)
+    const paths = ['.carbon/skills/update/SKILL.md', 'gen.ts']
+    expect(await gitIgnoredPaths(root, paths)).toEqual({ ignored: ['gen.ts'], failed: false })
+  })
+
+  it('is unknown without a repository', async () => {
+    expect(await gitIgnoredPaths(makeProject(), [GREET_PATH])).toEqual({ ignored: [], failed: true })
   })
 })
 

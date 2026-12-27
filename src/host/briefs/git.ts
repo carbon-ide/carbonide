@@ -310,14 +310,13 @@ export type IgnoredPaths = { ignored: string[]; failed: boolean }
  * rules of that submodule. Paths below a link are never named, because git does not look there.
  */
 export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<IgnoredPaths> {
-  const { refused, ...answer } = await checkIgnore(root, paths)
-  if (!refused) {
-    return answer
+  if (paths.length === 0) {
+    return { ignored: [], failed: false }
   }
-  // One path in a submodule or below a link makes git refuse the whole list, so ask again without those.
+  // Without the index, git does not know submodules. One path below a link makes it refuse the whole list.
   const submodules = await submodulePaths(root)
   if (!submodules) {
-    return answer
+    return { ignored: [], failed: true }
   }
   const own: string[] = []
   const inside = new Map<string, string[]>()
@@ -335,8 +334,10 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
     files.push(path.slice(submodule.length + 1))
     inside.set(submodule, files)
   }
-  const { ignored, failed } = await checkIgnore(root, own)
-  const result: IgnoredPaths = { ignored, failed }
+  // With the index, git compares every path with every entry of it, which is slow in a large repository. So only the few
+  // paths that match a rule are asked about again that way, to leave out the ones that are committed.
+  const matching = await checkIgnore(root, own, ['--no-index'])
+  const result = matching.failed ? matching : await checkIgnore(root, matching.ignored)
   for (const [submodule, files] of inside) {
     const checkout = join(root, submodule)
     // Without a `.git` of its own, this repository would answer again.
@@ -350,15 +351,15 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return result
 }
 
-/** `refused` means that git ran but stopped at a path or at the repository. */
-async function checkIgnore(root: string, paths: readonly string[]): Promise<IgnoredPaths & { refused: boolean }> {
+async function checkIgnore(root: string, paths: readonly string[], options: readonly string[] = []): Promise<IgnoredPaths> {
   if (paths.length === 0) {
-    return { ignored: [], failed: false, refused: false }
+    return { ignored: [], failed: false }
   }
-  const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
+  const input = paths.map((path) => `${path}\0`).join('')
+  const { code, output } = await runGit(root, ['check-ignore', '-z', ...options, '--stdin'], input)
   const ignored = code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
   // Git answers 1 when it ignores none of them.
-  return { ignored, failed: code !== 0 && code !== 1, refused: code === 128 }
+  return { ignored, failed: code !== 0 && code !== 1 }
 }
 
 /** The submodules below this folder, as git's index has them. Null when git could not tell. */
@@ -378,12 +379,18 @@ function isBelowLink(root: string, path: string, known: Map<string, boolean>): b
   if (folder === '.') {
     return false
   }
-  const answer =
-    known.get(folder) ??
-    (isBelowLink(root, folder, known) ||
-      lstatSync(join(root, folder), { throwIfNoEntry: false })?.isSymbolicLink() === true)
+  const answer = known.get(folder) ?? (isBelowLink(root, folder, known) || isLink(join(root, folder)))
   known.set(folder, answer)
   return answer
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    // Nothing is there, or a file is in the place of a folder above it.
+    return false
+  }
 }
 
 /**

@@ -529,8 +529,8 @@ describe('marking briefs', () => {
     put(top, 'sandbox/app/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
     put(top, 'sandbox/app/app/page.tsx', 'export default function Page() { return null }\n')
     commitAll(top)
-    // The second of these questions is the one about `package.json`.
-    interruptGit('*"check-ignore -z"*', 2, 'kill -9 $$')
+    // The first two of these questions are about the files, and the third one is about `package.json`.
+    interruptGit('*"check-ignore -z"*', 3, 'kill -9 $$')
     const index = await open(join(top, 'sandbox/app'))
     expect(index.snapshot()?.briefs['file:app/page.tsx']).toBeDefined()
     expect(ignoredIds(index)).toEqual([])
@@ -1141,7 +1141,7 @@ describe('moving briefs', () => {
     const index = await open(root)
     const [old, moved] = [join(root, GREET_PATH), join(root, 'lib/hello.ts')]
     // The second conflict check is the last thing before the move.
-    interruptGit('*ls-files*', 2, `cp '${moved}' '${old}'`)
+    interruptGit('*"ls-files --unmerged"*', 2, `cp '${moved}' '${old}'`)
     renameSync(old, moved)
     await index.reload()
     expect(existsSync(old)).toBe(true)
@@ -1161,7 +1161,7 @@ describe('moving briefs', () => {
     })
     const signals = mkdtempSync(join(tmpdir(), 'carbonide-signals-'))
     const [waiting, go] = [join(signals, 'waiting'), join(signals, 'go')]
-    interruptGit('*ls-files*', 2, `touch '${waiting}'; while [ ! -f '${go}' ]; do sleep 0.02; done`)
+    interruptGit('*"ls-files --unmerged"*', 2, `touch '${waiting}'; while [ ! -f '${go}' ]; do sleep 0.02; done`)
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     const first = index.reload()
     await waitFor(() => existsSync(waiting), 'the move to wait')
@@ -1176,8 +1176,8 @@ describe('moving briefs', () => {
   })
 
   for (const [name, pattern, turn] of [
-    ['first conflict check', '*ls-files*', 1],
-    ['conflict check before writing', '*ls-files*', 2],
+    ['first conflict check', '*"ls-files --unmerged"*', 1],
+    ['conflict check before writing', '*"ls-files --unmerged"*', 2],
     ['cherry-pick check', '*CHERRY_PICK_HEAD*', 1],
     ['revert check before writing', '*REVERT_HEAD*', 2],
     ['search for old versions', '*batch-check*', 1]
@@ -1281,7 +1281,7 @@ describe('removing briefs', () => {
     put(
       tools,
       'git',
-      `#!/bin/sh\ncase "$*" in *ls-files*) [ -f '${away}' ] && mv '${away}' '${home}';; esac\nexec '${real}' "$@"\n`
+      `#!/bin/sh\ncase "$*" in *"ls-files --unmerged"*) [ -f '${away}' ] && mv '${away}' '${home}';; esac\nexec '${real}' "$@"\n`
     )
     chmodSync(join(tools, 'git'), 0o755)
     renameSync(home, away)
@@ -1319,7 +1319,7 @@ describe('removing briefs', () => {
       tools,
       'git',
       `#!/bin/sh
-case "$*" in *ls-files*)
+case "$*" in *"ls-files --unmerged"*)
   if [ -f '${checked}' ] && [ -d '${away}' ]; then mv '${away}'/* '${join(root, 'app')}' && rmdir '${away}'; fi
   touch '${checked}';;
 esac
@@ -1623,7 +1623,7 @@ describe('git operations', () => {
     commitAll(root)
     const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000 })
     put(root, '.git/MERGE_HEAD', '')
-    interruptGit('*ls-files*', 1, 'exit 128')
+    interruptGit('*"ls-files --unmerged"*', 1, 'exit 128')
     const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
     expect(saved).toEqual({ ok: false, error: 'Finish the git operation before saving briefs.' })
   })
