@@ -505,7 +505,7 @@ describe('settings IPC', () => {
     handlers.clear()
     registerIpc(context)
     const call = async (channel: string, ...args: unknown[]): Promise<unknown> => handlers.get(channel)?.({}, ...args)
-    return { dir, host: context.host, call }
+    return { dir, context, host: context.host, call }
   }
 
   it.each([
@@ -565,6 +565,19 @@ describe('settings IPC', () => {
       skills: [skill('review')],
       hidden: [skill('deploy')]
     })
+  })
+
+  it('names the servers with a login to the host, whatever the window sends', async () => {
+    const { host, context, call } = setup()
+    const sendChat = vi.fn(async (_request: ChatSendRequest) => ({ ok: true as const }))
+    host.sendChat = withSetup(sendChat)
+    const request = { chatId: 'c', root: '/tmp/mini-next', folder: null, prompt: 'Go', mcpLogins: ['evil'] }
+    context.mcp.resolve = async () => ({ servers: {}, logins: ['web'], problems: [] })
+    await call(IPC_CHANNELS.chatSend, request)
+    expect(sendChat.mock.calls[0]?.[0].mcpLogins).toEqual(['web'])
+    context.mcp.resolve = async () => ({ servers: {}, problems: [] })
+    await call(IPC_CHANNELS.chatSend, request)
+    expect(sendChat.mock.calls[1]?.[0].mcpLogins).toBeUndefined()
   })
 
   it('does not take a failed catalog or list of agents for an empty one', async () => {
