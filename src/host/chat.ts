@@ -971,6 +971,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (noted.length > 0) {
         chat.history.push(...noted)
         turn.answers.set(requestId, noted)
+        // The agent can write during the call below, and that text comes after the answer.
+        turn.reply = null
       }
       const result =
         'decision' in request
@@ -978,12 +980,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
           : answerQuestion(turn, sessionId, requestId, request.answer, request.files ?? [])
       if (result.ok) {
         turn.questions.delete(requestId)
-        if (noted.length > 0) {
-          endReply(turn, reply)
-        }
       } else {
-        // A refused answer never reached the agent.
+        // A refused answer never reached the agent, so the earlier reply goes on.
         takeBack(chat, noted)
+        turn.reply = reply
       }
       return result
     },

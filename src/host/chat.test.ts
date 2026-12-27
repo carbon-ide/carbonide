@@ -1493,6 +1493,7 @@ describe('switching the model of a thread', () => {
     const claude = vendor('claude', 'ready', async (context) => {
       say(context, 'Before ')
       context.emit({ type: 'question', sessionId: context.sessionId, requestId: 'q1', prompt: 'Which port?' })
+      say(context, 'Still checking ')
       await new Promise<void>((resolve) => {
         finish = resolve
       })
@@ -1503,6 +1504,7 @@ describe('switching the model of a thread', () => {
       await new Promise<void>((resolve) => {
         confirm = resolve
       })
+      say(context, 'the routes.')
       return { ...handle, answerQuestion: () => say(context, 'Port is not valid.') }
     }
     const codex = reporting('codex', 1000)
@@ -1520,7 +1522,10 @@ describe('switching the model of a thread', () => {
     await send('Go on', { provider: 'codex' })
     await waitFor('session.ended', 1)
     const prompt = codex.turns[0]?.context.prompt ?? ''
-    expect(prompt).toMatch(/Before[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*Port is not valid\./)
+    // The refused answer did not end the message that the agent was writing, but the one that it took did.
+    expect(prompt).toMatch(
+      /Before[\s\S]*>\nStill checking the routes\.\n<[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*>\nPort is not valid\./
+    )
     expect(prompt.match(/Which port\?/g)).toHaveLength(1)
     expect(prompt).not.toContain('too early')
   })
