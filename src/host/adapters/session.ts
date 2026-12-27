@@ -481,7 +481,7 @@ export function createSessionHost(
       prompt: turn.prompt,
       permissionMode: record.permissionMode,
       model: record.model ?? null,
-      instructions: loadProjectInstructions(record.cwd),
+      instructions: loadProjectInstructions(record.cwd, record.hiddenSkills),
       effort: record.effort,
       serviceTier: record.serviceTier,
       attachments: turn.attachments,

@@ -1,6 +1,6 @@
-import { readdirSync, type Dirent } from 'node:fs'
+import { readdirSync, realpathSync, type Dirent } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
-import type { InstructionFile } from '../../shared/adapters'
+import type { HiddenSkill, InstructionFile } from '../../shared/adapters'
 import { containedPath, readContainedFile } from '../contained-file'
 import { skillHeader, type SkillHeader } from './skill-header'
 
@@ -83,7 +83,21 @@ export function isSkillPointer(file: InstructionFile): boolean {
   return (SKILL_FILES as readonly string[]).includes(file.path)
 }
 
-export function loadProjectInstructions(cwd: string): InstructionFile[] {
+function isHidden(file: string, hidden: HiddenSkill[]): boolean {
+  if (hidden.length === 0) {
+    return false
+  }
+  try {
+    const real = realpathSync(file)
+    return hidden.some(({ path }) => path === real)
+  } catch {
+    // The file is gone, so there is nothing to point to.
+    return true
+  }
+}
+
+/** The session is not told about the `hiddenSkills`. */
+export function loadProjectInstructions(cwd: string, hiddenSkills: HiddenSkill[] = []): InstructionFile[] {
   const files: InstructionFile[] = []
   for (const name of ROOT_FILES) {
     if (files.length >= MAX_FILES) {
@@ -96,7 +110,7 @@ export function loadProjectInstructions(cwd: string): InstructionFile[] {
   }
   for (const path of SKILL_FILES) {
     const skill = loadSkillPointer(cwd, path)
-    if (skill) {
+    if (skill && !isHidden(join(cwd, path), hiddenSkills)) {
       files.push(skill)
     }
   }

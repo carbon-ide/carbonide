@@ -426,6 +426,23 @@ describe('the MCP servers and hidden skills from the settings', () => {
     expect(contexts[2]?.reloaded).toBe(false)
   })
 
+  it('hide also the skills of Carbonide, which every session is told about', async () => {
+    const { adapter, contexts } = agent()
+    const { root, send, ended } = await open(adapter)
+    for (const name of ['initialize', 'update']) {
+      mkdirSync(join(root, '.carbon/skills', name), { recursive: true })
+      writeFileSync(join(root, '.carbon/skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: Briefs\n---\n`)
+    }
+    const told = (index: number) =>
+      contexts[index]?.instructions.map(({ path }) => path).filter((path) => path.startsWith('.carbon/'))
+    await send('One', { hiddenSkills: [] })
+    await ended(1)
+    expect(told(0)).toEqual(['.carbon/skills/initialize/SKILL.md', '.carbon/skills/update/SKILL.md'])
+    await send('Two', { hiddenSkills: ['update'] })
+    await ended(2)
+    expect(told(1)).toEqual(['.carbon/skills/initialize/SKILL.md'])
+  })
+
   it('restart no agent when only a login was renewed', async () => {
     const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
     const { send, of, ended } = await open(adapter)
