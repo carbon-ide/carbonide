@@ -2349,6 +2349,19 @@ body,
   line-height: 16px;
 }
 
+.start-screen__runs {
+  margin-top: 32px;
+  overflow-wrap: anywhere;
+}
+
+.start-screen__runs > summary {
+  cursor: pointer;
+}
+
+.start-screen__runs > .product-shell__run + .product-shell__run {
+  margin-top: 24px;
+}
+
 .start-screen__recents,
 .start-screen__agents {
   display: flex;

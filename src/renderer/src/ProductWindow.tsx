@@ -28,7 +28,7 @@ import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
-import type { RunAction, RunMessage } from './RunReview'
+import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
 import { changesToReview, folderName } from './shell/fileTree'
@@ -669,6 +669,9 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  /** The errors of runs that are not in the list any more. */
+  const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
+
   const skillsRun = skills.running?.root === projectRoot ? skills.running : null
   const skillsRunning = skillsRun !== null
   // When git could not be read, both commands are there to say so.
@@ -974,7 +977,27 @@ export function ProductWindow(): ReactElement {
                   onOpenRecent={openRecent}
                   onOpened={showCreated}
                   onRecents={setRecents}
-                />
+                >
+                  {agentRuns.length > 0 || goneRunErrors.length > 0 ? (
+                    <details className="start-screen__runs">
+                      <summary className="start-screen__heading">Agent runs ({agentRuns.length})</summary>
+                      {agentRuns.map((run) => (
+                        <RunReview
+                          key={run.id}
+                          run={run}
+                          busy={busyRunIds.includes(run.id)}
+                          error={runErrors[run.id]?.text}
+                          question={copyQuestions[run.id]?.text}
+                          onHideError={() => clearRunError(run.id)}
+                          onAction={(action, copyQuestionShown) => runAction(run, action, copyQuestionShown)}
+                        />
+                      ))}
+                      {goneRunErrors.map(({ run, text }) => (
+                        <HiddenRunMessage key={run.id} run={run} text={text} onHide={() => clearRunError(run.id)} />
+                      ))}
+                    </details>
+                  ) : null}
+                </StartScreen>
               ) : projectKnown === 'slow' ? (
                 <>
                   <EmptyState title="Still loading" description="The last project can take a while to open." />

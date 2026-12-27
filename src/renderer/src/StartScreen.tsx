@@ -404,7 +404,8 @@ export function StartScreen({
   onOpenFolder,
   onOpenRecent,
   onOpened,
-  onRecents
+  onRecents,
+  children
 }: {
   api: CarbonideApi | undefined
   /** Why the last project could not be opened. */
@@ -419,6 +420,8 @@ export function StartScreen({
   /** Shows the project, or why there is none. */
   onOpened: (result: ProjectOpenResult, first?: FirstMessage) => Promise<unknown>
   onRecents: (paths: string[]) => void
+  /** The reviews of all runs, because the project of a run can be one that does not open any more. */
+  children?: ReactNode
 }): ReactElement {
   const headingId = useId()
   const input = useRef<HTMLTextAreaElement>(null)
@@ -777,6 +780,7 @@ export function StartScreen({
             <Agents agents={agents} />
           </section>
         </div>
+        {children}
       </div>
       <CloneDialog
         api={api}

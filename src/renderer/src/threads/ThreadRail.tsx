@@ -17,7 +17,7 @@ import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
 import { selectedSource } from '../ReplyText'
-import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
+import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
@@ -213,12 +213,7 @@ export function ThreadRail({
     onCopy
   }
   const hiddenMessages = hiddenRunMessages.map(({ kind, run, text, hide }) => (
-    <div key={`${kind}:${run.id}`} className="product-shell__run">
-      <p className="product-shell__run-project">
-        Agent run {run.id} in {run.projectRoot}
-      </p>
-      <RunErrorText text={text} onHide={() => hide(run.id)} />
-    </div>
+    <HiddenRunMessage key={`${kind}:${run.id}`} run={run} text={text} onHide={() => hide(run.id)} />
   ))
 
   return (

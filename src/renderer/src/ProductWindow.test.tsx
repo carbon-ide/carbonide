@@ -2313,6 +2313,55 @@ describe('ProductWindow', () => {
     expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
   })
 
+  it('reviews a run on the start screen when its project cannot be opened', async () => {
+    const refusal = 'This folder is not a Next.js app.'
+    stubApi({ openPath: vi.fn().mockResolvedValue({ ok: false, canceled: false, error: refusal }) })
+    const run = {
+      id: 'run-1',
+      projectRoot: '/tmp/moved',
+      canonicalRoot: '/tmp/moved',
+      settled: null,
+      copyLeft: false,
+      backups: [],
+      projectMissing: false,
+      cwd: '/tmp/carbonide-runs/run-1/workspace',
+      isolation: 'worktree' as const,
+      warning: null,
+      status: 'review' as const,
+      changed: ['app/page.tsx'],
+      changes: [{ path: 'app/page.tsx', kind: 'edited' as const }]
+    }
+    const { agentRun, start } = window.carbonide
+    agentRun.list = vi.fn().mockResolvedValue({ runs: [run] })
+    agentRun.discard = vi.fn().mockResolvedValue({ ok: false, error: 'The agent did not stop in time.' })
+    start.recents = vi.fn().mockResolvedValue([{ path: '/tmp/moved', openedAt: null, missing: false }])
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(await screen.findByRole('button', { name: /1 change to review/ }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(refusal)
+
+    const summary = screen.getByText('Agent runs (1)')
+    const review = within(screen.getByRole('region', { name: 'Agent run review' }))
+    const copy = review.getByText('Isolated copy: /tmp/carbonide-runs/run-1/workspace')
+    expect(copy).not.toBeVisible()
+    await user.click(summary)
+    expect(copy).toBeVisible()
+    await user.click(review.getByRole('button', { name: 'Discard' }))
+    expect(agentRun.discard).toHaveBeenCalledExactlyOnceWith('run-1', false, undefined)
+    expect(await review.findByText('The agent did not stop in time.')).toBeVisible()
+
+    // The error of a run that is gone stays until the user hides it.
+    let fail: (result: { ok: false; error: string }) => void = () => undefined
+    agentRun.discard = vi.fn(() => new Promise<{ ok: false; error: string }>((resolve) => (fail = resolve)))
+    await user.click(review.getByRole('button', { name: 'Discard' }))
+    act(() => vi.mocked(agentRun.onUpdated).mock.calls[0]?.[0]({ runs: [] }))
+    await act(async () => fail({ ok: false, error: RUN_NOT_AVAILABLE }))
+    const runs = within(screen.getByRole('region', { name: 'Start' }))
+    expect(runs.getByText(RUN_NOT_AVAILABLE)).toBeInTheDocument()
+    await user.click(runs.getByRole('button', { name: 'Hide error' }))
+    expect(screen.queryByText(/^Agent runs/)).not.toBeInTheDocument()
+  })
+
   it('hides Accept until a run is ready for review and filters other projects', async () => {
     stubApi()
     window.carbonide.agentRun.list = vi.fn().mockResolvedValue({

@@ -44,6 +44,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 - **Clone from GitHub.** Paste an `https` or `ssh` address, also in the form `git@github.com:owner/name.git`. Git on this computer clones it with the sign-in that it already has. Carbonide never asks for a token, and refuses an address that has one. Canceling, closing the window, or a failure removes only what the clone created. Once the clone is complete and its project opens, it stays on disk and there is nothing left to cancel. A clone that is not a Next.js app stays on disk, and the message says where.
 - **Try the sample project.** Opens a copy of `fixtures/mini-next`, so the original stays as it is.
 - **Recent.** Up to 8 projects with their changes to review, whether an agent works in them, or when they were last opened. A missing folder can be removed from the list. The arrow keys move between the rows.
+- **Agent runs.** Every run that is still kept, from any project, with its isolated copy. You can stop, accept or discard it here also when its project does not open any more.
 - **Agents on this computer.** Which of Claude Code, Codex and Cursor can be used, and the steps to sign in or set up the others.
 
 `src/renderer/src/StartScreen.tsx` is the screen, `src/main/new-projects.ts` makes the folders, `src/main/git.ts` runs Git, and `src/shared/start.ts` checks names and addresses.

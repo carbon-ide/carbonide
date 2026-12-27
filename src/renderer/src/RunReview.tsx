@@ -23,6 +23,18 @@ export function RunErrorText({ text, onHide }: { text: string; onHide: () => voi
   )
 }
 
+/** An error or a question about a run whose review is not on screen, so it names the run. */
+export function HiddenRunMessage({ run, text, onHide }: RunMessage & { onHide: () => void }): ReactElement {
+  return (
+    <div className="product-shell__run">
+      <p className="product-shell__run-project">
+        Agent run {run.id} in {run.projectRoot}
+      </p>
+      <RunErrorText text={text} onHide={onHide} />
+    </div>
+  )
+}
+
 /** The isolated edits of one agent run, with the choice to accept or discard them. */
 export function RunReview({
   run,
