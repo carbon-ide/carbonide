@@ -153,6 +153,7 @@ export const IPC_CHANNELS = {
   filesSave: 'carbonide:files:save',
   filesPick: 'carbonide:files:pick',
   filesPreview: 'carbonide:files:preview',
+  filesRemoveOld: 'carbonide:files:remove-old',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
   threadsFlush: 'carbonide:threads:flush',

@@ -109,7 +109,8 @@ async function setup(
     end: (reason: 'completed' | 'cancelled' = 'completed') => emit({ type: 'session.ended', reason }),
     /** Starts a turn and says which agent answers. */
     begin: async (text = 'Work') => {
-      await user.type(message(), `${text}{Enter}`)
+      const send = options.settings?.sendKey === 'mod-enter' ? '{Control>}{Enter}{/Control}' : '{Enter}'
+      await user.type(message(), text + send)
       act(() => {
         for (const listener of listeners) {
           listener({
@@ -315,6 +316,44 @@ describe('attachments', () => {
     expect(message().selectionStart).toBe(caret)
   })
 
+  it.each([
+    ['another place was selected', 'one two', [7, 7], 'new two', 7],
+    ['text was added behind it', 'one two three', [13, 13], 'new two three', 13],
+    // The place is gone, so the text goes to the caret and does not replace what the user typed.
+    ['the selection was typed over', 'x two', [1, 1], 'xnew two', 4]
+  ] as const)('puts a paste with the shortcut in the right place when %s', async (_name, value, [start, end], result, caret) => {
+    await setup()
+    let answer: (text: string) => void = () => undefined
+    vi.spyOn(navigator.clipboard, 'readText').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'one two' } })
+    message().setSelectionRange(0, 3)
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    fireEvent.change(message(), { target: { value } })
+    message().setSelectionRange(start, end)
+    await act(async () => answer('new'))
+    expect(message()).toHaveValue(result)
+    expect(message().selectionStart).toBe(caret)
+  })
+
+  it.each([
+    ['the same character was added before it', [['aaaa', 1]], 'aaXa'],
+    ['the same character was added behind it', [['aaaa', 4]], 'aXaa'],
+    ['the same character was removed before it', [['aa', 0]], 'Xa'],
+    ['text was added before and behind it', [['baaa', 1], ['baaab', 5]], 'baXab']
+  ] as const)('replaces the selected one of equal characters when %s', async (_name, edits, result) => {
+    await setup()
+    let answer: (text: string) => void = () => undefined
+    vi.spyOn(navigator.clipboard, 'readText').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'aaa' } })
+    message().setSelectionRange(1, 2)
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    for (const [value, caret] of edits) {
+      fireEvent.change(message(), { target: { value, selectionStart: caret, selectionEnd: caret } })
+    }
+    await act(async () => answer('X'))
+    expect(message()).toHaveValue(result)
+  })
+
   it('takes no attachment to another project that opens, also none that is still read', async () => {
     const { api, files, user, openProject } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/one/secret.txt')], errors: [] })
@@ -447,10 +486,13 @@ describe('follow-ups', () => {
   })
 
   it('has an opposite shortcut when mod+Enter sends', async () => {
-    const { api, user, begin } = await setup()
+    const { api, user, begin } = await setup({ settings: { sendKey: 'mod-enter' } })
     await begin()
+    await user.type(message(), 'Later{Control>}{Enter}{/Control}')
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(queue()).toHaveTextContent('Later')
     await user.type(message(), 'Use tabs{Control>}{Shift>}{Enter}{/Shift}{/Control}')
-    expect(api.steer).toHaveBeenCalledOnce()
+    expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use tabs' }))
   })
 
   it('queues when the agent cannot be steered, and keeps a message that it refused', async () => {
@@ -509,6 +551,29 @@ describe('follow-ups', () => {
     await user.click(button('Send again'))
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Now' })
+  })
+
+  it.each([
+    ['the host says so', async () => ({ ok: false as const, error: 'Host process exited', unknown: true as const })],
+    ['the host does not answer', () => Promise.reject(new Error('Gone.'))]
+  ])('sends a queued message that starts a turn again only when the user asks, when %s', async (_case, answer) => {
+    const { api, user, begin, end } = await setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    await user.type(message(), 'Last{Enter}')
+    api.send.mockImplementationOnce(answer)
+    end()
+    await waitFor(() => expect(lines().slice(0, 3)).toEqual(['Work', 'Next', UNKNOWN]))
+    expect(within(queue()).getAllByRole('listitem')).toHaveLength(1)
+    expect(queue()).toHaveTextContent('Last')
+    expect(api.send).toHaveBeenCalledTimes(2)
+    // Only the message itself offers to send it again.
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+
+    await user.click(button('Send again'))
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Next' })
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
   })
 
   it('marks a message that the agent never confirmed, also when it was taken at first', async () => {
@@ -2074,6 +2139,25 @@ describe('commands', () => {
     expect(lines()).toEqual(['Work', said, 'Fix the header'])
   })
 
+  it('pauses the messages that waited for a goal change between turns when it fails', async () => {
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    end()
+    let settle: (result: ChatResult) => void = () => undefined
+    api.control.mockReturnValueOnce(new Promise((resolve) => (settle = resolve)))
+    await user.type(message(), '/goal clear{Enter}')
+    await user.type(message(), 'Fix the header{Enter}')
+    await act(async () => settle({ ok: false, error: 'Codex did not answer.' }))
+    expect(lines()).toEqual(['Work', 'Codex did not answer.'])
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(queue()).toHaveTextContent('Fix the header')
+
+    await user.click(within(queue()).getByRole('button', { name: 'Resume' }))
+    expect(api.send).toHaveBeenCalledTimes(2)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Fix the header' }))
+  })
+
   it('shows the context and the usage limits, and passes an unknown command to the agent', async () => {
     const { api, user, begin, emit, end } = await setup({ capabilities: { usageLimits: true } })
     await begin()
@@ -2140,6 +2224,24 @@ describe('the thread', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it('keeps the match marked when a single tool call becomes a group, without scrolling again', async () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    const { user, begin, emit } = await setup()
+    await begin()
+    emit({ type: 'tool', callId: 'a', name: 'Bash', target: 'npm test' })
+    await user.type(screen.getByRole('searchbox', { name: 'Find in chat' }), 'npm test')
+    const marked = () => [...log().querySelectorAll('[data-found]')].map((element) => element.getAttribute('data-item'))
+    expect(marked()).toEqual(['1'])
+    scroll.mockClear()
+    emit({ type: 'tool', callId: 'b', name: 'Bash', target: 'ls' })
+    expect(screen.getByRole('list', { name: 'Tool calls' })).toBeInTheDocument()
+    expect(marked()).toEqual(['1'])
+    expect(scroll).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(marked()).toEqual([])
   })
 
   it('goes back to the search field when the find shortcut is used again', async () => {
