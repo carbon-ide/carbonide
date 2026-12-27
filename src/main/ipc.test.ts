@@ -286,6 +286,40 @@ describe('start screen IPC', () => {
     expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: true, root: path })
   })
 
+  it.each([
+    ['clone', IPC_CHANNELS.startClone, ['https://example.com/owner/shop']],
+    ['create', IPC_CHANNELS.startCreate, []]
+  ] as const)('does not replace a project that opens while a %s finishes', async (kind, channel, args) => {
+    const { dir, context, openProject, call } = setup()
+    const path = join(dir, 'projects', 'shop')
+    let finishMaking = (): void => undefined
+    vi.spyOn(context.newProjects, kind).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishMaking = () => resolve({ ok: true, path })
+      })
+    )
+    let finishOpening = (): void => undefined
+    openProject.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishOpening = () => resolve({ ok: true, root: dir })
+      })
+    )
+
+    const making = call(channel, ...args, path)
+    const opening = call(IPC_CHANNELS.startOpenDropped, dir)
+    await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce())
+    finishMaking()
+    expect(await making).toEqual({
+      ok: false,
+      canceled: false,
+      error: `${path} was created, but not opened, because you chose another project in the meantime.`
+    })
+    finishOpening()
+    expect(await opening).toEqual({ ok: true, root: dir })
+    expect(openProject).toHaveBeenCalledOnce()
+    expect(readSettings(dir).lastProjectPath).toBe(dir)
+  })
+
   it('opens nothing after a refused folder or address', async () => {
     const { dir, openProject, call } = setup()
     expect(await call(IPC_CHANNELS.startCreate, '/etc/shop')).toMatchObject({ ok: false })

@@ -95,6 +95,9 @@ function rememberProject(context: IpcContext, root: string): void {
   }
 }
 
+/** Counts the requests to open a project, so a new folder that took a while does not replace a later choice. */
+let openRequests = 0
+
 export async function openProjectPath(
   context: IpcContext,
   path: unknown
@@ -102,6 +105,7 @@ export async function openProjectPath(
   if (typeof path !== 'string' || path.trim().length === 0 || !isAbsolute(path)) {
     return fail('Choose a folder on disk.')
   }
+  openRequests += 1
 
   try {
     const result = await context.host.openProject(path, (root) => rememberProject(context, root))
@@ -180,9 +184,14 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.startPlan, (_event, name: unknown) => newProjects.plan(name))
 
-  const openCreated = async (made: NewFolderResult): Promise<ProjectOpenResult> => {
+  const openCreated = async (make: () => Promise<NewFolderResult>): Promise<ProjectOpenResult> => {
+    const requestsBefore = openRequests
+    const made = await make()
     if (!made.ok) {
       return made
+    }
+    if (openRequests !== requestsBefore) {
+      return fail(`${made.path} was created, but not opened, because you chose another project in the meantime.`)
     }
     const opened = await openProjectPath(context, made.path)
     return opened.ok || opened.canceled
@@ -190,23 +199,23 @@ export function registerIpc(context: IpcContext): void {
       : fail(`${made.path} was created, but it could not be opened. ${opened.error}`)
   }
 
-  ipcMain.handle(IPC_CHANNELS.startCreate, async (_event, path: unknown) =>
-    openCreated(await newProjects.create(path))
-  )
+  ipcMain.handle(IPC_CHANNELS.startCreate, (_event, path: unknown) => openCreated(() => newProjects.create(path)))
 
-  ipcMain.handle(IPC_CHANNELS.startClone, async (_event, address: unknown, path: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.startClone, (_event, address: unknown, path: unknown) => {
     const report = (progress: CloneProgress): void =>
       context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
-    const made = await newProjects.clone(address, path, report)
-    if (made.ok) {
-      report({ step: 'Opening the project', percent: null, cloned: true })
-    }
-    return openCreated(made)
+    return openCreated(async () => {
+      const made = await newProjects.clone(address, path, report)
+      if (made.ok) {
+        report({ step: 'Opening the project', percent: null, cloned: true })
+      }
+      return made
+    })
   })
 
   ipcMain.handle(IPC_CHANNELS.startCancelClone, () => newProjects.cancel())
 
-  ipcMain.handle(IPC_CHANNELS.startSample, async () => openCreated(await newProjects.sample()))
+  ipcMain.handle(IPC_CHANNELS.startSample, () => openCreated(newProjects.sample))
 
   ipcMain.handle(IPC_CHANNELS.startOpenDropped, async (_event, path: unknown) => {
     const isFolder =
