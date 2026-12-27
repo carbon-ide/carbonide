@@ -586,6 +586,27 @@ describe('settings IPC', () => {
     })
   })
 
+  it('gives the host a reader for the current settings of a project', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-')), vi.fn())
+    const provideChatSetup = vi.fn<typeof context.host.provideChatSetup>()
+    context.host.provideChatSetup = provideChatSetup
+    handlers.clear()
+    registerIpc(context)
+    expect(provideChatSetup).toHaveBeenCalledOnce()
+    const read = provideChatSetup.mock.calls[0]![0]
+
+    // The host can ask long after this, so the reader has to see what changed since then.
+    const servers = { web: { type: 'http' as const, url: 'https://example.com/mcp', headers: { Authorization: 'Bearer two' } } }
+    context.mcp.resolve = async () => ({ servers, logins: ['web'], problems: ['A server has a bad login.'] })
+    const hide = (root: string, names: string[]): unknown =>
+      handlers.get(IPC_CHANNELS.settingsSet)?.({}, { hiddenSkills: { root, names } })
+    hide('/tmp/one', ['deploy'])
+    hide('/tmp/two', ['review'])
+    const setup = { visuals: true, mcpServers: servers, mcpLogins: ['web'], setupProblems: ['A server has a bad login.'] }
+    await expect(read('/tmp/one')).resolves.toEqual({ ...setup, hiddenSkills: ['deploy'] })
+    await expect(read('/tmp/three')).resolves.toEqual({ ...setup, hiddenSkills: [] })
+  })
+
   it('names the servers with a login to the host, whatever the window sends', async () => {
     const { host, context, call } = setup()
     const sendChat = vi.fn(async (_request: ChatSendRequest) => ({ ok: true as const }))
