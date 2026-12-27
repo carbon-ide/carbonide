@@ -2542,6 +2542,7 @@ describe('agent run isolation', () => {
         folder: () => null,
         foldersOf: () => [],
         workspace: () => null,
+        unfinishedRestore: () => null,
         refreshReview: () => undefined,
         blocksAgents: () => null,
         accept: () => {

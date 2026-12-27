@@ -1307,6 +1307,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           chatId: id,
           root,
           ...(checkpoint ? { checkpointId: checkpoint.id, runId: checkpoint.runId } : {}),
+          ...(thread.runId ? { threadRunId: thread.runId } : {}),
           history: historyOf({ ...thread, items: kept }),
           keptCheckpoints: kept.flatMap((item) => (isPrompt(item) && item.checkpoint ? [item.checkpoint.id] : [])),
           revertFiles

@@ -125,6 +125,8 @@ export type AgentRunHost = {
   foldersOf: (projectRoot: string) => string[]
   /** Null when the run is not listed or its copy is gone. */
   workspace: (runId: string) => RunWorkspace | null
+  /** Why the run waits until going back to a message with its files works, or null. */
+  unfinishedRestore: (runId: string) => string | null
   /** Reads the edits again after the user changed or reverted files of a run that is ready for review. */
   refreshReview: (runId: string) => void
   /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
@@ -1819,7 +1821,13 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function snapshotOf(record: RunRecord): AgentRunSnapshot {
-    return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
+    const snapshot = toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
+    return waitsForRestore(record) === null ? snapshot : { ...snapshot, restoreUnfinished: true }
+  }
+
+  /** A settled run, or one whose copy is gone, takes no messages anyway, so nothing waits for its files. */
+  function waitsForRestore(record: RunRecord): string | null {
+    return record.settled || !existsSync(record.cwd) ? null : unfinishedRestore(runDirFor(runsDir, record))
   }
 
   /**
@@ -2236,6 +2244,10 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           return walkTree(folder, folder, { files: [], links: {} }, true, (path) => pathIsIgnored(path, ignored))
         }
       }
+    },
+    unfinishedRestore: (runId) => {
+      const record = runs.get(runId)
+      return record ? waitsForRestore(record) : null
     },
     refreshReview: (runId) => {
       const record = runs.get(runId)

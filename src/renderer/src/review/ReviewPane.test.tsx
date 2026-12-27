@@ -614,6 +614,7 @@ describe('Edit from here', () => {
       root: '/tmp/one',
       checkpointId: SECOND,
       runId: 'run',
+      threadRunId: 'run',
       history: [
         { from: 'user', text: 'Rename it' },
         { from: 'agent', text: 'Did 1, see `app/page.tsx:2`.' }
@@ -635,6 +636,14 @@ describe('Edit from here', () => {
     expect(rail.api.rewind.mock.lastCall?.[0]).toMatchObject({ revertFiles: false, history: [] })
     expect(lines()).toEqual(['Rename it', 'Did 1, see app/page.tsx:2.', 'The agent still works.'])
     expect(screen.getByLabelText('Message')).toHaveValue('')
+  })
+
+  it('starts with the files ticked while an earlier try is unfinished', async () => {
+    const rail = await setup(['Rename it'], [{ ...RUN, restoreUnfinished: true }])
+    await editFrom(rail, 0)
+    expect(revert()).toBeChecked()
+    await rail.click('Go back')
+    expect(rail.api.rewind.mock.lastCall?.[0]).toMatchObject({ revertFiles: true })
   })
 
   it('says that ignored files change too when the run works in a plain copy', async () => {

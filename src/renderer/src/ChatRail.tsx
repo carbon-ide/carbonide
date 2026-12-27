@@ -208,17 +208,20 @@ function Chip({ children, title, onRemove }: { children: string; title?: string;
 /** Asks before the thread goes back, because the later messages are gone then. */
 function RewindDialog({
   canRevert,
+  mustRevert,
   plainCopy,
   onRewind,
   onClose
 }: {
   canRevert: boolean
+  /** An earlier try did not finish, and the host refuses to go back without the files until one works. */
+  mustRevert: boolean
   /** The run works in a copied folder, where no file counts as ignored. */
   plainCopy: boolean
   onRewind: (revertFiles: boolean) => void
   onClose: () => void
 }): ReactElement {
-  const [revertFiles, setRevertFiles] = useState(false)
+  const [revertFiles, setRevertFiles] = useState(mustRevert)
   return (
     <Dialog
       open
@@ -480,6 +483,7 @@ function ChatTranscript({
       {rewindItem && rewindIndex !== null && status === 'idle' ? (
         <RewindDialog
           canRevert={hasCheckpoint(rewindItem)}
+          mustRevert={checkpointRun(rewindItem)?.restoreUnfinished === true}
           plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
           onRewind={(revertFiles) => withThread((to, id) => void to.rewind(id, rewindIndex, revertFiles))}
           onClose={() => setRewindIndex(null)}

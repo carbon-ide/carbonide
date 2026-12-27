@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { ChatRewindRequest } from '../shared/chat'
 import { createAgentRunHost } from './agent-runs'
 import { commitAll, git, initGitProject } from './agent-runs.fixtures'
 import { CHAT, openChat, say, scripted } from './chat.fixtures'
@@ -189,7 +191,7 @@ it('refuses a new message like Accept until a restore works, and saves no checkp
   const { id: runId, cwd } = (await runs())[0]!
   const started = chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.started')
   const checkpointId = started?.type === 'chat.started' ? started.checkpointId : undefined
-  const rewind = async () => {
+  const rewind = async (fields: Partial<ChatRewindRequest> = {}) => {
     const answer = await request({
       type: 'chat.rewind',
       chatId: CHAT,
@@ -197,7 +199,8 @@ it('refuses a new message like Accept until a restore works, and saves no checkp
       runId,
       checkpointId,
       history: [],
-      revertFiles: true
+      revertFiles: true,
+      ...fields
     })
     return answer.type === 'chat.rewound' ? answer.result : null
   }
@@ -216,7 +219,17 @@ it('refuses a new message like Accept until a restore works, and saves no checkp
   expect(refs()).toBe(saved)
   expect(agent.turns).toHaveLength(1)
 
+  // Without the files, the only checkpoint would leave the thread and nothing could end the restore.
+  expect((await runs())[0]).toMatchObject({ restoreUnfinished: true })
+  const withoutFiles = { revertFiles: false }
+  expect(await rewind(withoutFiles)).toEqual({ ok: false, error })
+  // A message without a checkpoint, and a thread that the host does not know after a restart.
+  const noCheckpoint = { ...withoutFiles, runId: undefined, checkpointId: undefined }
+  expect(await rewind(noCheckpoint)).toEqual({ ok: false, error })
+  expect(await rewind({ ...noCheckpoint, chatId: randomUUID(), threadRunId: runId })).toEqual({ ok: false, error })
+
   expect(await rewind()).toMatchObject({ ok: true })
+  expect((await runs())[0]).not.toHaveProperty('restoreUnfinished')
   expect(await send('Second', { runId })).toEqual({ ok: true })
   await waitFor('session.ended', 1)
   await runs()

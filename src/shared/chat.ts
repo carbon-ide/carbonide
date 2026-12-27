@@ -108,6 +108,8 @@ export type ChatRewindRequest = {
   checkpointId?: string
   /** The run that has the checkpoint. */
   runId?: string
+  /** The run that the thread works in now. The message can be from an earlier one. */
+  threadRunId?: string
   /** The messages that stay. */
   history: ChatMessage[]
   /** The checkpoints of the messages that stay. They tell the host whether a turn has to be dropped at all. */
@@ -298,6 +300,7 @@ export function isChatRewindRequest(value: unknown): value is ChatRewindRequest 
     isNonEmptyString(request.root) &&
     (request.checkpointId === undefined || isCheckpointId(request.checkpointId)) &&
     (request.runId === undefined || isNonEmptyString(request.runId)) &&
+    (request.threadRunId === undefined || isNonEmptyString(request.threadRunId)) &&
     isChatMessages(request.history) &&
     (request.keptCheckpoints === undefined ||
       (Array.isArray(request.keptCheckpoints) && request.keptCheckpoints.every(isCheckpointId))) &&

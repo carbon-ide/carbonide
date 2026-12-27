@@ -686,6 +686,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         if (!reverted.ok) {
           return reverted
         }
+      } else {
+        // The thread can lose its last checkpoint here, and only a checkpoint can end an unfinished restore.
+        const unfinished = [request.runId, request.threadRunId, chat?.session?.runId]
+          .map((runId) => (runId ? agentRuns.unfinishedRestore(runId) : null))
+          .find((error) => error !== null)
+        if (unfinished) {
+          return failed(unfinished)
+        }
       }
       if (!chat) {
         return { ok: true, note: null }

@@ -63,6 +63,8 @@ export type AgentRunSnapshot = {
   acceptUnreadable?: boolean
   /** An Accept was started, finished or not. A host that starts again can finish it, so the edits can get applied. */
   acceptStarted?: boolean
+  /** Going back to a message with its files did not finish, so the run waits until that works. */
+  restoreUnfinished?: boolean
 }
 
 export type AgentRunList = {
@@ -122,7 +124,8 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&
     (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean') &&
-    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean')
+    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean') &&
+    (run.restoreUnfinished === undefined || typeof run.restoreUnfinished === 'boolean')
   )
 }
 
