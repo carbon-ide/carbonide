@@ -20,6 +20,7 @@ import {
   type SkillsState
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import type { ChatSetup } from '../shared/chat'
 import { isWorkspaceCall } from '../shared/workspace'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
@@ -47,6 +48,7 @@ import { createChatHost } from './chat'
 import { readChatCatalog } from './chat-catalog'
 import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
@@ -88,6 +90,7 @@ export type HostRuntimeOptions = {
   briefMarkDelayMs?: number
   gitPollMs?: number
   delegateWaitMs?: number
+  connectMcp?: ConnectMcp
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
   /** The home folder with the user's own skills and MCP servers. */
@@ -158,6 +161,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const resolveWatchFailure = new WeakMap<ProjectWatcher, () => void>()
   const publishListeners = new Set<() => void>()
   const hostId = randomUUID()
+  /** What waits for the settings, by the id of its question to the main process. */
+  const wantedSetups = new Map<string, (setup: ChatSetup | null) => void>()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
     blocked: (cwd) => agentRuns.blocksAgents(cwd),
@@ -198,7 +203,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     },
     publishRuns,
     home: options.home,
-    delegateWaitMs: options.delegateWaitMs
+    delegateWaitMs: options.delegateWaitMs,
+    connectMcp: options.connectMcp,
+    readSetup: (root) =>
+      new Promise((resolve) => {
+        const id = randomUUID()
+        wantedSetups.set(id, resolve)
+        send({ type: HOST_MESSAGE.event, event: { type: 'chat.setup-wanted', payload: { id, root } } })
+      })
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -618,6 +630,18 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'workspace') {
       send({ id: request.id, type: 'workspace', result: workspace.handle(request.call) })
+      return
+    }
+
+    if (request.type === 'chat.setup') {
+      wantedSetups.get(request.id)?.(request.setup)
+      wantedSetups.delete(request.id)
+      send({ id: request.id, type: 'chat.done', result: { ok: true } })
+      return
+    }
+
+    if (request.type === 'chat.app') {
+      send({ id: request.id, type: 'chat.app-done', result: await chat.app(request) })
       return
     }
 

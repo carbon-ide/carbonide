@@ -5,10 +5,12 @@ import { vi } from 'vitest'
 import type { AdapterEvent } from '../../../shared/adapters'
 import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
 import {
+  DEFAULT_CHAT_SETTINGS,
   DEFAULT_CHAT_VIEW,
   DEFAULT_DIFF_VIEW,
   type AgentRunSnapshot,
   type CarbonideApi,
+  type ChatSettings,
   type ChatViewPreferences
 } from '../../../shared/ipc'
 import {
@@ -30,7 +32,7 @@ import { useThreads, type ThreadsOptions } from './useThreads'
 export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
 /** Saves like the main process does: as JSON, and only what it can read back. */
-export function memoryStore(saved: Record<string, ThreadStore> = {}) {
+export function memoryStore(saved: Record<string, ThreadStore & Pick<ThreadsChange, 'pages'>> = {}) {
   const write = (key: string, change: ThreadsChange): void => {
     const copy: unknown = JSON.parse(JSON.stringify(change))
     if (!isThreadsChange(copy)) {
@@ -45,13 +47,15 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
       }
       return thread
     })
-    saved[key] = { ...index, threads }
+    const pages = { ...saved[key]?.pages, ...copy.pages }
+    saved[key] = { ...index, threads, ...(Object.keys(pages).length > 0 ? { pages } : {}) }
   }
   return {
     saved,
     load: vi.fn<ThreadsApi['load']>(async (root) => ({
       key: root,
       store: saved[root] ?? EMPTY_THREAD_STORE,
+      pages: saved[root]?.pages,
       notices: [],
       writable: true
     })),
@@ -90,6 +94,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
       agents: vi.fn<ChatApi['agents']>(async () => []),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+      app: vi.fn<ChatApi['app']>(async () => ({ ok: true })),
       /** An empty list means that the vendors could not be asked, so a message names none. */
       options: vi.fn<ChatApi['options']>(options),
       limits: vi.fn<ChatApi['limits']>(async () => []),
@@ -121,8 +126,10 @@ function Rail({
   runs,
   runErrors,
   copyQuestions,
+  composer,
   onSave
 }: {
+  composer: ChatSettings
   api: RailApi
   root: string | null
   notice: (text: string) => void
@@ -151,6 +158,7 @@ function Rail({
         onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
         diffView={diffView}
         onDiffViewChange={(change) => setDiffView((current) => ({ ...current, ...change }))}
+        composer={composer}
         runs={runs}
         busyRunIds={[]}
         runErrors={runErrors}
@@ -167,6 +175,7 @@ function Rail({
 }
 
 export type RailOptions = ThreadsOptions & {
+  composer?: Partial<ChatSettings>
   /** The vendors with their models. */
   options?: ChatApi['options']
   preferences?: Partial<ChatPreferences>
@@ -189,6 +198,7 @@ export async function setupRail(
     runs = [],
     runErrors = {},
     copyQuestions = {},
+    composer = {},
     ...threadsOptions
   }: RailOptions = {}
 ) {
@@ -212,6 +222,7 @@ export async function setupRail(
       runs={runs}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
+      composer={{ ...DEFAULT_CHAT_SETTINGS, ...composer }}
       onSave={(next) => {
         saved = next
       }}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import {
   DEFAULT_CHAT_SETTINGS,
   type AgentRunSnapshot,
@@ -7,18 +7,21 @@ import {
   type ChatViewPreferences,
   type DiffViewPreferences
 } from '../../../shared/ipc'
+import { chatKeys } from '../../../shared/keys'
 import { MAX_LIST_WIDTH, MIN_LIST_WIDTH, clampListWidth, type ChatPreferences, type Thread } from '../../../shared/threads'
 import type { Chat } from '../chat'
-import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../ChatRail'
+import { useChatKeys, useRegionKeys } from '../ChatKeys'
+import { ChatAnnouncer, SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
 import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
+import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
 import { SidebarIcon } from '../ui/icons/Icon'
-import { statusOf, visiblePanes } from './manager'
+import { statusOf, threadSections, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
 import { ThreadList } from './ThreadList'
 import { useThreadChat } from './useThreadChat'
@@ -132,9 +135,67 @@ export function ThreadRail({
   )
   // Escape stops one turn at a time, and only one on screen. The side chat was opened last, so it goes first.
   const running = [panes?.side, panes?.main].find((entry) => entry?.running && !state?.live[entry.id]?.stopping)
-  useEscapeToStop(manager && running ? () => manager.stop(running.id) : null)
+  const keys = chatKeys(composer)
+  useStopKey(manager && running ? () => manager.stop(running.id) : null, keys.stop)
   const chat = useThreadChat(manager, state, thread)
   const sideChat = useThreadChat(manager, state, besideThread)
+  const rail = useRef<HTMLElement>(null)
+  useRegionKeys(rail)
+  /** The open threads in the order of the list. */
+  const listed = (): Thread[] =>
+    state ? threadSections(state).flatMap(({ section, threads }) => (section === 'Archived' ? [] : threads)) : []
+  const goToThread = (at: number): void => {
+    const next = listed().at(at)
+    if (next) {
+      manager?.open(next.id)
+    }
+  }
+  const stepThread = (step: 1 | -1): void => {
+    const threads = listed()
+    const at = threads.findIndex(({ id }) => id === state?.openId)
+    // From an archived thread, the list starts at its first or last one.
+    goToThread(at < 0 ? (step === 1 ? 0 : -1) : (at + step) % threads.length)
+  }
+  /** Opens the choices of a field, in the pane that has the focus when it has that field. */
+  const openChoices = (...fields: string[]): void => {
+    const pane = document.activeElement?.closest('.chat-pane')
+    const trigger = fields
+      .flatMap((field) => [pane, rail.current].map((place) => place?.querySelector<HTMLElement>(`${field} [role="combobox"]`)))
+      .find((element) => element && !element.matches(':disabled'))
+    trigger?.focus()
+    if (trigger?.getAttribute('aria-expanded') === 'false') {
+      trigger.click()
+    }
+  }
+  /** Quotes the selected text of a conversation. Without one, it quotes the last plan, like the button under it. */
+  const citeSelection = (): void => {
+    const selection = window.getSelection()
+    const at = selection?.anchorNode
+    const from = at instanceof Element ? at : at?.parentElement
+    const log = from?.closest('[role="log"]')
+    const text = selection && log && rail.current?.contains(log) ? selectedSource(selection) : ''
+    const isBeside = Boolean((text ? log : document.activeElement)?.closest('.chat-pane--side'))
+    const target = besideThread && (wide || isBeside) ? sideChat : chat
+    const plan = target.state.items.findLast((item) => item.kind === 'plan')
+    const cited = text || (plan?.kind === 'plan' ? plan.text : '')
+    if (cited && target.enabled) {
+      target.cite(cited)
+    }
+  }
+  useChatKeys(
+    keys,
+    manager
+      ? {
+          model: () => openChoices('.chat-rail__model', '.chat-rail__picker'),
+          permissions: () => openChoices('.chat-composer__permissions'),
+          cite: citeSelection,
+          'new-thread': () => manager.newThread(),
+          'next-thread': () => stepThread(1),
+          'previous-thread': () => stepThread(-1),
+          ...Object.fromEntries(Array.from({ length: 9 }, (_, at) => [`thread-${at + 1}`, () => goToThread(at)]))
+        }
+      : {}
+  )
   const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
   const onAttach = (id: string, paths: string[]): void => {
@@ -255,7 +316,7 @@ export function ThreadRail({
   ))
 
   return (
-    <aside className="product-shell__chat" aria-label="Chat">
+    <aside ref={rail} className="product-shell__chat" aria-label="Chat">
       {manager && state && !listHidden ? (
         <>
           <ThreadList

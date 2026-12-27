@@ -20,6 +20,7 @@ import {
   type FilesResult
 } from '../../shared/chat'
 import { DEFAULT_CHAT_SETTINGS, type ChatSettings } from '../../shared/ipc'
+import { isPressed } from '../../shared/keys'
 import {
   mentionOf,
   permissionModeOptions,
@@ -29,6 +30,7 @@ import {
   type FollowUp,
   type SendMode
 } from './chat'
+import { REGION } from './ChatKeys'
 import { ChatQueue } from './ChatQueue'
 import { describeContext, describeUsage, menuOptions, triggerAt, typedCommand, type MenuOption } from './composerMenu'
 import {
@@ -160,7 +162,10 @@ export function Composer({
   const delegateModels = isSideQuestion ? [] : suggestedModels(draft.text, chat.delegateModels).slice(0, MAX_SUGGESTED)
   /** A typed message declines this request and says what to do instead. */
   const approval =
-    status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
+    status === 'running' && !isSideQuestion
+      ? // The page of an MCP server takes no words, and the message is meant for the agent.
+        asks.find((ask) => ask.type === 'permission' && !ask.app)
+      : undefined
   const declining = approval !== undefined && answering.includes(approval.requestId)
   const [caret, setCaret] = useState(0)
   const [problem, setProblem] = useState<string | null>(null)
@@ -595,12 +600,23 @@ export function Composer({
       pasteInline(event.currentTarget)
       return
     }
+    const { send: ownSend, 'follow-up': ownFollowUp } = settings.keys ?? {}
+    if (isPressed(event, ownSend)) {
+      event.preventDefault()
+      submit()
+      return
+    }
+    const sendsOnEnter = ownSend ? ownSend === 'Enter' : settings.sendKey === 'enter'
+    if (
+      ownFollowUp === undefined ? key === 'Enter' && mod && (shiftKey || sendsOnEnter) : isPressed(event, ownFollowUp)
+    ) {
+      event.preventDefault()
+      send(opposite)
+      return
+    }
     if (key === 'Enter') {
-      const sendsOnEnter = settings.sendKey === 'enter'
-      if (mod && (shiftKey || sendsOnEnter)) {
-        event.preventDefault()
-        send(opposite)
-      } else if (sendsOnEnter ? !shiftKey : mod) {
+      // With a key of its own for Send, Enter only adds a line.
+      if (!ownSend && (sendsOnEnter ? !shiftKey : mod)) {
         event.preventDefault()
         submit()
       }
@@ -638,6 +654,7 @@ export function Composer({
       <ChatQueue chat={chat} />
       <form
         className="chat-composer"
+        {...{ [REGION]: 'composer' }}
         aria-label={isSide ? `${sideLabel} composer` : 'Composer'}
         onSubmit={(event) => {
           event.preventDefault()
@@ -910,6 +927,7 @@ export function Composer({
         ) : null}
         {enabled && agent ? (
           <Select
+            className="chat-composer__permissions"
             label={`${isSide ? `${sideLabel} permissions` : 'Permissions'} for ${agent.label}`}
             disabled={status !== 'idle'}
             value={mode ?? ''}

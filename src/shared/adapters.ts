@@ -1,4 +1,7 @@
-export const ADAPTER_PROVIDERS = ['claude', 'codex', 'cursor', 'fake'] as const
+import { isMcpApp, type McpApp, type McpCall, type McpToolResult } from './mcp-apps'
+import { isVisual, type Visual } from './visual'
+
+export const ADAPTER_PROVIDERS =['claude', 'codex', 'cursor', 'fake'] as const
 
 export type AdapterProvider = (typeof ADAPTER_PROVIDERS)[number]
 
@@ -107,6 +110,9 @@ export type AdapterMcpServer =
 
 export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
+/** A skill that the user hid, with the absolute path of its `SKILL.md`. */
+export type HiddenSkill = { name: string; path: string }
+
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
 export type AdapterLoginStatus = {
@@ -144,6 +150,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
   permissionMode: PermissionMode
   /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
+  /** The agent does not load these. An adapter whose vendor cannot leave a skill out ignores them. */
+  hiddenSkills?: HiddenSkill[]
   /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
   trustProject?: boolean
 }
@@ -229,6 +237,8 @@ export type AdapterEvent =
       target: string | null
       /** The subagent that made the call, when the vendor names it. */
       subagentId?: string
+      /** Set for a tool of an MCP server. It is only for the host, and the window does not get it. */
+      mcp?: McpCall
     }
   /** More output of a call that still runs. */
   | { type: 'tool.output'; sessionId: string; callId: string; text: string }
@@ -242,7 +252,11 @@ export type AdapterEvent =
       exitCode?: number
       /** What the call changed in files, as a unified diff. */
       diff?: string
+      /** What the MCP server answered. Like `mcp` of the call, it is only for the host. */
+      result?: McpToolResult
     }
+  /** The MCP server has a page for this call. It can come after the end of the turn. */
+  | { type: 'app'; sessionId: string; callId: string; app: McpApp }
   | {
       type: 'subagent'
       sessionId: string
@@ -261,6 +275,8 @@ export type AdapterEvent =
       subagent?: string
       /** Carbonide asks whether the agent may start a child thread. */
       delegate?: true
+      /** What the page of an MCP server wants to do, such as "save a file". `tool` is then the name of the server. */
+      app?: string
     }
   | {
       type: 'question'
@@ -284,6 +300,8 @@ export type AdapterEvent =
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
   /** An image or video the agent made or looked at. The path can be relative to the session's folder. */
   | { type: 'media'; sessionId: string; path: string }
+  /** A page that the agent published with the tool of Carbonide. */
+  | ({ type: 'visual'; sessionId: string } & Visual)
   /** What the user may want to ask next. */
   | { type: 'suggestion'; sessionId: string; text: string }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
@@ -373,6 +391,20 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || typeof value === 'number'
 }
 
+export function isUsageWindows(value: unknown): value is AdapterUsageWindow[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (window: Partial<AdapterUsageWindow> | null) =>
+        !!window &&
+        typeof window.label === 'string' &&
+        typeof window.usedPercent === 'number' &&
+        isNullableNumber(window.windowMinutes) &&
+        isNullableNumber(window.resetsAt)
+    )
+  )
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -399,12 +431,17 @@ export function isAdapterAttachment(value: unknown): value is AdapterAttachment 
   )
 }
 
-function isLoopbackUrl(value: string): boolean {
+export function isLoopbackUrl(value: string): boolean {
   try {
     return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname)
   } catch {
     return false
   }
+}
+
+/** The host refuses a whole message for one server that fails this. `new URL` also takes `https:/example.com`. */
+export function isMcpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value) && URL.canParse(value)
 }
 
 /** Headers often carry credentials, so they may only leave this computer over https. */
@@ -431,7 +468,7 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
     server.trusted === undefined &&
-    /^https?:\/\//i.test(server.url) &&
+    isMcpUrl(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
   )
 }
@@ -620,7 +657,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       typeof event.tool === 'string' &&
       typeof event.detail === 'string' &&
       (event.subagent === undefined || typeof event.subagent === 'string') &&
-      (event.delegate === undefined || event.delegate === true)
+      (event.delegate === undefined || event.delegate === true) &&
+      (event.app === undefined || isNonEmptyString(event.app))
     )
   }
   if (event.type === 'question') {
@@ -661,6 +699,12 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'media') {
     return typeof event.path === 'string' && event.path.length > 0
   }
+  if (event.type === 'app') {
+    return isNonEmptyString(event.callId) && isMcpApp(event.app)
+  }
+  if (event.type === 'visual') {
+    return isVisual(event)
+  }
   if (event.type === 'suggestion') {
     return typeof event.text === 'string' && event.text.length > 0
   }
@@ -668,17 +712,7 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     return isNullableString(event.objective) && isNullableString(event.status)
   }
   if (event.type === 'usage-limits') {
-    return (
-      Array.isArray(event.windows) &&
-      event.windows.every(
-        (window) =>
-          !!window &&
-          typeof window.label === 'string' &&
-          typeof window.usedPercent === 'number' &&
-          isNullableNumber(window.windowMinutes) &&
-          isNullableNumber(window.resetsAt)
-      )
-    )
+    return isUsageWindows(event.windows)
   }
   if (event.type === 'context-usage') {
     return Number.isFinite(event.usedTokens) && Number.isFinite(event.maxTokens) && event.maxTokens > 0

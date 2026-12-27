@@ -1,17 +1,20 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { TOO_MANY_FILES, describeLeftOut, leftOutName, type FilesApi } from '../../shared/chat'
 import {
+  DEFAULT_CHAT_SETTINGS,
   TOOL_DISPLAYS,
   type AgentRunSnapshot,
   type ChatSettings,
   type ChatViewPreferences,
   type ToolDisplay
 } from '../../shared/ipc'
+import { chatKeys, isPressed } from '../../shared/keys'
 import { APP_NAME } from '../../shared/shell'
-import type { Thread, ThreadLeftOut } from '../../shared/threads'
+import type { Thread, ThreadLeftOut, ThreadVisual } from '../../shared/threads'
 import type { Chat, ChatReply } from './chat'
-import { ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
+import { ChatReasoning, ChatToolGroup, ChatVisual, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { ChatFind } from './ChatFind'
+import { REGION, isBehindDialog } from './ChatKeys'
 import {
   EMPTY_CHAT,
   type ChatAsk,
@@ -22,13 +25,21 @@ import {
   type ChatText,
   type ChatTool
 } from './chatState'
-import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
+import {
+  TOOL_DISPLAY_LABELS,
+  announcements,
+  callStatus,
+  chatEntries,
+  chatStatus,
+  matches,
+  permissionText
+} from './chatView'
 import { CommentForm } from './CommentForm'
 import { Composer } from './Composer'
 import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
+import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
-import { lineInProject } from './review/fileLinks'
 import type { ReviewTarget } from './review/ReviewPane'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
@@ -44,7 +55,9 @@ import {
 } from './threads/model'
 import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
-import { shownMedia, textParts } from './transcriptText'
+import { ReplyText, selectedSource } from './ReplyText'
+import { shownMedia } from './transcriptText'
+import { UsageDialog } from './UsageDialog'
 import { Button, Checkbox, Dialog, Field, IconButton, Select, dialogJustClosed } from './ui'
 import { CaretDownIcon, CloseIcon, CopyIcon, FileIcon } from './ui/icons/Icon'
 
@@ -62,10 +75,7 @@ function PermissionCard({
 }): ReactElement {
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
-      <p className="chat-rail__item">
-        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to{' '}
-        {ask.delegate ? 'start a child thread' : `use ${ask.tool}`}.
-      </p>
+      <p className="chat-rail__item">{permissionText(ask)}</p>
       <pre className="chat-rail__detail">{ask.detail}</pre>
       <div className="chat-rail__actions">
         <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
@@ -261,7 +271,7 @@ function selectedIn(element: HTMLElement | null, text: string): string {
   const selection = window.getSelection()
   const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
   const inside = range && element?.contains(range.commonAncestorContainer)
-  return (inside ? selection?.toString().trim() : '') || text
+  return (inside && selection ? selectedSource(selection) : '') || text
 }
 
 const TranscriptItem = memo(function TranscriptItem({
@@ -307,25 +317,11 @@ const TranscriptItem = memo(function TranscriptItem({
         className={`chat-rail__item chat-rail__item--${item.kind}`}
         {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
       >
-        {fromAgent && onPreview
-          ? textParts(item.text).map(({ text, path }, part) => {
-              if (!path) {
-                return text
-              }
-              const file = onReview ? lineInProject(text, bases) : null
-              return (
-                <button
-                  key={part}
-                  type="button"
-                  className="chat-link"
-                  title={file ? `${file.path}, line ${file.line}` : path}
-                  onClick={() => (file ? onReview?.({ file }) : onPreview(path))}
-                >
-                  {text}
-                </button>
-              )
-            })
-          : item.text}
+        {fromAgent ? (
+          <ReplyText text={item.text} bases={bases} onPreview={onPreview} onReview={onReview} />
+        ) : (
+          item.text
+        )}
       </p>
       {attached.length > 0 || item.chips?.length || item.threads?.length ? (
         <ul className="chat-composer__chips" aria-label="Sent with the message">
@@ -427,8 +423,11 @@ export function ChatTranscript({
   bases,
   onPreview,
   runs = [],
-  onReview
+  onReview,
+  findKey = chatKeys(DEFAULT_CHAT_SETTINGS).find
 }: PreviewProps & {
+  /** The shortcut that opens the search. Null when there is none. */
+  findKey?: string | null
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
@@ -458,18 +457,15 @@ export function ChatTranscript({
       return
     }
     const onKey = (event: globalThis.KeyboardEvent): void => {
-      if (document.querySelector('[aria-modal="true"]')) {
-        // The search is behind the dialog and would take the focus out of it.
-        return
-      }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
+      // Behind a dialog, the search would take the focus out of it.
+      if (!event.defaultPrevented && !isBehindDialog() && isPressed(event, findKey)) {
         event.preventDefault()
         setFinding((count) => count + 1)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [isSide])
+  }, [findKey, isSide])
 
   const closeFind = useCallback(() => {
     setFinding(0)
@@ -481,7 +477,10 @@ export function ChatTranscript({
     return subagent?.kind === 'subagent' ? subagent.text : 'a subagent'
   }
 
-  const renderText = (item: ChatText | ChatMedia, index: number): ReactElement => {
+  const renderText = (item: ChatText | ChatMedia | ThreadVisual, index: number): ReactElement => {
+    if (item.kind === 'visual') {
+      return <ChatVisual visual={item} index={index} found={matches(item, query) ? query : null} />
+    }
     if (item.kind === 'reasoning') {
       const streams = status !== 'idle' && index === items.length - 1
       return <ChatReasoning text={item.text} index={index} active={streams} found={matches(item, query) ? query : null} />
@@ -529,6 +528,8 @@ export function ChatTranscript({
         ref={log}
         className="chat-rail__transcript"
         role="log"
+        tabIndex={-1}
+        {...{ [REGION]: 'conversation' }}
         aria-label={isSide ? (chat.delegated ? 'Child conversation' : 'Side conversation') : 'Conversation'}
         aria-live="off"
       >
@@ -558,6 +559,20 @@ export function ChatTranscript({
               ) : (
                 renderText(entry.item, entry.index)
               )}
+              {/* Outside of the group, so a page is there without opening the call, and closing the call keeps it. */}
+              {entry.kind === 'group'
+                ? entry.calls.map(({ index, item }) =>
+                    item.kind === 'tool' && item.app ? (
+                      <McpAppFrame
+                        key={index}
+                        app={item.app}
+                        running={enabled && status === 'running'}
+                        onAction={chat.useApp}
+                        files={files}
+                      />
+                    ) : null
+                  )
+                : null}
               {canFork ? (
                 <Button
                   size="small"
@@ -654,7 +669,13 @@ export function SubagentPane({
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   return (
-    <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
+    <div
+      className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'}
+      role="region"
+      aria-label="Subagent"
+      tabIndex={-1}
+      {...{ [REGION]: 'panel' }}
+    >
       <div className="chat-pane__top">
         {lead}
         <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
@@ -816,8 +837,11 @@ function LeftOutNotice({
 const TEXT_INPUT =
   'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
 
-/** Escape stops the turn, unless it could mean something else where the focus is. Null while there is nothing to stop. */
-export function useEscapeToStop(stop: (() => void) | null): void {
+/**
+ * The shortcut stops the turn. Escape does so only where it cannot mean something else. `stop` is null while there is
+ * nothing to stop.
+ */
+export function useStopKey(stop: (() => void) | null, shortcut: string | null): void {
   const latest = useRef(stop)
   latest.current = stop
   const running = stop !== null
@@ -826,10 +850,12 @@ export function useEscapeToStop(stop: (() => void) | null): void {
       return
     }
     const onKey = (event: KeyboardEvent): void => {
-      const typing = document.activeElement?.closest(TEXT_INPUT)
-      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      const isEscape = event.key === 'Escape'
+      const pressed = shortcut === 'Escape' ? isEscape : isPressed(event, shortcut)
+      const typing = isEscape && document.activeElement?.closest(TEXT_INPUT)
+      const forDialog = isBehindDialog() || (isEscape && dialogJustClosed())
       // A held key repeats, also after it closed a dialog.
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
+      if (!pressed || event.repeat || event.defaultPrevented || typing || forDialog) {
         return
       }
       event.preventDefault()
@@ -837,7 +863,7 @@ export function useEscapeToStop(stop: (() => void) | null): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [running])
+  }, [running, shortcut])
 }
 
 /** Old lines are dropped. A screen reader has read them by then. */
@@ -966,6 +992,7 @@ export function ThreadPane({
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
+  const [usageOpen, setUsageOpen] = useState(false)
   // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
   const { isSide, root } = chat
@@ -992,7 +1019,7 @@ export function ThreadPane({
   const readSelection = (): void => {
     const selection = window.getSelection()
     const log = body.current?.querySelector('[role="log"]')
-    const text = selection?.toString().trim() ?? ''
+    const text = selection ? selectedSource(selection) : ''
     setSelected(thread && text && log?.contains(selection?.anchorNode ?? null) ? { threadId: thread.id, text } : null)
   }
 
@@ -1033,6 +1060,14 @@ export function ThreadPane({
             <CopyIcon size={16} />
           </IconButton>
         ) : null}
+        {thread && state && !isSide ? (
+          <Button size="small" kind="ghost" onClick={() => setUsageOpen(true)}>
+            Usage
+          </Button>
+        ) : null}
+        {thread && state && usageOpen ? (
+          <UsageDialog thread={thread} threads={state.threads} models={models} onClose={() => setUsageOpen(false)} />
+        ) : null}
         {isSide && manager ? (
           <>
             <PlaceButton wide={wide} manager={manager} />
@@ -1054,6 +1089,7 @@ export function ThreadPane({
           onPreview={preview}
           runs={runs}
           onReview={openReview}
+          findKey={chatKeys(composer).find}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}
         {thread?.leftOut && state && manager ? (

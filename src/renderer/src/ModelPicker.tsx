@@ -45,11 +45,16 @@ function notReadyText({ provider, available, login }: AdapterDescriptor): string
   return `${label}: ${login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')}`
 }
 
+export function contextText({ usedTokens, maxTokens }: { usedTokens: number; maxTokens: number }): string {
+  const share = maxTokens > 0 ? ` (${Math.round((usedTokens / maxTokens) * 100)}%)` : ''
+  return `${shortCount(usedTokens)} of ${shortCount(maxTokens)} tokens${share}`
+}
+
 function shortCount(tokens: number): string {
   return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`
 }
 
-function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string {
+export function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string {
   const resets =
     resetsAt === null
       ? ''
@@ -210,6 +215,7 @@ export function ModelPicker({
           />
           {adapter && choice && listed.length > 0 ? (
             <Select
+              className="chat-rail__model"
               label="Model"
               value={choice.model ?? VENDOR_DEFAULT}
               options={[
@@ -249,10 +255,7 @@ export function ModelPicker({
         <p className="chat-rail__hint">Choose an effort to change it with the shortcuts.</p>
       ) : null}
       {context ? (
-        <p className="chat-rail__hint">
-          Context: {shortCount(context.usedTokens)} of {shortCount(context.maxTokens)} tokens
-          {context.maxTokens > 0 ? ` (${Math.round((context.usedTokens / context.maxTokens) * 100)}%)` : ''}
-        </p>
+        <p className="chat-rail__hint">Context: {contextText(context)}</p>
       ) : null}
       {models.limits.length > 0 ? (
         <ul className="chat-rail__limits" aria-label="Usage limits">
@@ -315,7 +318,14 @@ export function ModelPicker({
 }
 
 /** Records the key combinations that change the effort. */
-export function EffortKeyFields({ preferences, savePreferences }: Pick<ModelChoices, 'preferences' | 'savePreferences'>): ReactElement {
+export function EffortKeyFields({
+  preferences,
+  savePreferences,
+  isTaken = () => false
+}: Pick<ModelChoices, 'preferences' | 'savePreferences'> & {
+  /** Another shortcut has this combination. */
+  isTaken?: (shortcut: string) => boolean
+}): ReactElement {
   const field = (name: 'increase' | 'decrease', label: string): ReactElement => (
     <Field
       label={label}
@@ -327,7 +337,7 @@ export function EffortKeyFields({ preferences, savePreferences }: Pick<ModelChoi
         const plain = !ctrlKey && !metaKey && !altKey
         const clears = plain && (key === 'Backspace' || key === 'Delete')
         const pressed = shortcutOf(event)
-        if (!pressed && !clears) {
+        if (pressed ? isTaken(pressed) : !clears) {
           return
         }
         event.preventDefault()

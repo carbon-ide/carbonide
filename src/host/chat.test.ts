@@ -22,7 +22,7 @@ import {
   type PermissionMode,
   type VendorProvider
 } from '../shared/adapters'
-import type { ChatMessage, ChatSendRequest } from '../shared/chat'
+import type { ChatMessage, ChatSendRequest, ChatSetup } from '../shared/chat'
 import { isChatEvent } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
@@ -1893,6 +1893,22 @@ describe('a delegated child thread', () => {
     expect(existsSync(join(rig.root, 'child.txt'))).toBe(true)
     expect(existsSync(join(rig.root, 'parent.txt'))).toBe(false)
     expect((await rig.runs()).map(({ changed }) => changed)).toContainEqual(['parent.txt'])
+  })
+
+  it.each([
+    ['the login as it is now', 'new', 'Bearer new'],
+    ['the login of its parent when the settings cannot be read', null, 'Bearer old']
+  ])('gets %s', async (_what, renewed, expected) => {
+    const setup = (token: string): ChatSetup => ({
+      mcpServers: { web: { type: 'http', url: 'https://example.com/mcp', headers: { Authorization: `Bearer ${token}` } } },
+      mcpLogins: ['web']
+    })
+    const rig = await delegating()
+    await rig.start(setup('old'))
+    rig.settings.now = renewed === null ? null : setup(renewed)
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(rig.agent.turns[1]?.context.mcpServers?.web).toMatchObject({ headers: { Authorization: expected } })
   })
 
   it.each([

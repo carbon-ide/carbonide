@@ -218,7 +218,9 @@ describe('theme and settings', () => {
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       diffView: { layout: 'unified', hideWhitespace: false, colorblind: true, collapsed: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      mcpServers: [],
+      hiddenSkills: {}
     })
   })
 })

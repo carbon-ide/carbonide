@@ -1,10 +1,12 @@
+import type { AdapterEvent } from '../../shared/adapters'
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
+import type { ThreadVisual } from '../../shared/threads'
 import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
 
 type Activity = ChatTool | ChatSubagent
 
 export type ChatEntry =
-  | { kind: 'item'; index: number; item: ChatText | ChatMedia }
+  | { kind: 'item'; index: number; item: ChatText | ChatMedia | ThreadVisual }
   /** Calls with nothing shown between them. */
   | { kind: 'group'; index: number; calls: Array<{ index: number; item: Activity }> }
 
@@ -43,6 +45,10 @@ function hasFailedCall(item: Activity): boolean {
 /** Approvals and questions are not items, so no display mode can hide them. */
 function isShown(item: ChatItem, display: ToolDisplay, intermediate: Set<ChatItem>): boolean {
   if (display === 'all') {
+    return true
+  }
+  if (item.kind === 'tool' && item.app) {
+    // The page is for the user, like a reply.
     return true
   }
   if (isActivity(item)) {
@@ -145,6 +151,15 @@ function finishedMessages(state: ChatState): string[] {
   )
 }
 
+/** Who asks for what, without the details. */
+export function permissionText(ask: Extract<AdapterEvent, { type: 'permission' }>): string {
+  if (ask.app) {
+    return `An app of the MCP server ${ask.tool} asks to ${ask.app}.`
+  }
+  const wish = ask.delegate ? 'start a child thread' : `use ${ask.tool}`
+  return `${ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to ${wish}.`
+}
+
 /** What a screen reader should say about the change from one state to the next. */
 export function announcements(
   before: ChatState,
@@ -167,7 +182,7 @@ export function announcements(
   for (const ask of after.asks.filter(({ requestId }) => !known.has(requestId))) {
     said.push(
       ask.type === 'permission'
-        ? `Approval needed. ${ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to use ${ask.tool}.`
+        ? `Approval needed. ${permissionText(ask)}`
         : `The agent asks: ${ask.prompt}`
     )
   }

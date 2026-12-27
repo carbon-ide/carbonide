@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent, type AdapterProvider } from '../shared/adapters'
+import type { ChatSetup } from '../shared/chat'
 import {
   HOST_MESSAGE,
   type ChatEvent,
@@ -99,6 +100,8 @@ export async function openChat(
   const shown = new Map<string, FolderIdentity | null>()
   const chatEvents: ChatEvent[] = []
   const adapterEvents: AdapterEvent[] = []
+  /** What the main process answers when the host asks for the settings. */
+  const settings: { now: ChatSetup | null } = { now: null }
   let post: ((event: { data: unknown }) => void) | undefined
   host.attachPort({
     on: (_event, listener) => {
@@ -111,6 +114,9 @@ export async function openChat(
         responses.set(envelope.id, envelope)
       } else if (envelope.event.type === 'chat.event') {
         chatEvents.push(envelope.event.payload)
+      } else if (envelope.event.type === 'chat.setup-wanted') {
+        const { id } = envelope.event.payload
+        post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup: settings.now } } })
       } else if (envelope.event.type === 'adapter.event') {
         adapterEvents.push(envelope.event.payload)
       }
@@ -157,5 +163,5 @@ export async function openChat(
   }
 
   await request({ type: 'project.open', path: root })
-  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents }
+  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents, settings }
 }

@@ -37,6 +37,8 @@ export function createMainWindowOptions(
       webSecurity: true,
       allowRunningInsecureContent: false,
       webviewTag: false,
+      // Elsewhere Electron downloads a dictionary through the network of the window, which `networkSwitches` closes.
+      spellcheck: process.platform === 'darwin',
       // For the file previews. Chromium counts its own PDF viewer as a plugin, and it is the only one there is.
       plugins: true
     }

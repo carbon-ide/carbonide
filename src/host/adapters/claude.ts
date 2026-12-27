@@ -25,6 +25,7 @@ import {
   type PermissionMode,
   type SubagentStatus
 } from '../../shared/adapters'
+import { isRecord, type McpCall } from '../../shared/mcp-apps'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
@@ -131,6 +132,12 @@ function windowByName(name: string): number {
   return isLarge ? LARGE_WINDOW : SMALL_WINDOW
 }
 
+/** What the user is told about a server that Claude could not use, by the status that Claude reports. */
+const SERVER_PROBLEMS: Record<string, string | undefined> = {
+  'needs-auth': 'asks you to sign in. Open Settings and choose Sign in, then send your next message.',
+  failed: 'did not start, so the agent works without it. Check it in Settings.'
+}
+
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const VERSION_TIMEOUT_MS = 4000
@@ -166,6 +173,16 @@ function toolTarget(input: unknown): string | null {
     }
   }
   return null
+}
+
+/** A server name can have `__` in it too, so the longest known name that fits is the right one. */
+function mcpCall(name: string, input: unknown, servers: AdapterMcpServers = {}): { mcp?: McpCall } {
+  const [server] = Object.keys(servers)
+    .filter((known) => name.startsWith(`mcp__${known}__`))
+    .sort((left, right) => right.length - left.length)
+  return server === undefined
+    ? {}
+    : { mcp: { server, tool: name.slice(`mcp__${server}__`.length), input: isRecord(input) ? input : {} } }
 }
 
 /** The whole input, because the user approves all of it. A lone field that names the target is shown as it is. */
@@ -531,7 +548,10 @@ export function createClaudeAdapter(
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
       ...(context.serviceTier ? { fastMode: context.serviceTier === 'fast' } : {}),
-      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
+      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {}),
+      ...(context.hiddenSkills
+        ? { skillOverrides: Object.fromEntries(context.hiddenSkills.map(({ name }) => [name, 'off' as const])) }
+        : {})
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
@@ -553,6 +573,8 @@ export function createClaudeAdapter(
     let cancelTimer: ReturnType<typeof setTimeout> | undefined
     let initialized = false
     let modeChecked = false
+    /** The MCP servers that the user was told about. */
+    const troubled = new Set<string>()
     let checkpointed = false
     let streamedText = false
     let streamedReasoning = false
@@ -772,6 +794,14 @@ export function createClaudeAdapter(
           finish('Claude did not accept that permission mode, so the session was stopped.')
         }
         modeChecked = true
+        for (const { name, status } of message.mcp_servers ?? []) {
+          const problem = SERVER_PROBLEMS[status]
+          // The settings of Carbonide can repair only the servers that it gave the session.
+          if (problem && context.mcpServers?.[name] && !trusted.includes(name) && !troubled.has(name)) {
+            troubled.add(name)
+            emit({ type: 'warning', sessionId, message: `The MCP server "${name}" ${problem}` })
+          }
+        }
       } else if (message.subtype === 'compact_boundary') {
         // Claude cannot return to a point before the summary.
         forgetEntries()
@@ -856,7 +886,8 @@ export function createClaudeAdapter(
             ...(block.id ? { callId: block.id } : {}),
             name: block.name,
             target: toolTarget(block.input),
-            ...(message.agent_id ? { subagentId: message.agent_id } : {})
+            ...(message.agent_id ? { subagentId: message.agent_id } : {}),
+            ...mcpCall(block.name, block.input, context.mcpServers)
           })
         }
       }
