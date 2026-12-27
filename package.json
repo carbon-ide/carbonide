@@ -25,6 +25,7 @@
     "@cursor/sdk": "^1.7.0",
     "@xyflow/react": "^13.1.0",
     "chokidar": "^4.0.3",
+    "katex": "^0.19.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "smol-toml": "^1.9.1",

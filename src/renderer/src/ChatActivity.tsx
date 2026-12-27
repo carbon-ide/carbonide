@@ -1,6 +1,7 @@
 import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ChatSubagent, ChatTool } from './chatState'
 import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
+import { ReplyText } from './ReplyText'
 import { Button, Dialog } from './ui'
 import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
@@ -230,7 +231,7 @@ export function SubagentTimeline({
           />
         ) : (
           <p key={entry.index} className="chat-rail__item">
-            {text}
+            <ReplyText text={text} />
           </p>
         )
       })}

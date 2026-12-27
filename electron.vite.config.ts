@@ -37,6 +37,10 @@ export default defineConfig({
   },
   preload: {},
   renderer: {
+    build: {
+      // The page allows no fonts from data URLs, which the smallest math fonts would become.
+      assetsInlineLimit: (path) => (/\.(?:woff2?|ttf)$/.test(path) ? false : undefined)
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

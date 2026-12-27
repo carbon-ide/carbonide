@@ -2,7 +2,8 @@ import { mediaKind } from '../../shared/chat'
 import type { ChatItem } from './chatState'
 import { isActivity, matches } from './chatView'
 
-export type TextPart = { text: string; path?: string }
+/** `math` is LaTeX without its delimiters. `text` always has them. */
+export type TextPart = { text: string; path?: string; math?: { tex: string; display: boolean } }
 
 /**
  * Next.js paths hold `[slug]`, `[[...slug]]`, and `(group)`, so a label and a target can have brackets of their own. A
@@ -40,15 +41,52 @@ function linkedPath(target: string, isLink: boolean): string | null {
   return path || null
 }
 
-/** Finds the files that a message names. The parts joined together are always exactly the message. */
+/**
+ * Code comes first, because a shell script is full of dollar signs. One dollar sign only counts next to the formula, and
+ * not before a letter or digit, so prices stay text. A longer formula is data and not text to read.
+ */
+const MATH =
+  /(`{3,}|~{3,})[\s\S]*?(?:\1|$)|`[^`\n]+`|\$\$([^$]{1,2000})\$\$|\\\[([\s\S]{1,2000}?)\\\]|\\\(([\s\S]{1,2000}?)\\\)|(?<![\w\\$])\$(?![\s$])([^$\n]{0,1999}[^\s$\\])\$(?![\w$])/g
+
+type PlacedMath = { index: number; text: string; math: { tex: string; display: boolean } }
+
+function mathIn(text: string): PlacedMath[] {
+  return [...text.matchAll(MATH)].flatMap((match) => {
+    const display = match[2] ?? match[3]
+    const tex = display ?? match[4] ?? match[5]
+    return tex?.trim() ? [{ index: match.index, text: match[0], math: { tex, display: display !== undefined } }] : []
+  })
+}
+
+/** Finds the files that a message names, and its formulas. The parts joined together are always exactly the message. */
 export function textParts(text: string): TextPart[] {
   const parts: TextPart[] = []
   let end = 0
+  const formulas = mathIn(text)
+  let nextFormula = 0
+  const addFormulas = (before: number): void => {
+    for (let formula = formulas[nextFormula]; formula && formula.index < before; formula = formulas[nextFormula]) {
+      nextFormula += 1
+      // A formula in the label of a link is already a part of that link.
+      if (formula.index >= end) {
+        if (formula.index > end) {
+          parts.push({ text: text.slice(end, formula.index) })
+        }
+        parts.push({ text: formula.text, math: formula.math })
+        end = formula.index + formula.text.length
+      }
+    }
+  }
   for (const match of text.matchAll(LINK)) {
     const [whole, target, code, bare] = match
     const named = code && !/\s/.test(code) && FILE_NAME.test(code.replace(/(?::\d+)+$/, '')) ? code : bare
     const path = target ? linkedPath(target, true) : named ? linkedPath(named, false) : null
     if (!path) {
+      continue
+    }
+    addFormulas(match.index)
+    if (match.index < end) {
+      // It is a part of a formula.
       continue
     }
     if (match.index > end) {
@@ -57,6 +95,7 @@ export function textParts(text: string): TextPart[] {
     parts.push({ text: whole, path })
     end = match.index + whole.length
   }
+  addFormulas(text.length)
   return end < text.length ? [...parts, { text: text.slice(end) }] : parts
 }
 

@@ -2438,6 +2438,15 @@ video.chat-media {
   border-radius: var(--radius-control);
 }
 
+.chat-math {
+  white-space: normal;
+}
+
+.chat-math--display {
+  display: block;
+  overflow: auto hidden;
+}
+
 ::highlight(chat-find) {
   background: var(--color-warning);
   color: var(--color-bg);

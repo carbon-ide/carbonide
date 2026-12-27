@@ -1,26 +1,45 @@
 import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject } from 'react'
 import type { ChatItem } from './chatState'
+import { FORMULA } from './ReplyText'
 import { findMatches, type FindMatch } from './transcriptText'
 import { Button, IconButton, SearchField } from './ui'
 import { XCircleIcon } from './ui/icons/Icon'
 
 const HIGHLIGHT = 'chat-find'
 
-/** The match as a range over the text nodes, because links split a message into several of them. */
-function rangeOf(element: Element, { start, length }: FindMatch): Range | null {
+/**
+ * The match as a range over the text nodes, because links split a message into several of them. A formula shows other
+ * characters than the message has, so a match in one marks all of it.
+ */
+export function rangeOf(element: Element, { start, length }: FindMatch): Range | null {
   const range = document.createRange()
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, (node) =>
+    node.parentElement?.closest(`[${FORMULA}]`)
+      ? NodeFilter.FILTER_REJECT
+      : node instanceof Text || (node as Element).hasAttribute(FORMULA)
+        ? NodeFilter.FILTER_ACCEPT
+        : NodeFilter.FILTER_SKIP
+  )
   let offset = 0
   let started = false
   while (walker.nextNode()) {
     const node = walker.currentNode
-    const size = node.textContent?.length ?? 0
+    const formula = node instanceof Element ? (node.getAttribute(FORMULA) ?? '') : null
+    const size = (formula ?? node.textContent ?? '').length
     if (!started && start < offset + size) {
-      range.setStart(node, start - offset)
+      if (formula === null) {
+        range.setStart(node, start - offset)
+      } else {
+        range.setStartBefore(node)
+      }
       started = true
     }
     if (started && start + length <= offset + size) {
-      range.setEnd(node, start + length - offset)
+      if (formula === null) {
+        range.setEnd(node, start + length - offset)
+      } else {
+        range.setEndAfter(node)
+      }
       return range
     }
     offset += size

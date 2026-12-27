@@ -34,7 +34,8 @@ import {
 } from './threads/model'
 import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
-import { shownMedia, textParts } from './transcriptText'
+import { ReplyText, selectedSource } from './ReplyText'
+import { shownMedia } from './transcriptText'
 import { Button, Checkbox, Field, IconButton, Select, dialogJustClosed } from './ui'
 import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
 
@@ -201,7 +202,7 @@ function selectedIn(element: HTMLElement | null, text: string): string {
   const selection = window.getSelection()
   const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
   const inside = range && element?.contains(range.commonAncestorContainer)
-  return (inside ? selection?.toString().trim() : '') || text
+  return (inside && selection ? selectedSource(selection) : '') || text
 }
 
 const TranscriptItem = memo(function TranscriptItem({
@@ -246,17 +247,7 @@ const TranscriptItem = memo(function TranscriptItem({
         className={`chat-rail__item chat-rail__item--${item.kind}`}
         {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
       >
-        {fromAgent && onPreview
-          ? textParts(item.text).map(({ text, path }, part) =>
-              path ? (
-                <button key={part} type="button" className="chat-link" title={path} onClick={() => onPreview(path)}>
-                  {text}
-                </button>
-              ) : (
-                text
-              )
-            )
-          : item.text}
+        {fromAgent ? <ReplyText text={item.text} onPreview={onPreview} /> : item.text}
       </p>
       {attached.length > 0 || item.chips?.length || item.threads?.length ? (
         <ul className="chat-composer__chips" aria-label="Sent with the message">
@@ -868,7 +859,7 @@ export function ThreadPane({
   const readSelection = (): void => {
     const selection = window.getSelection()
     const log = body.current?.querySelector('[role="log"]')
-    const text = selection?.toString().trim() ?? ''
+    const text = selection ? selectedSource(selection) : ''
     setSelected(thread && text && log?.contains(selection?.anchorNode ?? null) ? { threadId: thread.id, text } : null)
   }
 
