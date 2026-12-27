@@ -31,7 +31,7 @@ import { projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
-import { FIT_SPACE, MAX_ZOOM, MIN_ZOOM, useKeepView } from './mapView'
+import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
 import { Breadcrumbs, Button, EmptyState } from './ui'
@@ -51,8 +51,8 @@ const NO_REVIEW: RunControls = {
   onAction: () => undefined,
   onHideError: () => undefined
 }
-/** The padding is in pixels, the same at all sides. */
-const FIT = { padding: FIT_SPACE, maxZoom: 1 }
+/** The whole map is never shown larger than this. */
+const FIT_ZOOM = 1
 
 const DIRECTIONS: Record<string, Direction> = {
   ArrowLeft: 'left',
@@ -207,7 +207,7 @@ function GraphCanvasInner({
   onOpenFile,
   onLayoutChange
 }: GraphCanvasProps): ReactElement {
-  const { fitView, getViewport, getZoom, setCenter, zoomIn, zoomOut } = useReactFlow()
+  const { fitView, getNodes, getViewport, getZoom, setCenter, zoomIn, zoomOut } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
   const flow = useRef<HTMLDivElement>(null)
   useKeepView(flow)
@@ -350,7 +350,9 @@ function GraphCanvasInner({
         setGoal(null)
         if (goal.type === 'fit') {
           isMoved.current = false
-          void fitView(FIT)
+          const { clientWidth: width, clientHeight: height } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
+          const parts = getNodes().map(({ position, width = 0, height = 0 }) => ({ ...position, width, height }))
+          void fitView({ padding: fitPadding(parts, { width, height }, FIT_ZOOM), maxZoom: FIT_ZOOM })
         } else if (card) {
           centerCard(card)
           if (goal.focus) {
@@ -363,7 +365,7 @@ function GraphCanvasInner({
       window.cancelAnimationFrame(outer)
       window.cancelAnimationFrame(inner)
     }
-  }, [board, centerCard, fitView, focusCard, goal, nodes.length, nodesInitialized, visible])
+  }, [board, centerCard, fitView, focusCard, getNodes, goal, nodes.length, nodesInitialized, visible])
 
   const openScope = useCallback(
     (next: Scope): void => {
@@ -633,7 +635,7 @@ function GraphCanvasInner({
                 ariaLabel="Overview of the map"
                 pannable
                 zoomable
-                style={{ width: 146, height: 92 }}
+                style={OVERVIEW}
                 nodeBorderRadius={10}
                 nodeClassName={(node) =>
                   node.type === 'label'

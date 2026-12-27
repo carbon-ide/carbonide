@@ -448,7 +448,8 @@ describe('the view', () => {
     expect(fitView).not.toHaveBeenCalled()
     rerender(canvas())
     // In pixels, because a number below 1 would leave no space at all.
-    await waitFor(() => expect(fitView).toHaveBeenCalledExactlyOnceWith({ padding: 32, maxZoom: 1 }))
+    const padding = { top: 32, right: 32, bottom: 32, left: 32 }
+    await waitFor(() => expect(fitView).toHaveBeenCalledExactlyOnceWith({ padding, maxZoom: 1 }))
     rerender(canvas({ visible: false }))
     rerender(canvas())
     rerender(canvas({ snapshot: snapshot(smallGraph(), { generation: 2 }) }))

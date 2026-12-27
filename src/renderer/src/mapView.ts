@@ -1,4 +1,4 @@
-import { useReactFlow, type Viewport } from '@xyflow/react'
+import { getViewportForBounds, useReactFlow, type Viewport } from '@xyflow/react'
 import { useEffect, type RefObject } from 'react'
 
 export const MIN_ZOOM = 0.2
@@ -9,6 +9,46 @@ export const FIT_SPACE = 32
 type Size = { width: number; height: number }
 /** A part of the map, in the units of the map. */
 type Part = { x: number; y: number; width: number; height: number }
+
+/** The overview in the bottom right corner. Its margin is in styles.css too. */
+export const OVERVIEW: Size = { width: 146, height: 92 }
+const OVERVIEW_MARGIN = 11
+const OVERVIEW_ROOM: Size = { width: OVERVIEW.width + 2 * OVERVIEW_MARGIN, height: OVERVIEW.height + 2 * OVERVIEW_MARGIN }
+
+type FitPadding = { top: number; right: number; bottom: number; left: number }
+
+/**
+ * The space to leave around the whole map: the same at all sides, unless a card would then be under the overview. The
+ * bottom or the right side gets room for it in that case, whichever keeps the cards larger.
+ */
+export function fitPadding(cards: Part[], size: Size, maxZoom: number): FitPadding {
+  const even = { top: FIT_SPACE, right: FIT_SPACE, bottom: FIT_SPACE, left: FIT_SPACE }
+  if (cards.length === 0 || size.width === 0 || size.height === 0) {
+    return even
+  }
+  const x = Math.min(...cards.map((card) => card.x))
+  const y = Math.min(...cards.map((card) => card.y))
+  const all = {
+    x,
+    y,
+    width: Math.max(...cards.map((card) => card.x + card.width)) - x,
+    height: Math.max(...cards.map((card) => card.y + card.height)) - y
+  }
+  const viewWith = (padding: FitPadding): Viewport =>
+    getViewportForBounds(all, size.width, size.height, MIN_ZOOM, maxZoom, padding)
+  const view = viewWith(even)
+  const isCovered = cards.some(
+    (card) =>
+      (card.x + card.width) * view.zoom + view.x > size.width - OVERVIEW_ROOM.width &&
+      (card.y + card.height) * view.zoom + view.y > size.height - OVERVIEW_ROOM.height
+  )
+  if (!isCovered) {
+    return even
+  }
+  const below = { ...even, bottom: OVERVIEW_ROOM.height }
+  const beside = { ...even, right: OVERVIEW_ROOM.width }
+  return viewWith(beside).zoom > viewWith(below).zoom ? beside : below
+}
 
 export function shownPart(view: Viewport, size: Size): Part {
   return {
