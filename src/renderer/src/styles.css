@@ -1156,15 +1156,24 @@ body,
 
 .skills-dialog {
   width: min(680px, 100%);
+}
+
+/* These can be taller than the window. The body scrolls, so the title and the buttons stay in view. */
+.settings-dialog,
+.skills-dialog {
   max-height: 100%;
 }
 
+.settings-dialog .ui-dialog__body,
 .skills-dialog .ui-dialog__body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
   min-height: 0;
   overflow-y: auto;
+}
+
+/* Room for the focus outlines, which the scrolling body would cut. */
+.settings-dialog .ui-dialog__body {
+  margin: -4px;
+  padding: 4px;
 }
 
 .skills-dialog__file,
