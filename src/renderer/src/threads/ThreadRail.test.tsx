@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { act as settle, createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
-import { LARGE_PASTE_BYTES, type FilesResult } from '../../../shared/chat'
+import { LARGE_PASTE_BYTES, MESSAGE_LIMIT, type FilesResult } from '../../../shared/chat'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { fileOf } from '../chat.fixtures'
 import { lines, log, memoryStore, setupRail } from './rail.fixture'
@@ -464,6 +464,21 @@ describe('the open thread', () => {
     expect(await screen.findByText('pasted-text.txt')).toBeInTheDocument()
     expect(screen.getByLabelText('Message')).toHaveValue('')
     expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+  })
+
+  it('attaches no empty file for a paste of only a thread reference into a message over the limit', async () => {
+    const rail = await setupRail()
+    const id = await finished(rail, 'Alpha')
+    await rail.user.click(screen.getByRole('button', { name: 'New thread' }))
+    const message = screen.getByLabelText('Message')
+    const long = 'x'.repeat(MESSAGE_LIMIT + 1)
+    fireEvent.change(message, { target: { value: long } })
+    await rail.user.click(message)
+    await rail.user.paste(`[Alpha](carbonide://thread/${id})`)
+    expect(screen.getByRole('button', { name: 'Remove Thread: Alpha' })).toBeInTheDocument()
+    await settle(async () => undefined)
+    expect(screen.queryByText('pasted-text.txt')).not.toBeInTheDocument()
+    expect(message).toHaveValue(long)
   })
 
   it('cuts a long chip label, so its remove button stays in view', async () => {

@@ -301,7 +301,7 @@ export function Composer({
     if (threads.length > 0) {
       event.preventDefault()
       setDraft((current) => withThreads(current, threads))
-      if (!attachLarge(text, at)) {
+      if (!text || !attachLarge(text, at)) {
         // The text field has only this kind of line break, and the cursor is counted in its text.
         insertText(text.replace(/\r\n?/g, '\n'))
       }
