@@ -47,10 +47,10 @@ export function themeFileNames(folder: string): string[] {
 const DEVICE = /^(?:con|prn|aux|nul|com\d|lpt\d)$/
 
 function fileId(name: string): string {
-  const words = name
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}]+/gu, '-')
+  // Cut by whole characters, because half of one cannot be in the name of a file.
+  const words = [...name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-')]
     .slice(0, 60)
+    .join('')
     .replace(/^-+|-+$/g, '')
   return words && !DEVICE.test(words) ? words : `${words || 'my'}-theme`
 }

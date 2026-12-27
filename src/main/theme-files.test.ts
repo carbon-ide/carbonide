@@ -65,6 +65,14 @@ describe('new themes', () => {
     expect(readdirSync(folder)).toContain(fileName)
   })
 
+  it('does not cut a character of a long name in half', () => {
+    const { files } = setup()
+    const name = `${'a'.repeat(59)}\u{10428}b`
+    const made = files.add({ name, type: 'dark', extends: 'carbonide-dark', colors: {} })
+    expect(made).toEqual({ ok: true, id: `${'a'.repeat(59)}\u{10428}` })
+    expect(made.ok && files.read(made.id)).toMatchObject({ ok: true })
+  })
+
   it('stops at the number of files that are read', () => {
     const many = Object.fromEntries(Array.from({ length: MAX_THEME_FILES }, (_, index) => [`t${index}.json`, KELP]))
     expect(setup(many).files.create(CARBONIDE_LIGHT)).toMatchObject({ ok: false })
