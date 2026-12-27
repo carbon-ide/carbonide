@@ -331,6 +331,8 @@ describe('createHostRuntime', () => {
       const children: FakeChild[] = []
       const ports: FakePort[] = []
       const tags: string[] = []
+      /** One for each host. */
+      const targets: Array<() => ProcessTarget> = []
       let finish: (result: EndResult) => void = () => undefined
       const endProcesses = vi.fn(
         (_target: ProcessTarget, _timeoutMs: number) =>
@@ -350,11 +352,14 @@ describe('createHostRuntime', () => {
           ports.push(port2)
           return { port1: new FakePort() as never, port2: port2 as never }
         },
-        endProcesses
+        processTree: (target) => {
+          targets.push(target)
+          return { end: (timeoutMs) => endProcesses(target(), timeoutMs) }
+        }
       })
       runtime.start()
       children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [agent, { pid: 'none' }] })
-      return { runtime, children, ports, tags, endProcesses, finish: (result: EndResult) => finish(result) }
+      return { runtime, children, ports, tags, targets, endProcesses, finish: (result: EndResult) => finish(result) }
     }
 
     it('ends them after a crash, and only then starts the next host and answers', async () => {
@@ -408,7 +413,7 @@ describe('createHostRuntime', () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const { runtime, children, tags, endProcesses, finish } = setup()
+        const { runtime, children, tags, targets, endProcesses, finish } = setup()
         const notices: string[] = []
         runtime.onNotice((text) => notices.push(text))
         const restarted = vi.fn()
@@ -419,6 +424,8 @@ describe('createHostRuntime', () => {
           await vi.advanceTimersByTimeAsync(1000)
           expect(endProcesses).toHaveBeenCalledTimes(round)
           expect(children).toHaveLength(1)
+          // Every round goes on with the same tree.
+          expect(targets).toHaveLength(1)
           finish(round === 3 ? 'gone' : 'running')
           await vi.advanceTimersByTimeAsync(0)
         }
@@ -576,17 +583,16 @@ describe('createHostRuntime', () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       try {
-        const { runtime, children, endProcesses, finish } = setup()
+        const { runtime, children, targets, endProcesses, finish } = setup()
         const stopping = runtime.stop()
         await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
         // The host is still there, so the agents are found below it.
-        const target = endProcesses.mock.calls[0]?.[0]
-        expect(target?.roots).toEqual([{ ...host, ended: false, held: true }, agent])
+        expect(targets[0]?.().roots).toEqual([{ ...host, ended: false, held: true }, agent])
         expect(endProcesses.mock.calls[0]?.[1]).toBe(LEFTOVER_END_MS)
         expect(children[0]?.killed).toBe(false)
         // Another program can get its number once its exit is reported, also while the agents are still being ended.
         children[0]?.emit('exit', 1)
-        expect(target?.roots).toEqual([{ ...host, ended: true, held: false }, agent])
+        expect(targets[0]?.().roots).toEqual([{ ...host, ended: true, held: false }, agent])
         finish('running')
         await stopping
         expect(children[0]?.killed).toBe(true)

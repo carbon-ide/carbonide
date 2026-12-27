@@ -3,7 +3,18 @@ import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { onAgentProcesses, startAgentProcess } from './adapters/agent-process'
 import { attachHarnessChild } from './adapters/child'
-import { endProcesses, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot } from './process-tree'
+import {
+  LONGEST_LIST_MS,
+  processTree,
+  startOf,
+  type EndResult,
+  type ProcessRoot,
+  type ProcessTarget
+} from './process-tree'
+
+function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
+  return processTree(() => target).end(timeoutMs)
+}
 
 type Listed = (error: Error | null, stdout: string) => void
 type ListOptions = { timeout: number; env: NodeJS.ProcessEnv }
@@ -570,6 +581,22 @@ describe('ending processes where the list is made by a program', () => {
     await startOf(501)
     await result(endProcesses(TARGET, 1500))
     expect(new Set(listZones)).toEqual(new Set(['UTC']))
+  })
+
+  it('tells another tree what is left, which finds it although its parent is gone and it is in a group of its own', async () => {
+    listed = [OTHER, SERVER, WORKER].join('\n')
+    listTimes = [50]
+    const tree = processTree(() => TARGET)
+    expect(tree.left()).toEqual([])
+    const ending = tree.end(1500)
+    await vi.advanceTimersByTimeAsync(60)
+    listed = [OTHER, WORKER.replace(' 501 ', '   1 ')].join('\n')
+    await expect(result(ending)).resolves.toBe('running')
+    const left = tree.left()
+    expect(left).toEqual([{ pid: 502, startedAt: 0, started: 'Fri Dec 26 10:00:02 2026' }])
+
+    await expect(result(endProcesses(TARGET, 1500))).resolves.toBe('gone')
+    await expect(result(endProcesses({ roots: left, tags: [] }, 1500))).resolves.toBe('running')
   })
 
   it('gives up on a list that never comes', async () => {

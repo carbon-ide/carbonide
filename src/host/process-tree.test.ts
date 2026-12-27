@@ -3,15 +3,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isRunning, startStubborn } from './stubborn.fixtures'
 import {
   AGENT_TAG,
-  endProcesses,
   parsePs,
   parseWindowsList,
+  processTree,
   selectProcesses,
+  type EndResult,
   type ProcessEntry,
-  type ProcessRoot
+  type ProcessRoot,
+  type ProcessTarget
 } from './process-tree'
 
 const SELF = 1000
+
+function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
+  return processTree(() => target).end(timeoutMs)
+}
 
 function entry(pid: number, parent: number, fields: Partial<ProcessEntry> = {}): ProcessEntry {
   return { pid, parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
@@ -138,7 +144,7 @@ describe('reading the process list', () => {
   })
 })
 
-describe('endProcesses', () => {
+describe('ending processes', () => {
   const cleanUp: Array<() => void> = []
 
   afterEach(() => {

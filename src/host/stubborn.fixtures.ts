@@ -10,9 +10,10 @@ const READY_MS = 15_000
 /**
  * A program that ignores its closed input, every message and SIGTERM. It starts another one like it, in a process group
  * of its own, as agents do for their commands. Both write their numbers into a file. They end by themselves after a
- * minute, so a failed test does not leave them behind.
+ * minute, so a failed test does not leave them behind. The other one can have no tags, like a process whose environment
+ * cannot be read.
  */
-function stubbornProgram(pidFile: string): string {
+function stubbornProgram(pidFile: string, withoutTags: boolean): string {
   const child = `process.on('SIGTERM', () => {}); setTimeout(() => process.exit(), 60000);`
   return `
     process.on('SIGTERM', () => {})
@@ -21,7 +22,8 @@ function stubbornProgram(pidFile: string): string {
     const announce = "require('node:fs').appendFileSync(" + ${JSON.stringify(JSON.stringify(pidFile))} + ", process.pid + ' ');"
     require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(child)} + announce], {
       stdio: 'ignore',
-      detached: process.platform !== 'win32'
+      detached: process.platform !== 'win32',
+      env: ${withoutTags ? '{}' : 'process.env'}
     })
     eval(announce)`
 }
@@ -42,11 +44,11 @@ export type Stubborn = {
   cleanUp: () => void
 }
 
-export function writeStubborn(): Stubborn {
+export function writeStubborn({ withoutTags = false } = {}): Stubborn {
   const dir = mkdtempSync(join(tmpdir(), 'carbonide-stubborn-'))
   const pidFile = join(dir, 'pids')
   const script = join(dir, 'stubborn.cjs')
-  writeFileSync(script, stubbornProgram(pidFile))
+  writeFileSync(script, stubbornProgram(pidFile, withoutTags))
   const read = (): number[] =>
     existsSync(pidFile) ? readFileSync(pidFile, 'utf8').split(' ').filter(Boolean).map(Number) : []
   return {

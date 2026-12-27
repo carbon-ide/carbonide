@@ -24,6 +24,8 @@ export type StartProcess = (command: string, args: string[], options: SpawnOptio
 
 /** The agent processes that are not known to be gone, with their roots. */
 const running = new Map<AgentProcess, ProcessRoot>()
+/** What is left of each of them, as its own process tree last saw it. */
+const leftOf = new Map<AgentProcess, () => ProcessRoot[]>()
 const listeners = new Set<(roots: ProcessRoot[]) => void>()
 
 function changed(): void {
@@ -84,6 +86,7 @@ export function startAgentProcess(
       round = Math.min(round * 2, LONGEST_LIST_MS)
     }
     running.delete(agent)
+    leftOf.delete(agent)
     changed()
   }
 
@@ -120,6 +123,7 @@ export function startAgentProcess(
     }
   }
   running.set(agent, root)
+  leftOf.set(agent, tree.left)
   changed()
   void startOf(root.pid).then((started) => {
     // Until the exit is reported, no other process can have the number.
@@ -129,6 +133,11 @@ export function startAgentProcess(
     }
   })
   return agent
+}
+
+/** What the agents left behind, also where nothing but their own process trees can still connect it to them. */
+export function agentLeftovers(): ProcessRoot[] {
+  return [...leftOf.values()].flatMap((left) => left())
 }
 
 /** Kills every agent process that is left. Returns false if one still runs when the time is over. */

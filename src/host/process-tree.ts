@@ -346,6 +346,11 @@ export type ProcessTree = {
    * follows a `running`. SIGKILL is then left to that call if this one has too little time for the full wait.
    */
   end: (timeoutMs: number, options?: { force?: boolean; callsAgain?: boolean }) => Promise<EndResult>
+  /**
+   * What the last complete list showed of the target, as roots for another tree. That tree also finds the ones whose
+   * parent is gone and whose environment it cannot read.
+   */
+  left: () => ProcessRoot[]
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
@@ -366,8 +371,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
    * can be used again at once.
    */
   let last: ProcessEntry[] = []
-  /** The last complete list still had a process of the target. */
-  let leftover = false
+  /** The processes of the target in the last complete list. */
+  let leftover: ProcessEntry[] = []
   /** How many complete lists `end` has acted on. */
   let completeLists = 0
 
@@ -391,7 +396,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     )
     const found = selectProcesses(entries, roots, known)
     found.forEach(({ pid, started }) => known.set(pid, started))
-    leftover = found.length > 0
+    leftover = found
     return found
   }
 
@@ -495,7 +500,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       clearTimeout(timer)
       clearTimeout(checkTimer)
       if (!found || found === 'late') {
-        const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
+        const result = found === 'late' && (leftover.length > 0 || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
         // Without a list, only a held root is sure to still have its number. The others are checked. That needs a list
@@ -535,11 +540,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     remember: async () => {
       await find(LIST_TIMEOUT_MS)
     },
-    end
+    end,
+    left: () => leftover.map(({ pid, started, startedAt }) => ({ pid, started, startedAt: startedAt ?? 0 }))
   }
-}
-
-/** Ends every process of the target. Resolves when none is left, or when the time is over. */
-export function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
-  return processTree(() => target).end(timeoutMs)
 }

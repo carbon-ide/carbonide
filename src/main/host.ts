@@ -42,7 +42,8 @@ import {
   LONGEST_LIST_MS,
   type EndResult,
   type ProcessRoot,
-  type ProcessTarget
+  type ProcessTarget,
+  type ProcessTree
 } from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import {
@@ -168,6 +169,7 @@ type HostProcesses = {
   exited: boolean
   /** The window was told that the turns of this host ended, so nothing more from it is passed on. */
   released: boolean
+  tree: Pick<ProcessTree, 'end'> | null
 }
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
@@ -183,8 +185,11 @@ export function createHostRuntime(options: {
   /** The tag goes into the environment of the host, and everything that the host starts gets it from there. */
   fork: (tag: string) => HostChild
   createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain }
-  /** Kills the agents that a host left behind when it crashed or did not stop in time. */
-  endProcesses?: (target: ProcessTarget, timeoutMs: number) => Promise<EndResult>
+  /**
+   * Kills the agents that a host left behind when it crashed or did not stop in time. Each host gets one tree, so a
+   * later round of a restart still knows what an earlier one found through a parent that is gone by now.
+   */
+  processTree?: (target: () => ProcessTarget) => Pick<ProcessTree, 'end'>
   /** The folder for the crash files. */
   logsDir?: string
 }): HostRuntime {
@@ -194,7 +199,7 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
-  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false }
+  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false, tree: null }
   let openRoot: string | null = null
   /** Where each opened path led at that time, by path. */
   const openedFolders = new Map<string, string>()
@@ -348,27 +353,19 @@ export function createHostRuntime(options: {
     }
   }
 
+  /** What a host started, as it is known now. The exit of the host can be reported while its processes are ended. */
+  function targetOf({ tag, host, agents, exited }: HostProcesses): ProcessTarget {
+    // The host is a child of this process, which holds it until its exit is reported.
+    const roots = host ? [{ ...host, ended: exited, held: !exited }] : []
+    return { roots: [...roots, ...agents], tags: [`${HOST_TAG}=${tag}`] }
+  }
+
   /** An agent runs on when its host is gone, so it is ended here. */
-  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<EndResult> {
-    if (!options.endProcesses) {
+  async function endLeftovers({ tree }: HostProcesses, timeoutMs: number): Promise<EndResult> {
+    if (!tree) {
       return 'gone'
     }
-    // The host is a child of this process, which holds it until its exit is reported. That can happen during the call.
-    const host = left.host
-      ? [
-          {
-            ...left.host,
-            get ended() {
-              return left.exited
-            },
-            get held() {
-              return !left.exited
-            }
-          }
-        ]
-      : []
-    const target = { roots: [...host, ...left.agents], tags: [`${HOST_TAG}=${left.tag}`] }
-    const result = await options.endProcesses(target, timeoutMs).catch((): EndResult => 'unknown')
+    const result = await tree.end(timeoutMs).catch((): EndResult => 'unknown')
     if (result !== 'gone') {
       console.error('Carbonide could not confirm that every agent of the last host has ended.')
     }
@@ -442,7 +439,8 @@ export function createHostRuntime(options: {
   function spawn(): void {
     const tag = randomUUID()
     const nextChild = options.fork(tag)
-    const started: HostProcesses = { tag, host: null, agents: [], exited: false, released: false }
+    const started: HostProcesses = { tag, host: null, agents: [], exited: false, released: false, tree: null }
+    started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
     let fatal: FatalError | null = null
@@ -477,7 +475,7 @@ export function createHostRuntime(options: {
       }
       const reported = reportCrash(code, output, fatal)
       release()
-      if (options.endProcesses) {
+      if (started.tree) {
         // The next host lets the user accept and discard these runs, so no agent may still write in them. An app that
         // closes now also waits for the crash file.
         restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(startNext)
