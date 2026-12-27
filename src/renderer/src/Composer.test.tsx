@@ -1684,6 +1684,23 @@ describe('pickers', () => {
     expect(message()).toHaveValue('')
   })
 
+  it('does not decline a request that went away while the skills were read', async () => {
+    const { api, user, begin, emit } = await setup()
+    let read: (catalog: ChatCatalog) => void = () => undefined
+    api.catalog.mockReturnValueOnce(new Promise((resolve) => (read = resolve)))
+    await begin()
+    emit({ type: 'permission', requestId: 'p1', tool: 'Bash', detail: 'npm test' })
+    fireEvent.change(message(), { target: { value: 'Print $HOME instead' } })
+    fireEvent.keyDown(message(), { key: 'Enter' })
+    await user.click(button('Stop turn'))
+    emit({ type: 'session.ended', reason: 'cancelled' })
+    const shown = lines()
+    await act(async () => read({ files: [], skills: [] }))
+    expect(api.answer).not.toHaveBeenCalled()
+    expect(lines()).toEqual(shown)
+    expect(message()).toHaveValue('Print $HOME instead')
+  })
+
   it('does not decline an approval with a message that refers to a thread', async () => {
     const { api, user, begin, emit, end } = await setup()
     await begin('Fix login')

@@ -2023,7 +2023,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         const current = state.live[id] ?? NOT_LIVE
         setLive(id, { answering: current.answering.filter((entry) => entry !== requestId) })
-        declineWith(catalog)
+        // The turn can end while the skills are read, and the request goes away with it.
+        if (current.asks.some((entry) => entry.requestId === requestId)) {
+          declineWith(catalog)
+        }
       })
     },
 
