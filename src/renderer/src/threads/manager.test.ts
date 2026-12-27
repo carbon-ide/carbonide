@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { EMPTY_CAPABILITIES } from '../../../shared/adapters'
+import { EMPTY_CAPABILITIES, type PermissionMode } from '../../../shared/adapters'
 import type { ChatAgent, ChatDelegatedEvent, ChatResult } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
@@ -27,6 +27,7 @@ async function setup({
   onLimit = 'ask' as OnLimit,
   titleModel = false,
   folder = FOLDER,
+  defaultMode = 'supervised' as PermissionMode,
   /** The agent that the host names for a thread without a provider. */
   agent = CLAUDE
 } = {}) {
@@ -37,7 +38,7 @@ async function setup({
   const manager = createThreadManager({
     root: '/project',
     folder: () => folder,
-    defaultMode: () => 'supervised',
+    defaultMode: () => defaultMode,
     delegatesAllowed: () => delegates.allowed,
     allowDelegates: () => {
       delegates.allowed = true
@@ -966,6 +967,19 @@ describe('side chats and forks', () => {
     expect(texts(later.items)).toEqual(['And now'])
   })
 
+  it('keeps the permission mode in a fork, for each model that its first message goes to', async () => {
+    const { manager, api, talk, openId } = await setup({ defaultMode: 'full-access' })
+    const from = await talk('Build it', 'Built.')
+    manager.setMode(from, 'supervised')
+    const agents = [CLAUDE, { ...CLAUDE, provider: 'codex' as const, label: 'Codex' }]
+    manager.follow({ provider: 'claude', agents })
+    manager.clear(from, { text: 'Try another approach', files: [], chips: [] }, true)
+    expect(manager.modeOf(openId())).toBe('supervised')
+    manager.send(openId(), 'stay', [{ provider: 'claude' }, { provider: 'codex' }])
+    const modes = api.send.mock.calls.slice(-2).map(([{ permissionMode }]) => permissionMode)
+    expect(modes).toEqual(['supervised', 'supervised'])
+  })
+
   it('sends only the own messages of a thread that goes on from the one that refers to it', async () => {
     const { manager, api, emit, store, talk, openId } = await setup()
     const ask = async (id: string, text: string): Promise<void> => {
@@ -1222,6 +1236,8 @@ describe('child threads', () => {
     manager.fork(child, 1)
     expect(get(openId()).title).toContain('(fork)')
     expect(manager.modeOf(openId())).toBe('supervised')
+    manager.clear(child, { text: '', files: [], chips: [] }, true)
+    expect(get(openId()).mode?.value).toBe('supervised')
   })
 
   it('is still a child after a restart, and its result can go to the parent', async () => {

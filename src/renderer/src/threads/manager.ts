@@ -1556,6 +1556,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       isDraft(thread) && thread.context.length > 0
         ? {
             context: thread.context,
+            mode: thread.mode,
             forkOf: thread.forkOf,
             items: thread.items.filter((item) => item.kind === 'note' && item.text.startsWith(GOES_ON_FROM))
           }
@@ -1841,7 +1842,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     compact,
     setGoal,
     note,
-    /** Opens an empty thread with this draft. A fork keeps the model, and its agent gets the conversation. */
+    /** Opens an empty thread with this draft. A fork keeps the model and the mode, and its agent gets the conversation. */
     clear: (id: string, draft: Draft, fork = false): void => {
       const from = find(id)
       if (!from) {
@@ -1854,7 +1855,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       openDraft()
       const next = state.openId ?? ''
       update(next, (thread) => ({
-        ...(fork ? { ...withChoice(thread, choiceOf(from)), context } : thread),
+        ...(fork ? { ...withChoice(thread, choiceOf(from)), context, mode: copiedMode(from) } : thread),
         ...(context.length > 0 ? { forkOf: { id, copied: 0 } } : {}),
         draft: { ...thread.draft, quote, citations }
       }))
