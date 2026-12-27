@@ -106,6 +106,37 @@ describe('convertVsCodeTheme', () => {
     expect(result.ok && result.theme.colors.text).toBeUndefined()
   })
 
+  it.each([
+    ['a list', [{ scope: 'keyword', settings: { foreground: '#81A1C1' } }]],
+    ['an object', { tokenColors: [{ scope: 'keyword', settings: { foreground: '#81A1C1' } }] }]
+  ])('reads the colors of code from another file with %s', (_what, tokens) => {
+    const { theme, notes } = converted(
+      {
+        'themes/main.json': { tokenColors: '../code/tokens.json', colors: { 'editor.background': '#101010' } },
+        'code/tokens.json': tokens
+      },
+      'themes/main.json'
+    )
+    expect(theme.colors.keyword).toBe('#81a1c1')
+    expect(notes).toEqual([])
+  })
+
+  it.each([
+    ['../outside.json', 'outside.json is outside the folder of the theme'],
+    ['./gone.json', 'gone.json was not found.'],
+    ['./code.tmTheme', 'code.tmTheme has another format than JSON, so its colors were not read.']
+  ])('leaves out the colors of code in %s, and says why', (tokenColors, note) => {
+    const rules = [{ scope: 'keyword', settings: { foreground: '#ff0000' } }]
+    const root = folderWith({
+      'outside.json': rules,
+      'extension/code.tmTheme': rules,
+      'extension/main.json': { tokenColors, colors: { 'editor.background': '#101010' } }
+    })
+    const result = convertVsCodeTheme({ root: join(root, 'extension'), path: join(root, 'extension', 'main.json') })
+    expect(result).toMatchObject({ ok: true, notes: [expect.stringContaining(note)] })
+    expect(result.ok && result.theme.colors.keyword).toBeUndefined()
+  })
+
   it.runIf(canCreateSymlink())('does not follow a link out of the folder', () => {
     const root = folderWith({
       'outside.json': { colors: { 'editor.foreground': '#ff0000' } },
