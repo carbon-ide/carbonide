@@ -903,6 +903,10 @@ describe('Edit from here', () => {
     const rail = await setup(['Rename it'], [{ ...RUN, restoreUnfinished: true }])
     await editFrom(rail, 0)
     expect(revert()).toBeChecked()
+    // The host refuses to go back without the files, so the user cannot choose that.
+    expect(revert()).toBeDisabled()
+    await rail.user.click(revert())
+    expect(revert()).toBeChecked()
     await rail.click('Go back')
     expect(rail.api.rewind.mock.lastCall?.[0]).toMatchObject({ revertFiles: true })
   })

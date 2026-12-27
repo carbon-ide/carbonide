@@ -224,7 +224,8 @@ function RewindDialog({
   onRewind: (revertFiles: boolean) => void
   onClose: () => void
 }): ReactElement {
-  const [revertFiles, setRevertFiles] = useState(mustRevert)
+  const [wanted, setWanted] = useState(false)
+  const revertFiles = canRevert && (mustRevert || wanted)
   return (
     <Dialog
       open
@@ -232,13 +233,13 @@ function RewindDialog({
       description="This message and everything after it leave the thread. The message goes back to the message field, so you can change it and send it again."
       kind="form"
       confirmLabel="Go back"
-      onConfirm={() => onRewind(revertFiles && canRevert)}
+      onConfirm={() => onRewind(revertFiles)}
       onOpenChange={onClose}
     >
       <Checkbox
-        checked={revertFiles && canRevert}
-        disabled={!canRevert}
-        onChange={(event) => setRevertFiles(event.target.checked)}
+        checked={revertFiles}
+        disabled={!canRevert || mustRevert}
+        onChange={(event) => setWanted(event.target.checked)}
       >
         Also put the files back as they were before this message
       </Checkbox>
