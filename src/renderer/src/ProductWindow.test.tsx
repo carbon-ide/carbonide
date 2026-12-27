@@ -1350,6 +1350,16 @@ describe('ProductWindow', () => {
       expect(panel('sidebar')).toBeVisible()
     })
 
+    it('controls the window while a dialog is open, and leaves the dialog and its focus alone', async () => {
+      const { user } = await openWindow()
+      await openSettings(user)
+      const focused = document.activeElement
+      await user.click(screen.getByRole('button', { name: 'Minimize' }))
+      expect(window.carbonide.frame.control).toHaveBeenCalledExactlyOnceWith('minimize')
+      expect(screen.getByRole('dialog', { name: 'Settings' })).toContainElement(focused as HTMLElement)
+      expect(focused).toHaveFocus()
+    })
+
     it('controls the window, and leaves that to macOS on a Mac', async () => {
       let tell: (maximized: boolean) => void = () => undefined
       const { user } = await openWindow(() => {

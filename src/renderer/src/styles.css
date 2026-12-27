@@ -1893,6 +1893,12 @@ body,
   display: flex;
 }
 
+/* Above the layer of a dialog, because a dialog must not keep the user from minimizing or closing the window. */
+.title-bar__window {
+  position: relative;
+  z-index: 41;
+}
+
 .title-bar__window .ui-icon-button {
   width: 38px;
 }

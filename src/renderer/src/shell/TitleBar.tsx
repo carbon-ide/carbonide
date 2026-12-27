@@ -44,7 +44,13 @@ function WindowControls({ frame }: { frame: CarbonideApi['frame'] | undefined })
     }
   }, [frame])
   return (
-    <div className="title-bar__window" role="group" aria-label="Window">
+    // They also work while a dialog is open, so a click must not take the focus out of it.
+    <div
+      className="title-bar__window"
+      role="group"
+      aria-label="Window"
+      onMouseDown={(event) => event.preventDefault()}
+    >
       <IconButton label="Minimize" onClick={() => void frame?.control('minimize')}>
         <MinimizeIcon size={16} />
       </IconButton>
