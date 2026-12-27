@@ -601,6 +601,13 @@ export function ProductWindow(): ReactElement {
     if (!manager || checkingBriefAsk.current === manager) {
       return
     }
+    // The request says to follow this skill, and a session is told not to when it is off.
+    if (settings.hiddenSkills[manager.root]?.includes('initialize')) {
+      const reason = 'The skill "initialize" is turned off for this project. Turn it on in the settings to ask for briefs.'
+      setError(reason)
+      pushLine(reason)
+      return
+    }
     checkingBriefAsk.current = manager
     try {
       const ready = await skills.ensure()

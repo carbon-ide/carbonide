@@ -923,8 +923,13 @@ describe('ProductWindow', () => {
     }
 
     /** Opens the project with a ready agent, the brief skills, and two briefs that are missing. */
-    async function openWithAgent({ agent = true } = {}) {
+    async function openWithAgent({ agent = true, hiddenSkills = [] as string[] } = {}) {
       stubApi()
+      if (hiddenSkills.length > 0) {
+        window.carbonide.settings.get = vi
+          .fn()
+          .mockResolvedValue({ ...DEFAULT_SETTINGS, hiddenSkills: { '/tmp/mini-next': hiddenSkills } })
+      }
       const { api: chat } = stubChatApi()
       if (agent) {
         chat.agent.mockResolvedValue({
@@ -1100,6 +1105,21 @@ describe('ProductWindow', () => {
       expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
       expect(chat.send).not.toHaveBeenCalled()
       expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
+    })
+
+    it('says why and sends nothing when the user turned the initialize skill off', async () => {
+      const { user, chat } = await openWithAgent({ hiddenSkills: ['initialize'] })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      const reason = /The skill "initialize" is turned off/
+      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
+    it('can ask when only the update skill is off', async () => {
+      const { user } = await openWithAgent({ hiddenSkills: ['update'] })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })).toBeInTheDocument()
     })
 
     it('cannot ask without an agent', async () => {
