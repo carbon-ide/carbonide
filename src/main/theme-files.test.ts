@@ -41,6 +41,17 @@ describe('new themes', () => {
     )
   })
 
+  it('makes a copy of an own theme that works without the original', () => {
+    const { files, folder } = setup({ 'kelp.json': KELP })
+    const kelp = createThemeReader(folder)().themes.find(({ id }) => id === 'kelp')!
+    expect(files.create(kelp)).toEqual({ ok: true, id: 'kelp-copy' })
+    rmSync(join(folder, 'kelp.json'))
+    // A new reader has no last colors, like the app after a restart.
+    const { themes, problems } = createThemeReader(folder)()
+    expect(problems).toEqual([])
+    expect(themes.find(({ id }) => id === 'kelp-copy')?.colors).toEqual(kelp.colors)
+  })
+
   it.each([
     ['../../evil', 'evil.json'],
     ['CON', 'con-theme.json'],

@@ -25,7 +25,7 @@ export const MAX_THEME_BYTES = 64 * 1024
 export const MAX_THEME_FILES = 200
 
 export type ThemeFiles = {
-  /** Writes a copy of a theme that extends it. */
+  /** Writes a copy of a theme with all its colors. It extends only a built-in theme, so it needs no other file. */
   create: (base: Theme) => ThemeMade
   /** Writes a new file. A name that is taken gets a number. */
   add: (theme: ThemeFile) => ThemeMade
@@ -170,7 +170,13 @@ export function createThemeFiles(options: {
     add,
     read,
     create: ({ id, name, type, colors }) =>
-      add({ name: `${name.slice(0, MAX_NAME_LENGTH - 10)} copy`, type, extends: id, colors }),
+      add({
+        name: `${name.slice(0, MAX_NAME_LENGTH - 10)} copy`,
+        type,
+        // The copy has all the colors, so it must not stop working when the file of the other theme goes away.
+        extends: isBuiltInTheme(id) ? id : defaultTheme(type).id,
+        colors
+      }),
     save: (id, text, base) => {
       const file = read(id)
       if (!file.ok) {
