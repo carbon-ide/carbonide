@@ -78,4 +78,21 @@ export const SidebarIcon = lineIcon(
   'M3 3H13A1 1 0 0 1 14 4V12A1 1 0 0 1 13 13H3A1 1 0 0 1 2 12V4A1 1 0 0 1 3 3ZM6 3V13',
   THIN_LINE_WIDTH
 )
+export const BottomPanelIcon = lineIcon(
+  'M3 3H13A1 1 0 0 1 14 4V12A1 1 0 0 1 13 13H3A1 1 0 0 1 2 12V4A1 1 0 0 1 3 3ZM2 9.5H14',
+  THIN_LINE_WIDTH
+)
+export const RightPanelIcon = lineIcon(
+  'M3 3H13A1 1 0 0 1 14 4V12A1 1 0 0 1 13 13H3A1 1 0 0 1 2 12V4A1 1 0 0 1 3 3ZM10 3V13',
+  THIN_LINE_WIDTH
+)
+export const MinimizeIcon = lineIcon('M3 8H13', THIN_LINE_WIDTH)
+export const MaximizeIcon = lineIcon('M3.5 3.5H12.5V12.5H3.5Z', THIN_LINE_WIDTH)
+export const RestoreIcon = lineIcon('M3 5.5H10.5V13H3ZM5.5 5.5V3H13V10.5H10.5', THIN_LINE_WIDTH)
+export const ChatIcon = lineIcon('M3 3H13A1 1 0 0 1 14 4V10A1 1 0 0 1 13 11H7L4 13.5V11H3A1 1 0 0 1 2 10V4A1 1 0 0 1 3 3Z')
+export const MapIcon = lineIcon('M2 2.5H7V6.5H2ZM9 9.5H14V13.5H9ZM4.5 6.5V10.5A1 1 0 0 0 5.5 11.5H9')
+export const BranchIcon = lineIcon(
+  'M6 3.5A1.5 1.5 0 1 1 3 3.5A1.5 1.5 0 1 1 6 3.5ZM6 12.5A1.5 1.5 0 1 1 3 12.5A1.5 1.5 0 1 1 6 12.5Z' +
+    'M13 3.5A1.5 1.5 0 1 1 10 3.5A1.5 1.5 0 1 1 13 3.5ZM4.5 5V11M11.5 5V6A2 2 0 0 1 9.5 8H4.5'
+)
 export const CloseIcon = lineIcon('M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5', THIN_LINE_WIDTH)

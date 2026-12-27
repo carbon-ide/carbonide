@@ -32,6 +32,13 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 export function createCarbonideApi(): CarbonideApi {
   return {
     appName: APP_NAME,
+    platform: process.platform,
+    frame: {
+      control: (action) => ipcRenderer.invoke(IPC_CHANNELS.frameControl, action),
+      edit: (action) => ipcRenderer.invoke(IPC_CHANNELS.frameEdit, action),
+      isMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.frameMaximized),
+      onMaximized: (listener) => subscribe<boolean>(IPC_CHANNELS.frameMaximizedEvent, listener)
+    },
     host: {
       heartbeat: () => ipcRenderer.invoke(IPC_CHANNELS.hostHeartbeat) as Promise<HeartbeatPayload>,
       onHeartbeat: (listener) => subscribe(IPC_CHANNELS.hostHeartbeatEvent, listener),
@@ -100,6 +107,8 @@ export function createCarbonideApi(): CarbonideApi {
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
       app: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatApp, request),
       catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
+      folder: (root: string, folder: string, limit: number) =>
+        ipcRenderer.invoke(IPC_CHANNELS.chatFolder, root, folder, limit),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),

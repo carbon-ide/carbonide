@@ -8,9 +8,12 @@ import {
   isChatId,
   isChatSendRequest,
   isChatSteerRequest,
+  isEditAction,
+  isFolderRequest,
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
+  isWindowAction,
   parseChatPreferences,
   parseChatSettings,
   readChatView,
@@ -26,10 +29,17 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { isPreviewRequest, type ChatSetup, type FilesResult, type PreviewResult } from '../shared/chat'
+import {
+  isPreviewRequest,
+  type ChatSetup,
+  type FilesResult,
+  type FolderListing,
+  type PreviewResult
+} from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
 import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
 import { isChatAppRequest, isFileData, safeFileName, type ChatAppResult } from '../shared/mcp-apps'
+import { parsePanelLayout } from '../shared/panels'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -282,6 +292,10 @@ export function registerIpc(context: IpcContext): void {
         nextPatch.delegateApproval = { root, folder }
       }
     }
+    const layout = parsePanelLayout(raw.panels?.layout)
+    if (raw.panels && layout && isAbsoluteAdapterCwd(raw.panels.root)) {
+      nextPatch.panels = { root: raw.panels.root, layout }
+    }
     if (hiddenSkills && isAbsoluteAdapterCwd(hiddenSkills.root)) {
       const { root } = hiddenSkills
       const names = parseHiddenSkills({ [root]: hiddenSkills.names })[root]
@@ -458,7 +472,7 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That action is not valid.' } satisfies ChatResult)
   )
 
-  // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
+  // A failure of these three reaches the renderer, because an empty list would say that there is nothing.
   ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> => {
     if (typeof root !== 'string' || !root) {
       return { files: [], skills: [] }
@@ -470,6 +484,17 @@ export function registerIpc(context: IpcContext): void {
       ? { ...catalog, skills: catalog.skills.filter((skill) => !hidden.includes(skill)), hidden }
       : catalog
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.chatFolder,
+    async (_event, root: unknown, folder: unknown, limit: unknown): Promise<FolderListing> => {
+      const request = { root, folder, limit }
+      if (!isFolderRequest(request)) {
+        throw new Error('That folder is not valid.')
+      }
+      return context.host.getProjectFolder(request)
+    }
+  )
 
   ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
 
@@ -640,6 +665,30 @@ export function registerIpc(context: IpcContext): void {
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
     return result.canceled ? [] : result.filePaths
   })
+
+  ipcMain.handle(IPC_CHANNELS.frameControl, (_event, action: unknown): void => {
+    const window = context.getWindow()
+    if (!window || !isWindowAction(action)) {
+      return
+    }
+    if (action === 'minimize') {
+      window.minimize()
+    } else if (action === 'close') {
+      window.close()
+    } else if (window.isMaximized()) {
+      window.unmaximize()
+    } else {
+      window.maximize()
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.frameEdit, (_event, action: unknown): void => {
+    if (isEditAction(action)) {
+      context.getWindow()?.webContents[action]()
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.frameMaximized, (): boolean => context.getWindow()?.isMaximized() ?? false)
 
   ipcMain.handle(IPC_CHANNELS.appAbout, async () => {
     const window = context.getWindow()

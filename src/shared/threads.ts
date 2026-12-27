@@ -279,18 +279,11 @@ export type TitlePreferences = {
 }
 
 export type ChatPreferences = ModelPreferences & {
-  listWidth: number
-  listHidden: boolean
   onLimit: OnLimit
   titles: TitlePreferences
 }
 
-export const MIN_LIST_WIDTH = 160
-export const MAX_LIST_WIDTH = 420
-
 export const DEFAULT_CHAT_PREFERENCES: ChatPreferences = {
-  listWidth: 220,
-  listHidden: false,
   onLimit: 'ask',
   titles: { instructions: '', endpoint: '', model: '', keyVariable: '' }
 }
@@ -557,10 +550,6 @@ export function isThreadsChange(value: unknown): value is ThreadsChange {
   return value.changed.every((thread) => isThread(thread) && ids.has(thread.id))
 }
 
-export function clampListWidth(width: number): number {
-  return Math.round(Math.min(MAX_LIST_WIDTH, Math.max(MIN_LIST_WIDTH, width)))
-}
-
 /** Reads each setting on its own, so one that is missing or wrong does not reset the others. */
 export function parseChatPreferences(value: unknown): ChatPreferences {
   const raw = isRecord(value) ? value : {}
@@ -568,8 +557,6 @@ export function parseChatPreferences(value: unknown): ChatPreferences {
   const text = (entry: unknown): string => (typeof entry === 'string' ? entry : '')
   return {
     ...parseModelPreferences(raw),
-    listWidth: isTime(raw.listWidth) ? clampListWidth(raw.listWidth) : DEFAULT_CHAT_PREFERENCES.listWidth,
-    listHidden: raw.listHidden === true,
     onLimit: ON_LIMIT.find((entry) => entry === raw.onLimit) ?? DEFAULT_CHAT_PREFERENCES.onLimit,
     titles: {
       instructions: text(titles.instructions),

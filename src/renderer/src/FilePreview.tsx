@@ -131,11 +131,14 @@ export function FilePreviewDialog({
   files,
   path,
   bases,
+  note,
   onClose
 }: {
   files: FilesApi | undefined
   path: string | null
   bases: string[]
+  /** Says which version of the file this is. */
+  note?: string
   onClose: () => void
 }): ReactElement {
   const result = usePreview(files, path, bases)
@@ -147,7 +150,9 @@ export function FilePreviewDialog({
       open={path !== null}
       title={preview?.name ?? path?.split(/[\\/]/).at(-1) ?? ''}
       description={
-        preview ? `${preview.outside ? 'Outside the project, read-only. ' : ''}${preview.path}${cut}` : undefined
+        preview
+          ? `${note ? `${note} ` : ''}${preview.outside ? 'Outside the project, read-only. ' : ''}${preview.path}${cut}`
+          : undefined
       }
       kind="form"
       className="file-preview"

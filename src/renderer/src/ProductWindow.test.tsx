@@ -20,6 +20,7 @@ import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
+import { stubFrameApi } from './shell/frame.fixtures'
 import { stubThemeApi, themeState } from './theme.fixtures'
 import { lines, memoryStore } from './threads/rail.fixture'
 
@@ -152,6 +153,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   let settings: CarbonideSettings = DEFAULT_SETTINGS
   window.carbonide = {
     appName: 'Carbonide',
+    platform: 'linux',
+    frame: stubFrameApi(),
     host: {
       heartbeat: vi.fn().mockResolvedValue({ at: 10, count: 2 }),
       onHeartbeat: vi.fn().mockImplementation((listener) => {
@@ -195,10 +198,11 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
-        const { theme, chat, chatView, permissionMode, delegateApproval } = patch
+        const { theme, chat, chatView, permissionMode, delegateApproval, panels } = patch
         const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
+          panels: panels ? { ...settings.panels, [panels.root]: panels.layout } : settings.panels,
           delegateApprovals: delegateApproval?.folder
             ? { ...delegateApprovals, [delegateApproval.root]: delegateApproval.folder }
             : delegateApprovals,
@@ -243,6 +247,14 @@ afterEach(() => {
   delete (window as { carbonide?: unknown }).carbonide
 })
 
+type User = ReturnType<typeof userEvent.setup>
+
+const openSettings = (user: User): Promise<void> => user.keyboard('{Control>},{/Control}')
+const openFolder = (user: User): Promise<void> => user.keyboard('{Control>}o{/Control}')
+/** The folder of the open project. The sidebar shows its name, with the path as a tooltip. */
+const projectAt = (path: string): HTMLElement | null =>
+  document.querySelector<HTMLElement>(`.files-panel__project[title="${path}"]`)
+
 describe('ProductWindow', () => {
   it('shows A5 empty copy, chat chrome, and a live host heartbeat', async () => {
     const api = stubApi()
@@ -251,17 +263,17 @@ describe('ProductWindow', () => {
     expect(screen.getByText('No graph yet')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
     expect(screen.getByText('The folder must be a Next.js app.')).toBeInTheDocument()
-    expect(screen.getByPlaceholderText('Find a node')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'run a command' })).toBeInTheDocument()
     expect(screen.getByRole('complementary', { name: 'Chat' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Run' })).not.toBeInTheDocument()
 
     await waitFor(() => {
-      expect(screen.getByText('Host 2')).toBeInTheDocument()
+      expect(screen.getByTitle('Host 2')).toBeInTheDocument()
     })
     act(() => {
       api.emitHeartbeat(3)
     })
-    expect(screen.getByText('Host 3')).toBeInTheDocument()
+    expect(screen.getByTitle('Host 3')).toBeInTheDocument()
   })
 
   it('offers the modes and all themes, and says what is wrong with a theme file', async () => {
@@ -270,7 +282,7 @@ describe('ProductWindow', () => {
     window.carbonide.theme = theme
     const user = userEvent.setup()
     render(<ProductWindow />)
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
     const offered = async (name: string): Promise<Array<string | null>> => {
       await user.click(dialog.getByRole('combobox', { name }))
@@ -304,7 +316,7 @@ describe('ProductWindow', () => {
       stubApi()
       const user = userEvent.setup()
       render(<ProductWindow />)
-      await user.click(screen.getByRole('button', { name: 'Settings' }))
+      await openSettings(user)
       const dialog = screen.getByRole('dialog', { name: 'Settings' })
       expect(getComputedStyle(dialog).maxHeight).toBe('100%')
       const body = getComputedStyle(dialog.querySelector('.ui-dialog__body')!)
@@ -339,7 +351,7 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
     await user.click(dialog.getByRole('switch', { name: 'Style Markdown while typing' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { liveMarkdown: false } })
@@ -450,7 +462,7 @@ describe('ProductWindow', () => {
 
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
     await act(async () => emitHeartbeat(3))
-    await waitFor(() => expect(screen.getByText('/tmp/other')).toBeInTheDocument())
+    await waitFor(() => expect(projectAt('/tmp/other')).toBeInTheDocument())
     await user.type(screen.getByLabelText('Message'), '$x')
     await waitFor(() => expect(reported()).toEqual([...once, ...once]))
   })
@@ -477,7 +489,7 @@ describe('ProductWindow', () => {
 
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
     await act(async () => emitHeartbeat(3))
-    await waitFor(() => expect(screen.getByText('/tmp/other')).toBeInTheDocument())
+    await waitFor(() => expect(projectAt('/tmp/other')).toBeInTheDocument())
     expect(screen.getByRole('dialog', { name: 'greet.ts' })).toBeInTheDocument()
     expect(files.preview).toHaveBeenCalledOnce()
   })
@@ -496,7 +508,7 @@ describe('ProductWindow', () => {
     await user.keyboard('pages node{Enter}')
     expect(lines()).toEqual(['Explain the Pages node'])
 
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     await user.type(screen.getByLabelText('Title model'), 'tiny')
     await waitFor(() =>
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
@@ -582,7 +594,7 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
     await user.click(dialog.getByRole('combobox', { name: 'Permissions for new chats in this project' }))
     expect(dialog.getAllByRole('option').map((option) => option.textContent)).toEqual(['Supervised', 'Full access'])
@@ -623,7 +635,7 @@ describe('ProductWindow', () => {
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
     /** Sends a message in a new thread, whose agent then asks to start a child thread. */
     const ask = async (requestId: string): Promise<string> => {
-      await user.click(screen.getByRole('button', { name: 'New thread' }))
+      await user.keyboard('{Control>}n{/Control}')
       await user.type(screen.getByLabelText('Message'), `Work ${requestId}{Enter}`)
       const { chatId } = vi.mocked(chat.send).mock.lastCall![0]
       const request = { requestId, sessionId: 's', tool: 'Delegate', detail: 'Codex', delegate: true } as const
@@ -642,7 +654,7 @@ describe('ProductWindow', () => {
     expect(chat.answer).toHaveBeenLastCalledWith({ chatId: next, requestId: 'b', decision: 'allow' })
     expect(asked()).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     const box = screen.getByRole('checkbox', { name: 'Let agents start child threads in this project without asking' })
     expect(box).toBeChecked()
     await user.click(box)
@@ -705,7 +717,7 @@ describe('ProductWindow', () => {
     const opened = { root: '/tmp/mini-next', folder: { ino: '2', birthtime: '2' } }
     window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, ...opened })
     window.carbonide.project.get = vi.fn().mockResolvedValue(opened)
-    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await openFolder(user)
     await waitFor(() =>
       expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
     )
@@ -745,7 +757,7 @@ describe('ProductWindow', () => {
         })
     )
     await act(async () => emitHeartbeat(3))
-    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    await openSettings(user)
     const box = screen.getByRole('checkbox', { name: 'Show the chat status in the window title' })
     await user.click(box)
     expect(box).toBeChecked()
@@ -834,7 +846,7 @@ describe('ProductWindow', () => {
     window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
     window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
-    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await openFolder(user)
     await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('none'))
     // Late, and nothing of the new project has arrived yet.
     send(lineOf('/tmp/mini-next', 4, 'Late'))
@@ -1006,7 +1018,7 @@ describe('ProductWindow', () => {
     expect(screen.getByText('Needs attention')).toBeInTheDocument()
     if (otherError) {
       window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: false, error: otherError })
-      await user.click(screen.getByRole('button', { name: 'Open folder' }))
+      await openFolder(user)
       await waitFor(() => expect(shownError()).toBe(otherError))
     }
 
@@ -1147,7 +1159,7 @@ describe('ProductWindow', () => {
           })
           expect(screen.getByText(`/tmp/mini-next: ${late}`)).toBeInTheDocument()
           expect(screen.queryByText(late)).not.toBeInTheDocument()
-          expect(screen.getByText('Ready')).toBeInTheDocument()
+          expect(screen.queryByText('Needs attention')).not.toBeInTheDocument()
         }
         const other = { root: '/tmp/other' }
         let answerOpen = (): void => undefined
@@ -1164,7 +1176,7 @@ describe('ProductWindow', () => {
           expect(window.carbonide.project.openPath).toHaveBeenCalledExactlyOnceWith('/tmp/other')
         } else {
           await user.keyboard('{Escape}')
-          await user.click(screen.getByRole('button', { name: 'Open folder' }))
+          await openFolder(user)
         }
         if (end.endsWith('before it renders')) {
           // The host sends both answers together, and React renders only after them.
@@ -1172,7 +1184,7 @@ describe('ProductWindow', () => {
         } else {
           await act(async () => answerOpen())
         }
-        await screen.findByText('/tmp/other')
+        await waitFor(() => expect(projectAt('/tmp/other')).toBeInTheDocument())
         if (end.endsWith('before its map')) {
           await answerLate()
         }
@@ -1191,17 +1203,371 @@ describe('ProductWindow', () => {
       expect(await screen.findByText('Add brief skills')).toBeInTheDocument()
       expect(screen.getByText('Remove brief skills')).toBeInTheDocument()
       expect(screen.queryByText(status)).not.toBeInTheDocument()
-      expect(screen.getByText(error ? 'Needs attention' : 'Ready')).toBeInTheDocument()
+      expect(screen.queryAllByText('Needs attention')).toHaveLength(error ? 1 : 0)
       expect(document.querySelector('.product-shell__error')?.textContent ?? null).toBe(error)
     })
   })
 
-  it('closes the command palette after it was opened from Find a node', async () => {
+  describe('the shell', () => {
+    const panel = (id: 'sidebar' | 'bottom-panel' | 'chat-panel'): HTMLElement => document.getElementById(id)!
+    const edge = (name: string): HTMLElement => screen.getByRole('separator', { name })
+    const choose = async (user: User, menu: string, item: string): Promise<void> => {
+      await user.click(screen.getByRole('menuitem', { name: menu }))
+      await user.click(within(screen.getByRole('menu', { name: menu })).getByRole('menuitem', { name: item }))
+    }
+    async function openWindow(prepare: () => void = () => undefined) {
+      const { emitHeartbeat } = stubApi()
+      prepare()
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(screen.getByRole('button', { name: 'Open project' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+      return { user, emitHeartbeat }
+    }
+
+    it('starts with the sizes of the design', async () => {
+      await openWindow()
+      expect(panel('sidebar')).toHaveStyle({ width: '224px' })
+      expect(panel('chat-panel')).toHaveStyle({ width: '344px' })
+      expect(panel('bottom-panel')).toHaveStyle({ height: '214px' })
+      expect(within(screen.getByRole('tablist', { name: 'Open tabs' })).getAllByRole('tab')).toHaveLength(1)
+    })
+
+    it('saves the panels of the project and has them again after a restart', async () => {
+      const { user } = await openWindow()
+      act(() => edge('Resize chat').focus())
+      await user.keyboard('{ArrowLeft}')
+      await user.click(screen.getByRole('button', { name: 'Sidebar' }))
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
+        panels: {
+          root: '/tmp/mini-next',
+          layout: {
+            left: { size: 224, open: false },
+            bottom: { size: 214, open: true },
+            right: { size: 360, open: true }
+          }
+        }
+      })
+      cleanup()
+      render(<ProductWindow />)
+      await waitFor(() => expect(panel('chat-panel')).toHaveStyle({ width: '360px' }))
+      expect(panel('sidebar')).not.toBeVisible()
+      expect(screen.getByRole('button', { name: 'Sidebar' })).toHaveAttribute('aria-pressed', 'false')
+    })
+
+    it('keeps the panels when another setting is saved at the same time', async () => {
+      const { user } = await openWindow()
+      const answers: Array<() => void> = []
+      window.carbonide.settings.set = vi.fn(
+        () => new Promise<CarbonideSettings>((resolve) => answers.push(() => resolve(DEFAULT_SETTINGS)))
+      )
+      await openSettings(user)
+      await user.click(screen.getByRole('switch', { name: 'Style Markdown while typing' }))
+      await user.click(screen.getByRole('button', { name: 'Done' }))
+      await user.keyboard('{Control>}j{/Control}')
+      expect(panel('bottom-panel')).not.toBeVisible()
+      await act(async () => answers.forEach((answer) => answer()))
+      expect(panel('bottom-panel')).not.toBeVisible()
+    })
+
+    it('hides and shows each panel from the title bar, the menu and the keyboard', async () => {
+      const { user } = await openWindow()
+      for (const [id, button, item, keys] of [
+        ['sidebar', 'Sidebar', 'sidebar', '{Control>}b{/Control}'],
+        ['bottom-panel', 'Bottom panel', 'bottom panel', '{Control>}j{/Control}'],
+        ['chat-panel', 'Chat panel', 'chat', '{Control>}{Shift>}b{/Shift}{/Control}']
+      ] as const) {
+        await user.click(screen.getByRole('button', { name: button }))
+        expect(panel(id)).not.toBeVisible()
+        await choose(user, 'View', `Show ${item}`)
+        expect(panel(id)).toBeVisible()
+        await user.keyboard(keys)
+        expect(panel(id)).not.toBeVisible()
+        await user.keyboard(keys)
+        expect(panel(id)).toBeVisible()
+      }
+      await user.click(screen.getByRole('button', { name: 'Close bottom panel' }))
+      expect(panel('bottom-panel')).not.toBeVisible()
+    })
+
+    it('keeps the draft and the running turn of a closed chat, and opens it for a thread or a search', async () => {
+      const { user } = await openWindow()
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      await user.type(screen.getByLabelText('Message'), 'Next')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      // Nobody sees the turn, so Escape must not stop it.
+      await user.keyboard('{Escape}')
+      expect(window.carbonide.chat.stop).not.toHaveBeenCalled()
+      await user.keyboard('{Control>}f{/Control}')
+      expect(panel('chat-panel')).toBeVisible()
+      expect(screen.getByLabelText('Find in chat')).toHaveFocus()
+      expect(screen.getByLabelText('Message')).toHaveTextContent('Next')
+
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      await user.click(threads.getByRole('button', { name: /^Work.*First agent/ }))
+      expect(panel('chat-panel')).toBeVisible()
+
+      await choose(user, 'Run', 'Stop turn')
+      expect(window.carbonide.chat.stop).toHaveBeenCalledOnce()
+    })
+
+    it('opens the closed chat for a chat shortcut, and moves with F6 through the parts on screen', async () => {
+      const { user } = await openWindow()
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = screen.getByRole('navigation', { name: 'Threads' })
+      await user.keyboard('{F6}')
+      expect(threads).toContainElement(document.activeElement as HTMLElement)
+      // The chat is closed, so there is nowhere else to go.
+      await user.keyboard('{F6}')
+      expect(threads).toContainElement(document.activeElement as HTMLElement)
+
+      await user.keyboard('{Control>}{Shift>}o{/Shift}{/Control}')
+      expect(panel('chat-panel')).toBeVisible()
+      expect(screen.getByRole('log', { name: 'Conversation' })).not.toHaveTextContent('Work')
+      await user.keyboard('{F6}')
+      expect(screen.getByRole('log', { name: 'Conversation' })).toHaveFocus()
+
+      await user.click(screen.getByRole('tab', { name: 'Files' }))
+      await user.click(screen.getByLabelText('Message'))
+      await user.keyboard('{F6}')
+      expect(screen.getByRole('log', { name: 'Conversation' })).toHaveFocus()
+    })
+
+    it('uses the chat shortcuts that the user set, also for a closed chat and in the menu', async () => {
+      const { user } = await openWindow(() => {
+        const composer = { ...DEFAULT_SETTINGS.composer, keys: { find: 'Ctrl+J', stop: 'Ctrl+.' } }
+        window.carbonide.settings.get = vi.fn(async () => ({ ...DEFAULT_SETTINGS, composer }))
+      })
+      await user.click(screen.getByRole('menuitem', { name: 'Run' }))
+      expect(within(screen.getByRole('menu', { name: 'Run' })).getByText('Ctrl+.')).toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.keyboard('{Control>}f{/Control}')
+      expect(panel('chat-panel')).not.toBeVisible()
+      // The window uses this key too, but the user gave it to the chat.
+      await user.keyboard('{Control>}j{/Control}')
+      expect(panel('chat-panel')).toBeVisible()
+      expect(screen.getByLabelText('Find in chat')).toHaveFocus()
+      expect(panel('bottom-panel')).toBeVisible()
+    })
+
+    it('opens the closed chat when files are dropped on a thread', async () => {
+      const files = stubFilesApi()
+      files.pathFor.mockReturnValue('/files/a.txt')
+      const { user } = await openWindow(() => {
+        window.carbonide.files = files
+      })
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      const row = threads.getByRole('button', { name: /^Work.*First agent/ })
+      const dataTransfer = { files: [new File([''], 'a.txt')], types: ['Files'], getData: () => '' }
+      await act(async () => {
+        fireEvent.drop(row, { dataTransfer })
+      })
+      expect(panel('chat-panel')).toBeVisible()
+      expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
+    })
+
+    it.each(['completed', 'error'] as const)('keeps a turn unread that ends while the chat is closed: %s', async (reason) => {
+      let emit: (event: ChatEvent) => void = () => undefined
+      const { user } = await openWindow(() => {
+        window.carbonide.chat.onEvent = (listener) => {
+          emit = listener
+          return () => undefined
+        }
+      })
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      const { chatId } = vi.mocked(window.carbonide.chat.send).mock.lastCall![0]
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
+      await act(async () => emit({ chatId, event: { type: 'session.ended', sessionId: 's', reason } }))
+      expect(threads.getByText(/Unread result/)).toBeInTheDocument()
+
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      expect(threads.queryByText(/Unread result/)).not.toBeInTheDocument()
+    })
+
+    it('has the commands of the palette in its menus, and runs them', async () => {
+      const { user } = await openWindow()
+      const titles: string[] = []
+      for (const menu of ['File', 'Edit', 'View', 'Run', 'Help']) {
+        await user.click(screen.getByRole('menuitem', { name: menu }))
+        titles.push(
+          ...within(screen.getByRole('menu', { name: menu }))
+            .getAllByRole('menuitem')
+            .filter((item) => !item.hasAttribute('disabled'))
+            .map((item) => item.querySelector('.ui-menu__title')?.textContent ?? '')
+        )
+        await user.keyboard('{Escape}')
+      }
+      await user.keyboard('{Control>}k{/Control}')
+      const offered = screen.getAllByRole('option').map((item) => item.querySelector('.ui-list-item__title')?.textContent)
+      // The palette takes the focus and the selection, which the Edit commands need.
+      const menuOnly = ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select all', 'Command palette']
+      expect(titles.filter((title) => !offered.includes(title))).toEqual(menuOnly)
+      await user.keyboard('{Escape}')
+
+      await user.click(screen.getByLabelText('Message'))
+      await choose(user, 'Edit', 'Paste')
+      expect(window.carbonide.frame.edit).toHaveBeenCalledExactlyOnceWith('paste')
+      expect(screen.getByLabelText('Message')).toHaveFocus()
+      await choose(user, 'Help', 'About Carbonide')
+      expect(window.carbonide.app.about).toHaveBeenCalledOnce()
+    })
+
+    it('leaves the keyboard to an open dialog', async () => {
+      const { user } = await openWindow()
+      await openSettings(user)
+      await user.keyboard('{Control>}b{/Control}')
+      expect(panel('sidebar')).toBeVisible()
+    })
+
+    it('shows the chat status in the title bar when the user wants it in the title', async () => {
+      const { user } = await openWindow()
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      const bar = within(document.querySelector<HTMLElement>('.title-bar')!)
+      expect(bar.queryByText('Working')).not.toBeInTheDocument()
+      await openSettings(user)
+      await user.click(screen.getByRole('checkbox', { name: 'Show the chat status in the window title' }))
+      expect(bar.getByText('Working')).toBeInTheDocument()
+      expect(document.title).toBe('Working · Carbonide')
+    })
+
+    it('controls the window while a dialog is open, and leaves the dialog and its focus alone', async () => {
+      const { user } = await openWindow()
+      await openSettings(user)
+      const focused = document.activeElement
+      await user.click(screen.getByRole('button', { name: 'Minimize' }))
+      expect(window.carbonide.frame.control).toHaveBeenCalledExactlyOnceWith('minimize')
+      expect(screen.getByRole('dialog', { name: 'Settings' })).toContainElement(focused as HTMLElement)
+      expect(focused).toHaveFocus()
+    })
+
+    it('controls the window, and leaves that to macOS on a Mac', async () => {
+      let tell: (maximized: boolean) => void = () => undefined
+      const { user } = await openWindow(() => {
+        window.carbonide.frame.onMaximized = (listener) => {
+          tell = listener
+          return () => undefined
+        }
+      })
+      const { control } = window.carbonide.frame
+      await user.click(screen.getByRole('button', { name: 'Minimize' }))
+      await user.click(screen.getByRole('button', { name: 'Maximize' }))
+      act(() => tell(true))
+      await user.click(screen.getByRole('button', { name: 'Restore' }))
+      await user.click(screen.getByRole('button', { name: 'Close' }))
+      expect(vi.mocked(control).mock.calls.flat()).toEqual(['minimize', 'toggle-maximize', 'toggle-maximize', 'close'])
+
+      cleanup()
+      window.carbonide.platform = 'darwin'
+      render(<ProductWindow />)
+      expect(screen.queryByRole('group', { name: 'Window' })).not.toBeInTheDocument()
+      expect(screen.getByText('Cmd K')).toBeInTheDocument()
+      await user.keyboard('{Meta>}k{/Meta}')
+      expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
+    })
+
+    it('lists the files with their changes, opens one, and reads the list again after a change', async () => {
+      let changed: () => void = () => undefined
+      const files = stubFilesApi()
+      const { user } = await openWindow(() => {
+        const { api } = stubChatApi()
+        api.catalog.mockResolvedValue({ files: ['app/', 'lib/', 'app/page.tsx', 'lib/greet.ts'], skills: [] })
+        window.carbonide.chat = api
+        window.carbonide.files = files
+        window.carbonide.project.onChanged = (listener) => {
+          changed = () => listener({ root: '/tmp/mini-next', paths: ['lib/new.ts'] } as never)
+          return () => undefined
+        }
+        window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
+          runs: [
+            {
+              id: 'run-1',
+              projectRoot: '/tmp/mini-next',
+              canonicalRoot: '/tmp/mini-next',
+              cwd: '/runs/1',
+              status: 'review',
+              warning: null,
+              settled: null,
+              backups: [],
+              changed: ['lib/greet.ts'],
+              changes: [{ path: 'lib/greet.ts', kind: 'edited', lines: { added: 2, removed: 1 } }]
+            }
+          ]
+        })
+      })
+      const tree = within(await screen.findByRole('tree', { name: 'Files of mini-next' }))
+      expect(tree.getAllByRole('treeitem').map((item) => item.textContent)).toEqual([
+        'app',
+        'page.tsx',
+        'lib',
+        'greet.ts+2 -1'
+      ])
+      expect(screen.getByText('1 change to review')).toBeInTheDocument()
+
+      await user.click(tree.getByRole('treeitem', { name: /greet/ }))
+      expect(files.preview).toHaveBeenCalledExactlyOnceWith({
+        path: 'lib/greet.ts',
+        bases: ['/runs/1']
+      })
+      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+      await user.click(tree.getByRole('treeitem', { name: /lib/ }))
+      expect(tree.getByRole('treeitem', { name: /lib/ })).toHaveTextContent('has changes')
+      expect(tree.queryByRole('treeitem', { name: /greet/ })).not.toBeInTheDocument()
+
+      window.carbonide.chat.catalog = vi.fn().mockResolvedValue({ files: ['added.ts'], skills: [] })
+      act(() => changed())
+      expect(await tree.findByRole('treeitem', { name: 'added.ts' })).toBeInTheDocument()
+
+      // The earlier list stays when a read fails.
+      window.carbonide.chat.catalog = vi.fn().mockRejectedValue(new Error('The host is gone.'))
+      act(() => changed())
+      expect(await screen.findByText('The files of the project could not be read.')).toBeInTheDocument()
+      expect(tree.getByRole('treeitem', { name: 'added.ts' })).toBeInTheDocument()
+    })
+
+    it('says in the status bar which branch is open, who answers, and what waits for the user', async () => {
+      let emit: (event: ChatEvent) => void = () => undefined
+      const { user, emitHeartbeat } = await openWindow(() => {
+        window.carbonide.chat.onEvent = (listener) => {
+          emit = listener
+          return () => undefined
+        }
+      })
+      expect(screen.getByText('No agent connected')).toBeInTheDocument()
+      window.carbonide.project.get = vi
+        .fn()
+        .mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER, branch: 'feat/shell' })
+      await act(async () => emitHeartbeat(3))
+      expect(screen.getByText('feat/shell')).toBeInTheDocument()
+
+      window.carbonide.chat.agent = vi.fn().mockResolvedValue({
+        ok: true,
+        agent: { provider: 'claude', label: 'Claude', permissionModes: ['supervised'], resume: true }
+      })
+      await user.keyboard('{Control>}n{/Control}')
+      await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
+      const { chatId } = vi.mocked(window.carbonide.chat.send).mock.lastCall![0]
+      const request = { requestId: 'a', sessionId: 's', tool: 'Bash', detail: 'npm test' } as const
+      await act(async () => emit({ chatId, event: { type: 'permission', ...request } }))
+      expect(screen.getByText('1 thread needs your answer')).toBeInTheDocument()
+    })
+  })
+
+  it('closes the command palette after it was opened from the title bar', async () => {
     stubApi()
     const user = userEvent.setup()
     render(<ProductWindow />)
 
-    await user.click(screen.getByPlaceholderText('Find a node'))
+    await user.click(screen.getByRole('button', { name: 'run a command' }))
     expect(screen.getByRole('dialog', { name: 'Command palette' })).toBeInTheDocument()
     await user.keyboard('{Escape}')
     expect(screen.queryByRole('dialog', { name: 'Command palette' })).not.toBeInTheDocument()
@@ -1229,9 +1595,9 @@ describe('ProductWindow', () => {
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/other' })
     window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
 
-    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await openFolder(user)
     await waitFor(() => {
-      expect(screen.getByText('/tmp/other')).toBeInTheDocument()
+      expect(projectAt('/tmp/other')).toBeInTheDocument()
     })
     expect(window.carbonide.layout.get).toHaveBeenLastCalledWith('/tmp/other')
 
@@ -1251,7 +1617,7 @@ describe('ProductWindow', () => {
     await user.click(screen.getByRole('button', { name: 'Open project' }))
 
     await waitFor(() => {
-      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
     })
     expect(screen.getByText('Opened /tmp/mini-next')).toBeInTheDocument()
     await waitFor(() => {
@@ -1271,7 +1637,7 @@ describe('ProductWindow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     await waitFor(() => {
-      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
     })
 
     act(() => {
@@ -1281,7 +1647,7 @@ describe('ProductWindow', () => {
       expect(screen.getByText('No project')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Open project' })).toBeInTheDocument()
-    expect(screen.queryByText('/tmp/mini-next')).not.toBeInTheDocument()
+    expect(projectAt('/tmp/mini-next')).toBeNull()
   })
 
   it('keeps the map in place when a heartbeat finds the same graph generation', async () => {
@@ -1301,7 +1667,7 @@ describe('ProductWindow', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('Host 4')).toBeInTheDocument()
+      expect(screen.getByTitle('Host 4')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads + 1)
@@ -1327,7 +1693,7 @@ describe('ProductWindow', () => {
       heartbeat?.({ at: 12, count: 5 })
     })
     await waitFor(() => {
-      expect(screen.getByText('Host 5')).toBeInTheDocument()
+      expect(screen.getByTitle('Host 5')).toBeInTheDocument()
     })
     expect(screen.getByText('Map unavailable')).toBeInTheDocument()
     expect(screen.queryByText('Loading map')).not.toBeInTheDocument()
@@ -1646,7 +2012,7 @@ describe('ProductWindow', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('Host 4')).toBeInTheDocument()
+      expect(screen.getByTitle('Host 4')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
@@ -1688,7 +2054,7 @@ describe('ProductWindow', () => {
     window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: '/tmp/other' })
     window.carbonide.layout.get = vi.fn().mockRejectedValue(new Error('The layout file could not be read.'))
 
-    await user.click(screen.getByRole('button', { name: 'Open folder' }))
+    await openFolder(user)
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
@@ -1710,7 +2076,7 @@ describe('ProductWindow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Open project' }))
     await waitFor(() => {
-      expect(screen.getByText('/tmp/mini-next')).toBeInTheDocument()
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
     })
 
     root = null

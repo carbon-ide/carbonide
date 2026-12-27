@@ -144,6 +144,41 @@ describe('GraphCanvas', () => {
     expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
   })
 
+  it('keeps showing the same part of the map when the center changes size', async () => {
+    const observers = new Map<Element, () => void>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private readonly notify: () => void) {}
+        observe(element: Element): void {
+          observers.set(element, () => this.notify())
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+    )
+    try {
+      const { container } = render(<GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />)
+      await screen.findByText('Pages')
+      const flow = container.querySelector('.graph-canvas__flow')!
+      const resize = (width: number): void => {
+        Object.defineProperty(flow, 'clientWidth', { configurable: true, value: width })
+        Object.defineProperty(flow, 'clientHeight', { configurable: true, value: 600 })
+        act(() => observers.get(flow)!())
+      }
+      const zoom = (): string | null => screen.getByRole('button', { name: /^Zoom/ }).textContent
+      // The first size is the one that the map starts with.
+      resize(1000)
+      const before = zoom()
+      resize(500)
+      expect(zoom()).toBe(`${Number.parseInt(before!) / 2}%`)
+      resize(1000)
+      expect(zoom()).toBe(before)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('returns to capabilities from the App breadcrumb', async () => {
     render(
       <div style={{ width: 800, height: 600 }}>

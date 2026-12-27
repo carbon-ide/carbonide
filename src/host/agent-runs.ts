@@ -27,7 +27,8 @@ import {
   type AgentRunChange,
   type AgentRunIsolation,
   type AgentRunSnapshot,
-  type AgentRunStatus
+  type AgentRunStatus,
+  type ChangedLines
 } from '../shared/agent-runs'
 import {
   ACCEPT_PROGRESS_NAME,
@@ -44,6 +45,8 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
+import { readContainedFile } from './contained-file'
+import { canMergeLines, countChangedLines } from './merge'
 import {
   canonicalPath,
   caseInsensitiveMatch,
@@ -52,6 +55,7 @@ import {
   exactEntry,
   flushFolder,
   folderIdentity,
+  hashContent,
   hashFile,
   isFolderIdentity,
   isInside,
@@ -1572,7 +1576,77 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
   rmSync(runDir, { recursive: true, force: true })
 }
 
-function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
+/** Larger files are listed without their line counts. */
+const MAX_COUNT_BYTES = 1024 * 1024
+/** Comparing files takes time, and the list is sent often, so a change is counted once and only so many in a list are. */
+const MAX_COUNTED_CHANGES = 1000
+const countedLines = new WeakMap<RunRecord, Map<string, ChangedLines | null>>()
+
+/**
+ * The version of a file that has this hash, or an empty one without a hash. Null when it is too large to count.
+ * Undefined when the file is another version by now, or when its path leads out of `root`.
+ */
+function readVersion(root: string, path: string, hash: string | undefined): Buffer | null | undefined {
+  if (hash === undefined) {
+    return Buffer.alloc(0)
+  }
+  const file = join(root, path)
+  const read = readContainedFile(root, file, { maxBytes: MAX_COUNT_BYTES, refuseLink: true, encoding: 'latin1' })
+  if (read.status !== 'ok') {
+    return read.status === 'too-large' ? null : undefined
+  }
+  const content = Buffer.from(read.text, 'latin1')
+  const mode = lstatSync(file, { throwIfNoEntry: false })?.mode
+  return mode !== undefined && hashContent(content, mode) === hash ? content : undefined
+}
+
+function countLines(start: Buffer, agent: Buffer): ChangedLines | null {
+  if (!canMergeLines(start) || !canMergeLines(agent)) {
+    return null
+  }
+  const count = countChangedLines(start, agent)
+  return count && { added: count.added, removed: count.total - count.added }
+}
+
+/**
+ * The changes with their line counts, for as far as they can be counted. The copy can change after the review was saved,
+ * so only the reviewed version of a file is counted.
+ */
+function withLines(
+  record: RunRecord,
+  runDir: string,
+  reviewed: Record<string, string>,
+  changes: AgentRunChange[]
+): AgentRunChange[] {
+  const counted = countedLines.get(record) ?? new Map<string, ChangedLines | null>()
+  countedLines.set(record, counted)
+  const keyOf = (path: string): string => JSON.stringify([path, record.snapshot[path], reviewed[path]])
+  // The versions of earlier turns must not use up the limit.
+  const listed = new Set(changes.map(({ path }) => keyOf(path)))
+  for (const key of counted.keys()) {
+    if (!listed.has(key)) {
+      counted.delete(key)
+    }
+  }
+  return changes.map((change) => {
+    const { path } = change
+    const key = keyOf(path)
+    if (!counted.has(key) && counted.size < MAX_COUNTED_CHANGES) {
+      // A run saved by an older version has no starting files.
+      const start = readVersion(startCopyRoot(runDir), path, record.snapshot[path])
+      const agent = start && readVersion(record.cwd, path, reviewed[path])
+      if (start === null || agent === null) {
+        counted.set(key, null)
+      } else if (start && agent) {
+        counted.set(key, countLines(start, agent))
+      }
+    }
+    const lines = counted.get(key)
+    return lines ? { ...change, lines } : change
+  })
+}
+
+function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
   let changes: AgentRunChange[] = []
   let ignored: string[] = []
   let warning = record.settled ? null : record.warning
@@ -1582,12 +1656,17 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
       const reviewed = record.reviewSnapshot ?? snapshotRecordTree(record, record.cwd, 'cwd', true)
       const raw = changedPathsFromSnapshots(record.snapshot, reviewed)
       const ignoredSet = new Set(ignoredChanges(record, raw, 'cwd'))
-      changes = raw
-        .filter((path) => !ignoredSet.has(path))
-        .map((path) => ({
-          path,
-          kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
-        }))
+      changes = withLines(
+        record,
+        runDir,
+        reviewed,
+        raw
+          .filter((path) => !ignoredSet.has(path))
+          .map((path) => ({
+            path,
+            kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
+          }))
+      )
       ignored = ignoredFilesInCopy(record).filter((path) => !pathSkipped(path))
     } catch {
       changes = []
@@ -1836,7 +1915,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   }
 
   function snapshotOf(record: RunRecord): AgentRunSnapshot {
-    return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
+    return toSnapshot(record, runDirFor(runsDir, record), backupRootFor(record), copiesLeft.has(record.id))
   }
 
   /**

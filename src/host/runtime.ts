@@ -42,9 +42,10 @@ import {
   type SaveBriefsRequest,
   type SaveBriefsResult
 } from './briefs'
+import { checkedOutBranch, findGitDir } from './briefs/git'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
-import { readChatCatalog } from './chat-catalog'
+import { readChatCatalog, readProjectFolder } from './chat-catalog'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
 import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
@@ -86,6 +87,8 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  /** How long to wait before the git folder of the project is looked for again. */
+  gitFolderRetryMs?: number
   delegateWaitMs?: number
   connectMcp?: ConnectMcp
   sessionEndTimeoutMs?: number
@@ -100,6 +103,7 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+const GIT_FOLDER_RETRY_MS = 10000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
@@ -134,6 +138,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let canonicalCurrentRoot: string | null = null
   /** The folder that was at the path when the project was opened. The path can lead to another one later. */
   let currentFolder: FolderIdentity | null = null
+  /**
+   * Where git keeps the open project, once git has said so. The window asks for the branch every second, so git
+   * is only asked again after `retryAt`. The user can run `git init` later, also in a folder of another repository.
+   */
+  let gitFolder: { root: string; path: string | null; retryAt: number } | null = null
+
+  function currentBranch(): string | null {
+    const root = canonicalCurrentRoot
+    if (root === null) {
+      return null
+    }
+    if (gitFolder?.root !== root || performance.now() >= gitFolder.retryAt) {
+      // No second search starts while this one runs, and the folder from before counts until it ends.
+      const found = { root, path: gitFolder?.root === root ? gitFolder.path : null, retryAt: Infinity }
+      gitFolder = found
+      void findGitDir(root)
+        .catch(() => found.path)
+        .then((path) => {
+          found.path = path
+          found.retryAt = performance.now() + (options.gitFolderRetryMs ?? GIT_FOLDER_RETRY_MS)
+        })
+    }
+    return gitFolder.path === null ? null : checkedOutBranch(gitFolder.path)
+  }
+
   let pendingOpenRoot: string | null = null
   let deferredWatchFault: string | null = null
   let watcher: ProjectWatcher | null = null
@@ -487,6 +516,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     currentRoot = null
     canonicalCurrentRoot = null
     currentFolder = null
+    gitFolder = null
     clearGraph()
     briefIndex?.close()
     briefIndex = null
@@ -609,9 +639,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
-    if (request.type === 'chat.catalog') {
+    if (request.type === 'chat.catalog' || request.type === 'chat.folder') {
       if (request.root !== currentRoot) {
         send({ id: request.id, type: 'chat.catalog-rejected', error: 'That project is not open.' })
+        return
+      }
+      if (request.type === 'chat.folder') {
+        const listing = await readProjectFolder(currentRoot, request.folder, request.limit)
+        send({ id: request.id, type: 'chat.folder', listing })
         return
       }
       const catalog = await readChatCatalog(currentRoot, options.home)
@@ -657,7 +692,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: 'project.state',
         root: currentRoot,
         canonicalRoot: canonicalCurrentRoot,
-        folder: currentFolder
+        folder: currentFolder,
+        branch: currentBranch()
       })
       return
     }
