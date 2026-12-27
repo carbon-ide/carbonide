@@ -1,7 +1,7 @@
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { isDraft, type Thread } from '../../../shared/threads'
-import { stepText } from '../steps'
-import { dotOf, statusOf, type ThreadsState } from './manager'
+import { currentStep } from '../chatView'
+import { chatState, dotOf, statusOf, type ThreadsState } from './manager'
 import { canResumeAtReset, sideName } from './model'
 
 /** The sign in front of a thread in the list. Null when its line says nothing that the user has to look for. */
@@ -62,11 +62,6 @@ function restLine(state: ThreadsState, thread: Thread, runs: AgentRunSnapshot[],
   return { text: `${end} ${dayText(thread.activeAt, now)}`, mark: null }
 }
 
-function workLine(state: ThreadsState, thread: Thread): string {
-  const step = thread.items.findLast((item) => item.kind === 'tool' && item.status === 'running')
-  return step?.kind === 'tool' ? stepText(step) : 'Working'
-}
-
 /** The one line that the list has about a thread. What needs the user goes first, then what is at work. */
 export function stateLine(state: ThreadsState, thread: Thread, runs: AgentRunSnapshot[], now: number): StateLine {
   const status = statusOf(state, thread)
@@ -82,7 +77,7 @@ export function stateLine(state: ThreadsState, thread: Thread, runs: AgentRunSna
     return { text: `${side ? sideName(side) : 'Child thread'} needs your answer`, mark: 'needs-you' }
   }
   if (status === 'working') {
-    return { text: workLine(state, thread), mark: 'working' }
+    return { text: currentStep(chatState(state, thread)) ?? 'Working', mark: 'working' }
   }
   if (dot === 'working') {
     const side = state.threads.find((entry) => entry.parentId === thread.id && statusOf(state, entry) === 'working')

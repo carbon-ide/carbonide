@@ -285,8 +285,10 @@ const TranscriptItem = memo(function TranscriptItem({
   cite,
   resend,
   openThread,
+  fork,
   enabled,
   canSend,
+  canFork,
   onPreview,
   onReview
 }: PreviewProps & {
@@ -296,9 +298,12 @@ const TranscriptItem = memo(function TranscriptItem({
   cite: Chat['cite']
   resend: Chat['resend']
   openThread: Chat['openThread']
+  fork: Chat['fork']
   /** False when the thread can only be read. */
   enabled: boolean
   canSend: boolean
+  /** The message is complete, so a new thread can go on from it. */
+  canFork: boolean
 }): ReactElement {
   const [quote, setQuote] = useState<string | null>(null)
   const line = useRef<HTMLParagraphElement>(null)
@@ -376,7 +381,10 @@ const TranscriptItem = memo(function TranscriptItem({
         : null}
       {!fromAgent || !enabled ? null : quote === null ? (
         // A press would clear the selection before the click can read it.
-        <div className="chat-rail__actions" onMouseDown={(event) => event.preventDefault()}>
+        <div
+          className={isPlan ? 'chat-rail__actions' : 'chat-rail__actions chat-rail__quiet'}
+          onMouseDown={(event) => event.preventDefault()}
+        >
           {isPlan ? (
             <Button
               size="small"
@@ -390,6 +398,11 @@ const TranscriptItem = memo(function TranscriptItem({
           <Button size="small" kind="ghost" onClick={() => setQuote(selectedIn(line.current, item.text))}>
             Quote
           </Button>
+          {canFork ? (
+            <Button size="small" kind="ghost" onClick={() => fork(index)}>
+              Fork from here
+            </Button>
+          ) : null}
         </div>
       ) : (
         <>
@@ -500,8 +513,11 @@ export function ChatTranscript({
         cite={chat.cite}
         resend={chat.resend}
         openThread={chat.openThread}
+        fork={chat.fork}
         enabled={enabled}
         canSend={enabled && (status !== 'idle' || chat.mode !== null)}
+        // The last reply is not complete while the turn runs.
+        canFork={enabled && (status === 'idle' || index < items.length - 1)}
         onPreview={onPreview}
         onReview={onReview}
       />
@@ -542,12 +558,6 @@ export function ChatTranscript({
         aria-live="off"
       >
         {chatEntries(items, display, query).map((entry) => {
-          const canFork =
-            enabled &&
-            entry.kind === 'item' &&
-            (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
-            // The last reply is not complete while the turn runs.
-            (status === 'idle' || entry.index < items.length - 1)
           const prompt = entry.kind === 'item' && isPrompt(entry.item) ? entry.item : null
           const { checkpoint } = prompt && hasCheckpoint(prompt) ? prompt : {}
           return (
@@ -581,18 +591,8 @@ export function ChatTranscript({
                     ) : null
                   )
                 : null}
-              {canFork ? (
-                <Button
-                  size="small"
-                  kind="ghost"
-                  className="chat-rail__fork"
-                  onClick={() => chat.fork(entry.index)}
-                >
-                  Fork from here
-                </Button>
-              ) : null}
               {prompt && enabled && (status === 'idle' || (checkpoint && onReview)) ? (
-                <div className="chat-rail__actions">
+                <div className="chat-rail__actions chat-rail__quiet">
                   {checkpoint && onReview ? (
                     <Button
                       size="small"

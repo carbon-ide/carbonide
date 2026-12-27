@@ -276,31 +276,93 @@ async function choose(user: Rig['user'], label: string | RegExp, option: string)
 }
 
 describe('the activity log', () => {
-  it('groups calls into a summary that opens to outputs, exit codes and diffs', async () => {
+  /** The lines of the calls that are on screen. */
+  const steps = () => [...log().querySelectorAll('.chat-step')].map((step) => step.textContent?.trim())
+
+  it('has a short line for each call, which opens to its output, exit code and diff', async () => {
     const rig = await setup()
     const { user, send } = rig
     emitCalls(rig, await send('Work'))
-    const summary = screen.getByRole('button', { name: '1 search, 1 command, 1 file edit, 1 failed' })
-    expect(summary).toHaveAttribute('aria-expanded', 'false')
+    expect(steps()).toEqual([
+      'Searched "getStaticProps"  Done',
+      'Ran npm test  Failed, exit code 1',
+      'Edited page.tsx +1 -1 Done'
+    ])
+    // The sign says that it went well, so only a failure takes room in the line.
+    expect(screen.getAllByText('Done').every((status) => status.classList.contains('ui-visually-hidden'))).toBe(true)
+    expect(screen.getByText('Failed, exit code 1')).not.toHaveClass('ui-visually-hidden')
     expect(screen.queryByText('1 test failed')).not.toBeInTheDocument()
 
-    await user.click(summary)
-    await user.click(screen.getByRole('button', { name: /Bash npm test Failed, exit code 1/ }))
+    await user.click(screen.getByRole('button', { name: /Ran npm test Failed, exit code 1/ }))
     expect(screen.getByText('1 test failed')).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /Edit app\/page\.tsx Done/ }))
+    await user.click(screen.getByRole('button', { name: /Edited page\.tsx \+1 -1 Done/ }))
+    expect(screen.getByText('app/page.tsx')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Open diff' }))
     const dialog = screen.getByRole('dialog', { name: 'File change' })
     expect(within(dialog).getByText('+new line')).toHaveClass('is-added')
     expect(within(dialog).getByText('-old line')).toHaveClass('is-removed')
   })
 
-  it('keeps an open diff when its call moves into a group', async () => {
+  it('puts files that were read one after the other into one line, which opens to each of them', async () => {
+    const { user, send, emit } = await setup()
+    const chatId = await send('Work')
+    const read = (callId: string, target: string): void => {
+      emit(chatId, { type: 'tool', callId, name: 'Read', target })
+      emit(chatId, { type: 'tool.ended', callId, status: 'completed', output: `text of ${target}` })
+    }
+    read('r1', 'app/page.tsx')
+    expect(steps()).toEqual(['Read page.tsx  Done'])
+    read('r2', 'lib/greet.ts')
+    // The same file again is not another file.
+    read('r3', 'lib/greet.ts')
+    emit(chatId, { type: 'tool', callId: 'r4', name: 'Read', target: 'lib/posts.ts' })
+    expect(steps()).toEqual(['Reading 3 files Running'])
+    emit(chatId, { type: 'tool.ended', callId: 'r4', status: 'completed', output: 'text' })
+    expect(steps()).toEqual(['Read 3 files Done'])
+
+    emit(chatId, { type: 'tool', callId: 'c', name: 'Bash', target: 'npm test' })
+    const output = ' Tests  12 passed (12)'
+    emit(chatId, { type: 'tool.ended', callId: 'c', status: 'completed', output, exitCode: 0 })
+    read('r5', 'app/layout.tsx')
+    expect(steps()).toEqual(['Read 3 files Done', 'Ran npm test 12 passed Done, exit code 0', 'Read layout.tsx  Done'])
+
+    await user.click(screen.getByRole('button', { name: /Read 3 files/ }))
+    const files = within(screen.getByRole('list', { name: 'Files' }))
+    await user.click(files.getAllByRole('button', { name: /Read greet\.ts/ })[0]!)
+    expect(files.getByText('text of lib/greet.ts')).toBeInTheDocument()
+  })
+
+  it('shows a file that could not be read on its own, and a long command in full when it opens', async () => {
+    const { user, send, emit } = await setup()
+    const chatId = await send('Work')
+    emit(chatId, { type: 'tool', callId: 'a', name: 'Read', target: 'a.ts' })
+    emit(chatId, { type: 'tool.ended', callId: 'a', status: 'completed' })
+    emit(chatId, { type: 'tool', callId: 'b', name: 'Read', target: 'b.ts' })
+    emit(chatId, { type: 'tool.ended', callId: 'b', status: 'error', output: 'No such file' })
+    const command = 'npm test -- --run\nnpm run build'
+    emit(chatId, { type: 'tool', callId: 'c', name: 'Bash', target: command })
+    expect(steps()).toEqual(['Read a.ts  Done', 'Read b.ts  Failed', 'Running npm test -- --run …  Running'])
+    await user.click(within(log()).getByRole('button', { name: /Running npm test/ }))
+    expect(log().querySelector('.chat-rail__detail')?.textContent).toBe(command)
+  })
+
+  it('has code and quoted text of a reply in the color of strings', async () => {
+    const { send, emit } = await setup()
+    const chatId = await send('Work')
+    const reply = 'It reads "Hello, Ada" from `greet()`, on a 5" screen or an 11" one.'
+    emit(chatId, { type: 'text', text: reply })
+    expect(lines()).toEqual(['Work', reply])
+    const marked = [...log().querySelectorAll('.chat-literal')].map((piece) => piece.textContent)
+    expect(marked).toEqual(['"Hello, Ada"', '`greet()`'])
+  })
+
+  it('keeps an open diff when more calls follow', async () => {
     const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
-    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: /Edited a\.ts .*Done/ }))
     await user.click(screen.getByRole('button', { name: 'Open diff' }))
     emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test' })
     expect(within(screen.getByRole('dialog', { name: 'File change' })).getByText('+new line')).toBeInTheDocument()
@@ -310,15 +372,17 @@ describe('the activity log', () => {
     expect(api.stop).not.toHaveBeenCalled()
   })
 
-  it('keeps an open diff when its group closes, and Escape right after the dialog does not stop the turn', async () => {
+  it('keeps an open diff when its call closes, and Escape right after the dialog does not stop the turn', async () => {
     const { api, user, send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
     emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test' })
-    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: /Edited a\.ts .*Done/ }))
     await user.click(screen.getByRole('button', { name: 'Open diff' }))
     emit(chatId, { type: 'tool.ended', callId: 'c2', status: 'completed', output: 'ok' })
+    // The dialog covers the line, so only another event can close it.
+    fireEvent.click(within(log()).getByText('a.ts').closest('button')!)
     expect(screen.queryByRole('button', { name: 'Open diff' })).not.toBeInTheDocument()
     expect(screen.getByRole('dialog', { name: 'File change' })).toBeInTheDocument()
 
@@ -342,7 +406,7 @@ describe('the activity log', () => {
     const chatId = await send('Work')
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Edit', target: 'a.ts' })
     emit(chatId, { type: 'tool.ended', callId: 'c1', status: 'completed', diff: '+new line' })
-    await user.click(screen.getByRole('button', { name: /Edit a\.ts Done/ }))
+    await user.click(screen.getByRole('button', { name: /Edited a\.ts .*Done/ }))
     await user.click(screen.getByRole('button', { name: 'Open diff' }))
 
     const now = Date.now()
@@ -373,25 +437,15 @@ describe('the activity log', () => {
   })
 
   it('shows calls and subagents that still run as stopped when the turn ends', async () => {
-    const { user, send, emit } = await setup()
+    const { send, emit } = await setup()
     const chatId = await send('Work')
     emit(chatId, { type: 'subagent', subagentId: 'a', status: 'completed', description: 'Reader' })
     emit(chatId, { type: 'subagent', subagentId: 'b', status: 'running', description: 'Writer' })
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
-    expect(screen.getByRole('button', { name: '2 subagents, 1 command, 2 running' })).toBeInTheDocument()
+    expect(steps()).toEqual(['Subagent Reader Done', 'Subagent Writer Running', 'Running npm test  Running'])
     emit(chatId, { type: 'session.ended', reason: 'completed' })
-    const summary = screen.getByRole('button', { name: '2 subagents, 1 command' })
-    expect(summary).toHaveAttribute('aria-expanded', 'false')
-    await user.click(summary)
-    expect(
-      within(log())
-        .getAllByRole('listitem')
-        .map((call) => call.textContent)
-    ).toEqual([
-      'Subagent Reader Done',
-      'Subagent Writer Stopped',
-      'Bash npm test Stopped'
-    ])
+    expect(steps()).toEqual(['Subagent Reader Done', 'Subagent Writer Stopped', 'Run npm test  Stopped'])
+    expect(screen.getAllByText('Stopped').some((status) => status.classList.contains('ui-visually-hidden'))).toBe(false)
   })
 
   it('streams reasoning open, and closes it when the agent goes on', async () => {
@@ -436,10 +490,10 @@ describe('the activity log', () => {
     emitCalls(rig, chatId)
     emit(chatId, { type: 'text', text: 'All done.' })
     const reasoning = screen.getByRole('button', { name: 'Reasoning' })
-    const group = screen.getByRole('button', { name: /1 command/ })
-    const open = () => [reasoning, group].map((part) => part.getAttribute('aria-expanded') === 'true')
+    const call = screen.getByRole('button', { name: /^Searched/ })
+    const open = () => [reasoning, call].map((part) => part.getAttribute('aria-expanded') === 'true')
     // The user opens and closes each part, so that it is closed is a choice by now.
-    for (const part of [reasoning, group]) {
+    for (const part of [reasoning, call]) {
       await user.click(part)
       await user.click(part)
     }
@@ -459,9 +513,9 @@ describe('the activity log', () => {
 
     await user.clear(find)
     expect(open()).toEqual([false, false])
-    await user.click(group)
+    await user.click(call)
     await user.type(find, 'two')
-    await user.click(group)
+    await user.click(call)
     expect(open()).toEqual([false, false])
     await user.clear(find)
     expect(open()).toEqual([false, true])
@@ -528,7 +582,7 @@ describe('a native subagent', () => {
       'Reading b.ts.',
       'Two callers.'
     ])
-    expect(within(timeline).getByRole('button', { name: 'Bash ls Done' })).toBeInTheDocument()
+    expect(within(timeline).getByRole('button', { name: 'Ran ls Done' })).toBeInTheDocument()
   })
 
   it('drops the blank line before a message that starts a new entry', async () => {
@@ -596,8 +650,7 @@ describe('a native subagent', () => {
     emit(chatId, { type: 'tool', callId: 'c2', name: 'Bash', target: 'npm test', subagentId: 'a' })
     emit(chatId, { type: 'session.ended', reason: 'cancelled' })
     await user.click(screen.getByRole('button', { name: 'Subagent Find callers Stopped' }))
-    await user.click(screen.getByRole('button', { name: '2 commands' }))
-    expect(screen.getByText('npm test').closest('li')).toHaveTextContent('Bash npm test Stopped')
+    expect(screen.getByText('npm test').closest('li')).toHaveTextContent('Run npm test Stopped')
   })
 })
 
@@ -1021,7 +1074,7 @@ describe('the status for a screen reader', () => {
     emit(chatId, { type: 'text', text: 'lo.' })
     emit(chatId, { type: 'tool', callId: 'c1', name: 'Bash', target: 'npm test' })
     expect(within(status()).getByText('Hello.')).toBeInTheDocument()
-    expect(within(status()).getByText('Bash npm test')).toBeInTheDocument()
+    expect(within(status()).getByText('Running npm test')).toBeInTheDocument()
     emit(chatId, { type: 'plan', explanation: 'Edit a.ts first.', steps: [] })
     expect(within(status()).getByText('Edit a.ts first.')).toBeInTheDocument()
     emit(chatId, { type: 'plan', explanation: 'Two steps', steps: [{ step: 'Read', status: 'pending' }] })

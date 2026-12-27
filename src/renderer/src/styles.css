@@ -4241,7 +4241,7 @@ body,
 .product-shell__chat-body {
   flex: 1;
   overflow: auto;
-  padding: 0 12px 12px;
+  padding: 14px 13px 24px;
 }
 
 .product-shell__run {
@@ -4283,22 +4283,27 @@ body,
 .chat-rail__transcript {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  outline: none;
 }
 
 .chat-rail__item {
   margin: 0;
   color: var(--color-text);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .chat-rail__item--user {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-control);
   background: var(--color-raised-background);
+}
+
+.chat-literal {
+  color: var(--color-string);
 }
 
 .chat-rail__item--note {
@@ -4429,14 +4434,37 @@ video.chat-media {
 }
 
 .chat-rail__entry {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
   align-items: stretch;
 }
 
-.chat-rail__fork {
-  align-self: flex-start;
+.chat-rail__quiet {
+  gap: 2px;
+}
+
+/* The actions of a message lie over the space below it, so a calm transcript has only the messages. Without a mouse,
+   they have a line of their own. */
+@media (hover: hover) {
+  .chat-rail__quiet {
+    position: absolute;
+    z-index: 1;
+    top: calc(100% - 4px);
+    right: 0;
+    flex-wrap: nowrap;
+    padding: 1px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-button);
+    background: var(--color-card-background);
+  }
+
+  .chat-rail__entry:not(:hover, :focus-within) > .chat-rail__quiet,
+  .chat-rail__entry:not(:hover, :focus-within) > .chat-rail__message > .chat-rail__quiet {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .chat-rail__source {
@@ -4693,24 +4721,86 @@ video.chat-media {
   flex: none;
 }
 
-.chat-rail__toggle-text,
-.chat-rail__call {
+.chat-rail__toggle-text {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.chat-rail__call {
+.chat-rail__call,
+.chat-rail__toggle--step {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 25px;
+  padding: 2px 0 2px 3px;
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
-.chat-rail__call code {
+.chat-rail__toggle--step > .chat-rail__toggle-text {
+  flex: 1;
+}
+
+.chat-rail__call > .chat-step {
+  flex: 1;
+}
+
+/* The arrow has the end of the line only while the line is in use, and the result has it the rest of the time. */
+.chat-rail__toggle--step > svg:last-child {
+  display: none;
+}
+
+.chat-rail__toggle--step:is(:hover, :focus-visible, [aria-expanded='true']) > svg:last-child {
+  display: block;
+}
+
+.chat-step {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.chat-step__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-step__object {
   color: var(--color-text);
-  font-family: var(--font-ui);
 }
 
-.chat-rail__call-status--error {
+.chat-step__result {
+  flex: none;
+  max-width: 55%;
+  font-size: 11px;
+}
+
+.chat-step__sign {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.chat-step__sign--completed {
+  color: var(--color-string);
+}
+
+.chat-step__sign--running {
+  color: var(--color-function);
+}
+
+.chat-step__sign--error,
+.chat-step__status--error {
   color: var(--color-danger);
+}
+
+.chat-rail__detail--target {
+  color: var(--color-text);
 }
 
 .chat-rail__disclosed:not([hidden]) {
@@ -4734,7 +4824,14 @@ video.chat-media {
   width: 100%;
 }
 
-.chat-rail__calls,
+.chat-rail__calls {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .chat-rail__files {
   display: flex;
   flex-direction: column;
