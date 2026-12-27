@@ -18,6 +18,7 @@ import type { RunWorkspace } from './agent-runs'
 import {
   copyFile,
   ensureParent,
+  exactEntry,
   hashFile,
   removeEmptyParents,
   removeFileOrLink,
@@ -155,15 +156,24 @@ function canBeAt(path: string): boolean {
   }
 }
 
-/** What the copy itself has at a path. Undefined for a path behind a link, which leads to another file. */
-function ownEntry(root: string, path: string): Stats | undefined {
-  const parts = path.split('/')
-  for (let length = 1; length < parts.length; length += 1) {
-    if (!entryAt(join(root, ...parts.slice(0, length)))?.isDirectory()) {
+/**
+ * What the copy itself has at a path. Undefined for a path behind a link, which leads to another file, and for a name
+ * that has another case on the disk. A disk that ignores case also finds a renamed file under its old name.
+ */
+function ownEntry(root: string, path: string, listings: Map<string, string[]>): Stats | undefined {
+  let folder = root
+  let stat: Stats | undefined
+  for (const part of path.split('/')) {
+    if (stat && !stat.isDirectory()) {
       return undefined
     }
+    stat = entryAt(join(folder, part))
+    if (!stat || exactEntry(folder, part, listings) === null) {
+      return undefined
+    }
+    folder = join(folder, part)
   }
-  return entryAt(join(root, path))
+  return stat
 }
 
 function isIgnoreRules(path: string): boolean {
@@ -216,8 +226,9 @@ export function createCheckpoints(): Checkpoints {
       runGit(run, ['ls-tree', '-r', '-z', '--name-only', since]),
       'The checkpoint could not be read.'
     )
+    const listings = new Map<string, string[]>()
     for (const path of earlier.split('\0').filter((name) => name && !found.has(name))) {
-      const stat = ownEntry(run.folder, path)
+      const stat = ownEntry(run.folder, path, listings)
       if (stat?.isFile()) {
         listed.files.push(path)
       } else if (stat?.isSymbolicLink()) {
