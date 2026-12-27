@@ -139,9 +139,19 @@ export function settleRest(thread: Thread, began: boolean): Thread {
   return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
+/**
+ * Nothing says if the agent got the message of the last turn, so only the Send again of that message sends it once more.
+ * A message with a `messageId` joined a running turn, and the thread can go on with that turn.
+ */
+export function awaitsResend({ items }: Thread): boolean {
+  const last = items.filter(isPrompt).findLast((item) => !(item.messageId && item.delivery === 'unknown'))
+  return last?.delivery === 'unknown'
+}
+
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
-export function canResumeAtReset({ limit, provider }: Thread): boolean {
-  return limit !== null && (limit.provider ?? null) === provider
+export function canResumeAtReset(thread: Thread): boolean {
+  const { limit, provider } = thread
+  return limit !== null && (limit.provider ?? null) === provider && !awaitsResend(thread)
 }
 
 function shorten(text: string, length: number): string {
@@ -324,11 +334,16 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   })
 }
 
-/** The messages of a thread for its own next session, which also has to know the threads that the user referred to. */
+/**
+ * The messages of a thread for its own next session, which also has to know the threads that the user referred to. A
+ * message that the agent may not have got is left out, because only the user can send it again. One that was sent again
+ * is in the transcript a second time.
+ */
 export function historyOf(thread: Thread): ChatMessage[] {
+  const items = thread.items.filter((item) => !(item.kind === 'user' && item.delivery))
   return [
     ...thread.context,
-    ...thread.items.flatMap((item) => [
+    ...items.flatMap((item) => [
       ...messagesOf([item]),
       ...('linked' in item ? (item.linked ?? []) : []).map((message): ChatMessage => ({ ...message, linked: true }))
     ])

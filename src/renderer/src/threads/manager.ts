@@ -120,6 +120,7 @@ import {
 import { readyAgents } from '../modelChoice'
 import {
   SECTIONS,
+  awaitsResend,
   canResumeAtReset,
   choiceFields,
   choiceOf,
@@ -1375,7 +1376,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   function goOn(id: string, choice?: ModelChoice | null, atReset = false): boolean {
     const thread = find(id)
     const recovery = state.live[id]?.recovery ?? (thread ? savedRecovery(thread) : null)
-    if (!thread || thread.running || !recovery) {
+    if (!thread || thread.running || !recovery || awaitsResend(thread)) {
       return false
     }
     const { earlier, goal } = recovery
@@ -1389,9 +1390,6 @@ export function createThreadManager(options: ThreadManagerOptions) {
       isPrompt(last) &&
       last.text === toMessage(draft).prompt &&
       !hasWork(thread.items.slice(at))
-    if (again && last.delivery === 'unknown') {
-      markResent(id, last)
-    }
     return post(id, draft, { choice, earlier, goal, atReset, again })
   }
 

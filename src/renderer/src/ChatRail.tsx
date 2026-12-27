@@ -24,6 +24,7 @@ import type { ModelChoices } from './modelChoice'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
+  awaitsResend,
   canResumeAtReset,
   fileName,
   hasWork,
@@ -610,7 +611,9 @@ function ChatRecovery({
     return null
   }
   // The prompt of a turn that never began can always be sent again. To go on, the agent must resume the conversation.
-  const possible = !hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false
+  const possible =
+    !awaitsResend(thread) &&
+    (!hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false)
   const blocked = manager.modeOf(id) === null || models?.blocked === true
   const goOn = (label: string): ReactElement | null =>
     possible ? (

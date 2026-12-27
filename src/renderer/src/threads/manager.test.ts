@@ -762,6 +762,61 @@ describe('sending', () => {
       expect(get(id).limit?.resume).toBe(false)
     })
 
+    it('is not sent by Resume or at the reset of a limit, also after a restart', async () => {
+      const store = memoryStore()
+      const before = await setup({ store, onLimit: 'resume' })
+      const id = await before.talk('Work', null)
+      before.emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      before.api.send.mockResolvedValueOnce(LOST)
+      before.manager.setDraft(id, { text: 'Go on' })
+      before.manager.send(id)
+      await vi.advanceTimersByTimeAsync(0)
+      const tryToGoOn = async ({ manager, get }: typeof before): Promise<void> => {
+        manager.resume(id)
+        manager.setResumeAtReset(id, true)
+        expect(get(id).limit?.resume).toBe(false)
+        await vi.advanceTimersByTimeAsync(2 * HOUR)
+        expect(delivery(get(id))).toEqual([undefined, 'unknown'])
+      }
+      await tryToGoOn(before)
+      expect(before.api.send).toHaveBeenCalledTimes(2)
+      before.manager.dispose()
+
+      const after = await setup({ store })
+      after.manager.follow({ provider: 'claude', agents: [CLAUDE] })
+      await tryToGoOn(after)
+      expect(after.api.send).not.toHaveBeenCalled()
+      const item = after.get(id).items.findLast((entry) => entry.kind === 'user')
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      after.manager.resend(id, item)
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Go on' })
+    })
+
+    it('is not in the history, and is there once after it was sent again', async () => {
+      const { manager, api, emit, get, openId } = await setup()
+      const id = openId()
+      const send = async (text: string): Promise<string[]> => {
+        manager.setDraft(id, { text })
+        manager.send(id)
+        await vi.advanceTimersByTimeAsync(0)
+        return (api.send.mock.lastCall?.[0].history ?? []).map((message) => message.text)
+      }
+      api.send.mockResolvedValueOnce(LOST)
+      await send('Delete it')
+      expect(await send('Explain it')).toEqual([])
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      const [item] = get(id).items
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      manager.resend(id, item)
+      await vi.advanceTimersByTimeAsync(0)
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      expect(await send('Go on')).toEqual(['Explain it', 'Delete it'])
+    })
+
     it('is not what a thread goes on with after a restart when it joined a running turn', async () => {
       const store = memoryStore()
       const before = await setup({ store, onLimit: 'resume' })
