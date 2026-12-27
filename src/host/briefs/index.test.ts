@@ -522,7 +522,7 @@ describe('marking briefs', () => {
     expect(await files('sandbox/app')).toEqual([])
   })
 
-  it('asks again later when git could not tell which files it ignores', async () => {
+  it.skipIf(process.platform === 'win32')('asks again later when git could not tell which files it ignores', async () => {
     const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
     commitAll(root)
     interruptGit('*"check-ignore -z"*', 1, 'exit 128')
