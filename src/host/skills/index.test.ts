@@ -765,6 +765,35 @@ describe('why an agent cannot write briefs', () => {
     symlinkSync('../../node_modules/@acme/update', join(top, 'packages/skills/update'))
     expect(await askRefusal('../../../packages/skills')).toContain('Git ignores ../../node_modules/@acme/update, so')
   })
+
+  it.skipIf(!LINKS)('is that a link leads into a tool folder that a copy of the whole project leaves out', async () => {
+    const root = project()
+    await add(root)
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true })
+    renameSync(join(root, '.carbon/skills'), join(root, 'node_modules/@acme/skills'))
+    symlinkSync('../node_modules/@acme/skills', join(root, '.carbon/skills'))
+    const inCopy = (): boolean => {
+      const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+      folders.push(runsDir)
+      const started = createAgentRunHost({ runsDir }).start(root)
+      if (!started.ok) {
+        throw new Error(started.error)
+      }
+      return existsSync(join(started.run.cwd, UPDATE))
+    }
+    const refusal = expect.stringContaining('into a folder that belongs to a tool, such as node_modules,')
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    expect(inCopy()).toBe(false)
+    git(root, 'init', '-q', '-b', 'main')
+    // Without commits, a run still copies the whole folder.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+
+    // A link in the tool folder does not matter when the files are really in the project.
+    renameSync(join(root, 'node_modules/@acme/skills'), join(root, 'skills'))
+    symlinkSync('../../skills', join(root, 'node_modules/@acme/skills'))
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    expect(inCopy()).toBe(true)
+  })
 })
 
 describe('an AGENTS.md that is almost too large to read', () => {

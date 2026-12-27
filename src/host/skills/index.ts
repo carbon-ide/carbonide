@@ -40,6 +40,7 @@ import {
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
+import { RUN_SKIP_DIRS } from '../run-files'
 import {
   AGENTS_FILE,
   OWNED_FILES,
@@ -220,7 +221,10 @@ async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): P
     return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
   }
   if (!useWorktree) {
-    return null
+    const skipped = behindLink((full) => relative(folder, full).split(sep).some((name) => RUN_SKIP_DIRS.has(name)))
+    return skipped.length === 0
+      ? null
+      : `An agent needs ${skipped.join(', ')} to write briefs, but a link leads from there into a folder that belongs to a tool, such as node_modules, and the copy that an agent works in leaves out such folders. Put the files in the project instead of the link, then ask again.`
   }
   let linksFailed = false
   if (linked.length > 0) {
