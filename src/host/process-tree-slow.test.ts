@@ -28,7 +28,13 @@ vi.mock('node:child_process', async (original) => ({
       if (checkTime === 0) {
         queueMicrotask(() => done(null, checked ?? listed))
       } else {
-        setTimeout(() => done(Object.assign(new Error('timed out'), { killed: true }), ''), timeout)
+        setTimeout(
+          () =>
+            checkTime > timeout
+              ? done(Object.assign(new Error('timed out'), { killed: true }), '')
+              : done(null, checked ?? listed),
+          Math.min(checkTime, timeout)
+        )
       }
       return { pid: listerPid }
     }
@@ -480,6 +486,33 @@ describe('ending processes where the list is made by a program', () => {
     const root = { pid: 501, startedAt: 0, started: 'Fri Dec 26 10:00:01 2026' }
     await expect(result(endProcesses({ roots: [root], tags: [] }, 1500))).resolves.toBe('unknown')
     expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+  })
+
+  it.each([
+    ['kills a root of another process after a crash', '10:00:01', 4000, [[501, 'SIGKILL']]],
+    ['kills a root of another process when the app closes', '10:00:01', 1500, [[501, 'SIGKILL']]],
+    ['sends nothing to the number of such a root when it has another start', '10:05:00', 4000, []]
+  ])('%s, although the list is cut off, and keeps to the time', async (_name, time, timeoutMs, signals) => {
+    listTimes = [Infinity]
+    checkTime = 300
+    checked = SERVER.replace('10:00:01', time)
+    const root = { pid: 501, startedAt: 0, started: 'Fri Dec 26 10:00:01 2026' }
+    const done = vi.fn()
+    void endProcesses({ roots: [root], tags: [] }, timeoutMs).then(done)
+    await vi.advanceTimersByTimeAsync(timeoutMs)
+    expect(done).toHaveBeenCalledExactlyOnceWith('running')
+    expect(vi.mocked(process.kill).mock.calls).toEqual(signals)
+  })
+
+  it('lets a root clean up when the list comes while the root is checked', async () => {
+    listed = [OTHER, SERVER].join('\n')
+    listTimes = [2100]
+    checkTime = 300
+    const root = { pid: 501, startedAt: 0, started: 'Fri Dec 26 10:00:01 2026' }
+    const ending = endProcesses({ roots: [root], tags: [] }, 4000)
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[501, 'SIGTERM']])
+    await result(ending)
   })
 
   it('reports the start of an agent from the list, and its end while something below it still runs', async () => {

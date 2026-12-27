@@ -47,6 +47,8 @@ export type ProcessEntry = {
 const LIST_TIMEOUT_MS = 5000
 /** A list that takes longer than this counts as one that cannot be made. */
 export const LONGEST_LIST_MS = 20_000
+/** How long before the deadline the roots are checked on their own when there is no list yet. Half of a short time. */
+const ROOT_CHECK_MS = 2000
 const MAX_LIST_BYTES = 256 * 1024 * 1024
 /** The clock of the process list and the one of Node can differ a little. */
 const CLOCK_SLACK_MS = 1000
@@ -384,12 +386,22 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  /** Without a new list, a number is only killed when a look at it alone still shows the recorded start. */
-  async function killChecked(due: Array<{ pid: number; started: string }>, timeoutMs: number): Promise<void> {
+  /**
+   * Without a new list, a number is only killed when a look at it alone still shows the recorded start. Nothing is
+   * killed when `isDue` says after the look that a list has come in the meantime.
+   */
+  async function killChecked(
+    due: Array<{ pid: number; started: string }>,
+    timeoutMs: number,
+    isDue = (): boolean => true
+  ): Promise<void> {
     const starts = await startsOf(
       due.map(({ pid }) => pid),
       timeoutMs
     )
+    if (!isDue()) {
+      return
+    }
     // The next list finds what could not be checked in time.
     due.filter(({ pid, started }) => starts.get(pid) === started).forEach(({ pid, started }) => kill(pid, started))
   }
@@ -398,6 +410,13 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     const due = last
     last = []
     return killChecked(due, timeoutMs)
+  }
+
+  /** The running roots that this process does not hold, so their numbers have to be checked before a signal. */
+  function recordedRoots(): Array<{ pid: number; started: string }> {
+    return liveRoots().flatMap(({ pid, held, started = known.get(pid) }) =>
+      held || started === undefined ? [] : [{ pid, started }]
+    )
   }
 
   function stop({ pid, started }: ProcessEntry, force: boolean): void {
@@ -425,6 +444,16 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
         .filter(({ held }) => held)
         .forEach(({ pid }) => taskkill(pid))
     }
+    let hasList = false
+    let checking: Promise<void> | undefined
+    // A list that is cut off at the deadline leaves no time to check the recorded roots, and maybe no other call
+    // follows. So they are checked, and killed, while the first list is still being made.
+    const checkTimer = setTimeout(
+      () => {
+        checking = killChecked(recordedRoots(), timeLeft(), () => !hasList)
+      },
+      timeoutMs - Math.min(ROOT_CHECK_MS, timeoutMs / 2)
+    )
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
       const listing = find(deadline - Date.now())
       // A slow list must not hold back a SIGKILL that is due.
@@ -439,20 +468,24 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
           : undefined
       const found = await listing
       clearTimeout(timer)
+      clearTimeout(checkTimer)
       if (!found || found === 'late') {
         const result = found === 'late' && (leftover || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
         // Without a list, only a held root is sure to still have its number. The others are checked. That needs a list
         // of its own on Windows and macOS, so after a host crash an agent can go on when there is none.
-        const live = liveRoots().map((root) => ({ ...root, started: root.started ?? known.get(root.pid) }))
-        live.filter(({ held }) => held).forEach(({ pid, started }) => kill(pid, started))
-        const recorded = live.flatMap(({ pid, started, held }) =>
-          held || started === undefined ? [] : [{ pid, started }]
-        )
-        await Promise.all([killing, waits ? undefined : killLast(timeLeft()), killChecked(recorded, timeLeft())])
+        liveRoots()
+          .filter(({ held }) => held)
+          .forEach(({ pid, started }) => kill(pid, started ?? known.get(pid)))
+        await Promise.all([
+          killing,
+          waits ? undefined : killLast(timeLeft()),
+          checking ?? killChecked(recordedRoots(), timeLeft())
+        ])
         return result
       }
+      hasList = true
       if (found.length === 0) {
         last = []
         return 'gone'
