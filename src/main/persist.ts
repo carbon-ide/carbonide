@@ -36,6 +36,8 @@ export function updateSettings(
   patch: SettingsPatch & {
     lastProjectPath?: string | null
     recentProjects?: string[]
+    projectsOpenedAt?: Record<string, number>
+    newProjectsFolder?: string
     windowBounds?: WindowBounds | null
     mcpServers?: SavedMcpServer[]
   }
@@ -48,6 +50,8 @@ export function updateSettings(
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,
+    projectsOpenedAt: patch.projectsOpenedAt ?? current.projectsOpenedAt,
+    newProjectsFolder: patch.newProjectsFolder ?? current.newProjectsFolder,
     windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
     chat: patch.chat ?? current.chat,
     chatView: { ...current.chatView, ...patch.chatView },
@@ -75,9 +79,26 @@ export function updateSettings(
 
 export function rememberOpenedProject(userDataDir: string, path: string): CarbonideSettings {
   const current = readSettings(userDataDir)
+  const recentProjects = rememberRecentProject(current.recentProjects, path)
   return updateSettings(userDataDir, {
     lastProjectPath: path,
-    recentProjects: rememberRecentProject(current.recentProjects, path)
+    recentProjects,
+    projectsOpenedAt: timesOf(recentProjects, { ...current.projectsOpenedAt, [path]: Date.now() })
+  })
+}
+
+function timesOf(paths: string[], times: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(times).filter(([path]) => paths.includes(path)))
+}
+
+/** Takes a project off the list of recent ones. */
+export function forgetRecentProject(userDataDir: string, path: string): void {
+  const current = readSettings(userDataDir)
+  const recentProjects = current.recentProjects.filter((entry) => entry !== path)
+  updateSettings(userDataDir, {
+    recentProjects,
+    projectsOpenedAt: timesOf(recentProjects, current.projectsOpenedAt),
+    ...(current.lastProjectPath === path ? { lastProjectPath: null } : {})
   })
 }
 

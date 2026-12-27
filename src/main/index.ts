@@ -18,6 +18,7 @@ import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createNewProjects } from './new-projects'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
@@ -49,6 +50,15 @@ function themes(): Themes {
     }
   })
   return openThemes
+}
+
+/** Stops a project that is still being created, and removes what it created. */
+let cancelNewProject = async (): Promise<void> => undefined
+
+/** The page that waited for this work is gone. */
+function stopPageWork(): void {
+  host.stopAllChats()
+  void cancelNewProject()
 }
 
 let quitting = false
@@ -178,12 +188,12 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
-    host.stopAllChats()
+    stopPageWork()
   })
 
-  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
-  mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
-  mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
+  // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
+  mainWindow.webContents.on('did-navigate', stopPageWork)
+  mainWindow.webContents.on('render-process-gone', stopPageWork)
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }
@@ -242,8 +252,15 @@ app.whenReady().then(() => {
   })
 
   const userDataDir = app.getPath('userData')
+  const newProjects = createNewProjects({
+    userDataDir,
+    home: app.getPath('home'),
+    samplePath: join(app.getAppPath(), 'fixtures/mini-next')
+  })
+  cancelNewProject = newProjects.cancel
   const context: IpcContext = {
     userDataDir,
+    newProjects,
     host,
     themes: themes(),
     getWindow: () => mainWindow,
@@ -277,7 +294,7 @@ app.on('before-quit', (event) => {
   // Wait for the host, so an agent does not keep editing after the app is gone.
   event.preventDefault()
   void openThemes?.close()
-  void host.stop().finally(() => {
+  void Promise.allSettled([host.stop(), cancelNewProject()]).then(() => {
     hostStopped = true
     app.quit()
   })

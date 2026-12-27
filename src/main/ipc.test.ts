@@ -25,6 +25,7 @@ import { CARBONIDE_DARK } from '../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { testStore } from './mcp.fixtures'
+import { createNewProjects } from './new-projects'
 import { readSettings, rememberOpenedProject } from './persist'
 
 const { handlers } = vi.hoisted(() => ({
@@ -55,6 +56,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
+    newProjects: createNewProjects({ userDataDir: dir, home: dir, samplePath: join(dir, 'sample') }),
     themes: {
       state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
       settingsChanged: vi.fn()
@@ -209,6 +211,69 @@ describe('project IPC', () => {
       throw new Error('Host request timed out')
     }
     await expect(projectGet?.({})).resolves.toEqual({ root: null, unknown: true })
+  })
+})
+
+describe('start screen IPC', () => {
+  function setup(): { dir: string; context: IpcContext; openProject: ReturnType<typeof vi.fn>; call: (channel: string, ...args: unknown[]) => unknown } {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-start-ipc-')))
+    const openProject = vi.fn(async (root: string) => ({ ok: true, root }))
+    const context = contextFor(dir, openProject as unknown as IpcContext['host']['openProject'])
+    handlers.clear()
+    registerIpc(context)
+    return { dir, context, openProject, call: (channel, ...args) => handlers.get(channel)?.({}, ...args) }
+  }
+
+  it('opens the folder that it created', async () => {
+    const { dir, openProject, call } = setup()
+    const path = join(dir, 'projects', 'shop')
+    expect(await call(IPC_CHANNELS.startPlan, 'shop')).toEqual({ ok: true, path })
+    expect(await call(IPC_CHANNELS.startCreate, path)).toEqual({ ok: true, root: path })
+    expect(existsSync(join(path, '.git'))).toBe(true)
+    expect(openProject).toHaveBeenCalledOnce()
+    expect(readSettings(dir).recentProjects).toEqual([path])
+  })
+
+  it('keeps a new folder that could not be opened, and says where it is', async () => {
+    const { dir, openProject, call } = setup()
+    openProject.mockResolvedValue({ ok: false, error: 'The host stopped.' })
+    const path = join(dir, 'projects', 'shop')
+    expect(await call(IPC_CHANNELS.startCreate, path)).toEqual({
+      ok: false,
+      canceled: false,
+      error: `${path} was created, but it could not be opened. The host stopped.`
+    })
+    expect(existsSync(path)).toBe(true)
+  })
+
+  it('opens nothing after a refused folder or address', async () => {
+    const { dir, openProject, call } = setup()
+    expect(await call(IPC_CHANNELS.startCreate, '/etc/shop')).toMatchObject({ ok: false })
+    expect(await call(IPC_CHANNELS.startClone, 'file:///etc', join(dir, 'projects', 'etc'))).toMatchObject({ ok: false })
+    expect(openProject).not.toHaveBeenCalled()
+  })
+
+  it('opens a dropped folder, and nothing else', async () => {
+    const { dir, openProject, call } = setup()
+    writeFileSync(join(dir, 'file.txt'), '')
+    for (const path of [join(dir, 'file.txt'), join(dir, 'gone'), '', 'folder', 3]) {
+      expect(await call(IPC_CHANNELS.startOpenDropped, path)).toMatchObject({ ok: false })
+    }
+    expect(openProject).not.toHaveBeenCalled()
+    expect(await call(IPC_CHANNELS.startOpenDropped, dir)).toEqual({ ok: true, root: dir })
+  })
+
+  it('saves the chosen place, keeps it after a cancel, and forgets a project', async () => {
+    const { dir, call } = setup()
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: ['/work'] })
+    expect(await call(IPC_CHANNELS.startPickFolder)).toEqual({ path: '/work', label: '/work' })
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await call(IPC_CHANNELS.startPickFolder)).toEqual({ path: '/work', label: '/work' })
+    expect(readSettings(dir).newProjectsFolder).toBe('/work')
+
+    rememberOpenedProject(dir, join(dir, 'gone'))
+    expect(await call(IPC_CHANNELS.startRecents)).toMatchObject([{ path: join(dir, 'gone'), missing: true }])
+    expect(await call(IPC_CHANNELS.startForget, join(dir, 'gone'))).toEqual([])
   })
 })
 

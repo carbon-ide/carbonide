@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
-import { writeFile } from 'node:fs/promises'
+import { stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import {
   IPC_CHANNELS,
@@ -54,7 +54,8 @@ import { describeFiles, describePicked, removeOldAttachments, saveAttachment } f
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import type { McpStore } from './mcp-servers'
-import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { recentProjects, type NewFolderResult, type NewProjects } from './new-projects'
+import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
 import type { Themes } from './themes'
@@ -67,6 +68,7 @@ export type IpcContext = {
   themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
   mcp: McpStore
+  newProjects: NewProjects
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
@@ -139,6 +141,72 @@ export function registerIpc(context: IpcContext): void {
       return fail('Choose a recent project.')
     }
     return openProjectPath(context, path)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.startRecents, () => recentProjects(context.userDataDir))
+
+  ipcMain.handle(IPC_CHANNELS.startForget, (_event, path: unknown) => {
+    if (typeof path === 'string') {
+      forgetRecentProject(context.userDataDir, path)
+    }
+    return recentProjects(context.userDataDir)
+  })
+
+  const { newProjects } = context
+  ipcMain.handle(IPC_CHANNELS.startFolder, () => newProjects.folder())
+
+  ipcMain.handle(IPC_CHANNELS.startPickFolder, async () => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions = {
+      title: 'Choose where new projects go',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const { canceled, filePaths } = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    if (!canceled && filePaths[0]) {
+      newProjects.setFolder(filePaths[0])
+    }
+    return newProjects.folder()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.startPlan, (_event, name: unknown) => newProjects.plan(name))
+
+  const openCreated = async (made: NewFolderResult): Promise<ProjectOpenResult> => {
+    if (!made.ok) {
+      return made
+    }
+    const opened = await openProjectPath(context, made.path)
+    return opened.ok || opened.canceled
+      ? opened
+      : fail(`${made.path} was created, but it could not be opened. ${opened.error}`)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.startCreate, async (_event, path: unknown) =>
+    openCreated(await newProjects.create(path))
+  )
+
+  ipcMain.handle(IPC_CHANNELS.startClone, async (_event, address: unknown, path: unknown) =>
+    openCreated(
+      await newProjects.clone(address, path, (progress) =>
+        context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
+      )
+    )
+  )
+
+  ipcMain.handle(IPC_CHANNELS.startCancelClone, () => newProjects.cancel())
+
+  ipcMain.handle(IPC_CHANNELS.startSample, async () => openCreated(await newProjects.sample()))
+
+  ipcMain.handle(IPC_CHANNELS.startOpenDropped, async (_event, path: unknown) => {
+    const isFolder =
+      typeof path === 'string' &&
+      isAbsolute(path) &&
+      (await stat(path).then(
+        (found) => found.isDirectory(),
+        () => false
+      ))
+    return isFolder ? openProjectPath(context, path) : fail('Drop a folder to open it as a project.')
   })
 
   ipcMain.handle(IPC_CHANNELS.projectGet, async (): Promise<ProjectSnapshot> => {
