@@ -599,6 +599,85 @@ describe('ending processes where the list is made by a program', () => {
     await expect(result(endProcesses({ roots: left, tags: [] }, 1500))).resolves.toBe('running')
   })
 
+  describe('in a later look on Windows', () => {
+    const root = { pid: 501, startedAt: 1000, started: '1000' }
+    /** The numbers that are in use although the list does not show them. */
+    let inUse: number[] = []
+
+    const signals = (): Parameters<typeof process.kill>[] =>
+      vi.mocked(process.kill).mock.calls.filter(([, name]) => name !== 0)
+
+    function show(...lines: string[]): void {
+      listed = ['4 0 500', ...lines].join('\n')
+    }
+
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      inUse = []
+      vi.mocked(process.kill).mockImplementation((pid) => {
+        if (!inUse.includes(pid) && !listed.split('\n').some((line) => line.startsWith(`${pid} `))) {
+          throw Object.assign(new Error('gone'), { code: 'ESRCH' })
+        }
+        return true
+      })
+      listTimes = [50]
+    })
+
+    it('ends a process with the reported start and what is below it', async () => {
+      show('501 4 1000', '502 501 2000')
+      const tree = processTree(() => ({ roots: [root], tags: [] }))
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('running')
+      expect(signals()).toEqual([[501, 'SIGTERM'], [502, 'SIGTERM'], [501, 'SIGKILL'], [502, 'SIGKILL']])
+    })
+
+    it.each([
+      ['below a number that was once a root', root, ['502 501 90000']],
+      ['with the number of a root whose start was never read', { pid: 501, startedAt: 1000 }, ['501 4 1200']]
+    ])('sends nothing to a process %s, but does not say that all are gone', async (_name, agent, lines) => {
+      listTimes = [Infinity]
+      inUse = [501]
+      const tree = processTree(() => ({ roots: [agent], tags: [] }))
+      await expect(result(tree.end(1500))).resolves.toBe('running')
+      vi.mocked(process.kill).mockClear()
+      listTimes = [50]
+      show(...lines)
+      // The second look only has the start from the first one, which does not make the process one of the target.
+      for (let look = 0; look < 2; look += 1) {
+        await expect(result(tree.end(1500, { later: true }))).resolves.toBe('running')
+      }
+      expect(signals()).toEqual([])
+      show()
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('gone')
+    })
+
+    it('forgets a number for good once a list was without it, also while another process still runs', async () => {
+      const other = { pid: 503, startedAt: 3000, started: '3000' }
+      const tree = processTree(() => ({ roots: [root, other], tags: [] }))
+      show('503 4 3000')
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('running')
+      expect(tree.left()).toMatchObject([other])
+      show('501 4 90000', '502 501 91000')
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('gone')
+      expect(signals().filter(([pid]) => pid !== 503)).toEqual([])
+    })
+
+    it('without a list, forgets a number for good once it was free, and sends nothing to a later program', async () => {
+      const tree = processTree(() => ({ roots: [root], tags: [] }))
+      listed = ''
+      inUse = [501]
+      checked = '501 4 90000'
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('unknown')
+      expect(tree.left()).toMatchObject([{ pid: 501 }])
+      inUse = []
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('unknown')
+      expect(tree.left()).toEqual([])
+      inUse = [501]
+      await expect(result(tree.end(1500, { later: true }))).resolves.toBe('unknown')
+      expect(tree.left()).toEqual([])
+      expect(signals()).toEqual([])
+    })
+  })
+
   it('gives up on a list that never comes', async () => {
     listTimes = [Infinity]
     await expect(result(endProcesses(TARGET, LONGEST_LIST_MS))).resolves.toBe('unknown')

@@ -314,6 +314,21 @@ export function selectProcesses(
   return entries.filter(({ pid }) => selected.has(pid) && !justEnded.has(pid))
 }
 
+/** Whether a process has this number. After a reuse that is another one, so only a `false` is certain. */
+function numberInUse(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    // Any other failure, such as a missing permission, does not show that it ended.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
+  }
+}
+
+function toRoot({ pid, started, startedAt }: ProcessEntry): ProcessRoot {
+  return { pid, started, startedAt: startedAt ?? 0 }
+}
+
 function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
   try {
     process.kill(pid, name)
@@ -344,11 +359,19 @@ export type ProcessTree = {
    * Ends every process of the target until none is left, or until the time is over. Each gets one SIGTERM, so that it
    * can clean up, and SIGKILL a moment later. With `force` SIGKILL comes at once. Set `callsAgain` when another call
    * follows a `running`. SIGKILL is then left to that call if this one has too little time for the full wait.
+   *
+   * Set `later` for every call after the first cleanup, when other programs can have got the numbers of the target. Only
+   * a process that a list showed as part of the target with the same start, or that has a tag, then gets a signal,
+   * together with what is below it while it runs. Anything else that may belong to the target only counts as `running`.
    */
-  end: (timeoutMs: number, options?: { force?: boolean; callsAgain?: boolean }) => Promise<EndResult>
+  end: (
+    timeoutMs: number,
+    options?: { force?: boolean; callsAgain?: boolean; later?: boolean }
+  ) => Promise<EndResult>
   /**
    * What the last complete list showed of the target, as roots for another tree. That tree also finds the ones whose
-   * parent is gone and whose environment it cannot read.
+   * parent is gone and whose environment it cannot read. After a `later` call without a list, these are the known
+   * processes whose number is still in use.
    */
   left: () => ProcessRoot[]
 }
@@ -373,31 +396,56 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   let last: ProcessEntry[] = []
   /** The processes of the target in the last complete list. */
   let leftover: ProcessEntry[] = []
+  /**
+   * Takes the place of the roots of the target after a `later` call. A complete list leaves only what it found. Without
+   * a list, a root whose number was free counts as ended for good, whoever gets that number afterwards.
+   */
+  let followed: ProcessRoot[] | null = null
   /** How many complete lists `end` has acted on. */
   let completeLists = 0
 
-  function liveRoots(): ProcessRoot[] {
-    return target().roots.filter(({ pid, ended }) => !ended && pid !== process.pid)
+  function currentRoots(later: boolean): ProcessRoot[] {
+    return followed ?? [...target().roots, ...(later ? leftover.map(toRoot) : [])]
   }
 
-  async function find(timeoutMs: number): Promise<ProcessEntry[] | 'late' | null> {
-    const begun = target()
+  function liveRoots(later: boolean): ProcessRoot[] {
+    return currentRoots(later).filter(({ pid, ended }) => !ended && pid !== process.pid)
+  }
+
+  /** The part of `found` that surely belongs to the target. The rest was only found through a number it once had. */
+  function surelyOurs(entries: ProcessEntry[], found: ProcessEntry[]): ProcessEntry[] {
+    const seen = entries.filter(({ pid, started }) => known.get(pid) === started)
+    const sure = new Set(selectProcesses(entries, seen.map(toRoot)))
+    return found.filter((entry) => sure.has(entry))
+  }
+
+  /** Of what is `found`, only what is `sure` may get a signal. */
+  async function find(
+    timeoutMs: number,
+    later = false
+  ): Promise<{ found: ProcessEntry[]; sure: ProcessEntry[] } | 'late' | null> {
     const begunAt = Date.now()
     // By number and start, because an ended root and a running one can have the same number.
     const id = ({ pid, startedAt }: ProcessRoot): string => `${pid} ${startedAt}`
-    const ranBefore = new Set(begun.roots.filter(({ ended }) => !ended).map(id))
-    const entries = await listProcesses(begun.tags, timeoutMs)
+    const ranBefore = new Set(currentRoots(later).filter(({ ended }) => !ended).map(id))
+    const entries = await listProcesses(target().tags, timeoutMs)
     if (!entries || entries === 'late') {
       return entries
     }
     // The roots are read after the list, because one can end while it is made.
-    const roots = target().roots.map((root) =>
+    const roots = currentRoots(later).map((root) =>
       root.ended && ranBefore.has(id(root)) ? { ...root, ranAt: begunAt } : root
     )
     const found = selectProcesses(entries, roots, known)
-    found.forEach(({ pid, started }) => known.set(pid, started))
+    const sure = later ? surelyOurs(entries, found) : found
+    if (later) {
+      // What this list does not show is gone for good, so its number means nothing from now on.
+      known.clear()
+      followed = found.map(toRoot)
+    }
+    sure.forEach(({ pid, started }) => known.set(pid, started))
     leftover = found
-    return found
+    return { found, sure }
   }
 
   function wasKilled(pid: number, started: string | undefined): boolean {
@@ -443,9 +491,9 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   }
 
   /** The running roots that this process does not hold, so their numbers have to be checked before a signal. */
-  function recordedRoots(): Array<{ pid: number; started: string }> {
-    return liveRoots().flatMap(({ pid, held, started = known.get(pid) }) =>
-      held || started === undefined ? [] : [{ pid, started }]
+  function recordedRoots(later: boolean): Array<{ pid: number; started: string }> {
+    return liveRoots(later).flatMap(({ pid, held, started = known.get(pid) }) =>
+      held || started === undefined || (later && known.get(pid) !== started) ? [] : [{ pid, started }]
     )
   }
 
@@ -459,18 +507,26 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  async function end(timeoutMs: number, { force = false, callsAgain = false } = {}): Promise<EndResult> {
+  async function end(timeoutMs: number, { force = false, callsAgain = false, later = false } = {}): Promise<EndResult> {
     const deadline = Date.now() + timeoutMs
     const timeLeft = (): number => Math.max(1, deadline - Date.now())
     let killing: Promise<unknown> = Promise.resolve()
     if (force) {
       killFrom = 0
     }
+    if (later && !followed) {
+      // A start that was reported with a root was read from a list too.
+      for (const { pid, started } of liveRoots(later)) {
+        if (started !== undefined && !known.has(pid)) {
+          known.set(pid, started)
+        }
+      }
+    }
     if (process.platform === 'win32') {
       // The list takes about a second there, and this needs none. If it fails, the list below still finds the whole
       // tree, so no root is killed on its own before that. Another program can have the number of a root that is not
       // held, so such a root is only ended once a list shows it with the expected start.
-      liveRoots()
+      liveRoots(later)
         .filter(({ held }) => held)
         .forEach(({ pid }) => taskkill(pid))
     }
@@ -480,12 +536,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     // follows. So they are checked, and killed, while the first list is still being made.
     const checkTimer = setTimeout(
       () => {
-        checking = killChecked(recordedRoots(), timeLeft(), () => !hasList)
+        checking = killChecked(recordedRoots(later),timeLeft(), () => !hasList)
       },
       timeoutMs - Math.min(ROOT_CHECK_MS, timeoutMs / 2)
     )
     for (let pause = 20; ; pause = Math.min(pause * 2, 500)) {
-      const listing = find(deadline - Date.now())
+      const listing = find(deadline - Date.now(), later)
       // A slow list must not hold back a SIGKILL that is due.
       const timer =
         killFrom !== null && last.length > 0
@@ -496,25 +552,37 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
               Math.max(0, killFrom - Date.now())
             )
           : undefined
-      const found = await listing
+      const list = await listing
       clearTimeout(timer)
       clearTimeout(checkTimer)
-      if (!found || found === 'late') {
-        const result = found === 'late' && (leftover.length > 0 || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
+      if (!list || list === 'late') {
+        if (later) {
+          leftover = leftover.filter(({ pid }) => numberInUse(pid))
+        }
+        const result = list === 'late' && (leftover.length > 0 || timeoutMs < LONGEST_LIST_MS) ? 'running' : 'unknown'
         // What the last list found is killed too, unless another call follows and the wait after SIGTERM is not over.
         const waits = callsAgain && result === 'running' && Date.now() < (killFrom ?? 0)
         // Without a list, only a held root is sure to still have its number. The others are checked. That needs a list
         // of its own on Windows and macOS, so after a host crash an agent can go on when there is none.
-        liveRoots()
+        liveRoots(later)
           .filter(({ held }) => held)
           .forEach(({ pid, started }) => kill(pid, started ?? known.get(pid)))
         await Promise.all([
           killing,
           waits ? undefined : killLast(timeLeft()),
-          checking ?? killChecked(recordedRoots(), timeLeft())
+          checking ?? killChecked(recordedRoots(later), timeLeft())
         ])
+        if (later) {
+          // By the next call nothing may hold the number of a root any more.
+          followed = currentRoots(later).map((root) => ({
+            ...root,
+            held: false,
+            ended: root.ended || !numberInUse(root.pid)
+          }))
+        }
         return result
       }
+      const { found, sure } = list
       hasList = true
       completeLists += 1
       if (found.length === 0) {
@@ -524,8 +592,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       // In the only call, half of a short time stays for SIGKILL. A slow list can have used up a part of it already.
       killFrom ??= Date.now() + (callsAgain ? TERM_GRACE_MS : Math.min(TERM_GRACE_MS, (deadline - Date.now()) / 2))
       const untilKill = killFrom - Date.now()
-      found.forEach((entry) => stop(entry, untilKill <= 0))
-      last = untilKill <= 0 || process.platform === 'win32' ? [] : found
+      sure.forEach((entry) => stop(entry, untilKill <= 0))
+      last = untilKill <= 0 || process.platform === 'win32' ? [] : sure
       const left = deadline - Date.now()
       if (left <= 0) {
         await killing
@@ -541,6 +609,6 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       await find(LIST_TIMEOUT_MS)
     },
     end,
-    left: () => leftover.map(({ pid, started, startedAt }) => ({ pid, started, startedAt: startedAt ?? 0 }))
+    left: () => followed?.filter(({ ended }) => !ended) ?? leftover.map(toRoot)
   }
 }
