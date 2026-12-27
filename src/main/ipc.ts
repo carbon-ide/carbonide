@@ -392,17 +392,18 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)
-      ? chatRequest(async () => {
-          const { servers, problems } = await context.mcp.resolve()
+      ? chatRequest(() =>
           // These replace whatever the window sent. It does not know the secrets, and it must not name servers itself.
-          return context.host.sendChat({
-            ...request,
-            visuals: true,
-            mcpServers: servers,
-            hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
-            setupProblems: problems
+          context.host.sendChat(request, async () => {
+            const { servers, problems } = await context.mcp.resolve()
+            return {
+              visuals: true,
+              mcpServers: servers,
+              hiddenSkills: readSettings(context.userDataDir).hiddenSkills[request.root] ?? [],
+              setupProblems: problems
+            }
           })
-        })
+        )
       : ({ ok: false, error: 'Open a project and write a message first.' } satisfies ChatResult)
   )
 

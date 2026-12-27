@@ -17,7 +17,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import type { FilesResult } from '../shared/chat'
+import type { ChatSendRequest, FilesResult } from '../shared/chat'
 import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
@@ -362,12 +362,17 @@ describe('agent run IPC', () => {
   })
 })
 
+/** Gives `send` the whole request, as the host process gets it. */
+function withSetup(send: (request: ChatSendRequest) => Promise<{ ok: true }>): IpcContext['host']['sendChat'] {
+  return async (request, setup) => send({ ...request, ...(await setup?.()) })
+}
+
 describe('chat IPC', () => {
   it('passes valid requests on, refuses others, and returns a host failure instead of throwing', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
     const sendChat = vi.fn(async () => ({ ok: true as const }))
-    context.host.sendChat = sendChat
+    context.host.sendChat = withSetup(sendChat)
     context.host.stopChat = async () => {
       throw new Error('The host exited')
     }
@@ -538,7 +543,7 @@ describe('settings IPC', () => {
   it('gives the host the servers and hidden skills from the settings, whatever the window sends', async () => {
     const { host, call } = setup()
     const sendChat = vi.fn(async () => ({ ok: true as const }))
-    host.sendChat = sendChat
+    host.sendChat = withSetup(sendChat)
     const root = '/tmp/mini-next'
     const input = { name: 'docs', type: 'stdio', command: 'docs-mcp', args: [], secrets: ['KEY'], values: { KEY: 'x1' } }
     await expect(call(IPC_CHANNELS.mcpSave, input)).resolves.toMatchObject({ ok: true })

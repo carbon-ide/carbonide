@@ -216,6 +216,42 @@ describe('createHostRuntime', () => {
     ])
   })
 
+  it('does not send a message that is stopped, or loses its window, while its setup is read', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const types = () => port2.sent.map((message) => (message as { request: { type: string } }).request.type)
+    const send = (chatId: string) => {
+      let finish: () => void = () => undefined
+      const result = runtime.sendChat(
+        { chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' },
+        () => new Promise((resolve) => (finish = () => resolve({ hiddenSkills: ['deploy'] })))
+      )
+      return { result, finish: () => finish() }
+    }
+    const stopped = send('stopped')
+    const goesOn = send('goes-on')
+    // The host does not know the message, so it is not asked.
+    await expect(runtime.stopChat('stopped')).resolves.toEqual({ ok: true })
+    stopped.finish()
+    await expect(stopped.result).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+    expect(types()).toEqual([])
+
+    goesOn.finish()
+    await vi.waitFor(() => expect(types()).toEqual(['chat.send']))
+    expect(port2.sent[0]).toMatchObject({ request: { chatId: 'goes-on', hiddenSkills: ['deploy'] } })
+    goesOn.result.catch(() => undefined)
+
+    const closed = send('closed')
+    runtime.stopAllChats()
+    closed.finish()
+    await expect(closed.result).resolves.toMatchObject({ ok: false })
+    expect(types()).toEqual(['chat.send', 'chat.stop'])
+  })
+
   it('stops a turn that is still starting after an earlier send of the same chat was answered', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({

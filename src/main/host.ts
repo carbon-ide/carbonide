@@ -101,7 +101,8 @@ export type HostRuntime = {
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
+  /** `setup` adds to the request what takes a while to find out. The chat can be stopped during that time too. */
+  sendChat: (request: ChatSendRequest, setup?: () => Promise<Partial<ChatSendRequest>>) => Promise<ChatSendResult>
   steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
   controlChat: (request: ChatControlRequest) => Promise<ChatResult>
   getChatCatalog: (root: string) => Promise<ChatCatalog>
@@ -125,6 +126,7 @@ const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
+const STOPPED = 'The turn was stopped before the agent started.'
 const HOST_RESTART_TRIES = 3
 
 /** What a host started, as it last reported it. */
@@ -177,6 +179,8 @@ export function createHostRuntime(options: {
    * begin before the last one is answered.
    */
   const startingChats = new Map<string, number>()
+  /** The sends among them that still wait for their setup, so the host does not know them yet. */
+  const settingUp = new Set<{ chatId: string; stopped: boolean }>()
   /** The runs of the last list that a host sent. */
   let lastRuns: AgentRunList['runs'] = []
   /** The run of each Accept without an answer. The last list can be older than such an Accept. */
@@ -462,13 +466,10 @@ export function createHostRuntime(options: {
   }
 
   /** Until the host answers, the work has no session here that a closing window could stop. */
-  async function whileStarting(
-    chatId: string,
-    payload: Extract<HostRequest, { type: 'chat.send' | 'chat.control' }>
-  ): Promise<ChatResult> {
+  async function whileStarting(chatId: string, work: () => Promise<ChatSendResult>): Promise<ChatSendResult> {
     startingChats.set(chatId, (startingChats.get(chatId) ?? 0) + 1)
     try {
-      return await requestChat(payload)
+      return await work()
     } finally {
       const left = (startingChats.get(chatId) ?? 1) - 1
       if (left > 0) {
@@ -486,8 +487,35 @@ export function createHostRuntime(options: {
       : { ok: false, changed: [], error: 'The host could not change the files.' }
   }
 
-  function stopChat(chatId: string): Promise<ChatResult> {
-    return requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
+  async function sendChat(
+    chat: ChatSendRequest,
+    setup?: () => Promise<Partial<ChatSendRequest>>
+  ): Promise<ChatSendResult> {
+    const deliver = (ready: ChatSendRequest): Promise<ChatSendResult> =>
+      requestChat({ ...ready, id: randomUUID(), type: 'chat.send' })
+    if (!setup) {
+      return deliver(chat)
+    }
+    const waiting = { chatId: chat.chatId, stopped: false }
+    settingUp.add(waiting)
+    let added: Partial<ChatSendRequest>
+    try {
+      added = await setup()
+    } finally {
+      settingUp.delete(waiting)
+    }
+    return waiting.stopped ? { ok: false, error: STOPPED } : deliver({ ...chat, ...added })
+  }
+
+  async function stopChat(chatId: string): Promise<ChatResult> {
+    const waiting = [...settingUp].filter((send) => send.chatId === chatId)
+    for (const send of waiting) {
+      send.stopped = true
+    }
+    // The host knows nothing about these, so it would say that no turn is running.
+    return waiting.length > 0 && waiting.length === startingChats.get(chatId) && !chatTurns.has(chatId)
+      ? { ok: true }
+      : requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -740,7 +768,7 @@ export function createHostRuntime(options: {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
       return response.type === 'chat.limits' ? response.windows : []
     },
-    sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
+    sendChat: (chat, setup) => whileStarting(chat.chatId, () => sendChat(chat, setup)),
     steerChat: (chat) =>
       requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }).catch((error: unknown): ChatResult => {
         if (error instanceof Error && error.message === HOST_EXITED) {
@@ -749,7 +777,8 @@ export function createHostRuntime(options: {
         }
         throw error
       }),
-    controlChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.control' }),
+    controlChat: (chat) =>
+      whileStarting(chat.chatId, () => requestChat({ ...chat, id: randomUUID(), type: 'chat.control' })),
     getChatCatalog: async (root) => {
       const response = await request({ id: randomUUID(), type: 'chat.catalog', root })
       if (response.type !== 'chat.cataloged') {
