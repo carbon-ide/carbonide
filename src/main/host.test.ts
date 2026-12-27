@@ -536,6 +536,26 @@ describe('createHostRuntime', () => {
         expect(endProcesses).toHaveBeenCalledTimes(6)
       })
 
+      it('are ended once more when the app closes, which still takes no longer than it may', async () => {
+        const { runtime, children, ports, endProcesses, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        // A look that runs already does not hold this up.
+        void runtime.acceptAgentRun('run-1').catch(() => undefined)
+        await vi.advanceTimersByTimeAsync(0)
+        const stopped = vi.fn()
+        void runtime.stop().then(stopped)
+        expect(endProcesses.mock.calls.at(-1)?.slice(1)).toEqual([CLOSE_LIMIT_MS, true])
+        expect(endProcesses).toHaveBeenCalledTimes(3)
+        children[1]?.emit('exit', 0)
+        await vi.advanceTimersByTimeAsync(CLOSE_LIMIT_MS - 1)
+        expect(stopped).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(stopped).toHaveBeenCalledOnce()
+        await vi.advanceTimersByTimeAsync(600_000)
+        expect(endProcesses).toHaveBeenCalledTimes(3)
+      })
+
       it('hold back Accept after a restart that went on without a process list', async () => {
         vi.useFakeTimers()
         const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)

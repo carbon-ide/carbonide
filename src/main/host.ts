@@ -81,7 +81,10 @@ export type HostOpenResult =
 
 export type HostRuntime = {
   start: () => void
-  /** Asks the host to end its agents and exit, and kills it and them if it does not. Resolves after that. */
+  /**
+   * Asks the host to end its agents and exit, and kills it and them if it does not. Also tries once more to end the
+   * agents of earlier hosts. Resolves after that.
+   */
   stop: () => Promise<void>
   /**
    * Stops the host with all of its agents and starts a new one. Unlike after a crash, the new one only starts once every
@@ -379,7 +382,7 @@ export function createHostRuntime(options: {
 
   /**
    * An agent runs on when its host is gone, so it is ended here. After the first try, other programs can have the
-   * numbers of its processes, so each `later` one only ends what is surely an agent.
+   * numbers of its processes, so each `later` one only ends what surely belongs to an agent.
    */
   async function endLeftovers({ tree }: HostProcesses, timeoutMs: number, later = false): Promise<EndResult> {
     if (!tree) {
@@ -478,6 +481,8 @@ export function createHostRuntime(options: {
       release()
       restarting = stopHost(ending, left).then(async (first) => {
         let result = first
+        // Closing the app during the rounds below ends these too.
+        noteWriters(left, result === 'gone', CRASH_END_MS)
         // Without a process list, the end of the host itself is all that can be known.
         const canStart = (): boolean => result === 'gone' || (result === 'unknown' && left.exited)
         if (!canStart() && !stopped) {
@@ -589,7 +594,7 @@ export function createHostRuntime(options: {
   }
 
   /** A later round of a restart can take longer than closing the app may take. */
-  async function atMostCloseLimit(work: Promise<void>): Promise<void> {
+  async function atMostCloseLimit(work: Promise<unknown>): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const limit = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, CLOSE_LIMIT_MS)
@@ -868,16 +873,20 @@ export function createHostRuntime(options: {
       }
     },
     stop: () => {
+      if (stopped) {
+        return stopping
+      }
       stopped = true
       const ending = child
       child = null
       port = null
       rejectPending(new Error('Host process stopped'))
-      if (ending) {
-        stopping = stopHost(ending, processes).then(() => undefined)
-      } else if (restarting) {
-        stopping = atMostCloseLimit(restarting)
-      }
+      // A look that runs already can take longer than the app has now, so each tree gets another one.
+      const old = [...oldWriters.keys()].map((left) => endLeftovers(left, CLOSE_LIMIT_MS, true))
+      stopping = Promise.all([
+        ending ? stopHost(ending, processes) : undefined,
+        atMostCloseLimit(Promise.all([restarting, ...old]))
+      ]).then(() => undefined)
       return stopping
     },
     restart,
