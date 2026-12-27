@@ -151,6 +151,8 @@ export function ThemeCards({
             aria-selected={theme.id === chosen}
             aria-label={`${theme.name}, ${sourceText(theme)}`}
             tabIndex={theme === active ? 0 : -1}
+            // A menu or the command palette gives the focus back to the card that had it, so its preview starts again.
+            onFocus={() => show(theme.id === chosen ? null : theme.id)}
             onClick={() => choose(theme.id)}
           >
             <ThemePicture colors={theme.colors} />

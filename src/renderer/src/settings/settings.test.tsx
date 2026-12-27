@@ -75,6 +75,19 @@ describe('ThemeCards', () => {
     expect(onChoose).toHaveBeenLastCalledWith('kelp')
   })
 
+  it('previews a theme again when a menu or the palette gives the focus back to its card', async () => {
+    const { user, card, onChoose } = show()
+    await user.tab()
+    await user.keyboard('{ArrowLeft}')
+    const kelp = card(/Kelp/)
+    act(() => kelp.blur())
+    expect(shownText()).toBe(CARBONIDE_DARK.colors.text)
+    act(() => kelp.focus())
+    expect(shownText()).toBe(KELP.colors.text)
+    await user.keyboard('{Enter}')
+    expect(onChoose).toHaveBeenLastCalledWith('kelp')
+  })
+
   it('chooses with Enter or a click, and shows the theme until the choice is saved', async () => {
     let saved: () => void = () => undefined
     const onChoose = vi.fn(() => new Promise<undefined>((resolve) => (saved = () => resolve(undefined))))
