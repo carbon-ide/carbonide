@@ -230,15 +230,16 @@ describe('the thread list', () => {
 })
 
 describe('a request for briefs', () => {
-  it('goes to the open thread, and waits there while the agent works', async () => {
+  it('goes to an idle open thread at once, and is not queued while the agent works', async () => {
     const { manager, api, emit, get, talk } = await setup()
     const id = await talk('Work', null)
     manager.setDraft(id, { text: 'Half a thought' })
-    expect(manager.askForBriefs('Write these briefs', false)).toBe(true)
-    expect(api.send).toHaveBeenCalledOnce()
-    expect(manager.getState().live[id]?.queue.map((entry) => entry.draft.text)).toEqual(['Write these briefs'])
-
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('busy')
     emit(id, { type: 'session.ended', reason: 'completed' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenCalledOnce()
+
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('sent')
     await vi.advanceTimersByTimeAsync(0)
     expect(api.send).toHaveBeenCalledTimes(2)
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, prompt: 'Write these briefs' })
@@ -246,15 +247,29 @@ describe('a request for briefs', () => {
     expect(get(id).title).toBe('Work')
   })
 
+  it('is not sent while other messages wait in a stopped thread', async () => {
+    const { manager, api, emit, get, talk } = await setup()
+    const id = await talk('Work', null)
+    manager.setDraft(id, { text: 'Next' })
+    manager.send(id)
+    manager.stop(id)
+    emit(id, { type: 'session.ended', reason: 'cancelled' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(get(id).running).toBe(false)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('busy')
+    expect(manager.getState().live[id]?.queue.map((entry) => entry.draft.text)).toEqual(['Next'])
+    expect(api.send).toHaveBeenCalledOnce()
+  })
+
   it('needs a yes for a new thread, keeps the text of a draft, and gives the title model nothing', async () => {
     const { manager, api, get, openId, store } = await setup({ titleModel: true })
     const draft = openId()
     manager.setDraft(draft, { text: 'Not sent yet' })
     expect(manager.hasSession()).toBe(false)
-    expect(manager.askForBriefs('Write these briefs', false)).toBe(false)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('refused')
     expect(api.send).not.toHaveBeenCalled()
 
-    expect(manager.askForBriefs('Write these briefs', true)).toBe(true)
+    expect(manager.askForBriefs('Write these briefs', true)).toBe('sent')
     await vi.advanceTimersByTimeAsync(0)
     expect(openId()).not.toBe(draft)
     expect(get(draft).draft.text).toBe('Not sent yet')
@@ -266,10 +281,10 @@ describe('a request for briefs', () => {
 
   it('is not sent before the user chose a mode, or after the project closed', async () => {
     const { manager, api, get, openId } = await setup({ agent: { ...CLAUDE, permissionModes: ['full-access'] } })
-    expect(manager.askForBriefs('Write these briefs', true)).toBe(false)
+    expect(manager.askForBriefs('Write these briefs', true)).toBe('refused')
     expect(texts(get(openId()).items)).toEqual([expect.stringContaining('Choose a permission mode first')])
     manager.dispose()
-    expect(manager.askForBriefs('Write these briefs', true)).toBe(false)
+    expect(manager.askForBriefs('Write these briefs', true)).toBe('refused')
     expect(api.send).not.toHaveBeenCalled()
   })
 })

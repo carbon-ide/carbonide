@@ -1080,6 +1080,18 @@ describe('ProductWindow', () => {
       expect(panel).toBeVisible()
     })
 
+    it('says that the agent is working, sends nothing, and leaves a closed chat closed', async () => {
+      const { user, chat } = await openWithAgent()
+      await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      const reason = 'The agent is working. Ask for the briefs when it is done, or in a new chat.'
+      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
+      expect(document.getElementById('chat-panel')).not.toBeVisible()
+      expect(chat.send).toHaveBeenCalledOnce()
+    })
+
     it('sends to the open chat, and leaves out what git brought in the meantime', async () => {
       const { user, chat, update } = await openWithAgent()
       await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
