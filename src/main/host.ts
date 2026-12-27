@@ -158,6 +158,8 @@ type HostProcesses = {
   agents: ProcessRoot[]
   /** The exit of the host was reported. */
   exited: boolean
+  /** The window was told that the turns of this host ended, so nothing more from it is passed on. */
+  released: boolean
 }
 
 function isProcessRoot(value: unknown): value is ProcessRoot {
@@ -184,7 +186,7 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
-  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false }
+  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false, released: false }
   let openRoot: string | null = null
   /** Where each opened path led at that time, by path. */
   const openedFolders = new Map<string, string>()
@@ -383,6 +385,7 @@ export function createHostRuntime(options: {
   function release(): void {
     child = null
     port = null
+    processes.released = true
     rejectPending(new Error(HOST_EXITED))
     endChatTurns()
     noteForgottenChats()
@@ -430,7 +433,7 @@ export function createHostRuntime(options: {
   function spawn(): void {
     const tag = randomUUID()
     const nextChild = options.fork(tag)
-    const started: HostProcesses = { tag, host: null, agents: [], exited: false }
+    const started: HostProcesses = { tag, host: null, agents: [], exited: false, released: false }
     processes = started
     const output = readHostOutput(nextChild)
     nextChild.on('message', (message) => {
@@ -444,8 +447,9 @@ export function createHostRuntime(options: {
     child = nextChild
     port = channel.port2
     port.on('message', (event) => {
-      // A host that was let go of can still end its turns, but the window has already been told that they ended.
-      if (port === channel.port2) {
+      // A released host can still end its turns, but the window has already been told that they ended. A host that stops
+      // because the app closes is not released, so the window still gets the last output and the end of its turns.
+      if (processes === started && !started.released) {
         handleHostMessage(event.data)
       }
     })

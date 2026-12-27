@@ -496,6 +496,23 @@ describe('createHostRuntime', () => {
       expect(events.at(-1)?.event).toMatchObject({ type: 'session.started', sessionId: 'new' })
     })
 
+    it('still passes on how a turn ends while the app closes', async () => {
+      const { runtime, children, ports } = setup()
+      const events: ChatEvent[] = []
+      runtime.onChatEvent((event) => events.push(event))
+      const emit = (event: object): void => {
+        const payload = { chatId: 'chat-1', event }
+        ports[0]?.emit('message', { data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } } })
+      }
+      emit({ type: 'session.started', sessionId: 's', provider: 'fake', cwd: '/tmp/run' })
+      const stopping = runtime.stop()
+      emit({ type: 'session.ended', sessionId: 's', reason: 'completed' })
+      expect(events.at(-1)?.event).toMatchObject({ type: 'session.ended', reason: 'completed' })
+      children[0]?.emit('exit', 0)
+      await stopping
+      expect(events).toHaveLength(2)
+    })
+
     it('gives up a restart when the app closes', async () => {
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       const { runtime, children, tags, finish } = setup()
