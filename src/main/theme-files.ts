@@ -10,6 +10,7 @@ import {
   isPlainName,
   MAX_NAME_LENGTH,
   parseThemeFile,
+  resolveTheme,
   setThemeColor,
   THEME_COLORS,
   writeThemeFile,
@@ -117,6 +118,18 @@ export function createThemeFiles(options: {
     const parsed = parseThemeFile(text, found.fileName)
     if (!parsed.ok) {
       return failure(parsed.error)
+    }
+    // The reader would refuse a theme without a base after the next start, when it has no last colors.
+    const resolved = resolveTheme(id, (name) => {
+      if (name === id) {
+        return parsed.theme
+      }
+      const base = read(name)
+      const file = base.ok ? parseThemeFile(base.text, `${name}.json`) : undefined
+      return file?.ok ? file.theme : undefined
+    })
+    if (!resolved.ok) {
+      return failure(`${resolved.culprit}.json: ${resolved.reason}`)
     }
     if (Buffer.byteLength(text) > MAX_THEME_BYTES) {
       return failure(`${found.fileName} would be larger than ${MAX_THEME_BYTES / 1024} KB.`)

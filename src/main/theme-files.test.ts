@@ -112,6 +112,19 @@ describe('changes of a theme file', () => {
     expect(text('kelp.json')).toBe(KELP)
   })
 
+  it('does not save a theme whose base is missing or leads back to it', () => {
+    const extending = (base: string): string => KELP.replace('"type"', `"extends": "${base}",\n  "type"`)
+    const { files, text } = setup({ 'kelp.json': KELP, 'deep.json': extending('kelp'), 'own.json': KELP })
+    expect(files.save('kelp', extending('gone'), KELP)).toMatchObject({
+      error: 'kelp.json: "extends" names "gone", but there is no working theme with that name.'
+    })
+    expect(files.save('kelp', extending('deep'), KELP)).toMatchObject({
+      error: 'kelp.json: "extends" leads back to "kelp", so the theme has no base.'
+    })
+    expect(text('kelp.json')).toBe(KELP)
+    expect(files.save('kelp', extending('own'), KELP)).toMatchObject({ ok: true })
+  })
+
   it('refuses built-in themes, other paths and files that are gone', () => {
     const { files, folder } = setup({ 'kelp.json': KELP })
     writeFileSync(join(folder, '..', 'outside.json'), KELP)
