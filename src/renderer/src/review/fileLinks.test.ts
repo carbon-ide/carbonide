@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fileLinks, lineInProject } from './fileLinks'
-import { parseCsv } from './previews'
+import { parseCsv, prettyJson } from './previews'
 
 describe('fileLinks', () => {
   it.each([
@@ -74,6 +74,22 @@ describe('lineInProject', () => {
     '/runs/Run/app/page.tsx:2'
   ])('leaves %s to the preview', (link) => {
     expect(lineInProject(link, BASES)).toBeNull()
+  })
+})
+
+describe('prettyJson', () => {
+  it('indents the text like JSON.stringify', () => {
+    const value = { a: [1, -2.5, { b: null }], 'c "{,:': 'x\\"[1, 2]', empty: [{}, []], yes: true }
+    expect(prettyJson(JSON.stringify(value))).toBe(JSON.stringify(value, null, 2))
+    expect(prettyJson(' [ ]\n')).toBe('[]')
+    expect(prettyJson('"text"')).toBe('"text"')
+    expect(prettyJson('{"a":1,}')).toBeNull()
+  })
+
+  it('keeps long numbers, keys that are there twice and the order of the keys', () => {
+    expect(prettyJson('{"b":1234567890123456789,"1":1.0,"b":2}')).toBe(
+      '{\n  "b": 1234567890123456789,\n  "1": 1.0,\n  "b": 2\n}'
+    )
   })
 })
 

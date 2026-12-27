@@ -185,12 +185,38 @@ function formatSize(size: number): string {
   return size < 1024 ? `${size} B` : size < 1024 * 1024 ? `${Math.round(size / 1024)} KB` : `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
-function prettyJson(text: string): string | null {
+const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g
+
+/**
+ * Indents JSON, or returns null for other text. The values stay as they are written, because a parsed file loses the
+ * digits of long numbers, keys that are there twice, and the order of keys that are numbers.
+ */
+export function prettyJson(text: string): string | null {
   try {
-    return JSON.stringify(JSON.parse(text), null, 2)
+    JSON.parse(text)
   } catch {
     return null
   }
+  const parts: string[] = []
+  let depth = 0
+  let last = ''
+  for (const [token] of text.matchAll(JSON_TOKEN)) {
+    const closes = token === '}' || token === ']'
+    const afterOpen = last === '{' || last === '['
+    if (closes) {
+      depth -= 1
+    }
+    // An empty object or list stays on one line.
+    if (closes ? !afterOpen : afterOpen || last === ',') {
+      parts.push(`\n${'  '.repeat(depth)}`)
+    }
+    parts.push(token === ':' ? ': ' : token)
+    if (token === '{' || token === '[') {
+      depth += 1
+    }
+    last = token
+  }
+  return parts.join('')
 }
 
 /** The file as it is meant to be read. Null for a file that has only its source. */
