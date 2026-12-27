@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -20,9 +20,11 @@ import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { createNewProjects } from './new-projects'
 import { readSettings, updateSettings } from './persist'
+import { createQuit } from './quit'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
-import { createMainWindowOptions } from './window'
+import { createUnsavedTheme } from './unsaved-theme'
+import { createMainWindowOptions, keepTextSize } from './window'
 
 let mainWindow: BrowserWindow | null = null
 const singleInstance = app.requestSingleInstanceLock()
@@ -47,7 +49,8 @@ function themes(): Themes {
       // A reload and a resize show this color before the page paints.
       mainWindow?.setBackgroundColor(state.active.colors['app.background'])
       broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
-    }
+    },
+    onFiles: () => broadcastToWindows(IPC_CHANNELS.themeFilesChanged, null)
   })
   return openThemes
 }
@@ -55,20 +58,34 @@ function themes(): Themes {
 /** Stops a project that is still being created, and removes what it created. */
 let cancelNewProject = async (): Promise<void> => undefined
 
-/** The page that waited for this work is gone. */
-function stopPageWork(): void {
+const unsavedTheme = createUnsavedTheme({
+  show: (question) =>
+    mainWindow ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question),
+  isQuitting: () => quit.isQuitting()
+})
+const quit = createQuit({
+  mayQuit: unsavedTheme.mayQuit,
+  stop: () => {
+    void openThemes?.close()
+    return Promise.allSettled([host.stop(), cancelNewProject()])
+  },
+  quit: () => app.quit()
+})
+
+/** The page that waited for this work is gone, with the text that it had. */
+function pageGone(): void {
+  unsavedTheme.set(false)
   host.stopAllChats()
   void cancelNewProject()
 }
 
-let quitting = false
 let relaunching = false
 
 function reopenWindow(): void {
   reopenWindowOnSecondInstance({
     getWindow: () => mainWindow,
     createWindow,
-    isQuitting: () => quitting,
+    isQuitting: quit.isQuitting,
     relaunch: () => {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
@@ -163,12 +180,11 @@ async function loadRenderer(window: BrowserWindow): Promise<void> {
 }
 
 function createWindow(): void {
-  const settings = readSettings(app.getPath('userData'))
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
       themes().state().active.colors['app.background'],
-      settings.windowBounds,
+      readSettings(app.getPath('userData')),
       iconPath()
     )
   )
@@ -187,14 +203,16 @@ function createWindow(): void {
     }
   })
 
+  // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
+  webContents.on('did-navigate', pageGone)
+  webContents.on('render-process-gone', pageGone)
   mainWindow.on('closed', () => {
     mainWindow = null
-    stopPageWork()
+    pageGone()
   })
+  webContents.on('will-prevent-unload', unsavedTheme.willPreventUnload)
 
-  // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
-  mainWindow.webContents.on('did-navigate', stopPageWork)
-  mainWindow.webContents.on('render-process-gone', stopPageWork)
+  keepTextSize(mainWindow, () => readSettings(app.getPath('userData')).appearance.textSize)
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }
@@ -267,6 +285,7 @@ app.whenReady().then(() => {
     newProjects,
     host,
     themes: themes(),
+    onUnsavedTheme: unsavedTheme.set,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }
@@ -288,18 +307,4 @@ app.on('window-all-closed', () => {
   }
 })
 
-let hostStopped = false
-
-app.on('before-quit', (event) => {
-  quitting = true
-  if (hostStopped) {
-    return
-  }
-  // Wait for the host, so an agent does not keep editing after the app is gone.
-  event.preventDefault()
-  void openThemes?.close()
-  void Promise.allSettled([host.stop(), cancelNewProject()]).then(() => {
-    hostStopped = true
-    app.quit()
-  })
-})
+app.on('before-quit', quit.beforeQuit)

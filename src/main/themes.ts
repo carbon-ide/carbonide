@@ -1,10 +1,11 @@
-import { watch } from 'chokidar'
-import { mkdirSync, readdirSync, realpathSync } from 'node:fs'
-import { join } from 'node:path'
+import { watch, type FSWatcher } from 'chokidar'
+import { mkdirSync, realpathSync, watch as watchPath, type FSWatcher as PathWatcher } from 'node:fs'
+import { basename, join } from 'node:path'
 import { readContainedFile } from '../host/contained-file'
 import {
   BUILT_IN_THEMES,
   defaultTheme,
+  isBuiltInTheme,
   isPlainName,
   MAX_NAME_LENGTH,
   parseThemeFile,
@@ -17,9 +18,8 @@ import {
   type ThemeType
 } from '../shared/themes'
 import { readSettings } from './persist'
+import { createThemeFiles, MAX_THEME_BYTES, MAX_THEME_FILES, themeFileNames, type ThemeFiles } from './theme-files'
 
-export const MAX_THEME_BYTES = 64 * 1024
-export const MAX_THEME_FILES = 200
 const RELOAD_DELAY_MS = 50
 
 /** The part of Electron's `nativeTheme` that is used here. */
@@ -31,9 +31,14 @@ export type SystemTheme = {
 
 export type Themes = {
   state: () => ThemeState
+  /** The folder of the theme files. */
+  folder: string
+  files: ThemeFiles
+  /** Makes the folder if it is gone, and watches and reads it anew. Throws when it cannot be made. */
+  restoreFolder: () => void
   /** Reads the saved choice again. */
   settingsChanged: () => void
-  /** Resolves when changes of the folder are seen. */
+  /** Resolves when changes of the folder are seen for the first time. */
   watching: Promise<void>
   close: () => Promise<void>
 }
@@ -50,7 +55,7 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
   const keepLast = (id: string, files: Map<string, ThemeFile>): boolean => {
     const last = resolved.get(id)
     if (last) {
-      files.set(id, { name: last.name, type: last.type, extends: defaultTheme(last.type).id, colors: last.colors })
+      files.set(id, { ...last, extends: defaultTheme(last.type).id })
     }
     return last !== undefined
   }
@@ -59,9 +64,7 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
     const problems: string[] = []
     let names: string[] = []
     try {
-      names = readdirSync(folder)
-        .filter((name) => /^[^.].*\.json$/i.test(name))
-        .sort()
+      names = themeFileNames(folder)
     } catch {
       // Without a folder there are only the built-in themes.
     }
@@ -73,7 +76,7 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
     const fileNames = new Map<string, string>()
     for (const fileName of names.slice(0, MAX_THEME_FILES)) {
       const id = fileName.slice(0, -'.json'.length)
-      if (BUILT_IN_THEMES.some((theme) => theme.id === id.toLowerCase())) {
+      if (isBuiltInTheme(id)) {
         problems.push(`${fileName}: a theme of Carbonide already has this name. Rename the file.`)
         continue
       }
@@ -146,8 +149,10 @@ export function createThemes(options: {
   userDataDir: string
   system: SystemTheme
   onChange: (state: ThemeState) => void
+  /** Runs when a file of the folder may have changed, also when no color did. */
+  onFiles?: () => void
 }): Themes {
-  const { userDataDir, system, onChange } = options
+  const { userDataDir, system, onChange, onFiles } = options
   const folder = themesFolder(userDataDir)
   try {
     mkdirSync(folder, { recursive: true })
@@ -158,7 +163,7 @@ export function createThemes(options: {
   let found = read()
 
   const compute = (): ThemeState => {
-    const saved = readSettings(userDataDir).theme
+    const { theme: saved, appearance } = readSettings(userDataDir)
     if (system.themeSource !== saved.mode) {
       // Menus and dialogs of the system follow this too.
       system.themeSource = saved.mode
@@ -169,7 +174,8 @@ export function createThemes(options: {
     const active = chosen ?? defaultTheme(type)
     return {
       active,
-      themes: found.themes.map(({ id, name, type }) => ({ id, name, type })),
+      themes: found.themes,
+      font: appearance.font,
       problems: chosen
         ? found.problems
         : [...found.problems, `There is no working ${type} theme "${saved[type]}", so ${active.name} is shown.`]
@@ -187,38 +193,71 @@ export function createThemes(options: {
   system.on('updated', publish)
 
   let timer: ReturnType<typeof setTimeout> | undefined
+  const readAgain = (): void => {
+    clearTimeout(timer)
+    found = read()
+    publish()
+    onFiles?.()
+  }
   const reload = (): void => {
     clearTimeout(timer)
-    timer = setTimeout(() => {
-      found = read()
-      publish()
-    }, RELOAD_DELAY_MS)
+    timer = setTimeout(readAgain, RELOAD_DELAY_MS)
   }
+  // What the app saves itself is shown at once, without the watch of the folder.
+  const files = createThemeFiles({ folder, themes: () => found.themes, changed: readAgain })
 
-  let watched = folder
-  try {
-    // The folder itself may be a link that the user made. Links inside it are not followed.
-    watched = realpathSync(folder)
-  } catch {
-    // It could not be made. Nothing is reported then.
+  const startWatch = (): FSWatcher => {
+    let watched = folder
+    try {
+      // The folder itself may be a link that the user made. Links inside it are not followed.
+      watched = realpathSync(folder)
+    } catch {
+      // It could not be made. Nothing is reported then.
+    }
+    return (
+      watch(watched, { ignoreInitial: true, followSymlinks: false, depth: 0, ignorePermissionErrors: true })
+        // A file can be saved between the last read and the start of the watch.
+        .once('ready', reload)
+        .on('add', reload)
+        .on('change', reload)
+        .on('unlink', reload)
+        .on('error', (error) => console.error('The themes folder is not watched.', error))
+    )
   }
-  const watcher = watch(watched, { ignoreInitial: true, followSymlinks: false, depth: 0, ignorePermissionErrors: true })
+  let watcher = startWatch()
   const watching = new Promise<void>((resolve) => {
-    watcher.once('ready', () => {
-      // A file can be saved between the first read and the start of the watch.
-      reload()
-      resolve()
-    })
+    watcher.once('ready', () => resolve())
   })
-  watcher.on('add', reload).on('change', reload).on('unlink', reload)
-  watcher.on('error', (error) => console.error('The themes folder is not watched.', error))
+  const restartWatch = (): void => {
+    void watcher.close()
+    watcher = startWatch()
+  }
+  // A watch ends when its folder is deleted, and does not come back with the folder. Only the folder around it tells
+  // that something else made it again.
+  let around: PathWatcher | undefined
+  try {
+    around = watchPath(userDataDir, (event, name) => {
+      if (event === 'rename' && name === basename(folder)) {
+        restartWatch()
+      }
+    }).on('error', (error) => console.error('A new themes folder is not noticed.', error))
+  } catch (error) {
+    console.error('A new themes folder is not noticed.', error)
+  }
 
   return {
     state: () => state,
+    folder,
+    files,
+    restoreFolder: () => {
+      mkdirSync(folder, { recursive: true })
+      restartWatch()
+    },
     settingsChanged: publish,
     watching,
     close: async () => {
       clearTimeout(timer)
+      around?.close()
       await watcher.close()
     }
   }

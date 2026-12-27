@@ -30,6 +30,8 @@ type GraphCanvasProps = {
   briefs?: BriefSnapshot | null
   layout: LayoutFile
   layoutEpoch?: number
+  /** False while another tab covers the map. */
+  visible?: boolean
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
 }
 
@@ -95,6 +97,7 @@ function GraphCanvasInner({
   briefs = null,
   layout,
   layoutEpoch = 0,
+  visible = true,
   onLayoutChange
 }: GraphCanvasProps): ReactElement {
   const sceneRef = useRef(new Scene(snapshot.graph))
@@ -197,7 +200,8 @@ function GraphCanvasInner({
   }, [briefs])
 
   useEffect(() => {
-    if (!nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {
+    // A map behind another tab has no size to fit into, so it waits until it is on screen.
+    if (!visible || !nodesInitialized || fitToken === 0 || fitToken === lastFit.current) {
       return
     }
     const token = fitToken
@@ -212,7 +216,7 @@ function GraphCanvasInner({
       window.cancelAnimationFrame(outer)
       window.cancelAnimationFrame(inner)
     }
-  }, [fitToken, fitView, nodesInitialized])
+  }, [fitToken, fitView, nodesInitialized, visible])
 
   const persist = useCallback(() => {
     const scene = sceneRef.current

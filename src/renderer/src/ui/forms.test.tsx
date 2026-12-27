@@ -353,11 +353,11 @@ describe('Select', () => {
       expect(screen.getByTestId('panel').scrollTop).toBe(0)
     })
 
-    it('scrolls the body of a dialog to show the whole list', async () => {
+    it.each(['ui-dialog__body', 'settings-view__main'])('scrolls %s to show the whole list', async (panel) => {
       const user = userEvent.setup()
       layOut()
       render(
-        <div data-testid="panel" className="ui-dialog__body">
+        <div data-testid="panel" className={panel}>
           <Select label="Theme" options={many} value="0" />
         </div>
       )

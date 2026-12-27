@@ -1,6 +1,3 @@
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -17,13 +14,15 @@ import {
   type SettingsPatch
 } from '../../shared/ipc'
 import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
+import { CARBONIDE_DARK } from '../../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
-import { stubThemeApi, themeState } from './theme.fixtures'
+import { startTheme } from './theme'
+import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
@@ -201,7 +200,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
-        const { theme, chat, chatView, permissionMode, delegateApproval, panels } = patch
+        const { theme, appearance, chat, chatView, permissionMode, delegateApproval, panels } = patch
         const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
@@ -210,6 +209,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
             ? { ...delegateApprovals, [delegateApproval.root]: delegateApproval.folder }
             : delegateApprovals,
           theme: { ...settings.theme, ...theme },
+          appearance: { ...settings.appearance, ...appearance },
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
           permissionModes: permissionMode
@@ -252,7 +252,13 @@ afterEach(() => {
 
 type User = ReturnType<typeof userEvent.setup>
 
-const openSettings = (user: User): Promise<void> => user.keyboard('{Control>},{/Control}')
+const settingsTab = () => within(screen.getByRole('tabpanel', { name: 'settings' }))
+const openSettings = async (user: User, section?: string): Promise<void> => {
+  await user.keyboard('{Control>},{/Control}')
+  if (section) {
+    await user.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByText(section))
+  }
+}
 const openFolder = (user: User): Promise<void> => user.keyboard('{Control>}o{/Control}')
 /** The folder of the open project. The sidebar shows its name, with the path as a tooltip. */
 const projectAt = (path: string): HTMLElement | null =>
@@ -358,47 +364,177 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     await openSettings(user)
-    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
-    const offered = async (name: string): Promise<Array<string | null>> => {
-      await user.click(dialog.getByRole('combobox', { name }))
-      return dialog.getAllByRole('option').map((option) => option.textContent)
-    }
+    const view = settingsTab()
+    const offered = (name: string): Array<string | null> =>
+      within(view.getByRole('listbox', { name }))
+        .getAllByRole('option')
+        .map((option) => option.getAttribute('aria-label'))
 
-    expect(await offered('Theme')).toEqual(['System', 'Light', 'Dark'])
-    await user.click(dialog.getByRole('option', { name: 'Dark' }))
+    expect(view.getAllByRole('radio').map((radio) => radio.parentElement?.textContent)).toEqual(['System', 'Light', 'Dark'])
+    await user.click(view.getByRole('radio', { name: 'Dark' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { mode: 'dark' } })
-    expect(await offered('Light theme')).toEqual(['Carbonide Light', 'Docs'])
-    await user.click(dialog.getByRole('option', { name: 'Docs' }))
+    expect(view.getByRole('radio', { name: 'Dark' })).toBeChecked()
+    expect(offered('Light theme')).toEqual(['Carbonide Light, Built in', 'Docs, Built in'])
+    await user.click(view.getByRole('option', { name: 'Docs, Built in' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { light: 'docs' } })
+    expect(view.getByRole('option', { name: 'Docs, Built in' })).toHaveAttribute('aria-selected', 'true')
 
     const problem = 'kelp.json: "text" must be a hex color such as "#1F4A3B", not "red".'
-    const themes = [...themeState().themes, { id: 'kelp', name: 'Kelp', type: 'dark' as const }]
+    const themes = [...themeState().themes, KELP, { ...KELP, id: 'nord', name: 'Nord', source: 'vscode' as const }]
     act(() => emit(themeState({ themes, problems: [problem] })))
     act(() => emit(themeState({ themes, problems: [problem] })))
-    expect(await offered('Dark theme')).toEqual(['Carbonide Dark', 'Graphite', 'Kelp'])
-    await user.click(dialog.getByRole('option', { name: 'Kelp' }))
+    expect(offered('Dark theme')).toEqual([
+      'Carbonide Dark, Built in',
+      'Graphite, Built in',
+      'Kelp, Made by you',
+      'Nord, From VS Code'
+    ])
+    await user.click(view.getByRole('option', { name: 'Kelp, Made by you' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { dark: 'kelp' } })
     // Once in the settings, and once in the console.
     expect(screen.getAllByText(problem)).toHaveLength(2)
   })
 
-  it('keeps the settings inside the window and scrolls their body', async () => {
-    const styles = join(dirname(fileURLToPath(import.meta.url)), 'styles.css')
-    const style = document.createElement('style')
-    style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
-    document.head.append(style)
+  it('opens the settings as a tab with the focus in the search, and closes it again', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    const card = await screen.findByText('Pages')
+    await openSettings(user)
+    expect(screen.getByLabelText('Find a setting')).toHaveFocus()
+    expect(card).not.toBeVisible()
+    await user.click(screen.getByRole('tab', { name: 'map' }))
+    expect(card).toBeVisible()
+    await openSettings(user)
+    expect(screen.getAllByRole('tab', { name: 'settings' })).toHaveLength(1)
+    expect(screen.getByLabelText('Find a setting')).toHaveFocus()
+
+    await user.click(screen.getByRole('tab', { name: 'settings' }))
+    await user.keyboard('{Delete}')
+    expect(screen.queryByRole('tab', { name: 'settings' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'map' })).toHaveFocus()
+    await openSettings(user)
+    await user.click(screen.getByRole('button', { name: 'Close settings' }))
+    expect(card).toBeVisible()
+  })
+
+  it('opens the settings next to the start screen, and keeps both when a project opens or fails to', async () => {
+    const error = 'That folder is not a Next.js app.'
+    stubApi()
+    const { project } = window.carbonide
+    const open = project.open
+    project.open = vi.fn().mockResolvedValue({ ok: false, canceled: false, error })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    const tabs = (): HTMLElement => document.querySelector<HTMLElement>('.product-shell__tabs')!
+    const field = await screen.findByRole('textbox', { name: 'What do you want to build?' })
+    expect(field).toHaveFocus()
+    expect(tabs()).toHaveClass('product-shell__tabs--alone')
+    await user.type(field, 'Shop')
+
+    await openSettings(user)
+    const search = screen.getByLabelText('Find a setting')
+    expect(search).toHaveFocus()
+    expect(tabs()).not.toHaveClass('product-shell__tabs--alone')
+    expect(field).not.toBeVisible()
+    // The start screen is hidden, so the window says what went wrong.
+    await openFolder(user)
+    await waitFor(() => expect(document.querySelector('.product-shell__error')).toHaveTextContent(error))
+    await user.click(screen.getByRole('tab', { name: 'start' }))
+    expect(field).toBeVisible()
+    expect(field).toHaveValue('Shop')
+    expect(screen.getByRole('alert')).toHaveTextContent(error)
+    expect(document.querySelector('.product-shell__error')).toBeNull()
+
+    await openSettings(user)
+    await user.type(search, 'font')
+    project.open = open
+    await openFolder(user)
+    expect(await screen.findByRole('tab', { name: 'map' })).toBeInTheDocument()
+    expect(screen.queryByRole('tab', { name: 'start' })).not.toBeInTheDocument()
+    expect(search).toBeVisible()
+    expect(search).toHaveValue('font')
+  })
+
+  it('leaves the keys to a field that records a shortcut', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await screen.findByRole('button', { name: 'Pages' })
+    await openSettings(user, 'Shortcuts')
+    await user.click(screen.getByText('Chat shortcuts'))
+    await user.click(screen.getByLabelText('Find in chat shortcut'))
+    await user.keyboard('{Control>}b{/Control}')
+    expect(document.getElementById('sidebar')).toBeVisible()
+  })
+
+  it('wears a new theme while it is edited, and asks before it loses a text that was not saved', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER }) })
+    const { api: theme, emit } = stubThemeApi()
+    window.carbonide.theme = theme
+    const text = JSON.stringify({ name: 'Kelp', type: 'dark' })
+    theme.create = vi.fn(async () => {
+      emit(themeState({ themes: [...themeState().themes, KELP] }))
+      return { ok: true, id: 'kelp' } as const
+    })
+    theme.read = vi.fn(async () => ({ ok: true, text, path: '/data/themes/kelp.json' }) as const)
+    const stop = startTheme(theme)
+    const worn = (): string => document.documentElement.style.getPropertyValue('--color-text')
     try {
-      stubApi()
       const user = userEvent.setup()
       render(<ProductWindow />)
       await openSettings(user)
-      const dialog = screen.getByRole('dialog', { name: 'Settings' })
-      expect(getComputedStyle(dialog).maxHeight).toBe('100%')
-      const body = getComputedStyle(dialog.querySelector('.ui-dialog__body')!)
-      expect(body.overflowY).toBe('auto')
-      expect(body.minHeight).toMatch(/^0(px)?$/)
+      await user.click(screen.getByRole('button', { name: 'New theme' }))
+      const field = await screen.findByLabelText('Text of kelp.json')
+      expect(screen.getByRole('tab', { name: 'kelp.json' })).toHaveAttribute('aria-selected', 'true')
+      expect(worn()).toBe(KELP.colors.text)
+      // The map shows how the theme looks there. The settings show the chosen theme.
+      await user.click(screen.getByRole('tab', { name: 'map' }))
+      expect(worn()).toBe(KELP.colors.text)
+      await user.click(screen.getByRole('tab', { name: 'settings' }))
+      expect(worn()).toBe(CARBONIDE_DARK.colors.text)
+
+      await user.click(screen.getByRole('tab', { name: 'kelp.json' }))
+      await user.click(screen.getByRole('button', { name: 'Use this theme' }))
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { dark: 'kelp' } })
+      // False when the page asks to stay.
+      const leaves = (): boolean => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+      expect(leaves()).toBe(true)
+      expect(theme.setUnsaved).not.toHaveBeenCalledWith(true)
+      await user.type(field, 'x')
+      expect(leaves()).toBe(false)
+      expect(theme.setUnsaved).toHaveBeenLastCalledWith(true)
+      await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
+      const question = within(screen.getByRole('dialog', { name: 'Close without saving?' }))
+      await user.click(question.getByRole('button', { name: 'Cancel' }))
+      expect(field).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
+      await user.click(screen.getByRole('button', { name: 'Close anyway' }))
+      expect(screen.queryByRole('tab', { name: 'kelp.json' })).not.toBeInTheDocument()
+      expect(leaves()).toBe(true)
+      expect(theme.setUnsaved).toHaveBeenLastCalledWith(false)
+      expect(worn()).toBe(CARBONIDE_DARK.colors.text)
+
+      // The question goes away, and the tab closes, when a save that was under way is done.
+      let saved: () => void = () => undefined
+      const next = text.replace('Kelp', 'Kelp two')
+      theme.save = vi.fn(
+        () =>
+          new Promise<{ ok: true; text: string; path: string }>((resolve) => {
+            saved = () => resolve({ ok: true, text: next, path: '/data/themes/kelp.json' })
+          })
+      )
+      await openSettings(user)
+      await user.click(screen.getByRole('button', { name: 'New theme' }))
+      fireEvent.change(await screen.findByLabelText('Text of kelp.json'), { target: { value: next } })
+      await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
+      expect(screen.getByRole('dialog', { name: 'Close without saving?' })).toBeInTheDocument()
+      await act(async () => saved())
+      expect(screen.queryByRole('dialog', { name: 'Close without saving?' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'kelp.json' })).not.toBeInTheDocument()
     } finally {
-      style.remove()
+      stop()
+      document.documentElement.removeAttribute('style')
     }
   })
 
@@ -426,8 +562,8 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
     await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
-    await openSettings(user)
-    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
+    await openSettings(user, 'Chat')
+    const dialog = settingsTab()
     await user.click(dialog.getByRole('switch', { name: 'Style Markdown while typing' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { liveMarkdown: false } })
     await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
@@ -437,6 +573,7 @@ describe('ProductWindow', () => {
       await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
       await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
     }
+    await openSettings(user, 'Shortcuts')
     // The same key cannot both send and steer.
     const steer = dialog.getByLabelText(/^Steer instead of queue.* shortcut$/)
     fireEvent.keyDown(steer, { key: 'Enter', ctrlKey: true })
@@ -449,7 +586,6 @@ describe('ProductWindow', () => {
     expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
     await chooseModEnter()
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { sendKey: 'mod-enter' } })
-    await user.click(dialog.getByRole('button', { name: 'Done' }))
 
     await user.type(screen.getByLabelText('Message'), '# One{Enter}Two')
     expect(document.querySelector('.chat-markdown--heading')).toBeNull()
@@ -583,7 +719,7 @@ describe('ProductWindow', () => {
     await user.keyboard('pages node{Enter}')
     expect(lines()).toEqual(['Explain the Pages node'])
 
-    await openSettings(user)
+    await openSettings(user, 'Threads')
     await user.type(screen.getByLabelText('Title model'), 'tiny')
     await waitFor(() =>
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
@@ -669,14 +805,15 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
     expect(await screen.findByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Supervised')
-    await openSettings(user)
-    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
+    await openSettings(user, 'Permissions')
+    const dialog = settingsTab()
     await user.click(dialog.getByRole('combobox', { name: 'Permissions for new chats in this project' }))
     expect(dialog.getAllByRole('option').map((option) => option.textContent)).toEqual(['Supervised', 'Full access'])
     await user.click(dialog.getByRole('option', { name: 'Full access' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({
       permissionMode: { root: '/tmp/mini-next', mode: 'full-access', folder: FOLDER }
     })
+    await openSettings(user, 'Chat')
     for (const [name, key] of [
       ['Read agent messages to a screen reader', 'announceMessages'],
       ['Read the current step to a screen reader', 'announceSteps'],
@@ -687,7 +824,6 @@ describe('ProductWindow', () => {
       expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { [key]: true } })
       expect(box).toBeChecked()
     }
-    await user.click(dialog.getByRole('button', { name: 'Done' }))
     expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
@@ -729,12 +865,11 @@ describe('ProductWindow', () => {
     expect(chat.answer).toHaveBeenLastCalledWith({ chatId: next, requestId: 'b', decision: 'allow' })
     expect(asked()).not.toBeInTheDocument()
 
-    await openSettings(user)
+    await openSettings(user, 'Permissions')
     const box = screen.getByRole('checkbox', { name: 'Let agents start child threads in this project without asking' })
     expect(box).toBeChecked()
     await user.click(box)
     expect(box).not.toBeChecked()
-    await user.click(screen.getByRole('button', { name: 'Done' }))
     await ask('c')
     expect(asked()).toBeInTheDocument()
     expect(chat.answer).toHaveBeenCalledTimes(2)
@@ -829,7 +964,7 @@ describe('ProductWindow', () => {
         })
     )
     await act(async () => emitHeartbeat(3))
-    await openSettings(user)
+    await openSettings(user, 'Chat')
     const box = screen.getByRole('checkbox', { name: 'Show the chat status in the window title' })
     await user.click(box)
     expect(box).toBeChecked()
@@ -1312,6 +1447,11 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('menuitem', { name: menu }))
       await user.click(within(screen.getByRole('menu', { name: menu })).getByRole('menuitem', { name: item }))
     }
+    const openDialog = async (user: User): Promise<void> => {
+      await openSettings(user)
+      await user.click(screen.getByRole('button', { name: 'Add from VS Code' }))
+      expect(await screen.findByText(/^No themes of VS Code/)).toBeInTheDocument()
+    }
     async function openWindow(prepare: () => void = () => undefined) {
       const { emitHeartbeat } = stubApi()
       prepare()
@@ -1358,9 +1498,8 @@ describe('ProductWindow', () => {
       window.carbonide.settings.set = vi.fn(
         () => new Promise<CarbonideSettings>((resolve) => answers.push(() => resolve(DEFAULT_SETTINGS)))
       )
-      await openSettings(user)
+      await openSettings(user, 'Chat')
       await user.click(screen.getByRole('switch', { name: 'Style Markdown while typing' }))
-      await user.click(screen.getByRole('button', { name: 'Done' }))
       await user.keyboard('{Control>}j{/Control}')
       expect(panel('bottom-panel')).not.toBeVisible()
       await act(async () => answers.forEach((answer) => answer()))
@@ -1521,7 +1660,7 @@ describe('ProductWindow', () => {
 
     it('leaves the keyboard to an open dialog', async () => {
       const { user } = await openWindow()
-      await openSettings(user)
+      await openDialog(user)
       await user.keyboard('{Control>}b{/Control}')
       expect(panel('sidebar')).toBeVisible()
     })
@@ -1531,7 +1670,7 @@ describe('ProductWindow', () => {
       await user.type(screen.getByLabelText('Message'), 'Work{Enter}')
       const bar = within(document.querySelector<HTMLElement>('.title-bar')!)
       expect(bar.queryByText('Working')).not.toBeInTheDocument()
-      await openSettings(user)
+      await openSettings(user, 'Chat')
       await user.click(screen.getByRole('checkbox', { name: 'Show the chat status in the window title' }))
       expect(bar.getByText('Working')).toBeInTheDocument()
       expect(document.title).toBe('Working · Carbonide')
@@ -1539,11 +1678,11 @@ describe('ProductWindow', () => {
 
     it('controls the window while a dialog is open, and leaves the dialog and its focus alone', async () => {
       const { user } = await openWindow()
-      await openSettings(user)
+      await openDialog(user)
       const focused = document.activeElement
       await user.click(screen.getByRole('button', { name: 'Minimize' }))
       expect(window.carbonide.frame.control).toHaveBeenCalledExactlyOnceWith('minimize')
-      expect(screen.getByRole('dialog', { name: 'Settings' })).toContainElement(focused as HTMLElement)
+      expect(screen.getByRole('dialog', { name: 'Add from VS Code' })).toContainElement(focused as HTMLElement)
       expect(focused).toHaveFocus()
     })
 
@@ -3109,6 +3248,24 @@ describe('ProductWindow', () => {
       await screen.findByRole('dialog', question)
       publish([run])
       expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
+    })
+
+    it('waits with the restart question until the dialog for VS Code themes is closed', async () => {
+      await showRuns([{ ...run, status: 'running', changed: [], changes: [] }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const question = { name: 'Restart the background process?' }
+      let answer = (_: { ok: false; error: string; restartToken: string }): void => undefined
+      window.carbonide.agentRun.stop = vi.fn().mockReturnValue(new Promise((resolve) => (answer = resolve)))
+      const user = userEvent.setup()
+      await user.click(within(review).getByRole('button', { name: 'Stop' }))
+      await openSettings(user)
+      await user.click(screen.getByRole('button', { name: 'Add from VS Code' }))
+      expect(await screen.findByText(/^No themes of VS Code/)).toBeInTheDocument()
+
+      await act(async () => answer({ ok: false, error: 'The agent did not stop.', restartToken: 'host-1' }))
+      expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      expect(await screen.findByRole('dialog', question)).toBeInTheDocument()
     })
 
     it('drops the restart question of a reviewed run once its agent has closed', async () => {

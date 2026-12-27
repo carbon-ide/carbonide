@@ -11,6 +11,7 @@ import {
   fillTextVariable,
   textOn,
   THEME_COLORS,
+  weakPairs,
   type Theme,
   type ThemeColor
 } from '../../shared/themes'
@@ -44,24 +45,6 @@ function contrastIn(theme: Theme, front: ThemeColor, back: ThemeColor): number {
 
 const byVariable = new Map(THEME_COLORS.map((name) => [`var(${colorVariable(name)})`, name]))
 
-/** The places where text of a color stands on a background that another rule sets. */
-const SURFACES: ThemeColor[] = [
-  'app.background',
-  'panel.background',
-  'map.background',
-  'raised.background',
-  'card.background'
-]
-const PAIRS: Array<[ThemeColor, ThemeColor]> = [
-  ...(['text', 'text.muted', 'keyword', 'string', 'function', 'danger', 'needsYou'] as const).flatMap((front) =>
-    SURFACES.map((back): [ThemeColor, ThemeColor] => [front, back])
-  ),
-  ['text', 'added'],
-  ['text', 'removed'],
-  ['text', 'border'],
-  ['button.text', 'button']
-]
-
 describe('colors of the renderer', () => {
   it('finds the files', () => {
     expect(sources.length).toBeGreaterThan(50)
@@ -93,10 +76,7 @@ describe('colors of the renderer', () => {
 
 describe.each(BUILT_IN_THEMES.map((theme) => [theme.name, theme] as const))('contrast of %s', (_name, theme) => {
   it('is at least 4.5 to 1 for text on every surface', () => {
-    const weak = PAIRS.map(([front, back]) => [front, back, contrastIn(theme, front, back)] as const)
-      .filter(([, , ratio]) => ratio < 4.5)
-      .map(([front, back, ratio]) => `${front} on ${back}: ${ratio.toFixed(2)}`)
-    expect(weak).toEqual([])
+    expect(weakPairs(theme.colors)).toEqual([])
   })
 
   it('is at least 4.5 to 1 in every rule that sets both colors', () => {

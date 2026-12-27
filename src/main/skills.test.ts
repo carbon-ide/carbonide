@@ -11,6 +11,7 @@ import { registerIpc } from './ipc'
 import { testStore } from './mcp.fixtures'
 import { createNewProjects } from './new-projects'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { createThemeFiles } from './theme-files'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => Promise<unknown>>()
@@ -101,10 +102,17 @@ describe('skills IPC', () => {
     registerIpc({
       userDataDir: person,
       host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
+      onUnsavedTheme: () => undefined,
       getWindow: () => null,
       mcp: testStore(person),
       newProjects: createNewProjects({ userDataDir: person, home: person, samplePath: person }),
-      themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
+      themes: {
+        state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
+        folder: person,
+        files: createThemeFiles({ folder: person, themes: () => [], changed: () => undefined }),
+        restoreFolder: vi.fn(),
+        settingsChanged: vi.fn()
+      }
     })
   })
 

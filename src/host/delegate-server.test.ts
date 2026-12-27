@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mcpHeadersStayPrivate } from '../shared/adapters'
+import { parseThemeFile, THEME_COLORS } from '../shared/themes'
 import { createDelegateServer, type DelegateServer, type DelegateTools, type OfferedTools } from './delegate-server'
 
 const servers: DelegateServer[] = []
@@ -87,6 +88,28 @@ describe('createDelegateServer', () => {
       delegating.rpc('a', 'tools/call', { name: 'show_visual', arguments: { html: 'x' } })
     ).resolves.toMatchObject({ error: { code: -32602 } })
     expect(delegating.tools.show).not.toHaveBeenCalled()
+  })
+
+  it('tells an agent the themes folder and a format that Carbonide reads', async () => {
+    const { rpc } = await setup({ delegates: false, visuals: false, themesFolder: '/data/themes' })
+    await expect(rpc('a', 'tools/list')).resolves.toMatchObject({
+      result: { tools: [{ name: 'theme_format', annotations: { readOnlyHint: true } }] }
+    })
+    const { result } = (await rpc('a', 'tools/call', { name: 'theme_format' })) as {
+      result: { content: [{ text: string }]; isError: boolean }
+    }
+    const { text } = result.content[0]
+    expect(result.isError).toBe(false)
+    expect(text).toContain('/data/themes')
+    expect(text).toContain('- on button: button.text')
+    const example = parseThemeFile(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1), 'example.json')
+    expect(example).toMatchObject({ ok: true, notes: [], theme: { type: 'dark', extends: 'carbonide-dark' } })
+    expect(example.ok && Object.keys(example.theme.colors).sort()).toEqual([...THEME_COLORS].sort())
+
+    const other = await setup()
+    await expect(other.rpc('a', 'tools/call', { name: 'theme_format' })).resolves.toMatchObject({
+      error: { code: -32602 }
+    })
   })
 
   it('is only for this computer and for a known token', async () => {

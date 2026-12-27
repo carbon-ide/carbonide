@@ -195,6 +195,7 @@ describe('theme and settings', () => {
   it('keeps a valid last path, recents, and window bounds', () => {
     const parsed = parseSettings({
       theme: { mode: 'dark', light: 'docs', dark: 7 },
+      appearance: { font: 'Fira Code', textSize: 99 },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
       projectsOpenedAt: { '/tmp/mini-next': 5, '/tmp/other': 'today' },
@@ -213,6 +214,7 @@ describe('theme and settings', () => {
 
     expect(parsed).toEqual({
       theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      appearance: { font: 'Fira Code', textSize: 12 },
       composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],

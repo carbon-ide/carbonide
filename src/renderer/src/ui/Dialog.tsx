@@ -15,6 +15,11 @@ import { getFocusable, trapTabKey } from './overlay'
 const JUST_CLOSED_MS = 500
 let closedAt = -Infinity
 
+/** For something else that Escape closed, so a second press does not reach what is behind it. */
+export function noteDialogClosed(): void {
+  closedAt = Date.now()
+}
+
 /** Whether a key press can still be meant for a dialog that is gone. */
 export function dialogJustClosed(): boolean {
   return Date.now() - closedAt < JUST_CLOSED_MS
@@ -76,7 +81,7 @@ export function Dialog({
     ;(focusable[0] ?? root).focus()
 
     return () => {
-      closedAt = Date.now()
+      noteDialogClosed()
       previousFocus.current?.focus()
     }
   }, [open, inline])
