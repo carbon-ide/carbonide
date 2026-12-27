@@ -1,4 +1,5 @@
 import { app, dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
+import { existsSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { IPC_CHANNELS } from '../shared/ipc'
@@ -26,12 +27,24 @@ export function registerThemeIpc(
 ): void {
   const { folder, files, state, restoreFolder } = context.themes
 
+  /** The user may have deleted the folder while the app was open. */
+  const inFolder = (make: () => ThemeMade): ThemeMade => {
+    if (!existsSync(folder)) {
+      try {
+        restoreFolder()
+      } catch {
+        return { ok: false, error: 'The themes folder could not be made.' }
+      }
+    }
+    return make()
+  }
+
   ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
     // The page waits for this, so it never paints with other colors first.
     event.returnValue = state()
   })
 
-  ipcMain.handle(IPC_CHANNELS.themeCreate, (): ThemeMade => files.create(state().active))
+  ipcMain.handle(IPC_CHANNELS.themeCreate, (): ThemeMade => inFolder(() => files.create(state().active)))
 
   ipcMain.handle(
     IPC_CHANNELS.themeRead,
@@ -111,7 +124,7 @@ export function registerThemeIpc(
       return converted
     }
     const { theme, matched, notes } = converted
-    const added = files.add(theme)
+    const added = inFolder(() => files.add(theme))
     if (!added.ok) {
       return added
     }

@@ -109,6 +109,14 @@ describe('theme IPC', () => {
     await vi.waitFor(() => expect(names()).toContain('Kelp two'), wait)
   })
 
+  it('makes and adds themes after the themes folder was deleted', async () => {
+    const [listed] = (await call(IPC_CHANNELS.themeListVsCode)) as Array<{ key: string }>
+    rmSync(themesFolder(dir), { recursive: true })
+    expect(await call(IPC_CHANNELS.themeCreate)).toEqual({ ok: true, id: 'carbonide-dark-copy' })
+    rmSync(themesFolder(dir), { recursive: true })
+    expect(await call(IPC_CHANNELS.themeAddVsCode, listed?.key)).toMatchObject({ ok: true, theme: { id: 'nord' } })
+  })
+
   it('adds a VS Code theme from the list or from a file', async () => {
     const [listed] = (await call(IPC_CHANNELS.themeListVsCode)) as Array<{ key: string }>
     const added = (await call(IPC_CHANNELS.themeAddVsCode, listed?.key)) as ThemeImported
