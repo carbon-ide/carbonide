@@ -86,7 +86,8 @@ export function TitleBar({
   project: string | null
   /** What the palette can do now. */
   searches: string
-  shown: Record<Panel, boolean>
+  /** The open panels. Null while there is no project, because no panel can open then. */
+  shown: Record<Panel, boolean> | null
   onToggle: (panel: Panel) => void
   onOpenPalette: () => void
 }): ReactElement {
@@ -120,8 +121,11 @@ export function TitleBar({
             <IconButton
               key={panel}
               label={label}
-              title={`${shown[panel] ? 'Hide' : 'Show'} the ${label.toLowerCase()}`}
-              aria-pressed={shown[panel]}
+              title={
+                shown ? `${shown[panel] ? 'Hide' : 'Show'} the ${label.toLowerCase()}` : `${label}, once a project is open`
+              }
+              aria-pressed={shown?.[panel] ?? false}
+              disabled={!shown}
               onClick={() => onToggle(panel)}
             >
               <Icon size={16} />
