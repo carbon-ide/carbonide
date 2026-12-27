@@ -187,36 +187,44 @@ function formatSize(size: number): string {
 
 const JSON_TOKEN = /"[^"\\]*(?:\\.[^"\\]*)*"|[{}[\],:]|[^\s{}[\],:"]+/g
 
+/** The spaces before the lines grow with the depth, so a small file with many levels can become a huge text. */
+const MAX_JSON_DEPTH = 200
+const MAX_JSON_LENGTH = 2 * 1024 * 1024
+
 /**
- * Indents JSON, or returns null for other text. The values stay as they are written, because a parsed file loses the
- * digits of long numbers, keys that are there twice, and the order of keys that are numbers.
+ * Indents JSON, or returns null for other text and for JSON above the limits. The values stay as they are written,
+ * because a parsed file loses the digits of long numbers, keys that are there twice, and the order of keys that are
+ * numbers.
  */
 export function prettyJson(text: string): string | null {
   try {
     JSON.parse(text)
+    let pretty = ''
+    let depth = 0
+    let last = ''
+    for (const [token] of text.matchAll(JSON_TOKEN)) {
+      const closes = token === '}' || token === ']'
+      const afterOpen = last === '{' || last === '['
+      if (closes) {
+        depth -= 1
+      }
+      // An empty object or list stays on one line.
+      if (closes ? !afterOpen : afterOpen || last === ',') {
+        pretty += `\n${'  '.repeat(depth)}`
+      }
+      pretty += token === ':' ? ': ' : token
+      if (token === '{' || token === '[') {
+        depth += 1
+      }
+      if (depth > MAX_JSON_DEPTH || pretty.length > MAX_JSON_LENGTH) {
+        return null
+      }
+      last = token
+    }
+    return pretty
   } catch {
     return null
   }
-  const parts: string[] = []
-  let depth = 0
-  let last = ''
-  for (const [token] of text.matchAll(JSON_TOKEN)) {
-    const closes = token === '}' || token === ']'
-    const afterOpen = last === '{' || last === '['
-    if (closes) {
-      depth -= 1
-    }
-    // An empty object or list stays on one line.
-    if (closes ? !afterOpen : afterOpen || last === ',') {
-      parts.push(`\n${'  '.repeat(depth)}`)
-    }
-    parts.push(token === ':' ? ': ' : token)
-    if (token === '{' || token === '[') {
-      depth += 1
-    }
-    last = token
-  }
-  return parts.join('')
 }
 
 /** The file as it is meant to be read. Null for a file that has only its source. */

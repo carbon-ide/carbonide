@@ -91,6 +91,15 @@ describe('prettyJson', () => {
       '{\n  "b": 1234567890123456789,\n  "1": 1.0,\n  "b": 2\n}'
     )
   })
+
+  it('gives up on many levels and on a long result', () => {
+    const nested = (depth: number): string => '['.repeat(depth) + ']'.repeat(depth)
+    expect(prettyJson(nested(200))).not.toBeNull()
+    expect(prettyJson(nested(201))).toBeNull()
+    // Indented, this would be longer than a string can be.
+    expect(prettyJson(nested(20_000))).toBeNull()
+    expect(prettyJson(JSON.stringify('x'.repeat(2 * 1024 * 1024)))).toBeNull()
+  })
 })
 
 describe('parseCsv', () => {

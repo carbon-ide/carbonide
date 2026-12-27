@@ -407,6 +407,9 @@ describe('the files of a run', () => {
 
     await show('json', { text: '{"a":[1]}' })
     expect(pane().getByText(/"a": \[/).textContent).toBe('{\n  "a": [\n    1\n  ]\n}')
+    const deep = '['.repeat(20_000) + ']'.repeat(20_000)
+    await show('json', { text: deep })
+    expect(pane().getByText(deep).closest('.diff__cell')).not.toBeNull()
 
     await show('html', { text: '<script>x</script>' })
     const page = pane().getByTitle('Preview of app/page.tsx')
