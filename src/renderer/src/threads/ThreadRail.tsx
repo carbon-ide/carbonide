@@ -47,6 +47,8 @@ export function ThreadRail({
   onHideRunError,
   onHideCopyQuestion,
   onRunAction,
+  mapFiles,
+  onShowOnMap,
   notice
 }: {
   api: CarbonideApi | undefined
@@ -76,6 +78,10 @@ export function ThreadRail({
   onHideRunError: (runId: string) => void
   onHideCopyQuestion: (runId: string) => void
   onRunAction: (run: AgentRunSnapshot, action: RunAction, copyQuestionShown?: boolean) => void
+  /** The paths of the files that have a card on the map. */
+  mapFiles?: ReadonlySet<string>
+  /** Brings the cards of these files on screen. */
+  onShowOnMap?: (files: string[]) => void
   notice: (text: string) => void
 }): ReactElement {
   const state = open?.state ?? null
@@ -215,6 +221,13 @@ export function ThreadRail({
   const worksIn = (of: Chat, run: AgentRunSnapshot): boolean => run.cwd === folderOf(of)
   const reviewedChat = [chat, sideChat].find(({ activeId }) => activeId !== null && activeId === reviewed?.id)
   const takesComments = !reviewRun || (reviewedChat !== undefined && worksIn(reviewedChat, reviewRun))
+  const showOnMap = ({ settled, projectRoot, canonicalRoot, changes }: AgentRunSnapshot): (() => void) | undefined => {
+    const files =
+      !settled && root !== null && (projectRoot === root || canonicalRoot === root)
+        ? changes.map(({ path }) => path).filter((path) => mapFiles?.has(path))
+        : []
+    return onShowOnMap && files.length > 0 ? () => onShowOnMap(files) : undefined
+  }
   const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
@@ -235,6 +248,7 @@ export function ThreadRail({
         onRunAction(run, action, copyQuestionShown)
       }}
       onReview={canReview && of.activeId ? () => of.activeId && openReview(of.activeId, { runId: run.id }) : undefined}
+      onShowOnMap={showOnMap(run)}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.

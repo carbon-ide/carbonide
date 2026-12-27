@@ -1,8 +1,11 @@
 import { useState, type ReactElement } from 'react'
 import { pathProblem } from '../../shared/chat'
+import type { ChangedLines } from '../../shared/agent-runs'
 import type { AgentRunSnapshot } from '../../shared/ipc'
+import { LineCounts } from './ChatSteps'
 import { CommentForm } from './CommentForm'
-import { Button } from './ui'
+import { Button, IconButton } from './ui'
+import { ChatIcon } from './ui/icons/Icon'
 
 export type RunAction = 'stop' | 'accept' | 'discard'
 
@@ -35,6 +38,25 @@ export function HiddenRunMessage({ run, text, onHide }: RunMessage & { onHide: (
   )
 }
 
+/** All changed lines of a run, or null when none could be counted. */
+function totalLines({ changes }: AgentRunSnapshot): ChangedLines | null {
+  const counted = changes.flatMap(({ lines }) => (lines ? [lines] : []))
+  return counted.length === 0
+    ? null
+    : {
+        added: counted.reduce((sum, { added }) => sum + added, 0),
+        removed: counted.reduce((sum, { removed }) => sum + removed, 0)
+      }
+}
+
+function reviewTitle({ settled, status, changes }: AgentRunSnapshot): string {
+  if (settled) {
+    return settled === 'accepted' ? 'Changes accepted' : 'Changes discarded'
+  }
+  const files = changes.length === 0 ? 'No files' : changes.length === 1 ? '1 file' : `${changes.length} files`
+  return status === 'running' ? `${files} changed so far` : `${files} to review`
+}
+
 /** The isolated edits of one agent run, with the choice to accept or discard them. */
 export function RunReview({
   run,
@@ -45,7 +67,8 @@ export function RunReview({
   onHideError,
   onComment,
   onAction,
-  onReview
+  onReview,
+  onShowOnMap
 }: {
   run: AgentRunSnapshot
   busy: boolean
@@ -61,6 +84,8 @@ export function RunReview({
   onAction: (action: RunAction, copyQuestionShown?: boolean) => void
   /** Opens the changes of the run. Absent when they cannot be shown. */
   onReview?: () => void
+  /** Shows the changed files on the map. Absent when the map has none of them. */
+  onShowOnMap?: () => void
 }): ReactElement {
   /** The changed file that the user is commenting on. */
   const [commenting, setCommenting] = useState<string | null>(null)
@@ -68,13 +93,10 @@ export function RunReview({
   const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
   /** Only the message about the refs is left of the run. */
   const keptForRefs = run.settled !== null && run.refsKept === true && !run.copyLeft && !keptForBackups
-  return (
-    <section className="product-shell__run" aria-label="Agent run review">
-      {run.warning ? (
-        <p className="product-shell__run-warning" role="alert">
-          {run.warning}
-        </p>
-      ) : null}
+  /** Nothing about this run needs an explanation, so where it works stays folded away. */
+  const usual = !run.settled && !run.warning && !run.acceptUnreadable && !run.projectMissing && canAccept
+  const about = (
+    <>
       <p className="product-shell__run-project">{run.projectRoot}</p>
       {keptForRefs || (keptForBackups && !run.copyLeft) ? null : <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>}
       <p className="product-shell__run-copy">
@@ -96,11 +118,37 @@ export function RunReview({
                   ? 'Review the isolated edits, then accept or discard.'
                   : 'To accept the isolated edits, open the project first. You can discard them here.'}
       </p>
+    </>
+  )
+  const total = totalLines(run)
+  return (
+    <section className="product-shell__run" aria-label="Agent run review">
+      <div className="product-shell__run-head">
+        <h3 className="product-shell__run-title">{reviewTitle(run)}</h3>
+        {total ? (
+          <span className="product-shell__run-lines">
+            <LineCounts lines={total} />
+          </span>
+        ) : null}
+      </div>
+      {run.warning ? (
+        <p className="product-shell__run-warning" role="alert">
+          {run.warning}
+        </p>
+      ) : null}
       {run.changes.length > 0 ? (
         <ul className="product-shell__run-files">
-          {run.changes.map(({ kind, path }) => (
+          {run.changes.map(({ kind, path, lines }) => (
             <li key={path}>
-              {kind} {path}
+              <span className="product-shell__run-file">
+                {kind} {path}
+              </span>
+              {/* With one file, the total above is the same. */}
+              {lines && run.changes.length > 1 ? (
+                <span className="product-shell__run-lines">
+                  <LineCounts lines={lines} />
+                </span>
+              ) : null}
               {run.settled || !onComment ? null : commenting === path ? (
                 <CommentForm
                   label={`Comment on ${path}`}
@@ -112,21 +160,33 @@ export function RunReview({
                   onCancel={() => setCommenting(null)}
                 />
               ) : (
-                <Button
-                  size="small"
-                  kind="ghost"
-                  aria-label={`Comment on ${path}`}
+                <IconButton
+                  label={`Comment on ${path}`}
                   disabled={pathProblem(path) !== null}
-                  title={pathProblem(path) ?? undefined}
+                  title={pathProblem(path) ?? 'Comment'}
                   onClick={() => setCommenting(path)}
                 >
-                  Comment
-                </Button>
+                  <ChatIcon size={12} />
+                </IconButton>
               )}
             </li>
           ))}
         </ul>
       ) : null}
+      {usual ? null : about}
+      <div className="product-shell__run-more">
+        {usual ? (
+          <details className="product-shell__run-about">
+            <summary>About this run</summary>
+            {about}
+          </details>
+        ) : null}
+        {onReview && !run.settled ? (
+          <Button kind="ghost" size="small" onClick={onReview}>
+            Open changes
+          </Button>
+        ) : null}
+      </div>
       {error ? <RunErrorText text={error} onHide={onHideError} /> : null}
       {copyQuestion ? (
         <p className="product-shell__error" role="alert">
@@ -134,28 +194,32 @@ export function RunReview({
         </p>
       ) : null}
       <div className="product-shell__run-actions">
-        {onReview && !run.settled ? (
-          <Button kind="secondary" size="small" onClick={onReview}>
-            Open changes
+        {onShowOnMap ? (
+          <Button kind="secondary" size="small" onClick={onShowOnMap}>
+            Show on map
           </Button>
         ) : null}
-        {run.settled ? null : run.status === 'running' ? (
-          <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
-            Stop
+        <span className="product-shell__run-decide">
+          {!run.settled && run.status === 'running' ? (
+            <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
+              Stop
+            </Button>
+          ) : null}
+          <Button
+            // Remove copy deletes edits for good that were not accepted.
+            kind={run.settled && !keptForBackups && !keptForRefs ? 'danger' : 'secondary'}
+            size="small"
+            disabled={busy}
+            onClick={() => onAction('discard', copyQuestion !== undefined)}
+          >
+            {keptForBackups || keptForRefs ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
           </Button>
-        ) : run.acceptUnreadable || !canAccept ? null : (
-          <Button kind="primary" size="small" disabled={busy} onClick={() => onAction('accept')}>
-            Accept
-          </Button>
-        )}
-        <Button
-          kind={keptForBackups || keptForRefs ? 'secondary' : 'danger'}
-          size="small"
-          disabled={busy}
-          onClick={() => onAction('discard', copyQuestion !== undefined)}
-        >
-          {keptForBackups || keptForRefs ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
-        </Button>
+          {run.settled || run.status === 'running' || run.acceptUnreadable || !canAccept ? null : (
+            <Button kind="primary" size="small" disabled={busy} onClick={() => onAction('accept')}>
+              Accept
+            </Button>
+          )}
+        </span>
       </div>
     </section>
   )

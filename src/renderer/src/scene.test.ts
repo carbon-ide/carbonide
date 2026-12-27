@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { isGraph, type Graph, type GraphGroup, type GraphNode } from '../../shared/graph'
-import { ROOT_FEATURE, Scene } from './scene'
+import { filesOnMap, ROOT_FEATURE, Scene } from './scene'
 
 function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'label'>): GraphNode {
   return {
@@ -449,6 +449,30 @@ describe('Scene', () => {
       groups: withoutLib.groups.filter((group) => group.parent !== 'cap:shared' && group.id !== 'cap:shared')
     })
     expect(scene.focus()).toEqual({ type: 'app' })
+  })
+
+  it('reveals files at the deepest level that has a card for each of them', () => {
+    const scene = new Scene(fixtureGraph())
+    expect(filesOnMap(scene.graph).has('app/page.tsx')).toBe(true)
+    expect(filesOnMap(scene.graph).has('package.json')).toBe(false)
+
+    const lib = scene.graph.nodes.find((item) => item.group === 'feat:shared:lib')!
+    const component = scene.graph.nodes.find((item) => item.group === 'feat:shared:components')!
+    expect(scene.reveal([lib.file!])).toEqual([lib.id])
+    expect(scene.focus()).toEqual({ type: 'feature', cap: 'shared', key: 'lib' })
+    expect(scene.visibleIds()).toContain(lib.id)
+    expect(scene.crumbs()).toHaveLength(3)
+
+    const both = scene.reveal([lib.file!, component.file!, 'package.json'])
+    expect(both.sort()).toEqual(['feat:shared:components', 'feat:shared:lib'])
+    expect(scene.focus()).toEqual({ type: 'cap', cap: 'shared' })
+
+    expect(scene.reveal([lib.file!, 'app/page.tsx']).sort()).toEqual(['cap:pages', 'cap:shared'])
+    expect(scene.focus()).toEqual({ type: 'app' })
+
+    scene.reveal([lib.file!])
+    expect(scene.reveal(['package.json'])).toEqual([])
+    expect(scene.focus()).toEqual({ type: 'feature', cap: 'shared', key: 'lib' })
   })
 
   it('keeps Next.js grouping strings out of the canvas', () => {

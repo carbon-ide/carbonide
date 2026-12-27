@@ -34,6 +34,11 @@ export type GroupInfo = {
   snippet: string
 }
 
+/** The files that `reveal` can show. */
+export function filesOnMap(graph: Graph): ReadonlySet<string> {
+  return new Set(graph.nodes.flatMap(({ kind, file, group }) => (isFileLevel(kind) && file && group ? [file] : [])))
+}
+
 export class Scene {
   graph: Graph
   stack: Focus[]
@@ -129,6 +134,36 @@ export class Scene {
       this.stack = this.stack.slice(0, index + 1)
       this.activateCanvas(this.canvasKey())
     }
+  }
+
+  /**
+   * Goes to the deepest level that has a card for each of the files, and returns those cards. Files of one feature show
+   * as themselves, and files of several features as the groups that hold them.
+   */
+  reveal(files: readonly string[]): string[] {
+    const wanted = new Set(files)
+    const places = this.graph.nodes.flatMap((node) => {
+      const group = isFileLevel(node.kind) && node.file && wanted.has(node.file) && node.group
+      const feature = group ? groupById(this.graph, group) : undefined
+      const focus = feature && featureFocus(this.graph, feature)
+      return focus ? [{ ...focus, node: node.id, group: feature.id }] : []
+    })
+    const [first] = places
+    if (!first) {
+      return []
+    }
+    this.stack = [{ type: 'app' }]
+    let level: 'cap' | 'group' | 'node' = 'cap'
+    if (places.every(({ cap }) => cap === first.cap)) {
+      this.stack.push({ type: 'cap', cap: first.cap })
+      level = 'group'
+      if (places.every(({ key }) => key === first.key)) {
+        this.stack.push({ type: 'feature', cap: first.cap, key: first.key })
+        level = 'node'
+      }
+    }
+    this.activateCanvas(this.canvasKey())
+    return [...new Set(places.map((place) => (level === 'cap' ? `cap:${place.cap}` : place[level])))]
   }
 
   crumbs(): Crumb[] {

@@ -32,8 +32,12 @@ vi.mock('./GraphCanvas', () => ({
     briefs,
     layout,
     layoutEpoch,
+    visible,
+    reveal,
     onLayoutChange
   }: {
+    visible?: boolean
+    reveal?: { files: string[] } | null
     snapshot: GraphSnapshot
     briefs?: BriefSnapshot | null
     layout?: { canvases?: Record<string, Record<string, [number, number]>> }
@@ -44,6 +48,7 @@ vi.mock('./GraphCanvas', () => ({
     const [resetOutcome, setResetOutcome] = useState('')
     return (
       <div>
+        {reveal ? <p>{`Map ${visible ? 'shows' : 'hides'} ${reveal.files.join(', ')}`}</p> : null}
         {scene.visibleIds().map((id) => (
           <button key={id} type="button">
             {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
@@ -2955,6 +2960,20 @@ describe('ProductWindow', () => {
       await userEvent.click(await screen.findByRole('button', { name: 'Open a folder' }))
       return (next) => act(() => publish?.({ runs: next }))
     }
+
+    it('shows the changed files on the map, also from another tab', async () => {
+      const publish = await showRuns([run])
+      const user = userEvent.setup()
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      await screen.findByRole('button', { name: 'Pages' })
+      // None of the files has a card.
+      expect(within(review).queryByRole('button', { name: 'Show on map' })).not.toBeInTheDocument()
+
+      publish([{ ...run, changes: [...run.changes, { path: 'lib/greet.ts', kind: 'edited' as const }] }])
+      await openSettings(user)
+      await user.click(within(review).getByRole('button', { name: 'Show on map' }))
+      expect(screen.getByText('Map shows lib/greet.ts')).toBeVisible()
+    })
 
     it('names the backups until the user dismisses them', async () => {
       const warning = 'The edits were applied. The agent’s version replaced other changes in a.txt.'

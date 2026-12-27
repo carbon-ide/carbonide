@@ -32,13 +32,15 @@ type GraphCanvasProps = {
   layoutEpoch?: number
   /** False while another tab covers the map. */
   visible?: boolean
+  /** Files to bring on screen. Each new object does it once. */
+  reveal?: { files: string[] } | null
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
 }
 
 function sceneNodes(
   scene: Scene,
   briefs: BriefSnapshot | null,
-  selectedId: string | null,
+  selected: readonly string[],
   onActivate: (id: string) => void
 ): CarbonFlowNode[] {
   const ids = scene.visibleIds()
@@ -60,7 +62,7 @@ function sceneNodes(
         title: group?.label ?? node?.label ?? id,
         kind: group?.kind ?? node?.kind,
         content: contentOf(id),
-        selected: selectedId === id,
+        selected: selected.includes(id),
         onActivate: () => onActivate(id)
       }
     }
@@ -98,12 +100,13 @@ function GraphCanvasInner({
   layout,
   layoutEpoch = 0,
   visible = true,
+  reveal = null,
   onLayoutChange
 }: GraphCanvasProps): ReactElement {
   const sceneRef = useRef(new Scene(snapshot.graph))
   const [nodes, setNodes] = useState<CarbonFlowNode[]>([])
   const [edges, setEdges] = useState<Edge[]>([])
-  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selected, setSelected] = useState<readonly string[]>([])
   const [fitToken, setFitToken] = useState(0)
   const [canReset, setCanReset] = useState(false)
   const { fitView } = useReactFlow()
@@ -115,28 +118,30 @@ function GraphCanvasInner({
   const lastGeneration = useRef(0)
   const lastHostId = useRef<string | null>(null)
   const lastFit = useRef(-1)
-  const selectedIdRef = useRef<string | null>(null)
+  const selectedRef = useRef<readonly string[]>([])
+  // The map can open again later, and an old request must not move it then.
+  const revealed = useRef(reveal)
   const canvasRevision = useRef<Record<string, number>>({})
   const briefsRef = useRef<BriefSnapshot | null>(null)
-  selectedIdRef.current = selectedId
+  selectedRef.current = selected
   briefsRef.current = briefs
 
   const activate = useCallback((id: string) => {
     const scene = sceneRef.current
-    setSelectedId(id)
+    setSelected([id])
     scene.drill(id)
     scene.ensureLayout()
-    syncFlowRef.current(id)
+    syncFlowRef.current([id])
     setCanReset(scene.hasMovedCards())
     requestFitRef.current()
   }, [])
 
   const persistRef = useRef<() => void>(() => undefined)
-  const syncFlowRef = useRef<(selected: string | null) => void>(() => undefined)
+  const syncFlowRef = useRef<(selected: readonly string[]) => void>(() => undefined)
   const requestFitRef = useRef<() => void>(() => undefined)
 
   const syncFlow = useCallback(
-    (selected: string | null) => {
+    (selected: readonly string[]) => {
       const scene = sceneRef.current
       setNodes(sceneNodes(scene, briefsRef.current, selected, activate))
       setEdges(sceneEdges(scene))
@@ -154,7 +159,7 @@ function GraphCanvasInner({
     if (rootChanged || loadedEpoch.current !== layoutEpoch) {
       if (rootChanged) {
         scene.stack = [{ type: 'app' }]
-        setSelectedId(null)
+        setSelected([])
       }
       scene.loadCanvases(layout.canvases)
       scene.replaceGraph(snapshot.graph)
@@ -164,7 +169,7 @@ function GraphCanvasInner({
       lastHostId.current = snapshot.hostId
       scene.ensureLayout()
       setCanReset(scene.hasMovedCards())
-      syncFlow(rootChanged ? null : selectedIdRef.current)
+      syncFlow(rootChanged ? [] : selectedRef.current)
       requestFit()
       return
     }
@@ -174,7 +179,7 @@ function GraphCanvasInner({
       lastHostId.current = snapshot.hostId
       scene.ensureLayout()
       setCanReset(scene.hasMovedCards())
-      syncFlow(selectedIdRef.current)
+      syncFlow(selectedRef.current)
       requestFit()
     }
   }, [
@@ -187,6 +192,21 @@ function GraphCanvasInner({
     snapshot.root,
     syncFlow
   ])
+
+  useEffect(() => {
+    if (!reveal || reveal === revealed.current) {
+      return
+    }
+    revealed.current = reveal
+    const scene = sceneRef.current
+    const cards = scene.reveal(reveal.files)
+    if (cards.length > 0) {
+      setSelected(cards)
+      setCanReset(scene.hasMovedCards())
+      syncFlow(cards)
+      requestFit()
+    }
+  }, [requestFit, reveal, syncFlow])
 
   // Only the cards whose content differs are replaced, so nothing moves, also during a drag.
   useEffect(() => {
@@ -253,9 +273,9 @@ function GraphCanvasInner({
       canvasRevision.current[canvas] = (canvasRevision.current[canvas] ?? 0) + 1
       void persist().catch(() => undefined)
       setCanReset(scene.hasMovedCards())
-      syncFlow(selectedId)
+      syncFlow(selected)
     },
-    [persist, selectedId, syncFlow]
+    [persist, selected, syncFlow]
   )
 
   const resetLayout = useCallback(() => {
@@ -266,7 +286,7 @@ function GraphCanvasInner({
     canvasRevision.current[canvas] = revision
     scene.resetLayout()
     setCanReset(false)
-    syncFlow(selectedId)
+    syncFlow(selected)
     requestFit()
     void persist().catch(() => {
       if ((canvasRevision.current[canvas] ?? 0) !== revision) {
@@ -274,10 +294,10 @@ function GraphCanvasInner({
       }
       scene.loadCanvases({ ...scene.snapshotCanvases(), [canvas]: previous })
       setCanReset(scene.hasMovedCards())
-      syncFlow(selectedIdRef.current)
+      syncFlow(selectedRef.current)
       requestFit()
     })
-  }, [persist, requestFit, selectedId, syncFlow])
+  }, [persist, requestFit, selected, syncFlow])
 
   const crumbs = sceneRef.current.crumbs()
 
@@ -296,7 +316,7 @@ function GraphCanvasInner({
                     scene.jump(crumb.index)
                     scene.ensureLayout()
                     setCanReset(scene.hasMovedCards())
-                    syncFlow(selectedId)
+                    syncFlow(selected)
                     requestFit()
                   }
           }))}

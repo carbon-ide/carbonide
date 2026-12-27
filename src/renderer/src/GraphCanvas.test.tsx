@@ -147,6 +147,27 @@ describe('GraphCanvas', () => {
     expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
   })
 
+  it('goes to changed files once for each request', async () => {
+    const map = (reveal: { files: string[] } | null): ReactElement => (
+      <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} reveal={reveal} onLayoutChange={vi.fn()} />
+    )
+    const view = render(map(null))
+    await screen.findByText('Pages')
+    const request = { files: ['lib/greet.ts'] }
+    view.rerender(map(request))
+    const selected = () => flowNodes?.filter(({ data }) => data.selected).map(({ id }) => id)
+    await waitFor(() => expect(selected()).toEqual(['file:lib/greet.ts']))
+
+    // The person goes on from there, and the same request does not pull them back.
+    fireEvent.click(screen.getByRole('button', { name: 'App' }))
+    await waitFor(() => expect(flowNodes?.map(({ id }) => id)).toContain('cap:pages'))
+    view.rerender(map(request))
+    expect(flowNodes?.map(({ id }) => id)).toContain('cap:pages')
+
+    view.rerender(map({ files: ['lib/greet.ts', 'app/page.tsx'] }))
+    await waitFor(() => expect(selected()?.sort()).toEqual(['cap:pages', 'cap:shared']))
+  })
+
   it('keeps showing the same part of the map when the center changes size', async () => {
     const observers = new Map<Element, () => void>()
     vi.stubGlobal(

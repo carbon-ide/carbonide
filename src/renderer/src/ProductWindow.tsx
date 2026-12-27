@@ -25,6 +25,7 @@ import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
 import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
+import { filesOnMap } from './scene'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
@@ -194,6 +195,12 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
+  const mapFiles = useMemo(() => (mapShown ? filesOnMap(graph.graph) : undefined), [graph, mapShown])
+  const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
+  const showOnMap = (files: string[]): void => {
+    setTab(MAP_TAB)
+    setReveal({ files })
+  }
   const skillsRoot = mapShown ? projectRoot : null
   const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
@@ -1029,6 +1036,7 @@ export function ProductWindow(): ReactElement {
         layout={layout}
         layoutEpoch={layoutEpoch}
         visible={tab === MAP_TAB}
+        reveal={reveal}
         onLayoutChange={saveLayout}
       />
     ) : (
@@ -1266,6 +1274,8 @@ export function ProductWindow(): ReactElement {
             onHideRunError={clearRunError}
             onHideCopyQuestion={clearCopyQuestion}
             onRunAction={runAction}
+            mapFiles={mapFiles}
+            onShowOnMap={showOnMap}
             notice={pushLine}
           />
         </div>
