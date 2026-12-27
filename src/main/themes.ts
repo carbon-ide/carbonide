@@ -76,24 +76,30 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
         )
         continue
       }
-      const read = readContainedFile(folder, join(folder, fileName), { maxBytes: MAX_THEME_BYTES })
-      if (read.status === 'missing') {
-        continue
-      }
       fileNames.set(id, fileName)
       let error: string
-      if (read.status === 'ok') {
-        const parsed = parseThemeFile(read.text, fileName)
-        if (parsed.ok) {
-          nextFiles.set(id, parsed.theme)
-          problems.push(...parsed.notes)
+      try {
+        const read = readContainedFile(folder, join(folder, fileName), { maxBytes: MAX_THEME_BYTES })
+        if (read.status === 'missing') {
           continue
         }
-        error = parsed.error
-      } else if (read.status === 'too-large') {
-        error = `${fileName}: the file is larger than ${MAX_THEME_BYTES / 1024} KB.`
-      } else {
-        error = `${fileName}: the file cannot be read, or it is a link that leads out of the themes folder.`
+        if (read.status === 'ok') {
+          const parsed = parseThemeFile(read.text, fileName)
+          if (parsed.ok) {
+            nextFiles.set(id, parsed.theme)
+            problems.push(...parsed.notes)
+            continue
+          }
+          error = parsed.error
+        } else if (read.status === 'too-large') {
+          error = `${fileName}: the file is larger than ${MAX_THEME_BYTES / 1024} KB.`
+        } else {
+          error = `${fileName}: the file cannot be read, or it is a link that leads out of the themes folder.`
+        }
+      } catch (failure) {
+        // The themes are read before the window opens, so no file may stop the app.
+        console.error(`The theme file ${fileName} could not be read.`, failure)
+        error = `${fileName}: the file cannot be read.`
       }
       broken.add(id)
       const last = files.get(id)
