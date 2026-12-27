@@ -30,7 +30,7 @@ import { useThreads, type ThreadsOptions } from './useThreads'
 export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
 
 /** Saves like the main process does: as JSON, and only what it can read back. */
-export function memoryStore(saved: Record<string, ThreadStore> = {}) {
+export function memoryStore(saved: Record<string, ThreadStore & Pick<ThreadsChange, 'pages'>> = {}) {
   const write = (key: string, change: ThreadsChange): void => {
     const copy: unknown = JSON.parse(JSON.stringify(change))
     if (!isThreadsChange(copy)) {
@@ -45,13 +45,15 @@ export function memoryStore(saved: Record<string, ThreadStore> = {}) {
       }
       return thread
     })
-    saved[key] = { ...index, threads }
+    const pages = { ...saved[key]?.pages, ...copy.pages }
+    saved[key] = { ...index, threads, ...(Object.keys(pages).length > 0 ? { pages } : {}) }
   }
   return {
     saved,
     load: vi.fn<ThreadsApi['load']>(async (root) => ({
       key: root,
       store: saved[root] ?? EMPTY_THREAD_STORE,
+      pages: saved[root]?.pages,
       notices: [],
       writable: true
     })),

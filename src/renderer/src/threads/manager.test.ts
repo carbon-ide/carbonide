@@ -420,6 +420,37 @@ describe('a restart', () => {
     expect(cut).toMatchObject({ kind: 'tool', status: 'stopped' })
   })
 
+  it('saves a long page once, however often it is shown and its thread is saved', async () => {
+    const page = `<p>Cart</p>${'x'.repeat(50_000)}`
+    const visual = `<p>Sales</p>${'y'.repeat(50_000)}`
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    for (const callId of ['a', 'b']) {
+      before.emit(id, { type: 'tool', callId, name: 'cart', target: null })
+      before.emit(id, { type: 'tool.ended', callId, status: 'completed', output: '' })
+      before.emit(id, { type: 'app', callId, app: { server: 'shop', tool: 'cart', input: {}, html: page, result: null } })
+    }
+    before.emit(id, { type: 'visual', title: 'Sales', html: visual, text: 'Sales' })
+    before.manager.flush()
+    const [, first] = before.store.flush.mock.lastCall ?? []
+    expect(Object.values(first?.pages ?? {})).toEqual([page, visual])
+    before.emit(id, { type: 'text', text: 'Done' })
+    before.manager.flush()
+    const [, second] = before.store.flush.mock.lastCall ?? []
+    expect(JSON.stringify(second).length).toBeLessThan(10_000)
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    const [, one, two, shown] = after.get(id).items
+    expect(one).toMatchObject({ app: { html: page } })
+    expect(two).toMatchObject({ app: { html: page } })
+    expect(shown).toMatchObject({ kind: 'visual', html: visual })
+    // The next launch knows which pages are saved.
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.flush()
+    expect(after.store.flush.mock.lastCall?.[1].changed).toHaveLength(1)
+    expect(after.store.flush.mock.lastCall?.[1]).not.toHaveProperty('pages')
+  })
+
   it('goes on with the request of a thread that a limit stopped before the restart', async () => {
     const before = await setup()
     const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]

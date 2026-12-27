@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,11 +6,19 @@ import {
   EMPTY_DRAFT,
   EMPTY_THREAD_STORE,
   isThreadsChange,
+  pageReference,
   type Thread,
   type ThreadsChange
 } from '../shared/threads'
 import { folderHash } from './layout'
-import { readProjectThreads, threadFilePath, threadsFolder, threadsIndexPath, writeProjectThreads } from './threads'
+import {
+  pageFilePath,
+  readProjectThreads,
+  threadFilePath,
+  threadsFolder,
+  threadsIndexPath,
+  writeProjectThreads
+} from './threads'
 
 const THREAD: Thread = {
   id: 'thread-1',
@@ -85,6 +93,42 @@ describe('project threads', () => {
     writeProjectThreads(dir, key, change([OTHER.id], []))
     expect(load().store.threads).toEqual([renamed])
     expect(readdirSync(folder).sort()).toEqual(['index.json', `thread-${OTHER.id}.json`])
+  })
+
+  it('keeps a long page in a file of its own until no thread needs it', () => {
+    const { dir, key, folder, load } = saved()
+    const visual = (id: string): Thread['items'][number] => ({ kind: 'visual', title: 'Sales', html: pageReference(id), text: '' })
+    const first = { ...THREAD, items: [visual('one')] }
+    const second = { ...OTHER, items: [visual('two')] }
+    const both = { ...change([THREAD.id, OTHER.id], [first, second]), pages: { one: '<p>1</p>', two: '<p>2</p>' } }
+    expect(isThreadsChange(both)).toBe(true)
+    expect(isThreadsChange({ ...both, pages: { '../one': '' } })).toBe(false)
+    writeProjectThreads(dir, key, both)
+    expect(load()).toMatchObject({ pages: both.pages, notices: [] })
+
+    // The user can still undo this, so the page goes away only with the next launch.
+    writeProjectThreads(dir, key, change([OTHER.id], []))
+    expect(existsSync(pageFilePath(folder, 'one'))).toBe(true)
+    expect(load().pages).toEqual({ two: '<p>2</p>' })
+    expect(existsSync(pageFilePath(folder, 'one'))).toBe(false)
+
+    // A thread that was set aside can be repaired by hand.
+    writeFileSync(threadFilePath(folder, OTHER.id), `${JSON.stringify(second)}}`)
+    load()
+    load()
+    expect(existsSync(pageFilePath(folder, 'two'))).toBe(true)
+  })
+
+  it('still loads a thread when the file of its page is missing, and says so', () => {
+    const { dir, key, load } = saved()
+    const items: Thread['items'] = [{ kind: 'visual', title: 'Sales', html: pageReference('gone'), text: '' }]
+    writeProjectThreads(dir, key, change([THREAD.id], [{ ...THREAD, items }]))
+    expect(load()).toMatchObject({
+      store: { threads: [{ id: THREAD.id }] },
+      pages: {},
+      notices: [expect.stringContaining('could not be read')],
+      writable: true
+    })
   })
 
   it.each([

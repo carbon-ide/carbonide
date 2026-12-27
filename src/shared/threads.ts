@@ -22,7 +22,7 @@ import {
 } from './chat'
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { isMcpApp, type McpApp } from './mcp-apps'
-import { isVisual, type Visual } from './visual'
+import { MAX_VISUAL_HTML, isVisual, type Visual } from './visual'
 
 export const THREADS_VERSION = 1
 
@@ -103,6 +103,32 @@ export type ThreadMedia = { kind: 'media'; text: string }
 export type ThreadVisual = { kind: 'visual' } & Visual
 
 export type ThreadItem = ThreadText | ThreadMedia | ThreadVisual | ThreadTool | ThreadSubagent
+
+const PAGE_REFERENCE = 'carbonide-page:'
+
+/** What a saved thread has in place of the HTML of a long page, which is saved once in a file of its own. */
+export function pageReference(id: string): string {
+  return `${PAGE_REFERENCE}${id}`
+}
+
+/** The id of the page that this text stands for. Null when it is the HTML itself. */
+export function referencedPage(html: string): string | null {
+  const id = html.startsWith(PAGE_REFERENCE) ? html.slice(PAGE_REFERENCE.length) : ''
+  return isFileId(id) ? id : null
+}
+
+/** The item with other HTML in its visual or app. */
+export function withPages<Item extends ThreadItem>(item: Item, change: (html: string) => string): Item {
+  if (item.kind === 'visual') {
+    return { ...item, html: change(item.html) }
+  }
+  if (item.kind === 'tool' && item.app) {
+    return { ...item, app: { ...item.app, html: change(item.app.html) } }
+  }
+  return item.kind === 'subagent' && item.items
+    ? { ...item, items: item.items.map((entry) => withPages(entry, change)) }
+    : item
+}
 
 /** A message the user has not sent yet. */
 export type ThreadDraft = {
@@ -210,12 +236,16 @@ export type ThreadsChange = {
   index: ThreadsIndex
   /** The threads that are new or different since the last save. The other ones in the index stay as they are. */
   changed: Thread[]
+  /** The HTML of the pages that the changed threads refer to and that were not saved before, by id. */
+  pages?: Record<string, string>
 }
 
 export type ThreadsLoad = {
   /** Names the saved folder. A save uses it, because the project path can lead to another folder by then. */
   key: string
   store: ThreadStore
+  /** The HTML of the pages that the threads refer to, by id. */
+  pages?: Record<string, string>
   notices: string[]
   writable: boolean
 }
@@ -485,20 +515,36 @@ export function isThread(value: unknown): value is Thread {
   )
 }
 
+/** The id is a part of the name of a file. */
+function isFileId(id: string): boolean {
+  return /^[\w-]+$/.test(id)
+}
+
+function isPages(value: unknown): value is Record<string, string> {
+  return (
+    isRecord(value) &&
+    Object.entries(value).every(
+      ([id, html]) => isFileId(id) && typeof html === 'string' && html.length <= MAX_VISUAL_HTML
+    )
+  )
+}
+
 export function isThreadsIndex(value: unknown): value is ThreadsIndex {
   return (
     isRecord(value) &&
     value.version === THREADS_VERSION &&
     isTextOrNull(value.openThreadId) &&
     isStrings(value.threads) &&
-    // Each id names a file.
-    value.threads.every((id) => /^[\w-]+$/.test(id)) &&
+    value.threads.every(isFileId) &&
     new Set(value.threads).size === value.threads.length
   )
 }
 
 export function isThreadsChange(value: unknown): value is ThreadsChange {
   if (!isRecord(value) || !isThreadsIndex(value.index) || !Array.isArray(value.changed)) {
+    return false
+  }
+  if (value.pages !== undefined && !isPages(value.pages)) {
     return false
   }
   const ids = new Set(value.index.threads)

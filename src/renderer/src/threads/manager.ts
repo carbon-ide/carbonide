@@ -34,6 +34,9 @@ import {
   THREADS_VERSION,
   isDraft,
   isEmptyDraft,
+  pageReference,
+  referencedPage,
+  withPages,
   type OnLimit,
   type Thread,
   type ThreadDraft,
@@ -159,8 +162,12 @@ const SWEEP_MS = 15_000
 const LIMIT_RETRY_MS = 5 * 60_000
 const LIMIT_GIVE_UP_MS = 30 * 60_000
 
-/** A thread is saved whole again and again while it changes, so a long output or diff is cut in the saved copy. */
+/**
+ * A thread is saved whole again and again while it changes, so a long output or diff is cut in the saved copy, and a long
+ * page is saved once in a file of its own.
+ */
 const MAX_SAVED_DETAIL = 10_000
+const LOST_PAGE = '<p>This page could not be read.</p>'
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
 const GOES_ON_FROM = 'This thread goes on from'
@@ -499,6 +506,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
   let savedRevision = 0
   /** Each thread as it was last saved. A thread that changes is a new object. */
   const savedThreads = new Map<string, Thread>()
+  /** The id of each long page by its HTML. Calls of the same tool often show the same page. */
+  const pageIds = new Map<string, string>()
+  /** The ids of the pages that the main process has written. */
+  const savedPages = new Set<string>()
   let isSaving = false
   /** The list of agents is asked for again, for threads that are due. */
   let askingAgents = false
@@ -536,17 +547,31 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     }
     const changed = threads.filter((thread) => savedThreads.get(thread.id) !== thread)
+    const pages: Record<string, string> = {}
+    const toReference = (html: string): string => {
+      if (html.length <= MAX_SAVED_DETAIL) {
+        return html
+      }
+      const id = pageIds.get(html) ?? crypto.randomUUID()
+      pageIds.set(html, id)
+      if (!savedPages.has(id)) {
+        pages[id] = html
+      }
+      return pageReference(id)
+    }
     return {
       change: {
         index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
         changed: changed.map((thread) => ({
           ...thread,
-          items: thread.items.map(savedItem),
+          items: thread.items.map((item) => withPages(savedItem(item), toReference)),
           draft: savedDraft(thread.draft, state.live[thread.id])
-        }))
+        })),
+        ...(Object.keys(pages).length > 0 ? { pages } : {})
       },
       confirm: () => {
         saveFailed = false
+        Object.keys(pages).forEach((id) => savedPages.add(id))
         // A flush can have saved a later state in the meantime.
         if (saving > savedRevision) {
           savedRevision = saving
@@ -1922,9 +1947,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       key = loaded.writable ? loaded.key : null
-      loaded.store.threads.forEach((thread) => savedThreads.set(thread.id, thread))
+      const { pages = {} } = loaded
+      for (const [id, html] of Object.entries(pages)) {
+        pageIds.set(html, id)
+        savedPages.add(id)
+      }
+      const toHtml = (html: string): string => {
+        const id = referencedPage(html)
+        return id === null ? html : (pages[id] ?? LOST_PAGE)
+      }
+      const threads = loaded.store.threads.map((thread) => ({
+        ...thread,
+        items: thread.items.map((item) => withPages(item, toHtml))
+      }))
+      threads.forEach((thread) => savedThreads.set(thread.id, thread))
       loaded.notices.forEach(notice)
-      start(loaded.store)
+      start({ ...loaded.store, threads })
     },
     (error: unknown) => {
       if (!disposed) {
