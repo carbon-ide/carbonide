@@ -23,7 +23,7 @@ import { createQuit } from './quit'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { createThemes, type Themes } from './themes'
 import { createUnsavedTheme } from './unsaved-theme'
-import { createMainWindowOptions, showTextSize } from './window'
+import { createMainWindowOptions, keepTextSize } from './window'
 
 let mainWindow: BrowserWindow | null = null
 const singleInstance = app.requestSingleInstanceLock()
@@ -204,12 +204,7 @@ function createWindow(): void {
   })
   webContents.on('will-prevent-unload', unsavedTheme.willPreventUnload)
 
-  // Electron does not remember a zoom of 1, so a reload would bring back the one that the window was made with.
-  mainWindow.webContents.on('dom-ready', () => {
-    if (mainWindow) {
-      showTextSize(mainWindow, readSettings(app.getPath('userData')).appearance.textSize)
-    }
-  })
+  keepTextSize(mainWindow, () => readSettings(app.getPath('userData')).appearance.textSize)
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }

@@ -30,6 +30,11 @@ export function showTextSize(
   }
 }
 
+/** Electron does not remember a zoom of 1, so a reload would bring back the one that the window was made with. */
+export function keepTextSize(window: BrowserWindow, savedSize: () => TextSize): void {
+  window.webContents.on('dom-ready', () => showTextSize(window, savedSize()))
+}
+
 export function createMainWindowOptions(
   preloadPath: string,
   /** The color of the theme behind the panels. The window shows it until the page has painted. */

@@ -1,3 +1,5 @@
+import type { BrowserWindow } from 'electron'
+import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../shared/ipc'
 import {
@@ -8,7 +10,7 @@ import {
   MIN_WINDOW_WIDTH
 } from '../shared/shell'
 import type { TextSize } from '../shared/appearance'
-import { createMainWindowOptions, showTextSize } from './window'
+import { createMainWindowOptions, keepTextSize, showTextSize } from './window'
 
 const PRELOAD = '/app/out/preload/index.js'
 const withText = (textSize: TextSize): typeof DEFAULT_SETTINGS => ({
@@ -84,6 +86,19 @@ describe('createMainWindowOptions', () => {
 
   it('rejects a missing preload path instead of launching an insecure window', () => {
     expect(() => createMainWindowOptions('', '#e4e9f4', DEFAULT_SETTINGS)).toThrow('Preload path is required')
+  })
+})
+
+describe('keepTextSize', () => {
+  it('shows the size that is saved by then on each load', () => {
+    const setZoomFactor = vi.fn()
+    const webContents = Object.assign(new EventEmitter(), { setZoomFactor })
+    let size: TextSize = 18
+    keepTextSize({ webContents, setWindowButtonPosition: vi.fn() } as unknown as BrowserWindow, () => size)
+    webContents.emit('dom-ready')
+    size = 12
+    webContents.emit('dom-ready')
+    expect(setZoomFactor.mock.calls).toEqual([[1.5], [1]])
   })
 })
 
