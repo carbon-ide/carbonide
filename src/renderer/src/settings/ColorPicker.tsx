@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react'
 import { isHexColor, longHex } from '../../../shared/themes'
-import { Field } from '../ui'
+import { Field, noteDialogClosed } from '../ui'
 import { hexToHsv, hsvToHex, type Hsv } from './color'
 
 const percent = (part: number): number => Math.round(part * 100)
@@ -43,8 +43,21 @@ export function ColorPicker({
         latestClose.current()
       }
     }
+    // A press on a part that cannot take the focus moves it out of the picker, and Escape still closes that. The key
+    // must not get to the window, where it would stop the turn of the agent.
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      if (event.key === 'Escape' && !event.defaultPrevented && !root.current?.closest('[hidden]')) {
+        event.preventDefault()
+        noteDialogClosed()
+        latestClose.current()
+      }
+    }
     document.addEventListener('pointerdown', onPress)
-    return () => document.removeEventListener('pointerdown', onPress)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('pointerdown', onPress)
+      document.removeEventListener('keydown', onKey)
+    }
   }, [])
 
   const change = (part: Partial<Hsv>): void => {
@@ -82,18 +95,7 @@ export function ColorPicker({
   }
 
   return (
-    <div
-      ref={root}
-      className="color-picker"
-      role="dialog"
-      aria-label={`Color of ${name}`}
-      onKeyDown={(event) => {
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          onClose()
-        }
-      }}
-    >
+    <div ref={root} className="color-picker" role="dialog" aria-label={`Color of ${name}`}>
       <div
         ref={area}
         className="color-picker__area"

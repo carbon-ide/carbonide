@@ -1,8 +1,9 @@
 import { useState, type ReactElement } from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CARBONIDE_DARK, CARBONIDE_LIGHT, type ThemeImport, type ThemeState } from '../../../shared/themes'
+import { useStopKey } from '../ChatRail'
 import { startTheme } from '../theme'
 import { KELP, stubThemeApi, themeState } from '../theme.fixtures'
 import { AddVsCodeTheme, importText } from './AddVsCodeTheme'
@@ -172,6 +173,30 @@ describe('ThemeEditor', () => {
     await waitFor(() => expect(JSON.parse(disk.text)).toMatchObject({ author: 'me', code: { keyword: expect.any(String) } }))
     fireEvent.change(screen.getByRole('slider', { name: 'Hue' }), { target: { value: '0' } })
     await waitFor(() => expect(hexToHsv(JSON.parse(disk.text).code.keyword).h).toBe(0))
+  })
+
+  it('closes the picker with Escape, which does not stop the turn, also when the focus left it or with two presses', async () => {
+    const { user } = openEditor()
+    await field()
+    const stopTurn = vi.fn()
+    const { unmount } = renderHook(() => useStopKey(stopTurn, 'Escape'))
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      await user.click(color('text'))
+      await user.click(screen.getByText('reads well'))
+      expect(document.body).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(color('text')).toHaveFocus()
+      await user.keyboard('{Escape}')
+      expect(stopTurn).not.toHaveBeenCalled()
+      vi.setSystemTime(Date.now() + 1000)
+      await user.keyboard('{Escape}')
+      expect(stopTurn).toHaveBeenCalledOnce()
+    } finally {
+      vi.useRealTimers()
+      unmount()
+    }
   })
 
   it('shows what another editor saved, also in the colors', async () => {
