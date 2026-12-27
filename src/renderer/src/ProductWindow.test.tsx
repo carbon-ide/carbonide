@@ -1407,7 +1407,9 @@ describe('ProductWindow', () => {
       }
       await user.keyboard('{Control>}k{/Control}')
       const offered = screen.getAllByRole('option').map((item) => item.querySelector('.ui-list-item__title')?.textContent)
-      expect(titles.filter((title) => title !== 'Command palette' && !offered.includes(title))).toEqual([])
+      // The palette takes the focus and the selection, which the Edit commands need.
+      const menuOnly = ['Undo', 'Redo', 'Cut', 'Copy', 'Paste', 'Select all', 'Command palette']
+      expect(titles.filter((title) => !offered.includes(title))).toEqual(menuOnly)
       await user.keyboard('{Escape}')
 
       await user.click(screen.getByLabelText('Message'))

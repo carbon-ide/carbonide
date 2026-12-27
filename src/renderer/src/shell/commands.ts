@@ -4,7 +4,8 @@ export const MENUS = ['File', 'Edit', 'View', 'Run', 'Help'] as const
 
 /**
  * One thing that the user can do. The menus, the palette and the shortcuts all come from the same list, so they cannot
- * differ. `shortcut` is written as `Mod+Shift+B`, where Mod is Cmd on macOS and Ctrl elsewhere.
+ * differ. Only the Edit commands are not in the palette. `shortcut` is written as `Mod+Shift+B`, where Mod is Cmd on
+ * macOS and Ctrl elsewhere.
  */
 export type Command = CommandItem & {
   menu?: (typeof MENUS)[number]
@@ -63,9 +64,10 @@ export function menusOf(commands: Command[], mac: boolean): Menu[] {
   }))
 }
 
+/** The Edit commands need the focus and the selection of the page, and the search field of the palette takes both. */
 export function paletteItems(commands: Command[], mac: boolean): CommandItem[] {
   return commands
-    .filter((command) => !command.disabled)
+    .filter((command) => !command.disabled && command.menu !== 'Edit')
     .map(({ id, title, subtitle, shortcut, group, keywords }) => ({
       id,
       title,
