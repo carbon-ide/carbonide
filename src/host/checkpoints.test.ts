@@ -9,13 +9,14 @@ import {
   readFileSync,
   rmSync,
   statSync,
+  symlinkSync,
   truncateSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { canCreateSymlink, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { ignoresFolderPermissions, openCheckpoints } from './checkpoints.fixtures'
 
 const PAGE = 'app/page.tsx'
@@ -116,6 +117,16 @@ describe('a restore', () => {
     expect(restore('before')).toEqual({ ok: true })
     expect([read('lib/.gitignore'), read('lib/a.txt')]).toEqual(['x\n', 'a\n'])
     expect(leftovers()).toEqual([])
+  })
+
+  it.skipIf(!canCreateSymlink())('takes away a link in the place of a folder without a look behind it', () => {
+    const { cwd, save, restore, read } = openWith({ 'docs/deep/guide.md': 'a\n' })
+    save('before')
+    rmSync(join(cwd, 'docs'), { recursive: true })
+    // Any look behind this link fails, because it leads to itself.
+    symlinkSync('docs', join(cwd, 'docs'))
+    expect(restore('before')).toEqual({ ok: true })
+    expect(read('docs/deep/guide.md')).toBe('a\n')
   })
 
   it.skipIf(ignoresFolderPermissions)('changes nothing when one file cannot be written', () => {

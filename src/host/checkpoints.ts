@@ -173,9 +173,10 @@ function canBeAt(path: string): boolean {
 
 /**
  * What the copy itself has at a path. Undefined for a path behind a link, which leads to another file, and for a name
- * that has another case on the disk. A disk that ignores case also finds a renamed file under its old name.
+ * that has another case on the disk. A disk that ignores case also finds a renamed file under its old name. Without
+ * `listings`, that file counts too.
  */
-function ownEntry(root: string, path: string, listings: Map<string, string[]>): Stats | undefined {
+function ownEntry(root: string, path: string, listings?: Map<string, string[]>): Stats | undefined {
   let folder = root
   let stat: Stats | undefined
   for (const part of path.split('/')) {
@@ -183,7 +184,7 @@ function ownEntry(root: string, path: string, listings: Map<string, string[]>): 
       return undefined
     }
     stat = entryAt(join(folder, part))
-    if (!stat || exactEntry(folder, part, listings) === null) {
+    if (!stat || (listings && exactEntry(folder, part, listings) === null)) {
       return undefined
     }
     folder = join(folder, part)
@@ -483,7 +484,8 @@ export function createCheckpoints(): Checkpoints {
     const replace = (known: Set<string>, part: (path: string) => boolean): void => {
       const written = changed.filter(([path]) => part(path))
       for (const [path] of written) {
-        const kept = entryAt(join(run.folder, path))?.isDirectory() ? keptEntry(run, path, known) : null
+        // A link in the place of a parent folder is still there. It goes away below, and nothing looks behind it.
+        const kept = ownEntry(run.folder, path)?.isDirectory() ? keptEntry(run, path, known) : null
         if (kept) {
           throw new Error(`${path} was a file, and now it is a folder with the ignored file ${kept}. Move that file first.`)
         }
