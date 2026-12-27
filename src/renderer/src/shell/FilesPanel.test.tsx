@@ -149,9 +149,38 @@ it.each([
   expect(rows()).not.toContain('other.mdx')
 })
 
-it('leaves out a closed folder that is gone when the list of its parent is cut or cannot be read', async () => {
+it('keeps a closed folder past the limit until the user opens it and it is gone', async () => {
+  const contents: Record<string, string[]> = {
+    'content/': ['content/alpha/', 'content/other/'],
+    'content/alpha/': ['content/alpha/a.ts']
+  }
+  read.mockImplementation(async (_root, path) => ({ files: contents[path] ?? [], more: path === 'content/' }))
+  const listed = { files: ['content/'], partial: ['content/'] }
+  const { change, user } = await setup(listed)
+  await user.click(screen.getByRole('treeitem', { name: 'content' }))
+  await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
+  // New files push the folder past the limit. It still exists.
+  contents['content/'] = ['content/other/']
+  await change(listed)
+  expect(rows()).toEqual(['content', 'alpha', 'a.ts', 'other', 'Show more files'])
+  await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
+  expect(rows()).toEqual(['content', 'alpha', 'other', 'Show more files'])
+  expect(screen.getByRole('treeitem', { name: 'alpha' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(rows()).toEqual(['content', 'alpha', 'a.ts', 'other', 'Show more files'])
+  await user.keyboard('{Enter}')
+
+  delete contents['content/alpha/']
+  await change(listed)
+  expect(rows()).toEqual(['content', 'alpha', 'other', 'Show more files'])
+  await user.keyboard('{Enter}')
+  expect(rows()).toEqual(['content', 'other', 'Show more files'])
+  expect(screen.getByRole('treeitem', { name: 'other' })).toHaveFocus()
+})
+
+it('leaves out a closed folder that is gone from the complete list of its parent, also if that fails later', async () => {
   const contents: Record<string, Awaited<ReturnType<ChatApi['folder']>>> = {
-    'content/': { files: ['content/alpha/', 'content/other/'], more: true },
+    'content/': { files: ['content/alpha/', 'content/other/'], more: false },
     'content/alpha/': { files: ['content/alpha/a.ts'], more: false }
   }
   read.mockImplementation(async (_root, path) => contents[path] ?? { files: [], more: false, unreadable: true })
@@ -159,12 +188,8 @@ it('leaves out a closed folder that is gone when the list of its parent is cut o
   const { change, user } = await setup(listed)
   await user.click(screen.getByRole('treeitem', { name: 'content' }))
   await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
-  expect(rows()).toEqual(['content', 'alpha', 'a.ts', 'other', 'Show more files'])
+  expect(rows()).toEqual(['content', 'alpha', 'a.ts', 'other'])
   await user.click(screen.getByRole('treeitem', { name: 'alpha' }))
-
-  contents['content/'] = { files: ['content/other/'], more: true }
-  await change(listed)
-  expect(rows()).toEqual(['content', 'other', 'Show more files'])
   contents['content/'] = { files: ['content/other/'], more: false }
   await change(listed)
   expect(rows()).toEqual(['content', 'other'])
@@ -173,16 +198,23 @@ it('leaves out a closed folder that is gone when the list of its parent is cut o
   expect(rows()).toEqual(['content', 'other'])
 })
 
-it('leaves out a deleted folder past the limit as soon as its change is accepted', async () => {
+it.each([
+  { state: 'exists', files: ['zebra/index.mdx'], opened: ['zebra', 'index.mdx', 'a.ts', 'Show more files'], focus: 'zebra' },
+  { state: 'is gone', files: [], opened: ['a.ts', 'Show more files'], focus: 'a.ts' }
+])('keeps a folder past the limit that Accept closes, and opens it when it $state', async ({ files, opened, focus }) => {
   read.mockResolvedValue({ files: ['zebra/index.mdx'], more: false })
-  const { setChanges } = await setup(
+  const { setChanges, user } = await setup(
     { files: ['a.ts'], partial: [''] },
-    { 'zebra/index.mdx': [{ runId: 'run', cwd: '/copies/1', deleted: true }] }
+    { 'zebra/index.mdx': [{ runId: 'run', cwd: '/copies/1', deleted: files.length === 0 }] }
   )
-  expect(rows()).toEqual(['zebra', 'index.mdxdeleted', 'a.ts', 'Show more files'])
-  // The new list comes later.
+  act(() => screen.getByRole('treeitem', { name: /index\.mdx/ }).focus())
+  read.mockResolvedValue({ files, more: false })
   await setChanges({})
-  expect(rows()).toEqual(['a.ts', 'Show more files'])
+  expect(rows()).toEqual(['zebra', 'a.ts', 'Show more files'])
+  expect(screen.getByRole('treeitem', { name: 'zebra' })).toHaveFocus()
+  await user.keyboard('{Enter}')
+  expect(rows()).toEqual(opened)
+  expect(screen.getByRole('treeitem', { name: focus })).toHaveFocus()
 })
 
 it('leaves out what was read in a folder whose parent is gone', async () => {

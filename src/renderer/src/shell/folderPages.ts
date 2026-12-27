@@ -73,9 +73,26 @@ export function pagesToRead(
   return [...(top !== undefined && incomplete('') ? [['', top] as [string, number]] : []), ...inside(nodes)]
 }
 
+/** The pages without those of folders that are gone from the complete list of `folder`. Those in `kept` stay. */
+function withoutGone(
+  pages: ReadonlyMap<string, FolderPage>,
+  folder: string,
+  files: string[],
+  kept: ReadonlySet<string>
+): Map<string, FolderPage> {
+  const listed = new Set(files)
+  const isGone = (path: string): boolean =>
+    path !== folder &&
+    path.startsWith(folder) &&
+    !kept.has(path) &&
+    !listed.has(path.slice(0, path.indexOf('/', folder.length) + 1))
+  return new Map([...pages].filter(([path]) => !isGone(path)))
+}
+
 /**
- * Reads the folders in `wanted`, the JSON of `pagesToRead`, and reads them again with each new list. The pages of other
- * folders are dropped, because nothing would tell that such a folder is gone when the list of its parent is cut.
+ * Reads the folders in `wanted`, the JSON of `pagesToRead`, and reads them again with each new list. The page of a
+ * folder that closes stays, because it can be all that keeps the row of a folder past the limit. If that folder is
+ * deleted, its row stays until the user opens it and the host has no entries for it.
  */
 export function useFolderPages(
   api: { chat: Pick<ChatApi, 'folder'> } | undefined,
@@ -90,11 +107,7 @@ export function useFolderPages(
     }
     let stopped = false
     const folders = JSON.parse(wanted) as ReturnType<typeof pagesToRead>
-    const isWanted = new Set(folders.map(([folder]) => folder))
-    setPages((before) => {
-      const kept = [...before].filter(([folder]) => isWanted.has(folder))
-      return kept.length === before.size ? before : new Map(kept)
-    })
+    const open = new Set(folders.map(([folder]) => folder))
     for (const [folder, limit] of folders) {
       void api.chat
         .folder(root, folder, limit)
@@ -104,13 +117,14 @@ export function useFolderPages(
             return
           }
           setPages((before) => {
-            const known = before.get(folder)
-            const page =
-              read && !read.unreadable
-                ? { files: read.files, more: read.more, failed: false }
-                : // What was read before stays.
-                  { files: known?.files ?? [], more: known?.more ?? false, failed: true }
-            return new Map(before).set(folder, page)
+            if (!read || read.unreadable) {
+              // What was read before stays.
+              const { files, more } = before.get(folder) ?? { files: [], more: false }
+              return new Map(before).set(folder, { files, more, failed: true })
+            }
+            const { files, more } = read
+            const pages = more ? new Map(before) : withoutGone(before, folder, files, open)
+            return pages.set(folder, { files, more, failed: false })
           })
         })
     }
