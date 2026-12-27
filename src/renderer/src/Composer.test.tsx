@@ -2159,6 +2159,24 @@ describe('the thread', () => {
     }
   })
 
+  it('keeps the match marked when a single tool call becomes a group, without scrolling again', async () => {
+    const scroll = vi.fn()
+    Element.prototype.scrollIntoView = scroll
+    const { user, begin, emit } = await setup()
+    await begin()
+    emit({ type: 'tool', callId: 'a', name: 'Bash', target: 'npm test' })
+    await user.type(screen.getByRole('searchbox', { name: 'Find in chat' }), 'npm test')
+    const marked = () => [...log().querySelectorAll('[data-found]')].map((element) => element.getAttribute('data-item'))
+    expect(marked()).toEqual(['1'])
+    scroll.mockClear()
+    emit({ type: 'tool', callId: 'b', name: 'Bash', target: 'ls' })
+    expect(screen.getByRole('list', { name: 'Tool calls' })).toBeInTheDocument()
+    expect(marked()).toEqual(['1'])
+    expect(scroll).not.toHaveBeenCalled()
+    await user.keyboard('{Escape}')
+    expect(marked()).toEqual([])
+  })
+
   it('goes back to the search field when the find shortcut is used again', async () => {
     const { user } = await setup()
     await user.keyboard('{Control>}f{/Control}')
