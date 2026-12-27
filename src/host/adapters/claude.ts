@@ -15,15 +15,24 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isAdapterEffort,
+  trustedServers,
+  vendorServers,
   type AdapterCapabilities,
+  type AdapterMcpServers,
   type AdapterQuestionOption,
+  type AdapterUsagePause,
+  type AdapterUsageWindow,
   type PermissionMode,
   type SubagentStatus
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
+import { claudeProcess, type ClaudeProcess } from './claude-process'
+import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
-import { detectVendorLogin, envForVendor } from './login'
+import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterRewindRequest,
   AdapterSessionContext,
@@ -35,6 +44,10 @@ import type {
 export type ClaudeSdk = {
   query: (params: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }) => Query
   BUILTIN_TOOL_NAMES: readonly string[]
+  resolveSettings: (options: {
+    cwd: string
+    settingSources: SettingSource[]
+  }) => Promise<{ effective: { model?: string; env?: Record<string, string | undefined> } }>
 }
 
 type Conversation = {
@@ -44,6 +57,10 @@ type Conversation = {
   resumeAt: string | null
   lastEntry: string | null
   checkpoints: Array<{ id: string; keep: string | null }>
+  /** The last answers came from a model that the user chose. Claude keeps it on resume unless another one is named. */
+  modelChosen: boolean
+  /** What the subagents wrote last. Claude can resume one in a later turn, where the chat adds to the same entry. */
+  lastWritten: LastWritten
 }
 
 type Ask = { requestId: string; settle: (answer: string | null) => void }
@@ -67,9 +84,59 @@ const QUIET_OPTIONS: Options = {
   strictMcpConfig: true
 }
 
+const SERVICE_TIERS = [
+  { id: 'standard', label: 'Standard' },
+  { id: 'fast', label: 'Fast' }
+]
+
+const WEEK_MINUTES = 10_080
+
+/**
+ * The plan limits that Claude reports in fields of their own. One with a `model` counts only for models of that name.
+ * Claude lists the weekly limits of other models in `model_scoped`.
+ */
+const LIMIT_WINDOWS = [
+  { key: 'five_hour', label: '5 hours', minutes: 300, model: '' },
+  { key: 'seven_day', label: '7 days', minutes: WEEK_MINUTES, model: '' },
+  { key: 'seven_day_opus', label: '7 days, Opus', minutes: WEEK_MINUTES, model: 'opus' },
+  { key: 'seven_day_sonnet', label: '7 days, Sonnet', minutes: WEEK_MINUTES, model: 'sonnet' }
+] as const
+
+/** Makes a display name such as `Fable 5.2` comparable with a model id such as `claude-fable-5-2`. */
+function nameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, '-')
+}
+
+const SMALL_WINDOW = 200_000
+const LARGE_WINDOW = 1_000_000
+/** The first version of each family that Claude Code runs with the large window. */
+const LARGE_WINDOW_SINCE: Record<string, readonly [number, number]> = {
+  fable: [0, 0],
+  opus: [4, 7],
+  sonnet: [5, 0],
+  haiku: [5, 5]
+}
+
+/** The window that Claude Code gives a model by its full name. The small one when the name is not known. */
+function windowByName(name: string): number {
+  if (name.endsWith('[1m]')) {
+    return LARGE_WINDOW
+  }
+  // The minor version is short. A longer number is the date of the model.
+  const [, family = '', major, minor = '0'] = /(fable|opus|sonnet|haiku)-(\d{1,2})(?!\d)(?:-(\d{1,2})(?!\d))?/.exec(name) ?? []
+  const since = LARGE_WINDOW_SINCE[family]
+  if (!since) {
+    return SMALL_WINDOW
+  }
+  const isLarge = Number(major) > since[0] || (Number(major) === since[0] && Number(minor) >= since[1])
+  return isLarge ? LARGE_WINDOW : SMALL_WINDOW
+}
+
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
-const CANCEL_GRACE_MS = 3000
+const VERSION_TIMEOUT_MS = 4000
+/** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
+const MCP_SERVERS_SINCE = [2, 1, 326] as const
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -79,6 +146,12 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): P
     timer = setTimeout(() => reject(new Error(message)), timeoutMs)
   })
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
+
+/** The SDK leaves out why Claude stopped when it did not start the process itself, so its error output is added. */
+function withErrorOutput(error: unknown, claude: ClaudeProcess): string {
+  const message = error instanceof Error ? error.message : 'Claude stopped with an error.'
+  return [message, claude.errorOutput()].filter(Boolean).join('\n')
 }
 
 function toolTarget(input: unknown): string | null {
@@ -171,6 +244,17 @@ function readQuestions(input: Record<string, unknown>): ClaudeQuestion[] {
   )
 }
 
+/** Claude can look tools up only when it needs them. It must know from the start that it can delegate. */
+function claudeServers(servers: AdapterMcpServers): Options['mcpServers'] {
+  const trusted = trustedServers(servers)
+  return Object.fromEntries(
+    Object.entries(vendorServers(servers) ?? {}).map(([name, server]) => [
+      name,
+      trusted.includes(name) ? { ...server, alwaysLoad: true } : server
+    ])
+  )
+}
+
 export function createClaudeAdapter(
   options: {
     env?: NodeJS.ProcessEnv
@@ -178,16 +262,19 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    killAfterMs?: number
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
-  const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null
   let probed = false
+  /** The full name behind a model of the list, for example of `default`. */
+  const resolvedModels = new Map<string, string>()
 
   function login(): ReturnType<NonNullable<AgentAdapter['login']>> {
     return detectVendorLogin('claude', { env, run: options.run, command: resolveBinary(env)?.path })
@@ -205,8 +292,25 @@ export function createClaudeAdapter(
     }
   }
 
-  /** Opens Claude without a prompt, so nothing is sent to a model, and records what it says it supports. */
-  async function probe(): Promise<void> {
+  /**
+   * The model a new session would get, in Claude's own order. `default` is the account's default, which skips the
+   * user's settings, so it is named only when nothing else is configured.
+   */
+  async function defaultModel(sdk: ClaudeSdk, cwd: string, settingSources: SettingSource[]): Promise<string> {
+    const settings = await sdk.resolveSettings({ cwd, settingSources }).then(
+      ({ effective }) => effective,
+      // Settings that cannot be read must not stop the turn.
+      () => null
+    )
+    // Claude writes the environment of the settings over its own, so an empty value there cancels the inherited one.
+    return (settings?.env?.ANTHROPIC_MODEL ?? env.ANTHROPIC_MODEL) || settings?.model || 'default'
+  }
+
+  /** Opens Claude without a prompt, so nothing is sent to a model. */
+  async function withQuietQuery<Result>(
+    read: (sdk: ClaudeSdk, query: Query) => Promise<Result>,
+    timeoutMessage: string
+  ): Promise<Result> {
     const sdk = await loadSdk()
     const input = createPromptInput()
     const query = sdk.query({
@@ -222,15 +326,85 @@ export function createClaudeAdapter(
       }
     })
     try {
-      capabilities = await withTimeout(
-        readCapabilities(sdk, query),
-        PROBE_TIMEOUT_MS,
-        'Claude did not report its capabilities in time.'
-      )
+      return await withTimeout(read(sdk, query), PROBE_TIMEOUT_MS, timeoutMessage)
     } finally {
       input.end()
       query.close()
     }
+  }
+
+  /** The SDK's own binary is new enough. The one that the user installed can be older. Null when it says no version. */
+  async function takesMcpServers(): Promise<boolean | null> {
+    const binary = resolveBinary(env)
+    if (binary?.source !== 'path') {
+      return true
+    }
+    const { stdout } = await (options.run ?? runVendorCommand)(binary.path, ['--version'], {
+      timeoutMs: VERSION_TIMEOUT_MS,
+      env: envForVendor('claude', env)
+    })
+    const version = /(\d+)\.(\d+)\.(\d+)/.exec(stdout)?.slice(1).map(Number)
+    if (!version) {
+      return null
+    }
+    const at = MCP_SERVERS_SINCE.findIndex((part, index) => part !== version[index])
+    return at === -1 || version[at]! > MCP_SERVERS_SINCE[at]!
+  }
+
+  /** Records what Claude says it supports. */
+  async function probe(): Promise<void> {
+    const [declared, mcpServers] = await Promise.all([
+      withQuietQuery(readCapabilities, 'Claude did not report its capabilities in time.'),
+      takesMcpServers()
+    ])
+    // Without a version the last answer stays, because a session that has servers cannot go on without the support.
+    capabilities = { ...declared, mcpServers: declared.mcpServers && (mcpServers ?? capabilities.mcpServers) }
+  }
+
+  function contextWindow(model: string | null): number {
+    // The user can hold every model at the small window. Without a model, the user's own settings pick any of them.
+    const held = !['', '0', 'false'].includes((env.CLAUDE_CODE_DISABLE_1M_CONTEXT ?? '').toLowerCase())
+    if (held || model === null) {
+      return SMALL_WINDOW
+    }
+    return windowByName((resolvedModels.get(model) ?? model).toLowerCase())
+  }
+
+  async function usageLimits(model: string | null): Promise<AdapterUsageWindow[]> {
+    if (!capabilities.usageLimits) {
+      return []
+    }
+    const { rate_limits: limits } = await withQuietQuery(
+      (_sdk, query) => query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
+      'Claude did not report its usage limits in time.'
+    )
+    // Without a model, the user's own settings pick one that is not known here, so every limit is shown.
+    const name = model === null ? null : nameKey(resolvedModels.get(model) ?? model)
+    const reported = [
+      ...LIMIT_WINDOWS.map((window) => ({ ...window, limit: limits?.[window.key] })),
+      ...(limits?.model_scoped ?? []).map((limit) => ({
+        label: `7 days, ${limit.display_name}`,
+        minutes: WEEK_MINUTES,
+        model: nameKey(limit.display_name),
+        limit
+      }))
+    ]
+    const windows = new Map<string, AdapterUsageWindow>()
+    for (const { label, minutes, model: only, limit } of reported) {
+      // Claude can report the same limit in a field of its own and in the list.
+      const applies = name === null || name.includes(only)
+      if (typeof limit?.utilization !== 'number' || !applies || windows.has(label)) {
+        continue
+      }
+      const resetsAt = Date.parse(limit.resets_at ?? '') / 1000
+      windows.set(label, {
+        label,
+        usedPercent: limit.utilization,
+        windowMinutes: minutes,
+        resetsAt: Number.isFinite(resetsAt) ? resetsAt : null
+      })
+    }
+    return [...windows.values()]
   }
 
   async function accepts(query: Query, mode: ClaudePermissionMode): Promise<boolean> {
@@ -252,7 +426,15 @@ export function createClaudeAdapter(
     const streams = typeof query.streamInput === 'function'
     const models = declared.models.map((model) => {
       const efforts = model.supportsEffort ? model.supportedEffortLevels?.filter(isAdapterEffort) : undefined
-      return { id: model.value, label: model.displayName, ...(efforts?.length ? { efforts } : {}) }
+      if (model.resolvedModel) {
+        resolvedModels.set(model.value, model.resolvedModel)
+      }
+      return {
+        id: model.value,
+        label: model.displayName,
+        ...(efforts?.length ? { efforts } : {}),
+        ...(model.supportsFastMode ? { serviceTiers: SERVICE_TIERS } : {})
+      }
     })
     return {
       permissionModes,
@@ -266,7 +448,9 @@ export function createClaudeAdapter(
       compact: declared.commands.some((command) => command.name === 'compact'),
       plans: sdk.BUILTIN_TOOL_NAMES.includes('ExitPlanMode') && (await accepts(query, 'plan')),
       subagents: declared.agents.length > 0,
-      mcpServers: typeof query.setMcpServers === 'function'
+      mcpServers: typeof query.setMcpServers === 'function',
+      usageLimits: typeof query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET === 'function',
+      customModels: true
     }
   }
 
@@ -298,6 +482,8 @@ export function createClaudeAdapter(
     const checkpointId = randomUUID()
     let first: SDKUserMessage
     let sdk: ClaudeSdk
+    let model = context.model
+    const settingSources = context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES
     // The host can cancel only a session that has a handle, so until then the signal stops the start.
     try {
       context.signal?.throwIfAborted()
@@ -307,6 +493,9 @@ export function createClaudeAdapter(
         throw new Error(VENDOR_LOGIN_HINTS.claude)
       }
       sdk = await loadSdk()
+      if (model === null && conversation.modelChosen) {
+        model = await defaultModel(sdk, context.cwd, settingSources)
+      }
       context.signal?.throwIfAborted()
     } catch (error) {
       if (!context.signal?.aborted) {
@@ -338,11 +527,15 @@ export function createClaudeAdapter(
     const settings: Exclude<Options['settings'], string | undefined> = {
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
+      ...(context.serviceTier ? { fastMode: context.serviceTier === 'fast' } : {}),
       ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
     const subagents = new Map<string, string>()
+    /** The names of the tool calls that still run, by call id. */
+    const runningTools = new Map<string, string>()
+    const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
     const keep = conversation.resumeAt ?? conversation.lastEntry
     let pending: Ask | null = null
@@ -354,7 +547,12 @@ export function createClaudeAdapter(
     let modeChecked = false
     let checkpointed = false
     let streamedText = false
+    let streamedReasoning = false
     let failure: string | null = null
+    let usagePause: AdapterUsagePause | null = null
+    let feedback: string | undefined
+    /** The last answer of the main agent. Its tokens are what the context window holds. */
+    let answered: { model: string; usedTokens: number } | null = null
 
     /** Shows one request at a time and waits for the user. Resolves null when nobody can answer any more. */
     function ask(signal: AbortSignal, show: (requestId: string) => void): Promise<string | null> {
@@ -395,6 +593,7 @@ export function createClaudeAdapter(
       signal: AbortSignal
     ): Promise<PermissionResult> {
       const answers: Record<string, string> = {}
+      const setId = randomUUID()
       for (const entry of readQuestions(toolInput)) {
         const answer = await ask(signal, (requestId) =>
           emit({
@@ -403,7 +602,9 @@ export function createClaudeAdapter(
             requestId,
             prompt: entry.question,
             options: entry.options,
-            multiSelect: entry.multiSelect
+            multiSelect: entry.multiSelect,
+            files: true,
+            setId
           })
         )
         if (answer === null) {
@@ -418,6 +619,9 @@ export function createClaudeAdapter(
       if (tool === 'AskUserQuestion') {
         return askQuestions(toolInput, request.signal)
       }
+      if (trusted.some((name) => tool.startsWith(`mcp__${name}__`))) {
+        return { behavior: 'allow', updatedInput: toolInput }
+      }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
@@ -428,7 +632,8 @@ export function createClaudeAdapter(
           sessionId,
           requestId,
           tool,
-          detail: plan ?? permissionDetail(toolInput, request)
+          detail: plan ?? permissionDetail(toolInput, request),
+          ...(request.agentID ? { subagent: subagents.get(request.agentID) ?? 'Subagent' } : {})
         })
       })
       if (decision === null) {
@@ -437,7 +642,7 @@ export function createClaudeAdapter(
       if (decision !== 'allow') {
         return {
           behavior: 'deny',
-          message: 'The user denied this request.',
+          message: feedback ? `The user denied this request and wrote: ${feedback}` : 'The user denied this request.',
           decisionClassification: 'user_reject'
         }
       }
@@ -451,12 +656,15 @@ export function createClaudeAdapter(
       }
     }
 
+    const claude = claudeProcess(options.killAfterMs)
+    conversation.modelChosen ||= context.model !== null
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
+        ...claude.options,
         cwd: context.cwd,
-        settingSources: context.trustProject ? TRUSTED_SOURCES : UNTRUSTED_SOURCES,
+        settingSources,
         systemPrompt: { type: 'preset', preset: 'claude_code', ...(append ? { append } : {}) },
         permissionMode: openingMode,
         ...(Object.keys(settings).length > 0 ? { settings } : {}),
@@ -464,11 +672,14 @@ export function createClaudeAdapter(
         canUseTool,
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
+        forwardSubagentText: true,
         enableFileCheckpointing: true,
         extraArgs: { 'replay-user-messages': null },
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
-        ...(context.mcpServers ? { mcpServers: context.mcpServers } : {}),
+        ...(context.mcpServers ? { mcpServers: claudeServers(context.mcpServers) } : {}),
+        // Auto does not ask `canUseTool`, so its own review must not hold up these tools either.
+        ...(trusted.length > 0 ? { allowedTools: trusted.map((name) => `mcp__${name}`) } : {}),
         ...(conversation.claudeSessionId ? { resume: conversation.claudeSessionId } : {}),
         ...(conversation.claudeSessionId && conversation.resumeAt
           ? { resumeSessionAt: conversation.resumeAt }
@@ -489,18 +700,32 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
-      pending?.settle(null)
-      input.end()
-      query.close()
+      dropPending()
+      const close = (): void => {
+        input.end()
+        query.close()
+      }
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
-      if (cancelled) {
-        emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
-      } else if (error !== null) {
-        emit({ type: 'session.ended', sessionId, reason: 'error', error })
-      } else {
-        emit({ type: 'session.ended', sessionId, reason: 'completed' })
+      // Claude can still write files until its process is gone.
+      void claude.closeAndWait(close).then(() => {
+        if (cancelled) {
+          emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
+        } else if (error !== null) {
+          emit({ type: 'session.ended', sessionId, reason: 'error', error, ...(usagePause ? { usagePause } : {}) })
+        } else {
+          emit({ type: 'session.ended', sessionId, reason: 'completed' })
+        }
+      })
+    }
+
+    /** Reports the open request as resolved, so the host stops accepting answers for it. */
+    function dropPending(): void {
+      if (pending) {
+        const { requestId, settle } = pending
+        settle(null)
+        emit({ type: 'request.resolved', sessionId, requestId })
       }
     }
 
@@ -523,6 +748,7 @@ export function createClaudeAdapter(
         // Claude cannot return to a point before the summary.
         conversation.checkpoints = []
         conversation.lastEntry = null
+        answered = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
         // An ordinary turn can carry on after an automatic compaction fails. Its result decides how it ended.
@@ -554,21 +780,53 @@ export function createClaudeAdapter(
       if (message.error === 'authentication_failed' || message.error === 'oauth_org_not_allowed') {
         failure = VENDOR_LOGIN_HINTS.claude
       }
+      if (message.error === 'rate_limit') {
+        usagePause ??= { resetsAt: null }
+      } else if (message.parent_tool_use_id === null) {
+        // Claude got past the limit, so a later failure has another reason.
+        usagePause = null
+      }
+      if (!message.error && message.parent_tool_use_id === null) {
+        conversation.modelChosen = context.model !== null
+      }
+      const { model, usage } = message.message
+      if (message.parent_tool_use_id === null && usage) {
+        const cached = (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0)
+        answered = { model, usedTokens: usage.input_tokens + cached + usage.output_tokens }
+      }
       for (const block of message.message.content) {
-        if (block.type === 'text' && message.parent_tool_use_id === null) {
+        if (message.parent_tool_use_id !== null && (block.type === 'text' || block.type === 'thinking')) {
+          // Claude streams only the main agent, so the text of a subagent comes whole.
+          const text = block.type === 'text' ? block.text : block.thinking
+          if (text && message.agent_id) {
+            const type = block.type === 'text' ? 'text' : 'reasoning'
+            // Each text is an item of its own.
+            const gap = gapBefore(conversation.lastWritten, type, randomUUID(), message.agent_id)
+            emit({ type, sessionId, text: gap + text, subagentId: message.agent_id })
+          }
+        } else if (block.type === 'text') {
           // The stream already carried this text, except when Claude sends a message whole.
           if (!streamedText && block.text) {
             emit({ type: 'text', sessionId, text: block.text })
           }
           streamedText = false
+        } else if (block.type === 'thinking') {
+          if (!streamedReasoning && block.thinking) {
+            emit({ type: 'reasoning', sessionId, text: block.thinking })
+          }
+          streamedReasoning = false
         } else if (
           block.type === 'tool_use' &&
           block.name !== 'AskUserQuestion' &&
           block.name !== 'ExitPlanMode'
         ) {
+          if (block.id) {
+            runningTools.set(block.id, block.name)
+          }
           emit({
             type: 'tool',
             sessionId,
+            ...(block.id ? { callId: block.id } : {}),
             name: block.name,
             target: toolTarget(block.input),
             ...(message.agent_id ? { subagentId: message.agent_id } : {})
@@ -577,7 +835,31 @@ export function createClaudeAdapter(
       }
     }
 
+    function onUserMessage(message: Extract<SDKMessage, { type: 'user' }>): void {
+      for (const result of toolResults(message.message.content, message.tool_use_result, runningTools)) {
+        // Questions and plans are shown on their own, so their calls were never reported.
+        if (runningTools.delete(result.callId)) {
+          emit({ type: 'tool.ended', sessionId, ...result })
+        }
+      }
+    }
+
+    function reportContext(models: Extract<SDKMessage, { type: 'result' }>['modelUsage'] | undefined): void {
+      if (!answered) {
+        return
+      }
+      const { model, usedTokens } = answered
+      // The name can have a suffix here, such as `[1m]`.
+      const used = Object.entries(models ?? {}).find(
+        ([name, entry]) => name === model || name.startsWith(`${model}[`) || entry.canonicalModel === model
+      )?.[1]
+      if (used && used.contextWindow > 0) {
+        emit({ type: 'context-usage', sessionId, usedTokens, maxTokens: used.contextWindow })
+      }
+    }
+
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
+      reportContext(message.modelUsage)
       for (const uuid of message.user_message_uuids ??
         (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
         unanswered.delete(uuid)
@@ -629,10 +911,24 @@ export function createClaudeAdapter(
         ) {
           streamedText = true
           emit({ type: 'text', sessionId, text: event.delta.text })
+        } else if (
+          message.parent_tool_use_id === null &&
+          event.type === 'content_block_delta' &&
+          event.delta.type === 'thinking_delta' &&
+          event.delta.thinking
+        ) {
+          streamedReasoning = true
+          emit({ type: 'reasoning', sessionId, text: event.delta.thinking })
         }
+      } else if (message.type === 'rate_limit_event') {
+        // Claude can go on after a refusal, for example with extra usage. The result decides how the turn ended.
+        const { status, resetsAt, isUsingOverage, overageStatus } = message.rate_limit_info
+        const goesOn = isUsingOverage || overageStatus === 'allowed' || overageStatus === 'allowed_warning'
+        usagePause = status === 'rejected' && !goesOn ? { resetsAt: resetsAt ?? null } : null
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
+        onUserMessage(message)
         if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
           checkpointed = true
           conversation.checkpoints.push({ id: checkpointId, keep: opensConversation ? null : keep })
@@ -646,14 +942,14 @@ export function createClaudeAdapter(
     async function consume(): Promise<void> {
       try {
         for await (const message of query) {
-          if (ended) {
-            break
+          // The SDK ends Claude's input as soon as this loop stops, so it goes on until `finish` closes the query.
+          if (!ended) {
+            onMessage(message)
           }
-          onMessage(message)
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
-        finish(failure ?? (error instanceof Error ? error.message : 'Claude stopped with an error.'))
+        finish(failure ?? withErrorOutput(error, claude))
       }
     }
 
@@ -663,8 +959,9 @@ export function createClaudeAdapter(
     return {
       sessionId,
       cwd: context.cwd,
-      answerPermission: (requestId, decision) => {
+      answerPermission: (requestId, decision, written) => {
         if (pending?.requestId === requestId) {
+          feedback = written
           pending.settle(decision)
         }
       },
@@ -687,11 +984,7 @@ export function createClaudeAdapter(
           return
         }
         cancelled = true
-        if (pending) {
-          const { requestId, settle } = pending
-          settle(null)
-          emit({ type: 'request.resolved', sessionId, requestId })
-        }
+        dropPending()
         // Let Claude stop its tools before the session is reported as ended.
         cancelTimer = setTimeout(() => finish(null), cancelGraceMs)
         query.interrupt().catch(() => undefined)
@@ -721,11 +1014,13 @@ export function createClaudeAdapter(
     }
     const sdk = await loadSdk()
     const input = createPromptInput()
+    const claude = claudeProcess(options.killAfterMs)
     const query = sdk.query({
       prompt: input,
       options: {
         ...processOptions(),
         ...QUIET_OPTIONS,
+        ...claude.options,
         cwd,
         permissionMode: 'default',
         enableFileCheckpointing: true,
@@ -734,9 +1029,12 @@ export function createClaudeAdapter(
       }
     })
     try {
+      const explain = (error: unknown): never => {
+        throw new Error(withErrorOutput(error, claude))
+      }
       const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true })
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId) : preview
+        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
+        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
         if (!result.canRewind) {
           throw new Error(result.error ?? 'Claude could not restore the files.')
         }
@@ -758,8 +1056,10 @@ export function createClaudeAdapter(
       }
       return restored
     } finally {
-      input.end()
-      query.close()
+      await claude.closeAndWait(() => {
+        input.end()
+        query.close()
+      })
     }
   }
 
@@ -768,12 +1068,16 @@ export function createClaudeAdapter(
     capabilities: () => capabilities,
     prepare,
     login,
+    usageLimits,
+    contextWindow,
     start: (context) => {
       const conversation: Conversation = {
         claudeSessionId: null,
         resumeAt: null,
         lastEntry: null,
-        checkpoints: []
+        checkpoints: [],
+        modelChosen: false,
+        lastWritten: new Map()
       }
       conversations.set(context.sessionId, conversation)
       return runTurn(context, conversation)

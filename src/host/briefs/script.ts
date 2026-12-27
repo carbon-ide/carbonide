@@ -146,12 +146,11 @@ async function refuseWhileGitIsBusy(root: string): Promise<void> {
     return
   }
   await waitForIndexLock(gitDir)
-  const { busy, conflicts } = await checkGitBusy(root, gitDir)
+  const { busy, updating } = await checkGitBusy(root, gitDir)
   if (busy) {
-    const reason =
-      conflicts === null
-        ? 'Git could not check the project for conflicts.'
-        : 'A git operation, such as a merge or rebase, is not finished.'
+    const reason = updating
+      ? 'A git operation, such as a merge or rebase, is not finished.'
+      : 'Git could not check the project for conflicts.'
     throw new Refused([`Nothing was saved. ${reason}`])
   }
 }

@@ -20,6 +20,8 @@ export type CommandItem = {
   subtitle?: string
   shortcut?: string
   group?: string
+  /** Text that the search finds but the palette does not show. */
+  keywords?: string
 }
 
 export type CommandPaletteProps = {
@@ -37,7 +39,7 @@ function matchesQuery(item: CommandItem, query: string): boolean {
   if (!query) {
     return true
   }
-  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.group ?? ''}`.toLowerCase()
+  const haystack = `${item.title} ${item.subtitle ?? ''} ${item.group ?? ''} ${item.keywords ?? ''}`.toLowerCase()
   return haystack.includes(query)
 }
 
@@ -82,10 +84,14 @@ export function CommandPalette({
     }
   }, [filtered, activeId])
 
+  const firstId = useRef<string | null>(null)
+  firstId.current = items[0]?.id ?? null
+
+  // The items can change while the palette is open. That must not move the focus.
   useEffect(() => {
     if (!open) {
       setQuery('')
-      setActiveId(items[0]?.id ?? null)
+      setActiveId(firstId.current)
       return
     }
 
@@ -100,7 +106,7 @@ export function CommandPalette({
     return () => {
       previousFocus.current?.focus()
     }
-  }, [open, inline, items])
+  }, [open, inline])
 
   if (!open) {
     return null

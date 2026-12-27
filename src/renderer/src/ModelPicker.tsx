@@ -1,0 +1,359 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import {
+  VENDOR_LOGIN_HINTS,
+  isVendorProvider,
+  type AdapterDescriptor,
+  type AdapterProvider,
+  type AdapterUsageWindow
+} from '../../shared/adapters'
+import type { ModelChoice } from '../../shared/chat'
+import type { ChatPreferences } from '../../shared/threads'
+import type { Chat } from './chat'
+import {
+  fitChoice,
+  modelsOf,
+  providerLabel,
+  readyVendors,
+  shortcutOf,
+  stepEffort,
+  type ModelChoices
+} from './modelChoice'
+import { Button, Checkbox, Field, Select } from './ui'
+
+/** The entry that leaves a setting to the vendor. */
+const VENDOR_DEFAULT = ''
+
+/** Names the entry that sends no model. The Cursor SDK reads no model from a configuration and takes its automatic one. */
+function ownSettingLabel(provider: AdapterProvider): string {
+  return provider === 'cursor' ? 'Automatic' : `Set in ${providerLabel(provider)}`
+}
+
+function sameChoice(left: ModelChoice | null | undefined, right: ModelChoice | null | undefined): boolean {
+  return (
+    !!left &&
+    !!right &&
+    left.provider === right.provider &&
+    left.model === right.model &&
+    left.effort === right.effort &&
+    left.serviceTier === right.serviceTier
+  )
+}
+
+function choiceLabel({ provider, model }: ModelChoice, { adapters, preferences }: ModelChoices): string {
+  const adapter = adapters?.find((entry) => entry.provider === provider)
+  const listed = adapter && modelsOf(adapter, preferences.customModels).find(({ id }) => id === model)
+  return [providerLabel(provider), listed?.label ?? model].filter(Boolean).join(' ')
+}
+
+function notReadyText({ provider, available, login }: AdapterDescriptor): string {
+  const label = providerLabel(provider)
+  if (login?.state === 'ready') {
+    return available
+      ? `${label} allows no permission mode that chat can use.`
+      : `${label} is not available on this computer.`
+  }
+  return `${label}: ${login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')}`
+}
+
+function shortCount(tokens: number): string {
+  return tokens < 1000 ? String(tokens) : `${Math.round(tokens / 1000)}k`
+}
+
+function limitText({ label, usedPercent, resetsAt }: AdapterUsageWindow): string {
+  const resets =
+    resetsAt === null
+      ? ''
+      : `, resets ${new Date(resetsAt * 1000).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`
+  return `${label}: ${Math.round(usedPercent)}% used${resets}`
+}
+
+function CustomModelForm({ models, choice }: { models: ModelChoices; choice: ModelChoice }): ReactElement {
+  const [id, setId] = useState('')
+  const [label, setLabel] = useState('')
+  const { preferences, savePreferences, choose } = models
+  const { provider } = choice
+  const isChosen = (entry: { provider: string; id: string }): boolean =>
+    entry.provider === provider && entry.id === choice.model
+  return (
+    <>
+      <form
+        className="chat-rail__form"
+        aria-label="Add a model"
+        onSubmit={(event) => {
+          event.preventDefault()
+          const model = { provider, id: id.trim(), label: label.trim() || id.trim() }
+          if (!model.id) {
+            return
+          }
+          savePreferences((saved) => ({
+            ...saved,
+            customModels: [
+              ...(saved.customModels ?? []).filter((entry) => entry.provider !== provider || entry.id !== model.id),
+              model
+            ]
+          }))
+          choose({ provider, model: model.id })
+          setId('')
+          setLabel('')
+        }}
+      >
+        <Field
+          label={`Other ${providerLabel(provider)} model ID`}
+          autoComplete="off"
+          value={id}
+          onChange={(event) => setId(event.target.value)}
+        />
+        <Field label="Display name" autoComplete="off" value={label} onChange={(event) => setLabel(event.target.value)} />
+        <Button type="submit" size="small" kind="secondary" disabled={!id.trim()}>
+          Add
+        </Button>
+      </form>
+      {preferences.customModels?.some(isChosen) ? (
+        <Button
+          size="small"
+          kind="secondary"
+          onClick={() =>
+            savePreferences((saved) => ({
+              ...saved,
+              customModels: saved.customModels?.filter((entry) => !isChosen(entry))
+            }))
+          }
+        >
+          Remove this model
+        </Button>
+      ) : null}
+    </>
+  )
+}
+
+export function ModelPicker({
+  chat,
+  models,
+  root
+}: {
+  chat: Chat
+  models: ModelChoices
+  root: string
+}): ReactElement {
+  const { adapters, choice, blocked, loading, failed, choose, extras, setExtras, preferences, savePreferences } = models
+  const { customModels, effortKeys } = preferences
+  const ready = readyVendors(adapters ?? [])
+  const notReady = (adapters ?? []).filter((adapter) => !ready.includes(adapter))
+  const adapter = ready.find(({ provider }) => provider === choice?.provider)
+  const listed = adapter ? modelsOf(adapter, customModels) : []
+  const model = listed.find(({ id }) => id === choice?.model)
+  const others = ready.flatMap((entry) =>
+    modelsOf(entry, customModels)
+      .filter(({ id }) => entry !== adapter || id !== choice?.model)
+      .map(({ id }) => fitChoice({ provider: entry.provider, model: id }, entry, customModels))
+  )
+  const projectChoice = preferences.projectChoices?.[root]
+  const { context } = chat.state
+
+  const onStep = useRef<(step: 1 | -1) => void>(() => undefined)
+  onStep.current = (step) => {
+    const next = choice && stepEffort(choice, model, step)
+    if (next) {
+      choose(next)
+    }
+  }
+  const { increase, decrease } = effortKeys ?? {}
+  useEffect(() => {
+    if (!increase && !decrease) {
+      return
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      const pressed = event.defaultPrevented ? null : shortcutOf(event)
+      if (pressed && (pressed === increase || pressed === decrease)) {
+        event.preventDefault()
+        onStep.current(pressed === increase ? 1 : -1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [increase, decrease])
+
+  const checkAgain = (
+    <Button size="small" kind="secondary" disabled={loading} onClick={models.refresh}>
+      {loading ? 'Checking' : 'Check again'}
+    </Button>
+  )
+  const missing = notReady.map((entry) => (
+    <p key={entry.provider} className="chat-rail__hint">
+      {notReadyText(entry)}
+    </p>
+  ))
+
+  return (
+    <div className="chat-rail__picker" role="group" aria-label="Model">
+      {adapters === null && loading ? <p className="chat-rail__hint">Checking which agents are signed in.</p> : null}
+      {failed ? (
+        <div className="chat-rail__notice">
+          <p className="chat-rail__hint">The models could not be loaded.</p>
+          {checkAgain}
+        </div>
+      ) : null}
+      {blocked ? (
+        <div className="chat-rail__notice" role="alert">
+          <p className="chat-rail__hint">
+            {ready.length > 0
+              ? 'The agent of this thread is not ready. Sign in, or choose another provider.'
+              : 'No agent is ready. Sign in with the tool of one vendor to send a message.'}
+          </p>
+          {missing}
+          {checkAgain}
+        </div>
+      ) : null}
+      {ready.length > 0 ? (
+        <div className="chat-rail__selects">
+          <Select
+            label="Provider"
+            value={choice?.provider ?? ''}
+            options={ready.map(({ provider }) => ({ value: provider, label: providerLabel(provider) }))}
+            onValueChange={(value) => {
+              const next = ready.find(({ provider }) => provider === value)
+              if (next && next !== adapter) {
+                // Back at a provider of this thread, its session can go on with the model it had.
+                choose(fitChoice(chat.sent[next.provider] ?? { provider: next.provider }, next, customModels))
+              }
+            }}
+          />
+          {adapter && choice && listed.length > 0 ? (
+            <Select
+              label="Model"
+              value={choice.model ?? VENDOR_DEFAULT}
+              options={[
+                { value: VENDOR_DEFAULT, label: ownSettingLabel(adapter.provider) },
+                ...listed.map(({ id, label }) => ({ value: id, label }))
+              ]}
+              onValueChange={(value) =>
+                choose(fitChoice({ ...choice, model: value || undefined }, adapter, customModels))
+              }
+            />
+          ) : null}
+          {choice && model?.efforts?.length ? (
+            <Select
+              label="Effort"
+              value={choice.effort ?? VENDOR_DEFAULT}
+              options={[
+                ...(model.defaultEffort ? [] : [{ value: VENDOR_DEFAULT, label: 'Default' }]),
+                ...model.efforts.map((effort) => ({ value: effort, label: effort }))
+              ]}
+              onValueChange={(value) => choose({ ...choice, effort: value || undefined })}
+            />
+          ) : null}
+          {choice && model?.serviceTiers?.length ? (
+            <Select
+              label="Speed"
+              value={choice.serviceTier ?? VENDOR_DEFAULT}
+              options={[
+                { value: VENDOR_DEFAULT, label: 'Default' },
+                ...model.serviceTiers.map(({ id, label }) => ({ value: id, label }))
+              ]}
+              onValueChange={(value) => choose({ ...choice, serviceTier: value || undefined })}
+            />
+          ) : null}
+        </div>
+      ) : null}
+      {(increase || decrease) && model?.efforts?.length && !choice?.effort && !model.defaultEffort ? (
+        <p className="chat-rail__hint">Choose an effort to change it with the shortcuts.</p>
+      ) : null}
+      {context ? (
+        <p className="chat-rail__hint">
+          Context: {shortCount(context.usedTokens)} of {shortCount(context.maxTokens)} tokens
+          {context.maxTokens > 0 ? ` (${Math.round((context.usedTokens / context.maxTokens) * 100)}%)` : ''}
+        </p>
+      ) : null}
+      {models.limits.length > 0 ? (
+        <ul className="chat-rail__limits" aria-label="Usage limits">
+          {models.limits.map((window) => (
+            <li key={window.label} className="chat-rail__hint">
+              {limitText(window)}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {choice && adapter ? (
+        <details className="chat-rail__more">
+          <summary>More model options</summary>
+          <div className="chat-rail__more-body">
+            <Checkbox
+              checked={sameChoice(projectChoice, choice)}
+              onChange={(event) => {
+                const { checked } = event.target
+                savePreferences((saved) => {
+                  const { [root]: _previous, ...rest } = saved.projectChoices ?? {}
+                  return { ...saved, projectChoices: checked ? { ...rest, [root]: choice } : rest }
+                })
+              }}
+            >
+              Use for new threads in this project
+            </Checkbox>
+            {projectChoice && !sameChoice(projectChoice, choice) ? (
+              <p className="chat-rail__hint">New threads here use {choiceLabel(projectChoice, models)}.</p>
+            ) : null}
+            {others.length > 0 ? (
+              <fieldset className="chat-rail__others">
+                <legend>Send the next message to other models too, each in a new thread</legend>
+                {others.map((other) => {
+                  const isOther = (entry: ModelChoice): boolean =>
+                    entry.provider === other.provider && entry.model === other.model
+                  return (
+                    <Checkbox
+                      key={`${other.provider}:${other.model}`}
+                      checked={extras.some(isOther)}
+                      onChange={(event) =>
+                        setExtras(
+                          event.target.checked ? [...extras, other] : extras.filter((entry) => !isOther(entry))
+                        )
+                      }
+                    >
+                      {choiceLabel(other, models)}
+                    </Checkbox>
+                  )
+                })}
+              </fieldset>
+            ) : null}
+            {adapter.capabilities.customModels ? <CustomModelForm models={models} choice={choice} /> : null}
+            {missing}
+            <div>{checkAgain}</div>
+          </div>
+        </details>
+      ) : null}
+    </div>
+  )
+}
+
+/** Records the key combinations that change the effort. */
+export function EffortKeyFields({ preferences, savePreferences }: Pick<ModelChoices, 'preferences' | 'savePreferences'>): ReactElement {
+  const field = (name: 'increase' | 'decrease', label: string): ReactElement => (
+    <Field
+      label={label}
+      readOnly
+      placeholder="Press keys, for example Ctrl+Shift+ArrowUp"
+      value={preferences.effortKeys?.[name] ?? ''}
+      onKeyDown={(event) => {
+        const { key, ctrlKey, metaKey, altKey } = event
+        const plain = !ctrlKey && !metaKey && !altKey
+        const clears = plain && (key === 'Backspace' || key === 'Delete')
+        const pressed = shortcutOf(event)
+        if (!pressed && !clears) {
+          return
+        }
+        event.preventDefault()
+        savePreferences((saved: ChatPreferences) => {
+          const { [name]: _previous, ...rest } = saved.effortKeys ?? {}
+          // One combination cannot do both.
+          const other = Object.fromEntries(Object.entries(rest).filter(([, value]) => value !== pressed))
+          return { ...saved, effortKeys: pressed ? { ...other, [name]: pressed } : other }
+        })
+      }}
+    />
+  )
+  return (
+    <>
+      {field('increase', 'Increase effort shortcut')}
+      {field('decrease', 'Decrease effort shortcut')}
+    </>
+  )
+}

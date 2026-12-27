@@ -20,9 +20,11 @@ import {
   type AdapterRewindResult,
   type AdapterStartRequest,
   type AdapterTurnOptions,
+  type AdapterUsageWindow,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
@@ -34,13 +36,28 @@ import type {
   SteerResult
 } from './types'
 
-/** Longer than an adapter's own cancel grace, and shorter than the time the app gives the host to stop. */
-const CLOSE_TIMEOUT_MS = 5000
-
 export type SessionHost = {
   list: () => Promise<AdapterDescriptor[]>
-  start: (request: AdapterStartRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
-  resume: (request: AdapterResumeRequest) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /** One adapter and its login. Only `refresh` asks again for what it already reported. */
+  describe: (provider: AdapterProvider, options?: { refresh?: boolean }) => Promise<AdapterDescriptor>
+  /** The usage limits that apply to a model. Empty when the vendor reports none. Starts no turn. */
+  usageLimits: (provider: AdapterProvider, model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet. Undefined when the adapter cannot tell. */
+  contextWindow: (provider: AdapterProvider, model: string | null) => number | undefined
+  /** Whether the sessions of an adapter take MCP servers. */
+  takesMcpServers: (provider: AdapterProvider) => boolean
+  /** With a new `sessionId` of its own, the caller can cancel the session while it still starts. */
+  start: (
+    request: AdapterStartRequest,
+    sessionId?: string
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
+  /**
+   * Without a `model` the session keeps the one it has. Null goes back to the vendor's default. Without `mcpServers` it
+   * keeps its servers.
+   */
+  resume: (
+    request: Omit<AdapterResumeRequest, 'model'> & { model?: string | null; mcpServers?: AdapterMcpServers }
+  ) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
   control: (sessionId: string, control: AdapterControl) => Promise<{ ok: true } | { ok: false; error: string }>
   /** Starts a turn that compacts, for an adapter that needs one. `control` compacts with every adapter that can. */
   compact: (sessionId: string) => Promise<{ ok: true; sessionId: string } | { ok: false; error: string }>
@@ -53,7 +70,8 @@ export type SessionHost = {
   answerPermission: (
     sessionId: string,
     requestId: string,
-    decision: PermissionDecision
+    decision: PermissionDecision,
+    feedback?: string
   ) => { ok: true } | { ok: false; error: string }
   answerQuestion: (
     sessionId: string,
@@ -64,13 +82,18 @@ export type SessionHost = {
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
-  /** Cancels every session and lets a rewind finish. Resolves when all are done, or after a few seconds if one is not. */
+  /**
+   * Cancels every session and lets a rewind finish. Resolves when all are done, or after a short time if one is not.
+   * The host then kills the processes that are left.
+   */
   close: () => Promise<void>
   /**
    * Cancels every session that works in one of the folders, and waits for it and for any rewind there to end.
    * Returns false if one is still running after `timeoutMs`. Work from `startedBefore` on is left alone.
    */
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
+  /** A session, or a rewind, still works in the folder. A cancelled session counts until it has ended. */
+  worksIn: (root: string) => boolean
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -82,6 +105,7 @@ type SessionRecord = {
   permissionMode: PermissionMode
   model: string | undefined
   effort: string | undefined
+  serviceTier: string | undefined
   mcpServers: AdapterMcpServers | undefined
   trustProject: boolean | undefined
 }
@@ -151,7 +175,30 @@ function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
 
+/** A command can print, and an edit can change, more than the window can show. */
+const MAX_TOOL_TEXT = 100_000
+
+function withinLimits(event: AdapterEvent): AdapterEvent {
+  if (event.type === 'tool.output' && event.text.length > MAX_TOOL_TEXT) {
+    return { ...event, text: event.text.slice(-MAX_TOOL_TEXT) }
+  }
+  if (event.type !== 'tool.ended') {
+    return event
+  }
+  const { output = '', diff = '' } = event
+  return {
+    ...event,
+    ...(output.length > MAX_TOOL_TEXT
+      ? { output: `Only the last ${MAX_TOOL_TEXT} characters are shown.\n${output.slice(-MAX_TOOL_TEXT)}` }
+      : {}),
+    ...(diff.length > MAX_TOOL_TEXT
+      ? { diff: `Only the first ${MAX_TOOL_TEXT} characters are shown.\n${diff.slice(0, MAX_TOOL_TEXT)}` }
+      : {})
+  }
+}
+
 const ATTACHMENTS_UNSUPPORTED = 'This adapter does not support attachments.'
+const STILL_STARTING = 'The agent is still starting. Answer again in a moment.'
 
 /** The reason the adapter's own capabilities rule this turn out, or null when it may run. */
 function unsupported(
@@ -187,7 +234,17 @@ function unsupported(
   if (exposed) {
     return `The MCP server "${exposed[0]}" sends headers, so its URL must use https.`
   }
-  const { effort, model } = record
+  const { effort, model, serviceTier } = record
+  // An adapter that lists no models yet leaves the check to the vendor.
+  if (
+    serviceTier !== undefined &&
+    capabilities.models.length > 0 &&
+    !capabilities.models.some(
+      (entry) => (!model || entry.id === model) && entry.serviceTiers?.some((tier) => tier.id === serviceTier)
+    )
+  ) {
+    return 'That service tier is not available for this model.'
+  }
   if (effort === undefined) {
     return null
   }
@@ -222,6 +279,8 @@ export function createSessionHost(
     adapters?: AgentAdapter[]
     env?: NodeJS.ProcessEnv
     run?: CommandRunner
+    /** Why no agent can work in a folder right now, or null when one can. */
+    blocked?: (cwd: string) => string | null
   } = {}
 ): SessionHost {
   const adapters = new Map<AdapterProvider, AgentAdapter>()
@@ -232,11 +291,17 @@ export function createSessionHost(
   const sessions = new Map<string, LiveSession>()
   const records = new Map<string, SessionRecord>()
   const rewinding = new Map<string, ActiveWork>()
+  /** Processes that outlived the action that started them. They can still write in the folder. */
+  const lingering = new Set<ActiveWork>()
   const listeners = new Set<(event: AdapterEvent) => void>()
   /** Called after a session is added, and after a session or a rewind has ended. */
   const watchers = new Set<() => void>()
   let started = 0
   let nextRunId = 1
+
+  function activeWork(): ActiveWork[] {
+    return [...sessions.values(), ...rewinding.values(), ...lingering]
+  }
 
   function sessionsChanged(): void {
     for (const watcher of [...watchers]) {
@@ -260,7 +325,7 @@ export function createSessionHost(
       const check = (): void => {
         // A session that starts while this waits is cancelled too.
         stopLiveSessions(sessions, (live) => !live.cancelRequested && matches(live))
-        if (![...sessions.values(), ...rewinding.values()].some(matches)) {
+        if (!activeWork().some(matches)) {
           finish(true)
         }
       }
@@ -285,7 +350,7 @@ export function createSessionHost(
     }
   }
 
-  async function describe(provider: AdapterProvider): Promise<AdapterDescriptor> {
+  async function describe(provider: AdapterProvider, refresh: boolean): Promise<AdapterDescriptor> {
     const adapter = adapters.get(provider)
     if (adapter?.probe) {
       return { provider, ...(await adapter.probe()) }
@@ -296,7 +361,7 @@ export function createSessionHost(
         : isVendorProvider(provider)
           ? detectVendorLogin(provider, { env: options.env, run: options.run })
           : null,
-      prepare(adapter, true)
+      prepare(adapter, refresh)
     ])
     if (!adapter || unavailable) {
       return {
@@ -306,7 +371,7 @@ export function createSessionHost(
         login
       }
     }
-    if (login?.state === 'ready') {
+    if (refresh && login?.state === 'ready') {
       // A failed model lookup must not hide the adapter. It keeps the models it already knew.
       await adapter.refreshModels?.().catch(() => undefined)
     }
@@ -321,7 +386,8 @@ export function createSessionHost(
   async function begin(
     record: SessionRecord,
     turn: Turn,
-    resumeSessionId?: string
+    resumeSessionId?: string,
+    newSessionId: string = randomUUID()
   ): Promise<{ ok: true; sessionId: string } | { ok: false; error: string }> {
     if (!isAdapterProvider(record.provider)) {
       return { ok: false, error: 'Choose a supported adapter.' }
@@ -337,6 +403,10 @@ export function createSessionHost(
     if (resumeSessionId && record.canonicalCwd !== canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
     const resuming = resumeSessionId !== undefined
     if (!adapter.prepare) {
       const reason = unsupported(adapter, record, turn, resuming)
@@ -348,7 +418,7 @@ export function createSessionHost(
       return { ok: false, error: 'Send a prompt before starting the adapter.' }
     }
 
-    const sessionId = resumeSessionId ?? randomUUID()
+    const sessionId = resumeSessionId ?? newSessionId
     if (sessions.has(sessionId)) {
       return { ok: false, error: 'That session is already running.' }
     }
@@ -389,7 +459,7 @@ export function createSessionHost(
       if (event.type === 'session.ended') {
         release(event.sessionId)
       }
-      publish(event)
+      publish(withinLimits(event))
     }
 
     const context: AdapterSessionContext = {
@@ -400,6 +470,7 @@ export function createSessionHost(
       model: record.model ?? null,
       instructions: loadProjectInstructions(record.cwd),
       effort: record.effort,
+      serviceTier: record.serviceTier,
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
@@ -431,10 +502,12 @@ export function createSessionHost(
     } catch (error) {
       const message = errorMessage(error, 'The adapter could not start.')
       const current = sessions.get(sessionId)
-      if (current && current.runId === runId) {
-        release(sessionId)
-        publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      if (!current || current.runId !== runId) {
+        // The adapter already reported the end of the turn, so the turn did start.
+        return { ok: true, sessionId }
       }
+      release(sessionId)
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
       return { ok: false, error: message }
     }
   }
@@ -496,6 +569,10 @@ export function createSessionHost(
     if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
       return { ok: false, error: 'That session worktree changed.' }
     }
+    const blocked = options.blocked?.(record.canonicalCwd)
+    if (blocked) {
+      return { ok: false, error: blocked }
+    }
 
     // Registering the work blocks a second turn, and lets a project close stop it.
     const live = liveSession(record, nextRunId)
@@ -504,7 +581,20 @@ export function createSessionHost(
     sessionsChanged()
     try {
       await adapter.control(
-        { sessionId, cwd: record.cwd, signal: live.controller.signal, emit: publish },
+        {
+          sessionId,
+          cwd: record.cwd,
+          signal: live.controller.signal,
+          emit: publish,
+          hold: (gone) => {
+            const work: ActiveWork = { runId: live.runId, canonicalCwd: live.canonicalCwd }
+            lingering.add(work)
+            void gone.then(() => {
+              lingering.delete(work)
+              sessionsChanged()
+            })
+          }
+        },
         control
       )
       return { ok: true }
@@ -518,9 +608,20 @@ export function createSessionHost(
   return {
     list: async () => {
       const providers: AdapterProvider[] = ['claude', 'codex', 'cursor', 'fake']
-      return Promise.all(providers.map((provider) => describe(provider)))
+      return Promise.all(providers.map((provider) => describe(provider, true)))
     },
-    start: (request) =>
+    describe: (provider, { refresh = false } = {}) => describe(provider, refresh),
+    usageLimits: async (provider, model) => {
+      try {
+        return (await adapters.get(provider)?.usageLimits?.(model)) ?? []
+      } catch {
+        // The limits are extra information, so a vendor that cannot give them blocks nothing.
+        return []
+      }
+    },
+    contextWindow: (provider, model) => adapters.get(provider)?.contextWindow?.(model),
+    takesMcpServers: (provider) => adapters.get(provider)?.capabilities().mcpServers === true,
+    start: (request, sessionId) =>
       begin(
         {
           provider: request.provider,
@@ -529,10 +630,13 @@ export function createSessionHost(
           permissionMode: request.permissionMode,
           model: request.model,
           effort: request.effort,
+          serviceTier: request.serviceTier,
           mcpServers: request.mcpServers,
           trustProject: request.trustProject
         },
-        request
+        request,
+        undefined,
+        sessionId
       ),
     resume: async (request) => {
       if (sessions.has(request.sessionId)) {
@@ -542,10 +646,15 @@ export function createSessionHost(
       if (!record) {
         return { ok: false, error: 'That session cannot be resumed.' }
       }
-      const model = request.model ?? record.model
-      // A new model may not take the effort that was chosen for the earlier one.
-      const effort = request.effort ?? (model === record.model ? record.effort : undefined)
-      return begin({ ...record, model, effort }, request, request.sessionId)
+      const { model: requested, mcpServers = record.mcpServers, ...turn } = request
+      const { replaceModel } = request
+      const model = requested === null ? undefined : (requested ?? (replaceModel ? undefined : record.model))
+      // A new model may not take the effort and tier that were chosen for the earlier one.
+      const keep = !replaceModel && model === record.model
+      const effort = request.effort ?? (keep ? record.effort : undefined)
+      const serviceTier = request.serviceTier ?? (keep ? record.serviceTier : undefined)
+      const permissionMode = request.permissionMode ?? record.permissionMode
+      return begin({ ...record, model, effort, serviceTier, permissionMode, mcpServers }, turn, request.sessionId)
     },
     control: runControl,
     compact,
@@ -560,6 +669,10 @@ export function createSessionHost(
       }
       if (!directoryExists(record.cwd) || canonicalDirectory(record.cwd) !== record.canonicalCwd) {
         return { ok: false, error: 'That session worktree changed.' }
+      }
+      const blocked = options.blocked?.(record.canonicalCwd)
+      if (blocked) {
+        return { ok: false, error: blocked }
       }
       rewinding.set(sessionId, { runId: nextRunId, canonicalCwd: record.canonicalCwd })
       nextRunId += 1
@@ -580,7 +693,7 @@ export function createSessionHost(
       cancelLive(live)
       return { ok: true }
     },
-    answerPermission: (sessionId, requestId, decision) => {
+    answerPermission: (sessionId, requestId, decision, feedback) => {
       const live = sessions.get(sessionId)
       if (!live) {
         return { ok: false, error: 'That session is not running.' }
@@ -588,11 +701,18 @@ export function createSessionHost(
       if (!isPermissionDecision(decision)) {
         return { ok: false, error: 'Permission answers must be allow or deny.' }
       }
-      if (!live.handle || !live.pendingPermissions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingPermissions.has(requestId)) {
         return { ok: false, error: 'That permission request is not waiting for an answer.' }
       }
       live.pendingPermissions.delete(requestId)
-      live.handle.answerPermission(requestId, decision)
+      if (decision === 'deny' && feedback) {
+        live.handle.answerPermission(requestId, decision, feedback)
+      } else {
+        live.handle.answerPermission(requestId, decision)
+      }
       return { ok: true }
     },
     answerQuestion: (sessionId, requestId, answer) => {
@@ -603,7 +723,10 @@ export function createSessionHost(
       if (typeof answer !== 'string') {
         return { ok: false, error: 'Question answers must be text.' }
       }
-      if (!live.handle || !live.pendingQuestions.has(requestId)) {
+      if (!live.handle) {
+        return { ok: false, error: STILL_STARTING }
+      }
+      if (!live.pendingQuestions.has(requestId)) {
         return { ok: false, error: 'That question is not waiting for an answer.' }
       }
       live.pendingQuestions.delete(requestId)
@@ -642,13 +765,14 @@ export function createSessionHost(
     },
     startedSessionCount: () => started,
     close: async () => {
-      await stopAndWait(() => true, CLOSE_TIMEOUT_MS)
+      await stopAndWait(() => true, SHUTDOWN_CANCEL_MS)
     },
     stopSessionsIn: (roots, { timeoutMs, startedBefore = Infinity }) =>
       stopAndWait(
         (work) => work.runId < startedBefore && roots.some((root) => cwdBelongsTo(root, work.canonicalCwd)),
         timeoutMs
       ),
+    worksIn: (root) => activeWork().some((work) => cwdBelongsTo(root, work.canonicalCwd)),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

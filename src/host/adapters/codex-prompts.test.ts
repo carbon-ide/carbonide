@@ -9,7 +9,10 @@ function setup() {
     sessionId: 's',
     emit: (event) => events.push(event),
     respond: (_id, result) => responses.push(result),
-    refuse: () => undefined
+    refuse: () => undefined,
+    tell: (threadId, turnId, text) => responses.push({ threadId, turnId, text }),
+    subagentName: (threadId) => (threadId === 'child' ? 'Scout' : null),
+    trusted: ['carbonide']
   })
   const answer = (value: string): void => {
     const event = events.at(-1)
@@ -34,11 +37,13 @@ const FORM = {
 
 describe('createCodexPrompts', () => {
   it('answers an MCP form with typed values and leaves out an empty optional field', () => {
-    const { responses, prompts, answer } = setup()
+    const { events, responses, prompts, answer } = setup()
     prompts.receive(1, 'mcpServer/elicitation/request', FORM)
+    expect(events.at(-1)).not.toHaveProperty('optional')
     answer('3')
     answer('yes')
     expect(responses).toEqual([])
+    expect(events.at(-1)).toMatchObject({ type: 'question', optional: true })
     answer('')
     expect(responses).toEqual([{ action: 'accept', content: { count: 3, draft: true }, _meta: null }])
   })
@@ -114,6 +119,19 @@ describe('createCodexPrompts', () => {
     expect(responses).toEqual([{ action: 'accept', content: { pick: expected }, _meta: null }])
   })
 
+  it.each([
+    ['leaves out', [], {}],
+    ['sends', ['pick'], { pick: '' }]
+  ])('%s an empty choice when the required fields are %j', (_name, required, content) => {
+    const { responses, prompts, answer } = setup()
+    prompts.receive(1, 'mcpServer/elicitation/request', {
+      ...FORM,
+      requestedSchema: { properties: { pick: { type: 'string', enum: ['', 'brief'] } }, required }
+    })
+    answer('')
+    expect(responses).toEqual([{ action: 'accept', content, _meta: null }])
+  })
+
   it('keeps the answer to a form field named __proto__', () => {
     const { responses, prompts, answer } = setup()
     prompts.receive(1, 'mcpServer/elicitation/request', {
@@ -122,6 +140,16 @@ describe('createCodexPrompts', () => {
     })
     answer('kept')
     expect(JSON.stringify(responses[0])).toBe('{"action":"accept","content":{"__proto__":"kept"},"_meta":null}')
+  })
+
+  it('does not ask before a tool of Carbonide itself, but asks for every other MCP server', () => {
+    const { events, responses, prompts } = setup()
+    const approval = { mode: 'form', message: 'Run the tool?', requestedSchema: { properties: {} } }
+    prompts.receive(1, 'mcpServer/elicitation/request', { ...approval, serverName: 'carbonide' })
+    expect(responses).toEqual([{ action: 'accept', content: {}, _meta: null }])
+    expect(events).toEqual([])
+    prompts.receive(2, 'mcpServer/elicitation/request', { ...approval, serverName: 'docs' })
+    expect(events).toMatchObject([{ type: 'permission', tool: 'docs' }])
   })
 
   it('grants extra permissions only when allowed, and only for the turn', () => {
@@ -135,6 +163,50 @@ describe('createCodexPrompts', () => {
       { permissions: {}, scope: 'turn' },
       { permissions, scope: 'turn' }
     ])
+  })
+
+  it('names the subagent and sends it the feedback before the refusal', () => {
+    const { events, responses, prompts } = setup()
+    prompts.receive(1, 'item/fileChange/requestApproval', { threadId: 'child', turnId: 't1' })
+    const permission = events.at(-1)
+    expect(permission).toMatchObject({ type: 'permission', subagent: 'Scout' })
+    if (permission?.type === 'permission') {
+      prompts.answerPermission(permission.requestId, 'deny', 'Not that file')
+    }
+    expect(responses).toEqual([
+      { threadId: 'child', turnId: 't1', text: 'Not that file' },
+      { decision: 'decline' }
+    ])
+  })
+
+  it('says that feedback was not sent when the refusal ends the turn', () => {
+    const { events, responses, prompts } = setup()
+    prompts.receive(1, 'item/commandExecution/requestApproval', {
+      threadId: 'main',
+      turnId: 't1',
+      command: 'ls',
+      availableDecisions: ['accept', 'cancel']
+    })
+    const permission = events.at(-1)
+    if (permission?.type === 'permission') {
+      prompts.answerPermission(permission.requestId, 'deny', 'Not now')
+    }
+    expect(responses).toEqual([{ decision: 'cancel' }])
+    expect(events.at(-1)).toMatchObject({ type: 'warning', unsent: 'Not now' })
+  })
+
+  it('takes files only for a question that is not secret', () => {
+    const { events, prompts, answer } = setup()
+    prompts.receive(1, 'item/tool/requestUserInput', {
+      questions: [
+        { id: 'a', question: 'Which file?' },
+        { id: 'b', question: 'Which token?', isSecret: true }
+      ]
+    })
+    expect(events.at(-1)).toMatchObject({ files: true })
+    answer('this one')
+    expect(events.at(-1)).toMatchObject({ prompt: 'Which token?', secret: true })
+    expect(events.at(-1)).not.toHaveProperty('files')
   })
 
   it('uses cancel when Codex offers no other way to refuse a command', () => {

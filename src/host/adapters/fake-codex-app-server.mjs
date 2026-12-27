@@ -1,24 +1,30 @@
 // A stand-in for `codex app-server`. Tests run it as a real child process over stdio.
 // FAKE_CODEX_LOG receives every client message, one JSON object per line, after a first line with the process cwd.
 // The text of a turn picks what it does.
+// A thread is saved once a user message is recorded. The turn 'unsaved' is answered but records nothing.
 // FAKE_CODEX_LOSE_ROLLBACK never answers the first rollback. The process
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
 //   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
-//   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+//   'orphan': leaves a process that holds the output open until the file FAKE_CODEX_LOG.release exists.
+//             Carbonide cannot find and kill it. The turn 'orphan' leaves one too.
+// FAKE_CODEX_EXIT decides what happens once the input closes. The process
+//   'slow': exits a moment later.
+//   'never': keeps running, and ignores SIGTERM too.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
-import { spawn } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const { FAKE_CODEX_LOG, FAKE_CODEX_ACCOUNT, FAKE_CODEX_REQUIREMENTS, FAKE_CODEX_HANG, FAKE_CODEX_REJECT } = process.env
-const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT } = process.env
+const { FAKE_CODEX_LOSE_ROLLBACK, FAKE_CODEX_ASK_ON_INTERRUPT, FAKE_CODEX_EXIT } = process.env
 const HISTORY = `${FAKE_CODEX_LOG}.turns`
 const LOST = `${FAKE_CODEX_LOG}.lost`
-const THREAD = 'thread-1'
+const THREADS = `${FAKE_CODEX_LOG}.threads`
 const CHILD = 'thread-child'
 const NO_REPLY = Symbol('no reply')
 const waiting = new Map()
+let thread = 'thread-1'
 let handshake = 'none'
 let nextServerId = 0
 let turns = 0
@@ -33,12 +39,12 @@ const send = (message) => {
   else process.stdout.write(line)
 }
 const notify = (method, params) => send({ method, params })
-const say = (delta, threadId = THREAD) =>
-  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId: `m-${threadId}`, delta })
+const say = (delta, threadId = thread, itemId = `m-${threadId}`) =>
+  notify('item/agentMessage/delta', { threadId, turnId: activeTurn, itemId, delta })
 
 function ask(method, params) {
   const id = nextServerId++
-  send({ id, method, params: { threadId: THREAD, turnId: activeTurn, itemId: 'i-1', ...params } })
+  send({ id, method, params: { threadId: thread, turnId: activeTurn, itemId: 'i-1', ...params } })
   return new Promise((resolve) => waiting.set(id, resolve))
 }
 
@@ -46,7 +52,17 @@ function ask(method, params) {
 const history = () => (existsSync(HISTORY) ? JSON.parse(readFileSync(HISTORY, 'utf8')) : [])
 const saveHistory = (ids) => FAKE_CODEX_LOG && writeFileSync(HISTORY, JSON.stringify(ids))
 
+// Every thread that was started, and whether it was saved.
+const threads = () => (existsSync(THREADS) ? JSON.parse(readFileSync(THREADS, 'utf8')) : {})
+const saveThread = (saved) =>
+  FAKE_CODEX_LOG && writeFileSync(THREADS, JSON.stringify({ ...threads(), [thread]: saved }))
+
 let onInputEnd = () => process.exit(0)
+if (FAKE_CODEX_EXIT === 'slow') onInputEnd = () => setTimeout(() => process.exit(0), 300)
+if (FAKE_CODEX_EXIT === 'never') {
+  process.on('SIGTERM', () => {})
+  onInputEnd = () => setTimeout(() => process.exit(0), 30_000)
+}
 
 // Gives up after 30 seconds, so a failed test leaves no process behind.
 const HOLD_OUTPUT = `
@@ -55,6 +71,18 @@ const HOLD_OUTPUT = `
   setInterval(() => {
     if (require('node:fs').existsSync(release) || Date.now() - started > 30000) process.exit(0)
   }, 20)`
+
+/** Leaves a process that holds the output. Nothing connects it to Codex: no parent, group or environment. */
+function holdOutput() {
+  const start = `
+    const [release, code] = process.argv.slice(1)
+    const options = { stdio: ['ignore', 'inherit', 'ignore'], env: {}, detached: true, windowsHide: true }
+    require('node:child_process').spawn(process.execPath, ['-e', code, release], options).unref()`
+  spawnSync(process.execPath, ['-e', start, `${FAKE_CODEX_LOG}.release`, HOLD_OUTPUT], {
+    stdio: ['ignore', 'inherit', 'ignore'],
+    env: {}
+  })
+}
 
 function rollback({ numTurns }) {
   const lose = existsSync(LOST) ? undefined : FAKE_CODEX_LOSE_ROLLBACK
@@ -75,47 +103,80 @@ function rollback({ numTurns }) {
     return NO_REPLY
   }
   if (lose === 'orphan') {
-    spawn(process.execPath, ['-e', HOLD_OUTPUT, `${FAKE_CODEX_LOG}.release`], { stdio: ['ignore', 'inherit', 'ignore'] })
+    holdOutput()
     return NO_REPLY
   }
   apply()
   if (lose === 'after') process.exit(3)
-  return { thread: { id: THREAD } }
+  return { thread: { id: thread } }
 }
 
-function beginTurn() {
+function beginTurn(recorded = true) {
   turns += 1
   activeTurn = `turn-${process.pid}-${turns}`
-  saveHistory([...history(), activeTurn])
+  if (recorded) {
+    saveThread(true)
+    saveHistory([...history(), activeTurn])
+  }
   return { id: activeTurn, status: 'inProgress', items: [], error: null }
 }
 
 function endTurn(status = 'completed', error = null) {
   const id = activeTurn
   activeTurn = null
-  notify('turn/completed', { threadId: THREAD, turn: { id, status, items: [], error } })
+  notify('turn/completed', { threadId: thread, turn: { id, status, items: [], error } })
 }
 
 async function runTurn(text) {
-  notify('turn/started', { threadId: THREAD, turn: { id: activeTurn, status: 'inProgress', items: [] } })
+  notify('turn/started', { threadId: thread, turn: { id: activeTurn, status: 'inProgress', items: [] } })
   say('Hello ')
   say('café')
   notify('item/completed', {
-    threadId: THREAD,
-    item: { type: 'agentMessage', id: `m-${THREAD}`, text: 'Hello café' }
+    threadId: thread,
+    item: { type: 'agentMessage', id: `m-${thread}`, text: 'Hello café' }
   })
+  if (text.includes('orphan')) holdOutput()
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
+  if (text.includes('limit')) {
+    const primary = { usedPercent: 100, windowDurationMins: 300, resetsAt: 1700000500 }
+    const secondary = text.includes('unknown reset')
+      ? { usedPercent: 100, windowDurationMins: 10080, resetsAt: null }
+      : { usedPercent: 60, windowDurationMins: 10080, resetsAt: 1700009000 }
+    notify('account/rateLimits/updated', { rateLimits: { limitId: 'codex', primary, secondary } })
+    return endTurn('failed', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
+  }
   if (text.includes('fail')) return endTurn('failed', { message: 'Model overloaded', codexErrorInfo: 'serverOverloaded' })
+  if (text.includes('activity')) {
+    const reason = (kind, params) =>
+      notify(`item/reasoning/${kind}`, { threadId: thread, turnId: activeTurn, itemId: 'r-1', ...params })
+    reason('summaryPartAdded', { summaryIndex: 0 })
+    reason('summaryTextDelta', { delta: 'Look first' })
+    reason('textDelta', { delta: 'raw thoughts' })
+    reason('summaryPartAdded', { summaryIndex: 1 })
+    reason('summaryTextDelta', { delta: 'Then test' })
+    notify('item/completed', { threadId: thread, item: { type: 'reasoning', id: 'r-1', summary: ['Look first'] } })
+    const item = { type: 'commandExecution', id: 'run-1', command: 'npm test' }
+    notify('item/started', { threadId: thread, item: { ...item, status: 'inProgress' } })
+    notify('item/commandExecution/outputDelta', { threadId: thread, itemId: 'run-1', delta: '1 failed\n' })
+    notify('item/completed', {
+      threadId: thread,
+      item: { ...item, status: 'failed', aggregatedOutput: '1 failed\n', exitCode: 1 }
+    })
+  }
+  if (text.includes('child asks')) {
+    notify('thread/started', { thread: { id: CHILD, agentNickname: 'Scout' } })
+    await ask('item/commandExecution/requestApproval', { threadId: CHILD, command: 'ls' })
+  }
   if (text.includes('command')) {
     const item = { type: 'commandExecution', id: 'i-1', command: 'npm test' }
-    notify('item/started', { threadId: THREAD, item })
+    notify('item/started', { threadId: thread, item })
     const reply = await ask('item/commandExecution/requestApproval', { command: 'npm test', reason: 'Run the tests' })
     say(`command:${reply.result.decision}`)
   }
   if (text.includes('edit')) {
     const item = { type: 'fileChange', id: 'i-1', changes: [{ path: 'app/page.tsx' }] }
-    notify('item/started', { threadId: THREAD, item })
+    notify('item/started', { threadId: thread, item })
     const reply = await ask('item/fileChange/requestApproval', { reason: null })
     say(`edit:${reply.result.decision}`)
   }
@@ -130,22 +191,55 @@ async function runTurn(text) {
   }
   if (text.includes('withdraw')) {
     void ask('item/commandExecution/requestApproval', { command: 'ls' })
-    notify('serverRequest/resolved', { threadId: THREAD, requestId: nextServerId - 1 })
+    notify('serverRequest/resolved', { threadId: thread, requestId: nextServerId - 1 })
   }
   if (text.includes('subagent')) {
     const item = { type: 'collabAgentToolCall', id: 'c-1', prompt: 'Look', receiverThreadIds: [CHILD] }
-    notify('item/started', { threadId: THREAD, item: { ...item, agentsStates: {} } })
+    notify('item/started', { threadId: thread, item: { ...item, agentsStates: {} } })
     say('child text', CHILD)
+    const command = { type: 'commandExecution', id: 'child-cmd', command: 'ls' }
+    notify('item/started', { threadId: CHILD, item: command })
+    notify('item/completed', {
+      threadId: CHILD,
+      item: { ...command, status: 'completed', aggregatedOutput: 'a.ts', exitCode: 0 }
+    })
     notify('turn/completed', { threadId: CHILD, turn: { id: 'child-turn', status: 'completed', error: null } })
     notify('item/completed', {
-      threadId: THREAD,
+      threadId: thread,
       item: { ...item, agentsStates: { [CHILD]: { status: 'completed', message: 'Found it' } } }
     })
     say(' after subagent')
+    if (text.includes('wait')) {
+      const wait = { type: 'collabAgentToolCall', id: 'c-2', receiverThreadIds: [CHILD], agentsStates: {} }
+      notify('item/completed', { threadId: thread, item: wait })
+      say('## Res', thread, 'm-2')
+      say('more child text', CHILD, 'm-child-2')
+      say('ult', thread, 'm-2')
+      // Not streamed.
+      notify('item/completed', { threadId: thread, item: { type: 'agentMessage', id: 'm-3', text: 'Bye' } })
+    }
+  }
+  if (text.includes('think twice')) {
+    const think = (threadId, itemId, delta) =>
+      notify('item/reasoning/summaryTextDelta', { threadId, turnId: activeTurn, itemId, delta })
+    const wait = { type: 'collabAgentToolCall', id: 'c-3', receiverThreadIds: [CHILD], agentsStates: {} }
+    notify('item/completed', { threadId: thread, item: wait })
+    think(thread, 'r-2', 'Wait for ')
+    think(CHILD, 'r-child-1', 'Read a.ts.')
+    think(thread, 'r-2', 'the agent.')
+    notify('item/completed', { threadId: thread, item: { ...wait, id: 'c-4' } })
+    // Not streamed.
+    for (const [threadId, id] of [[thread, 'r-3'], [CHILD, 'r-child-2']]) {
+      notify('item/completed', { threadId, item: { type: 'reasoning', id, summary: ['Check the result.'] } })
+    }
+  }
+  if (text.includes('child goes on')) {
+    // Not streamed.
+    notify('item/completed', { threadId: CHILD, item: { type: 'agentMessage', id: 'm-child-3', text: 'Two are tests.' } })
   }
   if (text.includes('plan')) {
     notify('turn/plan/updated', {
-      threadId: THREAD,
+      threadId: thread,
       explanation: 'Two steps',
       plan: [
         { step: 'Read', status: 'completed' },
@@ -157,6 +251,11 @@ async function runTurn(text) {
     const reply = await ask('item/tool/call', { tool: 'x' })
     say(`refused:${reply.error.code}`)
   }
+  notify('thread/tokenUsage/updated', {
+    threadId: thread,
+    turnId: activeTurn,
+    tokenUsage: { total: { totalTokens: 90000 }, last: { totalTokens: 60000 }, modelContextWindow: 200000 }
+  })
   setTimeout(() => {
     endTurn()
     runGoal()
@@ -166,16 +265,16 @@ async function runTurn(text) {
 function runGoal() {
   if (!goal || activeTurn) return
   const { id } = beginTurn()
-  notify('turn/started', { threadId: THREAD, turn: { id } })
+  notify('turn/started', { threadId: thread, turn: { id } })
   say('goal work')
-  notify('thread/goal/updated', { threadId: THREAD, goal: { objective: goal, status: 'complete' } })
+  notify('thread/goal/updated', { threadId: thread, goal: { objective: goal, status: 'complete' } })
   goal = null
   endTurn()
 }
 
 function opened(params) {
   return {
-    thread: { id: THREAD },
+    thread: { id: thread },
     model: params.model ?? 'gpt-default',
     reasoningEffort: 'medium',
     cwd: params.cwd,
@@ -199,7 +298,8 @@ const methods = {
               displayName: 'Default',
               isDefault: true,
               supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
-              defaultReasoningEffort: 'low'
+              defaultReasoningEffort: 'low',
+              serviceTiers: [{ id: 'priority', name: 'Fast', description: 'Faster' }]
             }
           ],
           nextCursor: null
@@ -211,12 +311,18 @@ const methods = {
           ],
           nextCursor: 'next'
         },
+  'config/read': () => ({ config: { model: process.env.FAKE_CODEX_MODEL ?? null } }),
   'account/rateLimits/read': () => ({
     rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1700000000 } }
   }),
-  'thread/start': opened,
+  'thread/start': (params) => {
+    thread = `thread-${Object.keys(threads()).length + 1}`
+    saveThread(false)
+    saveHistory([])
+    return opened(params)
+  },
   'thread/resume': opened,
-  'thread/read': () => ({ thread: { id: THREAD, turns: history().map((id) => ({ id })) } }),
+  'thread/read': () => ({ thread: { id: thread, turns: history().map((id) => ({ id })) } }),
   'thread/rollback': rollback,
   'thread/goal/set': ({ objective }) => {
     goal = objective
@@ -229,13 +335,14 @@ const methods = {
   },
   'thread/compact/start': () => {
     setTimeout(() => {
-      notify('item/completed', { threadId: THREAD, item: { type: 'contextCompaction', id: 'k-1' } })
+      notify('item/completed', { threadId: thread, item: { type: 'contextCompaction', id: 'k-1' } })
     }, 10)
     return {}
   },
   'turn/start': ({ input }) => {
-    const turn = beginTurn()
-    setTimeout(() => void runTurn(input[0].text), 0)
+    const unsaved = input[0].text === 'unsaved'
+    const turn = beginTurn(!unsaved)
+    if (!unsaved) setTimeout(() => void runTurn(input[0].text), 0)
     return { turn }
   },
   'turn/steer': ({ input, expectedTurnId }) => {
@@ -260,6 +367,10 @@ function receive(message) {
     waiting.delete(message.id)
     return
   }
+  if (message.method === FAKE_CODEX_REJECT) {
+    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
+    return
+  }
   if (message.method === 'initialize') {
     handshake = 'initialize'
     send({ id: message.id, result: { userAgent: 'fake' } })
@@ -274,17 +385,38 @@ function receive(message) {
     return
   }
   if (message.method === FAKE_CODEX_HANG) return
-  if (message.method === FAKE_CODEX_REJECT) {
-    send({ id: message.id, error: { code: -32600, message: 'Rejected' } })
-    return
+  if (message.method === 'thread/resume') {
+    const { threadId } = message.params
+    if (!threads()[threadId]) {
+      send({ id: message.id, error: { code: -32600, message: `no rollout found for thread id ${threadId}` } })
+      return
+    }
+    thread = threadId
   }
   if (message.method === 'turn/start' && message.params.input[0].text === 'instant') {
     // One write, so the client reads the reply and the end of the turn together.
     const { id } = beginTurn()
     activeTurn = null
     const reply = { id: message.id, result: { turn: { id } } }
-    const ended = { method: 'turn/completed', params: { threadId: THREAD, turn: { id, status: 'completed' } } }
+    const ended = { method: 'turn/completed', params: { threadId: thread, turn: { id, status: 'completed' } } }
     process.stdout.write(`${JSON.stringify(reply)}\n${JSON.stringify(ended)}\n`)
+    return
+  }
+  if (message.method === 'turn/start' && message.params.input[0].text.startsWith('early')) {
+    // The turn begins before the reply to its start, and that reply never comes.
+    const { id } = beginTurn()
+    notify('turn/started', { threadId: thread, turn: { id, status: 'inProgress' } })
+    if (message.params.input[0].text === 'early crash') process.exit(3)
+    endTurn()
+    return
+  }
+  if (message.method === 'turn/steer' && message.params.input[0].text === 'too late') {
+    // One write, so the client reads the refusal and the end of the turn together.
+    batch = []
+    send({ id: message.id, error: { code: -32600, message: 'No active turn' } })
+    endTurn()
+    process.stdout.write(batch.join(''))
+    batch = null
     return
   }
   if (message.method === 'thread/goal/set' && message.params.objective === 'instant') {
@@ -306,7 +438,7 @@ function receive(message) {
   if (result !== NO_REPLY) send({ id: message.id, result })
 }
 
-log({ cwd: process.cwd() })
+log({ cwd: process.cwd(), pid: process.pid })
 let buffer = ''
 process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => {

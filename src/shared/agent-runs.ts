@@ -18,6 +18,10 @@ export const NO_COMMITS_WARNING =
 export const IGNORED_FOLDER_WARNING =
   'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit.'
 
+/** The answer to an action on a run that the host does not have. It can have finished an Accept of it by itself. */
+export const RUN_NOT_AVAILABLE =
+  'This agent run is no longer available. Its edits may already have been applied, so check the project.'
+
 const IGNORED_FILES_PREFIX = 'These ignored files will not be copied:'
 
 export function ignoredFilesWarning(paths: string[]): string | null {
@@ -47,14 +51,18 @@ export type AgentRunSnapshot = {
   changes: AgentRunChange[]
   canonicalRoot: string
   settled: 'accepted' | 'discarded' | null
-  /** The run is finished, but its isolated copy could not be removed completely. */
+  /** The run is finished, but its isolated copy is still there. */
   copyLeft: boolean
+  /** The copy stays because it holds edits that were not accepted. Otherwise it could not be removed completely. */
+  copyKept?: boolean
   /** Files in which the agent's version replaced someone else's change. The warning says where the backups are. */
   backups: string[]
   /** The project folder is gone, so the run can only be discarded until it is back. */
   projectMissing: boolean
   /** An Accept was started, but its saved state cannot be read. The run can only be discarded. */
   acceptUnreadable?: boolean
+  /** An Accept was started, finished or not. A host that starts again can finish it, so the edits can get applied. */
+  acceptStarted?: boolean
 }
 
 export type AgentRunList = {
@@ -67,7 +75,11 @@ export type AgentRunStartResult =
 
 export type AgentRunActionResult =
   | { ok: true; run: AgentRunSnapshot | null }
-  | { ok: false; error: string }
+  /**
+   * `asksAboutCopy` marks the question that Remove copy asks before it deletes edits that were not accepted.
+   * `discardToken` is set when the error warns about what Discard does. The window sends it back with Discard.
+   */
+  | { ok: false; error: string; asksAboutCopy?: boolean; discardToken?: string }
 
 export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
   return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)
@@ -105,10 +117,12 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
     run.canonicalRoot.length > 0 &&
     (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded') &&
     typeof run.copyLeft === 'boolean' &&
+    (run.copyKept === undefined || typeof run.copyKept === 'boolean') &&
     Array.isArray(run.backups) &&
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&
-    (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean')
+    (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean') &&
+    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean')
   )
 }
 

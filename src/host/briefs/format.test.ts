@@ -127,6 +127,17 @@ describe('brief documents', () => {
     expect(names).toEqual(['lib/greet.ts', 'greet', 'bye', 'wave', 'nod'])
   })
 
+  it("still checks the file's own brief when the symbols are not an object", () => {
+    const drafts = { brief: { line: 'x'.repeat(61) }, symbols: ['greet'] } as unknown as BriefDrafts
+    expect(applyDrafts(null, FILE, HASH, drafts)).toEqual({
+      ok: false,
+      errors: [
+        'The symbols must be an object with one entry for each name.',
+        expect.stringContaining('The draft for lib/greet.ts ')
+      ]
+    })
+  })
+
   it('refuses symbols on a group', () => {
     expect(applyDrafts(null, GROUP, HASH, { symbols: { greet: { line: 'Says hi' } } }).ok).toBe(false)
   })

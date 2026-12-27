@@ -1,11 +1,24 @@
-import type { AdapterEvent, AdapterPlanStep, AdapterUsageWindow, SubagentStatus } from '../../shared/adapters'
+import type {
+  AdapterEvent,
+  AdapterPlanStep,
+  AdapterUsagePause,
+  AdapterUsageWindow,
+  SubagentStatus
+} from '../../shared/adapters'
 
 export type CodexItem = {
   id: string
   type: string
   text?: string
   command?: string
-  changes?: Array<{ path?: string }>
+  changes?: Array<{ path?: string; kind?: string | { type?: string }; diff?: string }>
+  status?: string
+  aggregatedOutput?: string | null
+  exitCode?: number | null
+  summary?: string[]
+  content?: unknown
+  result?: { content?: unknown } | null
+  error?: { message?: string } | null
   server?: string
   tool?: string
   query?: string
@@ -70,33 +83,95 @@ function subagentEvents(sessionId: string, item: CodexItem): AdapterEvent[] {
   })
 }
 
-/** Tools are reported when they start. Finished text, plans, and compaction are reported when they complete. */
+/** Codex gives a new or deleted file as its whole text, and a changed one as a diff. */
+function changesDiff(item: CodexItem): string {
+  return (item.changes ?? [])
+    .flatMap(({ path, kind, diff }) => {
+      if (!diff) {
+        return []
+      }
+      const type = typeof kind === 'string' ? kind : kind?.type
+      const sign = type === 'add' ? '+' : type === 'delete' ? '-' : null
+      // Only the last line break goes. Spaces at the end of a line are part of the change.
+      const text = diff.replace(/\n$/, '')
+      const body = sign ? text.split('\n').map((line) => `${sign}${line}`).join('\n') : text
+      return [`--- ${path ?? 'file'}\n${body}`]
+    })
+    .join('\n')
+}
+
+function toolOutput(item: CodexItem): string {
+  if (item.aggregatedOutput || item.error?.message) {
+    return item.aggregatedOutput || (item.error?.message ?? '')
+  }
+  const content = Array.isArray(item.result?.content) ? (item.result.content as Array<{ text?: unknown } | null>) : []
+  return content.flatMap((block) => (typeof block?.text === 'string' ? [block.text] : [])).join('\n')
+}
+
+function toolEnded(sessionId: string, item: CodexItem): AdapterEvent {
+  const output = toolOutput(item)
+  const diff = changesDiff(item)
+  return {
+    type: 'tool.ended',
+    sessionId,
+    callId: item.id,
+    status: item.status === 'failed' || item.status === 'declined' ? 'error' : 'completed',
+    ...(output ? { output } : {}),
+    ...(typeof item.exitCode === 'number' ? { exitCode: item.exitCode } : {}),
+    ...(diff ? { diff } : {})
+  }
+}
+
+function toolStarted(sessionId: string, item: CodexItem): AdapterEvent | null {
+  const call = { type: 'tool', sessionId, callId: item.id } as const
+  if (item.type === 'commandExecution') {
+    return { ...call, name: 'Run', target: item.command ?? null }
+  }
+  if (item.type === 'fileChange') {
+    return { ...call, name: 'Edit', target: changedPaths(item).join(', ') || null }
+  }
+  if (item.type === 'mcpToolCall') {
+    return { ...call, name: item.tool ?? 'MCP tool', target: item.server ?? null }
+  }
+  return item.type === 'webSearch' ? { ...call, name: 'Web search', target: item.query || null } : null
+}
+
+/** Text, reasoning, plans, and compaction are reported when they complete. A tool is reported at both ends. */
 export function itemEvents(sessionId: string, item: CodexItem, phase: 'started' | 'completed'): AdapterEvent[] {
   if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') {
     return subagentEvents(sessionId, item)
   }
-  if (phase === 'completed') {
-    if (item.type === 'agentMessage' && item.text) {
-      return [{ type: 'text', sessionId, text: item.text }]
-    }
-    if (item.type === 'plan' && item.text) {
-      return [{ type: 'plan', sessionId, explanation: item.text, steps: [] }]
-    }
-    return item.type === 'contextCompaction' ? [{ type: 'compacted', sessionId }] : []
+  const tool = toolStarted(sessionId, item)
+  if (phase === 'started') {
+    return tool ? [tool] : []
   }
-  if (item.type === 'commandExecution') {
-    return [{ type: 'tool', sessionId, name: 'Run', target: item.command ?? null }]
+  if (tool) {
+    // Codex often knows what it searched for only at the end.
+    return item.type === 'webSearch' && item.query
+      ? [tool, toolEnded(sessionId, item)]
+      : [toolEnded(sessionId, item)]
   }
-  if (item.type === 'fileChange') {
-    return [{ type: 'tool', sessionId, name: 'Edit', target: changedPaths(item).join(', ') || null }]
+  if (item.type === 'reasoning') {
+    const text = (item.summary ?? []).join('\n\n')
+    return text ? [{ type: 'reasoning', sessionId, text }] : []
   }
-  if (item.type === 'mcpToolCall') {
-    return [{ type: 'tool', sessionId, name: item.tool ?? 'MCP tool', target: item.server ?? null }]
+  if (item.type === 'agentMessage' && item.text) {
+    return [{ type: 'text', sessionId, text: item.text }]
   }
-  if (item.type === 'webSearch') {
-    return [{ type: 'tool', sessionId, name: 'Web search', target: item.query || null }]
+  if (item.type === 'plan' && item.text) {
+    return [{ type: 'plan', sessionId, explanation: item.text, steps: [] }]
   }
-  return []
+  return item.type === 'contextCompaction' ? [{ type: 'compacted', sessionId }] : []
+}
+
+/**
+ * The account has no usage left until every window that is used up has reset. Null when one of them does not say when
+ * that is.
+ */
+export function usagePause(limits: CodexRateLimits): AdapterUsagePause {
+  const used = usageWindows(limits).filter((window) => window.usedPercent >= 100)
+  const resets = used.flatMap((window) => window.resetsAt ?? [])
+  return { resetsAt: resets.length > 0 && resets.length === used.length ? Math.max(...resets) : null }
 }
 
 export function planSteps(plan: unknown): AdapterPlanStep[] {

@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -11,7 +12,25 @@ import {
 import { createCodexAdapter } from './codex'
 import { createSessionHost } from './session'
 
+/** The system refuses to start this command. With a real one, that depends on the user who runs the test. */
+const BLOCKED = 'carbonide-blocked-codex'
+
+vi.mock('node:child_process', async (original) => {
+  const actual = await original<{ spawn: (...args: unknown[]) => unknown }>()
+  const spawn = (...args: unknown[]): unknown => {
+    if (args[0] !== BLOCKED) {
+      return actual.spawn(...args)
+    }
+    const child = new EventEmitter()
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn EACCES'), { code: 'EACCES' })))
+    return child
+  }
+  return { ...actual, spawn }
+})
+
 const SERVER = resolve(__dirname, 'fake-codex-app-server.mjs')
+/** Every wait is on a real child process, which a busy computer can hold up for seconds. Shorter than the test limit, so a hang still lists the events. */
+const WAIT_MS = 15_000
 
 type Sent = {
   id?: number
@@ -19,9 +38,10 @@ type Sent = {
   params?: Record<string, unknown>
   result?: Record<string, unknown>
   cwd?: string
+  pid?: number
 }
 
-function setup(env: Record<string, string> = {}, launch: { command?: string } = {}) {
+function setup(env: Record<string, string> = {}, launch: { command?: string; interruptGraceMs?: number } = {}) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-codex-')))
   const home = mkdtempSync(join(tmpdir(), 'carbonide-codex-home-'))
   const log = join(home, 'messages.jsonl')
@@ -31,6 +51,7 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
       createCodexAdapter({
         command: launch.command ?? process.execPath,
         args: [SERVER],
+        interruptGraceMs: launch.interruptGraceMs,
         env: { PATH: process.env.PATH, HOME: home, FAKE_CODEX_LOG: log, ...env }
       })
     ],
@@ -44,7 +65,10 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
 
   async function until<Match>(find: () => Match | undefined | false): Promise<Match> {
     const started = Date.now()
-    while (Date.now() - started < 4000) {
+    let expired = false
+    while (!expired) {
+      // Read the clock before looking, so a stall of the whole process still gets one last look.
+      expired = Date.now() - started >= WAIT_MS
       const match = find()
       if (match) {
         return match
@@ -66,7 +90,9 @@ function setup(env: Record<string, string> = {}, launch: { command?: string } = 
           .map((line) => JSON.parse(line) as Sent)
       : []
   const params = (method: string, nth = 0) => sent().filter((message) => message.method === method)[nth]?.params
-  const text = (): string => events.map((event) => (event.type === 'text' ? event.text : '')).join('')
+  /** What the main agent wrote. */
+  const text = (): string =>
+    events.map((event) => (event.type === 'text' && !event.subagentId ? event.text : '')).join('')
 
   async function start(prompt: string, options: Partial<AdapterStartRequest> = {}): Promise<string> {
     const started = await host.start({
@@ -111,6 +137,60 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  it('names the project skills in the first message of a thread only', async () => {
+    const codex = setup()
+    mkdirSync(join(codex.cwd, '.carbon/skills/update'), { recursive: true })
+    writeFileSync(
+      join(codex.cwd, '.carbon/skills/update/SKILL.md'),
+      '---\nname: update\ndescription: Update briefs.\n---\n'
+    )
+    const sessionId = await codex.start('Say hello')
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')?.input).toEqual([
+      expect.objectContaining({ text: 'Say hello' }),
+      expect.objectContaining({ text: expect.stringContaining('.carbon/skills/update/SKILL.md') })
+    ])
+    await codex.host.resume({ sessionId, prompt: 'Again' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('turn/start', 1)?.input).toHaveLength(1)
+  })
+
+  it('opens a new thread when the first turn was stopped before Codex saved its thread', async () => {
+    const codex = setup()
+    mkdirSync(join(codex.cwd, '.carbon/skills/update'), { recursive: true })
+    writeFileSync(
+      join(codex.cwd, '.carbon/skills/update/SKILL.md'),
+      '---\nname: update\ndescription: Update briefs.\n---\n'
+    )
+    const sessionId = await codex.start('unsaved', { plan: true })
+    codex.host.cancel(sessionId)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
+
+    await expect(codex.host.resume({ sessionId, prompt: 'Go on' })).resolves.toEqual({ ok: true, sessionId })
+    await expect(codex.waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.params('thread/start', 1)).toMatchObject({ cwd: codex.cwd, sandbox: 'read-only' })
+    // The new thread has neither the skills nor the plan mode of the lost one.
+    expect(codex.params('turn/start', 1)).toMatchObject({
+      threadId: 'thread-2',
+      input: [{ text: 'Go on' }, { text: expect.stringContaining('.carbon/skills/update/SKILL.md') }]
+    })
+    expect(codex.params('turn/start', 1)).not.toHaveProperty('collaborationMode')
+
+    await codex.host.resume({ sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 2)
+    expect(codex.params('thread/resume', 1)).toMatchObject({ threadId: 'thread-2' })
+    expect(codex.params('thread/start', 2)).toBeUndefined()
+  })
+
+  it('passes on any other error from resuming a thread', async () => {
+    const codex = setup({ FAKE_CODEX_REJECT: 'thread/resume' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toEqual({ ok: false, error: 'Rejected' })
+    expect(codex.params('thread/start', 1)).toBeUndefined()
+  })
+
   it('waits for each approval and sends back only what the user chose', async () => {
     const codex = setup()
     const sessionId = await codex.start('command then edit')
@@ -127,6 +207,62 @@ describe('createCodexAdapter sessions', () => {
     await codex.waitFor('session.ended')
     expect(codex.text()).toContain('command:accept')
     expect(codex.text()).toContain('edit:decline')
+  })
+
+  it('streams reasoning and command output, then the exit code', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('activity')
+    await codex.waitFor('session.ended')
+    const reasoning = codex.events.flatMap((event) => (event.type === 'reasoning' ? [event.text] : []))
+    expect(reasoning.join('')).toBe('Look first\n\nThen test')
+    const call = { sessionId, callId: 'run-1' }
+    expect(codex.events.filter((event) => event.type.startsWith('tool'))).toEqual([
+      { type: 'tool', ...call, name: 'Run', target: 'npm test' },
+      { type: 'tool.output', ...call, text: '1 failed\n' },
+      { type: 'tool.ended', ...call, status: 'error', output: '1 failed\n', exitCode: 1 }
+    ])
+  })
+
+  it('steers the turn that asked with what the user wrote, then declines', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'Edit the test')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toContain('steered:Edit the test:true')
+    expect(codex.text()).toContain('edit:decline')
+    expect(codex.events.some((event) => event.type === 'warning')).toBe(false)
+  })
+
+  it('reports a refused reply before the end of the turn that arrives with the refusal', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('edit')
+    const { requestId } = await codex.waitFor('permission')
+    codex.host.answerPermission(sessionId, requestId, 'deny', 'too late')
+    await codex.waitFor('session.ended')
+    expect(codex.events.slice(-2)).toEqual([
+      expect.objectContaining({ type: 'warning', unsent: 'too late' }),
+      expect.objectContaining({ type: 'session.ended', reason: 'completed' })
+    ])
+    expect(codex.events.filter((event) => event.type === 'warning')).toHaveLength(1)
+  })
+
+  it('names the subagent whose thread asks', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('child asks')
+    const permission = await codex.waitFor('permission')
+    expect(permission.subagent).toBe('Scout')
+    codex.host.answerPermission(sessionId, permission.requestId, 'allow')
+    await codex.waitFor('session.ended')
+  })
+
+  it('says when a usage limit ended the turn', async () => {
+    const codex = setup()
+    await codex.start('limit')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      usagePause: { resetsAt: 1_700_000_500 }
+    })
   })
 
   it('asks each question in a group and returns the answers together', async () => {
@@ -191,6 +327,103 @@ describe('createCodexAdapter sessions', () => {
     })
   })
 
+  /** Whether each Codex process that was started so far still runs, in the order of their starts. */
+  function runningNow(codex: ReturnType<typeof setup>): boolean[] {
+    return codex.sent().flatMap(({ pid }) => {
+      if (pid === undefined) {
+        return []
+      }
+      try {
+        process.kill(pid, 0)
+        return [true]
+      } catch {
+        return [false]
+      }
+    })
+  }
+
+  /** Whether each Codex process still ran at the moment its session was reported as ended. */
+  function runningAtEnd(codex: ReturnType<typeof setup>): boolean[] {
+    const running: boolean[] = []
+    codex.host.onEvent((event) => {
+      if (event.type !== 'session.ended') {
+        return
+      }
+      const last = runningNow(codex).at(-1)
+      expect(last).toBeDefined()
+      running.push(last === true)
+    })
+    return running
+  }
+
+  it('ends a finished, a failed, and a refused session only after the process has exited', async () => {
+    const finished = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const failed = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const refused = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_ACCOUNT: 'none' })
+    const running = [finished, failed, refused].map(runningAtEnd)
+    await Promise.all([
+      finished.start('Say hello'),
+      failed.start('fail'),
+      expect(refused.start('Go')).rejects.toThrow('codex login')
+    ])
+    await Promise.all([finished, failed, refused].map((codex) => codex.waitFor('session.ended')))
+    expect(running).toEqual([[false], [false], [false]])
+  })
+
+  it('answers a compact, a rewind, and a cleared goal only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow' })
+    const sessionId = await codex.start('Go')
+    await codex.waitFor('session.ended')
+    const running = [false]
+    for (const action of [
+      { type: 'compact' },
+      { type: 'rewind', turns: 1 },
+      { type: 'goal', objective: null }
+    ] as const) {
+      await expect(codex.host.control(sessionId, action)).resolves.toEqual({ ok: true })
+      running.push(false)
+      expect(runningNow(codex)).toEqual(running)
+    }
+  })
+
+  it('ends a session with a failed handshake only after the process has exited', async () => {
+    const codex = setup({ FAKE_CODEX_EXIT: 'slow', FAKE_CODEX_REJECT: 'initialize' })
+    const running = runningAtEnd(codex)
+    await expect(codex.start('Go')).rejects.toThrow('Rejected')
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'error' })
+    expect(running).toEqual([false])
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'kills a Codex that ignores the interrupt, and only then ends the session',
+    async () => {
+      const codex = setup({ FAKE_CODEX_EXIT: 'never', FAKE_CODEX_HANG: 'turn/interrupt' }, { interruptGraceMs: 50 })
+      const running = runningAtEnd(codex)
+      const sessionId = await codex.start('hold')
+      const stopping = codex.host.stopSessionsIn([codex.cwd], { timeoutMs: 10_000 })
+      await codex.until(() => codex.params('turn/interrupt'))
+      expect(codex.events.some((event) => event.type === 'session.ended')).toBe(false)
+      await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: false })
+      await expect(stopping).resolves.toBe(true)
+      expect(codex.events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'cancelled' })
+      expect(running).toEqual([false])
+    },
+    15_000
+  )
+
+  it.each([
+    ['says when the used up limit resets', 'limit', 1700000500],
+    ['gives no reset time when one of the used up limits has none', 'limit unknown reset', null]
+  ])('%s', async (_name, prompt, resetsAt) => {
+    const codex = setup()
+    await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({
+      reason: 'error',
+      error: 'Usage limit reached',
+      usagePause: { resetsAt }
+    })
+  })
+
   it('drops an approval Codex withdraws and refuses a request it does not know', async () => {
     const codex = setup()
     const sessionId = await codex.start('withdraw unknown')
@@ -216,7 +449,13 @@ describe('createCodexAdapter capabilities', () => {
     expect(descriptor).toMatchObject({ available: true, login: { state: 'ready', hint: null } })
     expect(descriptor?.capabilities.permissionModes).toEqual(['supervised', 'accept-edits'])
     expect(descriptor?.capabilities.models).toEqual([
-      { id: 'gpt-default', label: 'Default', efforts: ['low', 'high'], defaultEffort: 'low' },
+      {
+        id: 'gpt-default',
+        label: 'Default',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+        serviceTiers: [{ id: 'priority', label: 'Fast' }]
+      },
       { id: 'gpt-other', label: 'Other', efforts: [] }
     ])
 
@@ -247,6 +486,14 @@ describe('createCodexAdapter capabilities', () => {
       login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
+  })
+
+  it('names both causes when the system refuses to start Codex', async () => {
+    const codex = setup({}, { command: BLOCKED })
+    const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
+    const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
   })
 
   it('never opens a thread with a writable sandbox, which would edit the Codex config', async () => {
@@ -324,6 +571,54 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.params('turn/start', 1)).toMatchObject({ collaborationMode: { mode: 'default' } })
   })
 
+  it.each([
+    ['its own default', {}, 'gpt-default'],
+    ['the one in the config', { FAKE_CODEX_MODEL: 'gpt-mine' }, 'gpt-mine']
+  ])('goes back to the default model on request: %s', async (_name, env, expected) => {
+    const codex = setup(env)
+    const sessionId = await codex.start('Go', { model: 'gpt-other' })
+    for (const [index, model] of [undefined, null, null].entries()) {
+      await codex.waitFor('session.ended', index)
+      await codex.host.resume({ sessionId, prompt: 'Again', model })
+    }
+    await codex.waitFor('session.ended', 3)
+    // Without the folder, Codex leaves out the project's own config.
+    expect(codex.params('config/read')).toMatchObject({ cwd: codex.cwd })
+    // Codex keeps the model of the last turn, so it is named only when it changes.
+    expect([0, 1, 2].map((nth) => codex.params('thread/resume', nth)?.model)).toEqual([
+      'gpt-other',
+      expected,
+      undefined
+    ])
+  })
+
+  it('changes the model and tier of a thread, and clears the tier again', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('Go', { model: 'gpt-default', serviceTier: 'priority' })
+    await codex.waitFor('session.ended')
+    expect(codex.params('turn/start')).toMatchObject({ serviceTier: 'priority' })
+    await codex.host.resume({ sessionId, prompt: 'More', model: 'gpt-other', replaceModel: true })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1', model: 'gpt-other' })
+    expect(codex.params('turn/start', 1)).toMatchObject({ serviceTier: null })
+    await codex.host.resume({ sessionId, prompt: 'More' })
+    await codex.waitFor('session.ended', 2)
+    expect(codex.params('turn/start', 2)).not.toHaveProperty('serviceTier')
+  })
+
+  it('reports how full the context window is, and the usage limits without a turn', async () => {
+    const codex = setup()
+    await expect(codex.host.usageLimits('codex', null)).resolves.toEqual([
+      { label: 'primary', usedPercent: 25, windowMinutes: 300, resetsAt: 1700000000 }
+    ])
+    expect(codex.params('thread/start')).toBeUndefined()
+    await codex.start('Go')
+    await expect(codex.waitFor('context-usage')).resolves.toMatchObject({ usedTokens: 60000, maxTokens: 200000 })
+    await codex.waitFor('session.ended')
+
+    await expect(setup({ FAKE_CODEX_ACCOUNT: 'none' }).host.usageLimits('codex', null)).resolves.toEqual([])
+  })
+
   it('refuses MCP headers over http to another computer and says why', async () => {
     const codex = setup()
     const headers = { Authorization: 'Bearer x' }
@@ -382,6 +677,19 @@ describe('createCodexAdapter capabilities', () => {
     })
     await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
     expect(codex.text()).toContain('goal work')
+  })
+
+  it.each([
+    ['early', 'completed'],
+    ['early crash', 'error']
+  ])('keeps the thread when the turn begins before the reply to its start: %s', async (prompt, reason) => {
+    const codex = setup()
+    const sessionId = await codex.start(prompt)
+    await expect(codex.waitFor('session.ended')).resolves.toMatchObject({ reason })
+    await expect(codex.host.resume({ sessionId, prompt: 'Go on' })).resolves.toMatchObject({ ok: true })
+    await expect(codex.waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
+    expect(codex.params('thread/resume')).toMatchObject({ threadId: 'thread-1' })
+    expect(codex.events.filter((event) => event.type === 'session.ended')).toHaveLength(2)
   })
 
   it('sends the goal when the first turn ends together with the reply that started it', async () => {
@@ -506,20 +814,16 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.rollbacks()).toBe(1)
   })
 
-  it.skipIf(process.platform === 'win32')(
-    'kills a Codex process that ignores SIGTERM after a cancelled rewind',
-    async () => {
-      const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'stubborn' })
-      await expect(cancelRewind(codex)).resolves.toMatchObject({
-        ok: false,
-        error: expect.stringContaining('It will not drop more turns.')
-      })
-      expect(codex.sent()).toContainEqual({ signal: 'SIGTERM' })
-      await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
-      expect(codex.rollbacks()).toBe(2)
-    },
-    15_000
-  )
+  it.skipIf(process.platform === 'win32')('kills a Codex process that ignores SIGTERM after a cancelled rewind', async () => {
+    const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'stubborn' })
+    await expect(cancelRewind(codex)).resolves.toMatchObject({
+      ok: false,
+      error: expect.stringContaining('It will not drop more turns.')
+    })
+    expect(codex.sent()).toContainEqual({ signal: 'SIGTERM' })
+    await expect(codex.rewind(1)).resolves.toEqual({ ok: true })
+    expect(codex.rollbacks()).toBe(2)
+  })
 
   it('stops waiting for a Codex process that outlives the signals, and leaves the thread alone until it is gone', async () => {
     const codex = await threeTurns({ FAKE_CODEX_LOSE_ROLLBACK: 'orphan' })
@@ -538,10 +842,10 @@ describe('createCodexAdapter capabilities', () => {
     expect(codex.rollbacks()).toBe(1)
 
     codex.releaseOutput()
-    await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: 4000 })
+    await vi.waitFor(async () => expect(await codex.rewind(1)).toEqual({ ok: true }), { timeout: WAIT_MS })
     expect(codex.rollbacks()).toBe(2)
     await expect(codex.host.resume({ sessionId, prompt: 'More' })).resolves.toMatchObject({ ok: true })
-  }, 15_000)
+  })
 
   it('refuses to rewind when Codex cannot list the turns', async () => {
     const codex = await threeTurns({ FAKE_CODEX_REJECT: 'thread/read' })
@@ -558,6 +862,50 @@ describe('createCodexAdapter capabilities', () => {
       { subagentId: 'thread-child', status: 'completed', description: 'Found it' }
     ])
     expect(codex.text()).toBe('Hello café after subagent')
+    const done = codex.events.filter((event) => 'subagentId' in event && event.type !== 'subagent')
+    expect(done).toMatchObject([
+      { type: 'text', subagentId: 'thread-child', text: 'child text' },
+      { type: 'tool', subagentId: 'thread-child', callId: 'child-cmd', target: 'ls' }
+    ])
+    expect(codex.events).toContainEqual(
+      expect.objectContaining({ type: 'tool.ended', callId: 'child-cmd', status: 'completed', output: 'a.ts' })
+    )
+  })
+
+  it('puts a blank line between two messages of the same thread', async () => {
+    const codex = setup()
+    await codex.start('subagent wait')
+    await codex.waitFor('session.ended')
+    expect(codex.text()).toBe('Hello café after subagent\n\n## Result\n\nBye')
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toMatchObject([
+      { text: 'child text' },
+      { text: '\n\nmore child text' }
+    ])
+  })
+
+  it('puts a blank line before a whole message of a subagent that goes on in a later turn', async () => {
+    const codex = setup()
+    const sessionId = await codex.start('subagent')
+    await codex.waitFor('session.ended')
+    await codex.host.resume({ sessionId, prompt: 'child goes on' })
+    await codex.waitFor('session.ended', 1)
+    expect(codex.events.filter((event) => event.type === 'text' && event.subagentId)).toEqual([
+      { type: 'text', sessionId, subagentId: 'thread-child', text: 'child text' },
+      { type: 'text', sessionId, subagentId: 'thread-child', text: '\n\nTwo are tests.' }
+    ])
+    expect(codex.text()).not.toContain('Two are tests.')
+  })
+
+  it('puts a blank line between two reasoning items of the same agent', async () => {
+    const codex = setup()
+    await codex.start('think twice')
+    await codex.waitFor('session.ended')
+    const reasoning = (subagentId?: string): string[] =>
+      codex.events.flatMap((event) =>
+        event.type === 'reasoning' && event.subagentId === subagentId ? [event.text] : []
+      )
+    expect(reasoning()).toEqual(['Wait for ', 'the agent.', '\n\nCheck the result.'])
+    expect(reasoning('thread-child')).toEqual(['Read a.ts.', '\n\nCheck the result.'])
   })
 
   it('reports usage limits', async () => {

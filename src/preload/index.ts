@@ -1,9 +1,10 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type BriefSnapshot,
   type AgentRunList,
   type CarbonideApi,
+  type ChatEvent,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -12,6 +13,8 @@ import {
   type SettingsPatch
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
+import type { SkillApproval } from '../shared/skills'
+import type { ThreadsSaved } from '../shared/threads'
 
 export type { CarbonideApi }
 
@@ -48,6 +51,14 @@ export function createCarbonideApi(): CarbonideApi {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.briefsGet),
       onUpdated: (listener) => subscribe<BriefSnapshot>(IPC_CHANNELS.briefsUpdated, listener)
     },
+    skills: {
+      check: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.skillsCheck, root),
+      add: (root: string, folder: string, changes: SkillApproval[]) =>
+        ipcRenderer.invoke(IPC_CHANNELS.skillsAdd, root, folder, changes),
+      remove: (root: string, folder: string, changes: SkillApproval[]) =>
+        ipcRenderer.invoke(IPC_CHANNELS.skillsRemove, root, folder, changes),
+      notNow: (folder: string, version: number) => ipcRenderer.invoke(IPC_CHANNELS.skillsNotNow, folder, version)
+    },
     layout: {
       get: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.layoutGet, root),
       set: (root: string, canvas: string, positions: LayoutPositions) =>
@@ -62,8 +73,29 @@ export function createCarbonideApi(): CarbonideApi {
       stop: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunStop, runId),
       list: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunList),
       accept: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunAccept, runId),
-      discard: (runId: string) => ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId),
+      discard: (runId: string, copyQuestionShown?: boolean, discardToken?: string) =>
+        ipcRenderer.invoke(IPC_CHANNELS.agentRunDiscard, runId, copyQuestionShown, discardToken),
       onUpdated: (listener) => subscribe<AgentRunList>(IPC_CHANNELS.agentRunUpdated, listener)
+    },
+    chat: {
+      options: () => ipcRenderer.invoke(IPC_CHANNELS.chatOptions),
+      limits: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatLimits, request),
+      send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
+      stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
+      answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
+      onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
+    },
+    threads: {
+      load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
+      save: (key, change) => ipcRenderer.invoke(IPC_CHANNELS.threadsSave, key, change),
+      // The page is gone before an answer to `invoke` would arrive.
+      flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
+      title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
+    },
+    files: {
+      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

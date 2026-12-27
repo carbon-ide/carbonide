@@ -12,8 +12,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { delimiter, dirname, join, resolve } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { loadCompiledProject } from '../compilers'
 import { groupMembers } from '../graph/sourceHash'
 import { fileInputHash, type BriefDrafts } from './format'
@@ -31,10 +31,11 @@ type Groups = Record<string, { members: string[]; brief: { line: string } | { co
 type Ran = { code: number | null; out: string; err: string }
 
 const indexes: BriefIndex[] = []
-const draftFolders: string[] = []
+const tempFolders: string[] = []
 
 afterEach(() => {
-  for (const folder of draftFolders.splice(0)) {
+  vi.unstubAllEnvs()
+  for (const folder of tempFolders.splice(0)) {
     rmSync(folder, { recursive: true, force: true })
   }
   for (const index of indexes.splice(0)) {
@@ -62,7 +63,7 @@ function run(root: string, args: string[], options: { cwd?: string; preload?: st
 
 function draftFile(text: string): string {
   const folder = mkdtempSync(join(tmpdir(), 'carbonide-draft-'))
-  draftFolders.push(folder)
+  tempFolders.push(folder)
   const path = join(folder, 'draft.json')
   writeFileSync(path, text)
   return path
@@ -113,6 +114,16 @@ async function saveInApp(root: string, files: Files, groups: Groups = {}): Promi
 function editByHand(root: string, from: string, to: string): void {
   const file = briefFile(GREET_PATH)
   put(root, file, readFileSync(join(root, file), 'utf8').replace(from, to))
+}
+
+/** Puts a git first in PATH that fails for commands that fit the pattern. */
+function failGit(pattern: string): void {
+  const path = process.env.PATH ?? ''
+  const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+  tempFolders.push(tools)
+  const script = `#!/bin/sh\ncase "$*" in ${pattern}) exit 128;; esac\nPATH='${path}' exec git "$@"\n`
+  writeFileSync(join(tools, 'git'), script, { mode: 0o755 })
+  vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
 }
 
 describe('the built script', () => {
@@ -429,6 +440,26 @@ describe('git operations', () => {
       git(root, command[0] ?? '', '--continue')
     }
     expect(write(root, draft)).toMatchObject({ code: 0, err: '' })
+  })
+
+  it.skipIf(process.platform === 'win32').each([
+    ['only the check for conflicts fails', '*ls-files*', false],
+    ['only the cherry-pick check fails', '*CHERRY_PICK_HEAD*', false],
+    ['the check for conflicts fails during a merge', '*ls-files*', true]
+  ])('says why it refuses to write when %s', (_name, pattern, merging) => {
+    const root = makeAgentProject()
+    commitAll(root)
+    // Only this folder makes the script ask git for the cherry-pick ref.
+    mkdirSync(join(root, '.git/reftable'))
+    if (merging) {
+      put(root, '.git/MERGE_HEAD', '')
+    }
+    failGit(pattern)
+    const reason = merging
+      ? 'A git operation, such as a merge or rebase, is not finished.'
+      : 'Git could not check the project for conflicts.'
+    expect(write(root, draft)).toEqual({ code: 1, out: '', err: `Nothing was saved. ${reason}\n` })
+    expect(saved(root)).toEqual({})
   })
 })
 

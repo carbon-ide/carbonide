@@ -1,0 +1,102 @@
+import { describe, expect, it } from 'vitest'
+import {
+  SETTLE_AFTER_MS,
+  matchThread,
+  newThread,
+  sideCommand,
+  snoozePresets,
+  sweepThread,
+  takeReferences,
+  threadReference,
+  titleFrom
+} from './model'
+
+const NOW = new Date(2026, 0, 7, 15).getTime() // A Wednesday.
+
+describe('titles', () => {
+  it.each([
+    ['fix the login page', 'Fix the login page'],
+    ['\n## Plan\nmore text', 'Plan'],
+    ['```\n**Build** `x`', 'Build x'],
+    ['***', 'New thread']
+  ])('makes a title of %j', (prompt, title) => {
+    expect(titleFrom(prompt)).toBe(title)
+  })
+
+  it('cuts a long line between two words', () => {
+    const title = titleFrom('word '.repeat(40))
+    expect(title.length).toBeLessThanOrEqual(61)
+    expect(title).toMatch(/ word…$/)
+  })
+})
+
+describe('search', () => {
+  const thread = newThread({
+    now: NOW,
+    title: 'Login page',
+    branch: 'feat/sign-in',
+    items: [
+      { kind: 'user', text: 'Fix it' },
+      { kind: 'agent', text: 'The cookie was missing.' }
+    ]
+  })
+
+  it('looks at the title, the branch and the messages', () => {
+    expect(matchThread(thread, 'LOGIN')).toEqual({ excerpt: null })
+    expect(matchThread(thread, 'sign-in')).toEqual({ excerpt: 'Branch feat/sign-in' })
+    expect(matchThread(thread, 'cookie')).toEqual({ excerpt: 'The cookie was missing.' })
+    expect(matchThread(thread, 'database')).toBeNull()
+  })
+})
+
+describe('time', () => {
+  const used = newThread({ now: NOW, items: [{ kind: 'user', text: 'Hi' }] })
+
+  it('settles a thread after a week without use, unless something keeps it', () => {
+    const later = NOW + SETTLE_AFTER_MS
+    expect(sweepThread(used, false, later - 1)).toBe(used)
+    expect(sweepThread(used, false, later).settledAt).toBe(later)
+    expect(sweepThread(used, true, later).settledAt).toBeNull()
+    for (const kept of [{ neverSettle: true }, { pinned: 0 }, { parentId: 'parent' }]) {
+      expect(sweepThread({ ...used, ...kept }, false, later).settledAt).toBeNull()
+    }
+  })
+
+  it('wakes a snoozed thread when its time comes', () => {
+    const snoozed = { ...used, snoozedUntil: NOW + 10 }
+    expect(sweepThread(snoozed, false, NOW)).toBe(snoozed)
+    expect(sweepThread(snoozed, false, NOW + 10)).toMatchObject({ snoozedUntil: null, activeAt: NOW + 10 })
+  })
+
+  it('offers snooze times that are all in the future', () => {
+    expect(snoozePresets(NOW).map(({ until }) => until)).toEqual([
+      NOW + 3_600_000,
+      NOW + 3 * 3_600_000,
+      new Date(2026, 0, 8, 9).getTime(),
+      new Date(2026, 0, 12, 9).getTime()
+    ])
+    const monday = new Date(2026, 0, 12, 8).getTime()
+    expect(snoozePresets(monday).at(-1)?.until).toBe(new Date(2026, 0, 19, 9).getTime())
+  })
+})
+
+describe('composer text', () => {
+  it('knows the side chat commands', () => {
+    expect(sideCommand('/side why?')).toBe('why?')
+    expect(sideCommand('/btw')).toBe('')
+    expect(sideCommand('/sideways')).toBeNull()
+    expect(sideCommand('go /side')).toBeNull()
+  })
+
+  it('takes references to known threads out of a text', () => {
+    const thread = newThread({ now: NOW, title: 'Fix [login]' })
+    const find = (id: string) => (id === thread.id ? thread : undefined)
+    const reference = threadReference(thread)
+    expect(takeReferences(`See ${reference}`, find)).toEqual({
+      text: 'See',
+      threads: [{ id: thread.id, title: 'Fix [login]' }]
+    })
+    const unknown = ' [x](carbonide://thread/nobody) '
+    expect(takeReferences(unknown, find)).toEqual({ text: unknown, threads: [] })
+  })
+})

@@ -62,15 +62,13 @@ function applyDrafts(current, target, inputHash, drafts, hasSymbol = () => true)
 		ok: false,
 		errors: ["Only a source file can have symbol briefs."]
 	};
-	if (drafts.symbols !== void 0 && !isRecord$1(drafts.symbols)) return {
-		ok: false,
-		errors: ["The symbols must be an object with one entry for each name."]
-	};
-	const entries = Object.entries(drafts.symbols ?? {});
-	if (drafts.brief !== void 0) entries.unshift([null, drafts.brief]);
+	const errors = [];
+	const entries = [];
+	if (drafts.brief !== void 0) entries.push([null, drafts.brief]);
+	if (isRecord$1(drafts.symbols)) entries.push(...Object.entries(drafts.symbols));
+	else if (drafts.symbols !== void 0) errors.push("The symbols must be an object with one entry for each name.");
 	const doc = copyDoc(current);
 	const kept = [];
-	const errors = [];
 	for (const [symbol, draft] of entries) {
 		const name = symbol ?? targetName(target);
 		if (symbol === "") {
@@ -365,8 +363,9 @@ function readDoc(root, path, target) {
 /**
 * Reads a file that the opened project controls. A symlink, a pipe, a device or a large file is
 * refused, so the read cannot block the host or fill its memory. The text is null without a file.
+* `latin1` keeps every byte as one character.
 */
-function readSmallFile(full) {
+function readSmallFile(full, encoding = "utf8") {
 	let fd;
 	try {
 		if (lstatSync(full).isSymbolicLink()) return {
@@ -378,7 +377,7 @@ function readSmallFile(full) {
 			ok: false,
 			error: "is not a file"
 		};
-		const text = readBounded(fd);
+		const text = readBounded(fd)?.toString(encoding) ?? null;
 		return text === null ? {
 			ok: false,
 			error: "is too large"
@@ -405,7 +404,7 @@ function readBounded(fd) {
 	while (total <= MAX_FILE_BYTES) {
 		const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, 1048577 - total));
 		const bytes = readSync(fd, chunk, 0, chunk.length, null);
-		if (bytes === 0) return Buffer.concat(chunks).toString("utf8");
+		if (bytes === 0) return Buffer.concat(chunks);
 		chunks.push(chunk.subarray(0, bytes));
 		total += bytes;
 	}
@@ -459,6 +458,7 @@ function writeSafely(full, text) {
 		renameSync(temp, full);
 	} catch (error) {
 		rmSync(temp, { force: true });
+		if (error instanceof Error) error.message = error.message.replace(/, \w+ '.*$/s, "");
 		throw error;
 	}
 }
@@ -505,13 +505,14 @@ function resolveGit(env = process.env, platform = process.platform) {
 	}
 	return null;
 }
-function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS) {
+function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS, errors = "ignore") {
 	const command = resolveGit();
 	if (!command) return null;
 	const env = {
 		...process.env,
 		GIT_OPTIONAL_LOCKS: "0",
-		GIT_NO_LAZY_FETCH: "1"
+		GIT_NO_LAZY_FETCH: "1",
+		LC_ALL: "C"
 	};
 	for (const name of REPOSITORY_VARIABLES) delete env[name];
 	return spawn(command, [
@@ -526,44 +527,57 @@ function startGit(root, args, timeoutMs = GIT_TIMEOUT_MS) {
 		stdio: [
 			"pipe",
 			"pipe",
-			"ignore"
+			errors
 		],
 		timeout: timeoutMs,
 		windowsHide: true
 	});
 }
-/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+/**
+* What git says when it looked in every folder it may and found no repository. It exits with 128 then,
+* as it does for a repository it refuses or cannot use, but those messages are different.
+*/
+var NO_REPOSITORY = /^fatal: not a git repository \(or any /m;
+/** Runs a git command that only reads. */
 function runGit(root, args, input = "", timeoutMs = GIT_TIMEOUT_MS) {
 	return new Promise((resolve) => {
-		const child = startGit(root, args, timeoutMs);
+		const failed = {
+			code: null,
+			output: Buffer.alloc(0),
+			noRepository: false
+		};
+		let child = null;
+		try {
+			child = startGit(root, args, timeoutMs, "pipe");
+		} catch {}
 		if (!child) {
-			resolve({
-				code: null,
-				output: Buffer.alloc(0)
-			});
+			resolve(failed);
 			return;
 		}
 		const chunks = [];
+		const errors = [];
 		child.stdout?.on("data", (chunk) => chunks.push(chunk));
-		child.on("error", () => resolve({
-			code: null,
-			output: Buffer.alloc(0)
-		}));
-		child.on("close", (code) => resolve({
-			code,
-			output: Buffer.concat(chunks)
-		}));
+		child.stderr?.on("data", (chunk) => errors.push(chunk));
+		child.on("error", () => resolve(failed));
+		child.on("close", (code) => {
+			const noRepository = code === 128 && NO_REPOSITORY.test(Buffer.concat(errors).toString("utf8"));
+			resolve({
+				code,
+				output: Buffer.concat(chunks),
+				noRepository
+			});
+		});
 		child.stdin?.on("error", () => void 0);
 		child.stdin?.end(input);
 	});
 }
-async function readLine(root, args) {
-	const { code, output } = await runGit(root, args);
+function firstLine({ code, output }) {
 	return code === 0 ? output.toString("utf8").replace(/\r?\n$/, "") : null;
 }
 /** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
 async function findGitDir(root) {
-	return await readLine(root, ["rev-parse", "--absolute-git-dir"]) ?? findGitDirOnDisk(root);
+	const result = await runGit(root, ["rev-parse", "--absolute-git-dir"]);
+	return result.noRepository ? null : firstLine(result) ?? findGitDirOnDisk(root);
 }
 /** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
 function findGitDirOnDisk(root) {
@@ -594,16 +608,24 @@ async function gitHasConflicts(root) {
 	]);
 	return code === 0 ? output.length > 0 : null;
 }
-/** The reftable format keeps these refs in its tables, so there is no file to look for. */
+/**
+* The reftable format keeps these refs in its tables, so there is no file to look for. Null when git
+* could not tell.
+*/
 async function gitPickInProgress(root, gitDir) {
 	if (!existsSync(join(gitDir, "reftable"))) return false;
-	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) if (await readLine(root, [
-		"rev-parse",
-		"--verify",
-		"--quiet",
-		name
-	])) return true;
-	return false;
+	let failed = false;
+	for (const name of ["CHERRY_PICK_HEAD", "REVERT_HEAD"]) {
+		const { code } = await runGit(root, [
+			"rev-parse",
+			"--verify",
+			"--quiet",
+			name
+		]);
+		if (code === 0) return true;
+		failed ||= code !== 1;
+	}
+	return failed ? null : false;
 }
 /** Git holds this lock while it updates the index and the files of a checkout. */
 function gitIndexLocked(gitDir) {
@@ -614,16 +636,19 @@ async function waitForIndexLock(gitDir) {
 	for (let turn = 0; turn < LOCK_WAITS && gitIndexLocked(gitDir); turn += 1) await new Promise((resolve) => setTimeout(resolve, LOCK_WAIT_MS));
 }
 /**
-* Whether briefs must not be written now. `updating` means that an update was really seen. When git
-* could not tell, `conflicts` is null and that alone only counts as busy.
+* Whether briefs must not be written now. `updating` means that an update was really seen. `failed`
+* means that git could not answer a check, and that alone only counts as busy. `conflicts` is null when
+* it was the check for conflicts.
 */
 async function checkGitBusy(root, gitDir) {
 	const conflicts = await gitHasConflicts(root);
 	const picking = await gitPickInProgress(root, gitDir);
-	const updating = conflicts === true || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir);
+	const updating = conflicts === true || picking === true || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir);
+	const failed = conflicts === null || picking === null;
 	return {
-		busy: updating || conflicts === null,
+		busy: updating || failed,
 		updating,
+		failed,
 		conflicts
 	};
 }
@@ -776,8 +801,8 @@ async function refuseWhileGitIsBusy(root) {
 	const gitDir = await findGitDir(root);
 	if (!gitDir) return;
 	await waitForIndexLock(gitDir);
-	const { busy, conflicts } = await checkGitBusy(root, gitDir);
-	if (busy) throw new Refused([`Nothing was saved. ${conflicts === null ? "Git could not check the project for conflicts." : "A git operation, such as a merge or rebase, is not finished."}`]);
+	const { busy, updating } = await checkGitBusy(root, gitDir);
+	if (busy) throw new Refused([`Nothing was saved. ${updating ? "A git operation, such as a merge or rebase, is not finished." : "Git could not check the project for conflicts."}`]);
 }
 /** Agents often may run only this script, so it cleans up for them. The briefs are saved either way. */
 function deleteDraft(path) {

@@ -109,16 +109,18 @@ export function applyDrafts(
   if (drafts.symbols !== undefined && target.kind === 'group') {
     return { ok: false, errors: ['Only a source file can have symbol briefs.'] }
   }
-  if (drafts.symbols !== undefined && !isRecord(drafts.symbols)) {
-    return { ok: false, errors: ['The symbols must be an object with one entry for each name.'] }
-  }
-  const entries: Array<[string | null, unknown]> = Object.entries(drafts.symbols ?? {})
+  const errors: string[] = []
+  const entries: Array<[string | null, unknown]> = []
   if (drafts.brief !== undefined) {
-    entries.unshift([null, drafts.brief])
+    entries.push([null, drafts.brief])
+  }
+  if (isRecord(drafts.symbols)) {
+    entries.push(...Object.entries(drafts.symbols))
+  } else if (drafts.symbols !== undefined) {
+    errors.push('The symbols must be an object with one entry for each name.')
   }
   const doc = copyDoc(current)
   const kept: string[] = []
-  const errors: string[] = []
   for (const [symbol, draft] of entries) {
     const name = symbol ?? targetName(target)
     if (symbol === '') {

@@ -5,6 +5,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -19,7 +20,12 @@ import {
 const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function projectLayoutHash(projectRoot: string): string {
-  return createHash('sha256').update(realProjectPath(projectRoot)).digest('hex')
+  return folderHash(realProjectPath(projectRoot))
+}
+
+/** For a path that is already resolved. */
+export function folderHash(folder: string): string {
+  return createHash('sha256').update(folder).digest('hex')
 }
 
 export function layoutFilePath(userDataDir: string, projectRoot: string): string {
@@ -92,7 +98,7 @@ export function writeProjectLayoutCanvas(
   if (Object.keys(positions).length === 0) {
     delete next.canvases[canvas]
   }
-  writeLayoutFile(path, next)
+  writeJsonFile(path, JSON.stringify(next, null, 2))
   return { ...next, notices: current.notices, writable: true }
 }
 
@@ -137,7 +143,8 @@ function damagedLayout(path: string, reason: string): LayoutLoad {
   }
 }
 
-function setAside(path: string): string | 'missing' | null {
+/** Moves a damaged file out of the way. Returns its new path, or null when it could not be moved. */
+export function setAside(path: string): string | 'missing' | null {
   let aside = `${path}.damaged`
   if (pathExists(aside)) {
     aside = `${path}.${randomUUID()}.damaged`
@@ -150,14 +157,24 @@ function setAside(path: string): string | 'missing' | null {
   }
 }
 
-function writeLayoutFile(path: string, layout: LayoutFile): void {
+/** Replaces the file as a whole, so a crash never leaves half of it. */
+export function writeJsonFile(path: string, json: string): void {
   mkdirSync(dirname(path), { recursive: true })
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
-  writeFileSync(temp, `${JSON.stringify(layout, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
-  renameSync(temp, path)
+  try {
+    writeFileSync(temp, `${json}\n`, { encoding: 'utf8', flag: 'wx' })
+    renameSync(temp, path)
+  } catch (error) {
+    try {
+      rmSync(temp, { force: true })
+    } catch {
+      // The first error says why the file was not saved.
+    }
+    throw error
+  }
 }
 
-function pathExists(path: string): boolean {
+export function pathExists(path: string): boolean {
   try {
     lstatSync(path)
     return true

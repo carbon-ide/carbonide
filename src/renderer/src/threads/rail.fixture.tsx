@@ -1,0 +1,225 @@
+import { useState } from 'react'
+import { act, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { vi } from 'vitest'
+import type { AdapterEvent } from '../../../shared/adapters'
+import type { ChatAgent, ChatApi, ChatEvent } from '../../../shared/chat'
+import {
+  DEFAULT_CHAT_VIEW,
+  type AgentRunSnapshot,
+  type CarbonideApi,
+  type ChatViewPreferences
+} from '../../../shared/ipc'
+import {
+  DEFAULT_CHAT_PREFERENCES,
+  EMPTY_THREAD_STORE,
+  isThreadsChange,
+  type ChatPreferences,
+  type ThreadStore,
+  type ThreadsApi,
+  type ThreadsChange
+} from '../../../shared/threads'
+import { EffortKeyFields } from '../ModelPicker'
+import type { RunMessage } from '../RunReview'
+import { ThreadRail } from './ThreadRail'
+import { useThreads, type ThreadsOptions } from './useThreads'
+
+export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
+
+/** Saves like the main process does: as JSON, and only what it can read back. */
+export function memoryStore(saved: Record<string, ThreadStore> = {}) {
+  const write = (key: string, change: ThreadsChange): void => {
+    const copy: unknown = JSON.parse(JSON.stringify(change))
+    if (!isThreadsChange(copy)) {
+      throw new Error('The saved threads cannot be read back.')
+    }
+    const { index, changed } = copy
+    const files = new Map([...(saved[key]?.threads ?? []), ...changed].map((thread) => [thread.id, thread]))
+    const threads = index.threads.map((id) => {
+      const thread = files.get(id)
+      if (!thread) {
+        throw new Error(`The thread ${id} was never saved.`)
+      }
+      return thread
+    })
+    saved[key] = { ...index, threads }
+  }
+  return {
+    saved,
+    load: vi.fn<ThreadsApi['load']>(async (root) => ({
+      key: root,
+      store: saved[root] ?? EMPTY_THREAD_STORE,
+      notices: [],
+      writable: true
+    })),
+    save: vi.fn<ThreadsApi['save']>(async (key, change) => write(key, change)),
+    flush: vi.fn<ThreadsApi['flush']>((key, change) => {
+      write(key, change)
+      return { ok: true }
+    }),
+    title: vi.fn<ThreadsApi['title']>(async () => ({ ok: true, title: 'A title from the model' }))
+  }
+}
+
+export function fakeChat(options: ChatApi['options'] = async () => [], agent?: ChatAgent) {
+  const listeners = new Set<(event: ChatEvent) => void>()
+  const publish = (event: ChatEvent): void => {
+    for (const listener of [...listeners]) {
+      listener(event)
+    }
+  }
+  return {
+    api: {
+      send: vi.fn<ChatApi['send']>(async () => ({ ok: true })),
+      stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
+      answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
+      /** An empty list means that the vendors could not be asked, so a message names none. */
+      options: vi.fn<ChatApi['options']>(options),
+      limits: vi.fn<ChatApi['limits']>(async () => []),
+      agent: vi.fn<ChatApi['agent']>(async () =>
+        agent ? { ok: true, agent } : { ok: false, error: 'No agent is ready.' }
+      ),
+      pickFiles: vi.fn<ChatApi['pickFiles']>(async () => []),
+      onEvent: (listener: (event: ChatEvent) => void) => {
+        listeners.add(listener)
+        return () => listeners.delete(listener)
+      }
+    },
+    publish,
+    emit: (chatId: string, event: Unsent) =>
+      publish({ chatId, event: { ...event, sessionId: 's' } as AdapterEvent })
+  }
+}
+
+type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files'>
+
+function Rail({
+  api,
+  root,
+  notice,
+  initial,
+  initialView,
+  options,
+  runs,
+  runErrors,
+  copyQuestions,
+  onSave
+}: {
+  api: RailApi
+  root: string | null
+  notice: (text: string) => void
+  initial: ChatPreferences
+  initialView: ChatViewPreferences
+  options: ThreadsOptions
+  runs: AgentRunSnapshot[]
+  runErrors: Record<string, RunMessage>
+  copyQuestions: Record<string, RunMessage>
+  onSave: (preferences: ChatPreferences) => void
+}) {
+  const [preferences, setPreferences] = useState(initial)
+  const [view, setView] = useState(initialView)
+  const open = useThreads(api, root, preferences, notice, options)
+  onSave(preferences)
+  return (
+    <>
+      <ThreadRail
+        api={api as CarbonideApi}
+        root={root}
+        open={open}
+        preferences={preferences}
+        savePreferences={setPreferences}
+        view={view}
+        onViewChange={(change) => setView((current) => ({ ...current, ...change }))}
+        runs={runs}
+        busyRunIds={[]}
+        runErrors={runErrors}
+        copyQuestions={copyQuestions}
+        onHideRunError={() => undefined}
+        onHideCopyQuestion={() => undefined}
+        onRunAction={() => undefined}
+        notice={notice}
+      />
+      {/* These are in the settings of the app. */}
+      <EffortKeyFields preferences={preferences} savePreferences={setPreferences} />
+    </>
+  )
+}
+
+export type RailOptions = ThreadsOptions & {
+  /** The vendors with their models. */
+  options?: ChatApi['options']
+  preferences?: Partial<ChatPreferences>
+  /** The agent that the host names. */
+  agent?: ChatAgent
+  view?: Partial<ChatViewPreferences>
+  runs?: AgentRunSnapshot[]
+  runErrors?: Record<string, RunMessage>
+  copyQuestions?: Record<string, RunMessage>
+}
+
+export async function setupRail(
+  root: string | null = '/tmp/one',
+  store = memoryStore(),
+  {
+    options,
+    preferences,
+    agent,
+    view: viewPreferences,
+    runs = [],
+    runErrors = {},
+    copyQuestions = {},
+    ...threadsOptions
+  }: RailOptions = {}
+) {
+  const user = userEvent.setup()
+  const chat = fakeChat(options, agent)
+  const notice = vi.fn()
+  const initial = { ...DEFAULT_CHAT_PREFERENCES, ...preferences }
+  let saved = initial
+  const api: RailApi = {
+    chat: chat.api,
+    threads: store,
+    files: { pathOf: (file) => `/files/${file.name}` }
+  }
+  const rail = (shown: string | null) => (
+    <Rail
+      api={api}
+      root={shown}
+      notice={notice}
+      initial={initial}
+      initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
+      options={threadsOptions}
+      runs={runs}
+      runErrors={runErrors}
+      copyQuestions={copyQuestions}
+      onSave={(next) => {
+        saved = next
+      }}
+    />
+  )
+  const view = render(rail(root))
+  // The saved threads are read first.
+  await act(async () => undefined)
+  return {
+    api: chat.api,
+    store,
+    user,
+    notice,
+    close: () => view.unmount(),
+    release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
+    preferences: () => saved,
+    open: (next: string | null) => act(async () => view.rerender(rail(next))),
+    publish: (event: ChatEvent) => act(() => chat.publish(event)),
+    emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
+    send: async (text: string): Promise<string> => {
+      await user.type(screen.getByLabelText('Message'), text)
+      await user.click(screen.getByRole('button', { name: 'Send' }))
+      return chat.api.send.mock.lastCall?.[0].chatId ?? ''
+    }
+  }
+}
+
+export const log = (name = 'Conversation'): HTMLElement => screen.getByRole('log', { name })
+
+export const lines = (name?: string): Array<string | null> =>
+  [...log(name).querySelectorAll('p')].map((line) => line.textContent)

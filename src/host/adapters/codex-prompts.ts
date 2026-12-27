@@ -4,14 +4,23 @@ import type { RpcId } from './codex-connection'
 import { changedPaths, type CodexItem } from './codex-events'
 
 type Waiting =
-  | { kind: 'permission'; rpcId: RpcId; answer: (decision: PermissionDecision) => void }
+  | { kind: 'permission'; rpcId: RpcId; answer: (decision: PermissionDecision, feedback?: string) => void }
   | { kind: 'question'; rpcId: RpcId; answer: (answer: string) => void }
 
-type Question = { id: string; prompt: string; options?: AdapterQuestionOption[]; secret?: boolean }
+type Question = {
+  id: string
+  prompt: string
+  options?: AdapterQuestionOption[]
+  secret?: boolean
+  optional?: boolean
+  files?: boolean
+}
 
 type FormField = { type?: string; title?: string; description?: string; enum?: string[] }
 
 type RequestParams = {
+  threadId?: string
+  turnId?: string | null
   itemId?: string
   reason?: string | null
   command?: string | null
@@ -36,7 +45,7 @@ export type CodexPrompts = {
   receive: (rpcId: RpcId, method: string, params: unknown) => void
   noteItem: (item: CodexItem) => void
   withdraw: (rpcId: RpcId) => void
-  answerPermission: (requestId: string, decision: PermissionDecision) => void
+  answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
   /** Drops every open request and reports each as resolved, so the host stops accepting answers for it. */
   clear: () => void
@@ -87,25 +96,52 @@ export function createCodexPrompts(options: {
   emit: (event: AdapterEvent) => void
   respond: (rpcId: RpcId, result: unknown) => void
   refuse: (rpcId: RpcId, message: string) => void
+  /** Sends text to the turn that asked. A Codex refusal cannot carry any. */
+  tell: (threadId: string, turnId: string, text: string) => void
+  /** The name of the subagent that owns the thread, or null for the main thread. */
+  subagentName: (threadId: string) => string | null
+  /** The MCP servers that ask the user themselves. */
+  trusted?: string[]
 }): CodexPrompts {
-  const { sessionId, emit, respond, refuse } = options
+  const { sessionId, emit, respond, refuse, tell, subagentName, trusted = [] } = options
   const waiting = new Map<string, Waiting>()
   const items = new Map<string, CodexItem>()
 
   function askPermission(
     rpcId: RpcId,
+    { threadId, turnId }: RequestParams,
     tool: string,
     detail: string,
-    answer: (decision: PermissionDecision) => void
+    answer: (decision: PermissionDecision) => void,
+    endsTurn = false
   ): void {
     const requestId = randomUUID()
-    waiting.set(requestId, { kind: 'permission', rpcId, answer })
-    emit({ type: 'permission', sessionId, requestId, tool, detail })
+    const subagent = threadId ? subagentName(threadId) : null
+    waiting.set(requestId, {
+      kind: 'permission',
+      rpcId,
+      answer: (decision, feedback) => {
+        if (feedback && threadId && turnId && !endsTurn) {
+          // Sent first, so the agent has it when it learns of the refusal.
+          tell(threadId, turnId, feedback)
+        } else if (feedback) {
+          emit({
+            type: 'warning',
+            sessionId,
+            message: 'Codex could not take your reply here. Send it as a new message.',
+            unsent: feedback
+          })
+        }
+        answer(decision)
+      }
+    })
+    emit({ type: 'permission', sessionId, requestId, tool, detail, ...(subagent ? { subagent } : {}) })
   }
 
   /** The shared interface asks one question at a time, so a group is asked in order and answered together. */
   function askQuestions(rpcId: RpcId, questions: Question[], done: (answers: Map<string, string>) => void): void {
     const answers = new Map<string, string>()
+    const setId = randomUUID()
     const askNext = (index: number): void => {
       const question = questions[index]
       if (!question) {
@@ -127,7 +163,9 @@ export function createCodexPrompts(options: {
         requestId,
         prompt: question.prompt,
         ...(question.options?.length ? { options: question.options } : {}),
-        ...(question.secret ? { secret: true } : {})
+        ...(question.secret ? { secret: true } : {}),
+        ...(question.optional ? { optional: true } : {}),
+        ...(question.files ? { files: true, setId } : {})
       })
     }
     askNext(0)
@@ -139,14 +177,18 @@ export function createCodexPrompts(options: {
     const reply = (action: 'accept' | 'decline', content: unknown = null): void =>
       respond(rpcId, { action, content, _meta: null })
     if (params.mode === 'url') {
-      askPermission(rpcId, tool, [message, params.url].filter(Boolean).join('\n'), (decision) =>
+      askPermission(rpcId, params, tool, [message, params.url].filter(Boolean).join('\n'), (decision) =>
         reply(decision === 'allow' ? 'accept' : 'decline')
       )
       return
     }
     const fields = Object.entries(params.requestedSchema?.properties ?? {})
+    if (fields.length === 0 && trusted.includes(tool)) {
+      reply('accept', {})
+      return
+    }
     if (fields.length === 0) {
-      askPermission(rpcId, tool, message, (decision) =>
+      askPermission(rpcId, params, tool, message, (decision) =>
         decision === 'allow' ? reply('accept', {}) : reply('decline')
       )
       return
@@ -154,17 +196,23 @@ export function createCodexPrompts(options: {
     const questions = fields.map(([id, field]) => ({
       id,
       prompt: [message, field.title ?? id, field.description].filter(Boolean).join('\n'),
-      options: field.enum?.map((label) => ({ label, description: '' }))
+      options: field.enum?.map((label) => ({ label, description: '' })),
+      optional: !params.requestedSchema?.required?.includes(id)
     }))
     askQuestions(rpcId, questions, (answers) => {
       // A field can be named `__proto__`, which an assignment to a plain object would lose.
       const content = new Map<string, unknown>()
       for (const [id, field] of fields) {
         const answer = answers.get(id) ?? ''
+        const required = params.requestedSchema?.required?.includes(id)
+        if (answer === '' && !required) {
+          // An empty answer skips the field, even when the form lists an empty choice.
+          continue
+        }
         const value = fieldValue(field, answer)
         if (value !== undefined) {
           content.set(id, value)
-        } else if (answer.trim() || params.requestedSchema?.required?.includes(id)) {
+        } else if (answer.trim() || required) {
           emit({ type: 'text', sessionId, text: `${tool} was not answered: ${field.title ?? id} is not valid.` })
           reply('decline')
           return
@@ -182,8 +230,13 @@ export function createCodexPrompts(options: {
       // Some approvals offer cancel as the only refusal.
       const offered = params.availableDecisions
       const refusal = offered && !offered.includes('decline') && offered.includes('cancel') ? 'cancel' : 'decline'
-      askPermission(rpcId, 'Run', [subject, params.reason].filter(Boolean).join('\n'), (decision) =>
-        respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal })
+      askPermission(
+        rpcId,
+        params,
+        'Run',
+        [subject, params.reason].filter(Boolean).join('\n'),
+        (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal }),
+        refusal === 'cancel'
       )
       return
     }
@@ -194,7 +247,7 @@ export function createCodexPrompts(options: {
         params.grantRoot && `Allow writing in ${params.grantRoot}`,
         params.reason
       ]
-      askPermission(rpcId, 'Edit', detail.filter(Boolean).join('\n'), (decision) =>
+      askPermission(rpcId, params, 'Edit', detail.filter(Boolean).join('\n'), (decision) =>
         respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' })
       )
       return
@@ -203,6 +256,7 @@ export function createCodexPrompts(options: {
       const requested = params.permissions ?? {}
       askPermission(
         rpcId,
+        params,
         'Extra permissions',
         [params.reason, JSON.stringify(requested)].filter(Boolean).join('\n'),
         (decision) => {
@@ -220,7 +274,8 @@ export function createCodexPrompts(options: {
         id: question.id,
         prompt: question.question,
         options: question.options ?? undefined,
-        secret: question.isSecret
+        secret: question.isSecret,
+        files: !question.isSecret
       }))
       askQuestions(rpcId, questions, (answers) =>
         respond(rpcId, {
@@ -251,11 +306,11 @@ export function createCodexPrompts(options: {
         }
       }
     },
-    answerPermission: (requestId, decision) => {
+    answerPermission: (requestId, decision, feedback) => {
       const entry = waiting.get(requestId)
       if (entry?.kind === 'permission') {
         waiting.delete(requestId)
-        entry.answer(decision)
+        entry.answer(decision, feedback)
       }
     },
     answerQuestion: (requestId, answer) => {

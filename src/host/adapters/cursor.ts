@@ -3,7 +3,11 @@ import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type {
   AgentOptions,
+  InteractionUpdate,
+  ModelParameterDefinition,
+  ModelSelection,
   SDKMessage,
+  SDKModel,
   SDKToolUseMessage,
   SDKUserMessage,
   ToolApprovalDecision,
@@ -12,13 +16,17 @@ import type {
 } from '@cursor/sdk'
 import {
   isInlineAttachment,
+  trustedServers,
+  vendorServers,
   type AdapterAttachment,
   type AdapterLoginStatus,
   type AdapterModel,
+  type AdapterUsagePause,
   type InstructionFile,
   type PermissionDecision,
   type PermissionMode
 } from '../../shared/adapters'
+import { cursorToolResult, cursorUsagePause } from './cursor-results'
 import {
   CURSOR_SDK_FEATURES,
   loadCursorSdk,
@@ -30,7 +38,6 @@ import {
 import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
-const DISPOSE_TIMEOUT_MS = 5000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -71,7 +78,36 @@ export const SUPERVISED_EXCLUDED_TOOLS = ['writeShellStdin', 'listMcpResources',
  */
 const NO_SANDBOX = { enabled: false }
 
-const TARGET_KEYS =['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
+/** Cursor has no fixed names for these. Each model lists its own parameters. */
+const EFFORT_PARAMETER = /effort|reasoning/i
+const TIER_PARAMETER = /^(fast|speed|service[-_ ]?tier)$/i
+
+function parameterOf(model: SDKModel | undefined, name: RegExp): ModelParameterDefinition | undefined {
+  return model?.parameters?.find((parameter) => name.test(parameter.id) && parameter.values.length > 0)
+}
+
+function tierLabel(parameter: ModelParameterDefinition, value: { value: string; displayName?: string }): string {
+  if (value.value === 'true') {
+    return parameter.displayName ?? 'Fast'
+  }
+  return value.value === 'false' ? 'Standard' : (value.displayName ?? value.value)
+}
+
+function describeModel(model: SDKModel): AdapterModel {
+  const effort = parameterOf(model, EFFORT_PARAMETER)
+  const tier = parameterOf(model, TIER_PARAMETER)
+  const defaults = model.variants?.find((variant) => variant.isDefault)?.params
+  const defaultEffort = effort && defaults?.find((param) => param.id === effort.id)?.value
+  return {
+    id: model.id,
+    label: model.displayName || model.id,
+    ...(effort ? { efforts: effort.values.map(({ value }) => value) } : {}),
+    ...(defaultEffort ? { defaultEffort } : {}),
+    ...(tier ? { serviceTiers: tier.values.map((value) => ({ id: value.value, label: tierLabel(tier, value) })) } : {})
+  }
+}
+
+const TARGET_KEYS = ['path', 'filePath', 'command', 'globPattern', 'pattern', 'query', 'url', 'toolName'] as const
 
 type StoredConversation = {
   agentId: string
@@ -84,6 +120,8 @@ type Turn = {
   abort: AbortController
   run: CursorRun | null
   permission: { requestId: string; resolve: (decision: PermissionDecision) => void } | null
+  /** What the user wrote with the last denial. */
+  feedback: string | undefined
 }
 
 export type CursorAdapterOptions = {
@@ -177,20 +215,27 @@ async function toImage(
   return { data: await readFile(attachment.path, { encoding: 'base64', signal }), mimeType }
 }
 
+/**
+ * Closes the agent, which makes the SDK signal the commands that still run. It does not wait for their exit, and does
+ * not stop what a finished command left behind, such as a server started with `&`. The SDK starts commands inside this
+ * process and takes no environment for them, so nothing tells which run a leftover belongs to. The host ends them when
+ * the app closes. After a failure the SDK reports nothing more, so the run ends anyway.
+ */
 async function closeAgent(agent: CursorAgent): Promise<void> {
-  await withTimeout(
-    agent[Symbol.asyncDispose](),
-    DISPOSE_TIMEOUT_MS,
-    'Cursor did not close the agent in time.'
-  ).catch(() => undefined)
+  await agent[Symbol.asyncDispose]().catch(() => undefined)
 }
 
 /**
  * Asks the user about one operation at a time. A turn keeps a single waiting request, and Cursor
  * can ask about several parallel tools or subagents at once.
  */
-function createApprovalHandler(context: AdapterSessionContext, turn: Turn): ToolApprovalHandler {
+function createApprovalHandler(
+  context: AdapterSessionContext,
+  turn: Turn,
+  subagentOf: RunReader['subagentOf']
+): ToolApprovalHandler {
   let queue: Promise<unknown> = Promise.resolve()
+  const trusted = trustedServers(context.mcpServers)
 
   async function ask(request: ToolApprovalRequest, signal: AbortSignal): Promise<ToolApprovalDecision> {
     const cancelled: ToolApprovalDecision = { kind: 'rejected', reason: 'The run was cancelled.' }
@@ -207,18 +252,32 @@ function createApprovalHandler(context: AdapterSessionContext, turn: Turn): Tool
       turn.permission = { requestId, resolve }
       stop.addEventListener('abort', () => resolve(null), { once: true })
     })
-    context.emit({ type: 'permission', sessionId: context.sessionId, requestId, ...described })
+    const subagent = subagentOf(request.toolCallId)
+    context.emit({
+      type: 'permission',
+      sessionId: context.sessionId,
+      requestId,
+      ...described,
+      ...(subagent ? { subagent } : {})
+    })
     const decision = await answer
     turn.permission = null
     if (decision === null) {
       return cancelled
     }
-    return decision === 'allow'
-      ? { kind: 'approved' }
-      : { kind: 'rejected', reason: 'The user denied this operation.' }
+    if (decision === 'allow') {
+      return { kind: 'approved' }
+    }
+    const reason = turn.feedback
+      ? `The user denied this operation and wrote: ${turn.feedback}`
+      : 'The user denied this operation.'
+    return { kind: 'rejected', reason }
   }
 
   return (request, { signal }) => {
+    if (request.kind === 'mcp' && trusted.includes(request.serverName)) {
+      return Promise.resolve({ kind: 'approved' })
+    }
     const answered = queue.then(() => ask(request, signal))
     queue = answered.catch(() => undefined)
     return answered
@@ -252,28 +311,31 @@ function permissionOptions(
   throw new Error('Cursor cannot enforce that permission mode.')
 }
 
-function createMessageReader(context: AdapterSessionContext): (message: SDKMessage) => void {
+type CursorCall = Pick<SDKToolUseMessage, 'call_id' | 'name' | 'status' | 'args' | 'result'>
+
+type RunReader = {
+  /** Reads a message of the main agent. */
+  read: (message: SDKMessage) => void
+  /** Reads what a subagent does. The stream of the run leaves that out. */
+  readDelta: (update: InteractionUpdate) => void
+  /** The name of the subagent that made the call. Undefined for a call of the main agent, and when it is not known. */
+  subagentOf: (callId: string | undefined) => string | undefined
+}
+
+function createRunReader(context: AdapterSessionContext): RunReader {
   const sessionId = context.sessionId
   // The SDK streams the arguments of a call, so its first messages can hold none or only a part.
-  const calls = new Map<string, { status: SDKToolUseMessage['status']; label: string | null }>()
+  const calls = new Map<
+    string,
+    { status: SDKToolUseMessage['status']; label: string | null; subagentId: string | undefined }
+  >()
 
-  return (message) => {
-    if (message.type === 'assistant') {
-      for (const block of message.message.content) {
-        if (block.type === 'text' && block.text.length > 0) {
-          context.emit({ type: 'text', sessionId, text: block.text })
-        }
-      }
-      return
-    }
-    if (message.type !== 'tool_call') {
-      return
-    }
-    const { call_id: callId, status, name } = message
+  function readCall(call: CursorCall, subagentId?: string): void {
+    const { call_id: callId, status, name } = call
     const isSubagent = name === 'task'
     const previous = calls.get(callId)
-    const label = stringField(message.args, isSubagent ? ['description'] : TARGET_KEYS) ?? previous?.label ?? null
-    calls.set(callId, { status, label })
+    const label = stringField(call.args, isSubagent ? ['description'] : TARGET_KEYS) ?? previous?.label ?? null
+    calls.set(callId, { status, label, subagentId })
     const relabelled = !previous || previous.label !== label
     if (isSubagent) {
       if (relabelled || previous.status !== status) {
@@ -282,7 +344,52 @@ function createMessageReader(context: AdapterSessionContext): (message: SDKMessa
       return
     }
     if (relabelled) {
-      context.emit({ type: 'tool', sessionId, callId, name, target: label })
+      context.emit({ type: 'tool', sessionId, callId, name, target: label, ...(subagentId ? { subagentId } : {}) })
+    }
+    if (status !== 'running' && previous?.status !== status) {
+      context.emit({ type: 'tool.ended', sessionId, callId, ...cursorToolResult(call) })
+    }
+  }
+
+  return {
+    read: (message) => {
+      if (message.type === 'assistant') {
+        for (const block of message.message.content) {
+          if (block.type === 'text' && block.text.length > 0) {
+            context.emit({ type: 'text', sessionId, text: block.text })
+          }
+        }
+      } else if (message.type === 'thinking') {
+        if (message.text) {
+          context.emit({ type: 'reasoning', sessionId, text: message.text })
+        }
+      } else if (message.type === 'tool_call') {
+        readCall(message)
+      }
+    },
+    readDelta: (update) => {
+      if (update.type !== 'tool-call-delta') {
+        return
+      }
+      const { callId: subagentId, taskUpdate } = update
+      if (taskUpdate.type === 'text-delta' || taskUpdate.type === 'thinking-delta') {
+        if (taskUpdate.text) {
+          const type = taskUpdate.type === 'text-delta' ? 'text' : 'reasoning'
+          context.emit({ type, sessionId, text: taskUpdate.text, subagentId })
+        }
+      } else if (
+        taskUpdate.type === 'tool-call-started' ||
+        taskUpdate.type === 'partial-tool-call' ||
+        taskUpdate.type === 'tool-call-completed'
+      ) {
+        const { type: name, args, result } = taskUpdate.toolCall as { type: string; args?: unknown; result?: unknown }
+        const status = taskUpdate.type === 'tool-call-completed' ? 'completed' : 'running'
+        readCall({ call_id: taskUpdate.callId, name, status, args, result }, subagentId)
+      }
+    },
+    subagentOf: (callId) => {
+      const subagentId = callId === undefined ? undefined : calls.get(callId)?.subagentId
+      return subagentId === undefined ? undefined : (calls.get(subagentId)?.label ?? 'Subagent')
     }
   }
 }
@@ -291,7 +398,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
   const features = options.features ?? CURSOR_SDK_FEATURES
   const env = options.env ?? process.env
   const conversations = new Map<string, StoredConversation>()
-  let models: AdapterModel[] = []
+  let models: SDKModel[] = []
   let loading: Promise<CursorSdk> | null = null
 
   function sdk(): Promise<CursorSdk> {
@@ -329,24 +436,33 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     const isAuto = (model: (typeof listed)[number]): boolean =>
       [model.id, ...(model.aliases ?? [])].some((name) => name === 'auto' || name === 'default')
     // The first model is the default, so Cursor's own automatic choice leads the list.
-    models = [...listed.filter(isAuto), ...listed.filter((model) => !isAuto(model))].map((model) => ({
-      id: model.id,
-      label: model.displayName || model.id
-    }))
+    models = [...listed.filter(isAuto), ...listed.filter((model) => !isAuto(model))]
   }
 
-  async function chooseModel(requested: string | null): Promise<string> {
-    if (requested) {
-      return requested
-    }
-    if (models.length === 0) {
+  async function chooseModel(context: AdapterSessionContext): Promise<ModelSelection> {
+    const { model: requested, effort, serviceTier } = context
+    if (models.length === 0 && (!requested || effort || serviceTier)) {
       await refreshModels()
     }
-    const first = models[0]
-    if (!first) {
+    const model = requested ? models.find((entry) => entry.id === requested) : models[0]
+    const id = requested ?? model?.id
+    if (!id) {
       throw new Error('Cursor returned no models for this account.')
     }
-    return first.id
+    const params = [
+      { name: EFFORT_PARAMETER, value: effort, what: 'effort level' },
+      { name: TIER_PARAMETER, value: serviceTier, what: 'service tier' }
+    ].flatMap(({ name, value, what }) => {
+      if (value === undefined) {
+        return []
+      }
+      const parameter = parameterOf(model, name)
+      if (!parameter) {
+        throw new Error(`That ${what} is not available for this model.`)
+      }
+      return [{ id: parameter.id, value }]
+    })
+    return params.length > 0 ? { id, params } : { id }
   }
 
   async function runTurn(
@@ -355,27 +471,34 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     agent: CursorAgent,
     conversation: StoredConversation,
     message: SDKUserMessage,
-    instructions: string
-  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string }> {
+    instructions: string,
+    reader: RunReader
+  ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usagePause?: AdapterUsagePause }> {
+    const failed = (error: unknown, text: string): { reason: 'error'; error: string; usagePause?: AdapterUsagePause } => {
+      const usagePause = cursorUsagePause(error)
+      return { reason: 'error', error: text, ...(usagePause ? { usagePause } : {}) }
+    }
     try {
-      turn.run = await agent.send(message, { signal: turn.abort.signal })
-      const read = createMessageReader(context)
+      turn.run = await agent.send(message, {
+        signal: turn.abort.signal,
+        onDelta: ({ update }) => reader.readDelta(update)
+      })
       for await (const update of turn.run.stream()) {
-        read(update)
+        reader.read(update)
       }
       const result = await turn.run.wait()
       if (turn.cancelled || result.status === 'cancelled') {
         return { reason: 'cancelled' }
       }
       if (result.status === 'error') {
-        return { reason: 'error', error: result.error?.message ?? 'The Cursor run failed.' }
+        return failed(result.error, result.error?.message ?? 'The Cursor run failed.')
       }
       conversation.instructions = instructions
       return { reason: 'completed' }
     } catch (error) {
-      return turn.cancelled ? { reason: 'cancelled' } : { reason: 'error', error: errorText(error) }
+      return turn.cancelled ? { reason: 'cancelled' } : failed(error, errorText(error))
     } finally {
-      // Stops the commands the agent left running, so none outlives the run in its worktree.
+      // Stops the commands that still run. See closeAgent for what can outlive the run.
       await closeAgent(agent)
     }
   }
@@ -385,12 +508,19 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     previous: StoredConversation | undefined
   ): Promise<AdapterSessionHandle> {
     const { signal } = context
-    const turn: Turn = { cancelled: false, abort: new AbortController(), run: null, permission: null }
+    const turn: Turn = {
+      cancelled: false,
+      abort: new AbortController(),
+      run: null,
+      permission: null,
+      feedback: undefined
+    }
     const handle: AdapterSessionHandle = {
       sessionId: context.sessionId,
       cwd: context.cwd,
-      answerPermission: (requestId, decision) => {
+      answerPermission: (requestId, decision, feedback) => {
         if (turn.permission?.requestId === requestId) {
+          turn.feedback = feedback
           turn.permission.resolve(decision)
         }
       },
@@ -415,11 +545,15 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         throw new Error(status.hint ?? CURSOR_LOGIN_HINT)
       }
 
-      const permission = permissionOptions(context.permissionMode, createApprovalHandler(context, turn))
+      const reader = createRunReader(context)
+      const permission = permissionOptions(
+        context.permissionMode,
+        createApprovalHandler(context, turn, reader.subagentOf)
+      )
       const agentOptions: AgentOptions = {
         apiKey: apiKey(),
-        model: { id: await chooseModel(context.model) },
-        mcpServers: context.mcpServers,
+        model: await chooseModel(context),
+        mcpServers: vendorServers(context.mcpServers),
         tools: permission.tools,
         disallowedTools: permission.disallowedTools,
         // Loading the "project" settings would also run the repository's own hooks and MCP servers
@@ -450,7 +584,8 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         agent,
         conversation,
         images.length > 0 ? { text, images } : { text },
-        instructions
+        instructions,
+        reader
       ).then((ended) => {
         context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
       })
@@ -468,7 +603,9 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     provider: 'cursor',
     capabilities: () => ({
       permissionModes: features.autoReview ? ['supervised', 'auto', 'full-access'] : ['supervised', 'full-access'],
-      models,
+      models: models.map(describeModel),
+      // Until the models are listed, `chooseModel` checks the level.
+      effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
       attachments: features.attachments,
       rewind: features.rewind,

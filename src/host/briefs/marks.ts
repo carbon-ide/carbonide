@@ -78,7 +78,8 @@ export function createBriefMarks(quietMs: number): BriefMarks {
         wasBusy = false
       }
 
-      const next = new Map<string, Seen>()
+      // A place can leave the graph and come back unchanged, as a stylesheet does with its import.
+      const next = new Map<string, Seen>(seen)
       const marked = new Set<string>()
       let wait: number | null = null
       for (const { key, status, path, version } of places) {

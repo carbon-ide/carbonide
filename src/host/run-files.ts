@@ -19,14 +19,12 @@ import {
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
+
+export { isFolderIdentity, type FolderIdentity }
 
 /** Folders that belong to tools. Runs never review them, and Accept never writes into them. */
 export const RUN_SKIP_DIRS = new Set(['node_modules', '.git', '.next', '.carbonide', '.turbo', '.vercel'])
-
-export type FolderIdentity = {
-  ino: string
-  birthtime: string | null
-}
 
 export function canonicalPath(path: string): string {
   try {
@@ -87,14 +85,6 @@ export function sameDirectoryEntry(left: string, right: string): boolean {
   } catch {
     return false
   }
-}
-
-export function isFolderIdentity(value: unknown): value is FolderIdentity {
-  if (!value || typeof value !== 'object') {
-    return false
-  }
-  const identity = value as Partial<FolderIdentity>
-  return typeof identity.ino === 'string' && (identity.birthtime === null || typeof identity.birthtime === 'string')
 }
 
 export function hashContent(content: Buffer, mode: number): string {
@@ -277,8 +267,11 @@ export function flushFolder(path: string): void {
   }
 }
 
-/** Throws only when nothing was saved, so the earlier file is still there. */
-export function writeJson(path: string, value: unknown): void {
+/**
+ * Throws only when nothing was saved, so the earlier file is still there. The caller flushes the folder, because the disk
+ * can report a failed flush only once.
+ */
+export function replaceJson(path: string, value: unknown): void {
   const temp = `${path}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`)
@@ -288,6 +281,11 @@ export function writeJson(path: string, value: unknown): void {
     rmSync(temp, { force: true })
     throw error
   }
+}
+
+/** Throws only when nothing was saved, so the earlier file is still there. */
+export function writeJson(path: string, value: unknown): void {
+  replaceJson(path, value)
   try {
     flushFolder(dirname(path))
   } catch {

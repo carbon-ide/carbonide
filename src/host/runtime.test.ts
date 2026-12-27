@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -12,22 +13,36 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { afterEach, describe, expect, it, type TestContext } from 'vitest'
+import { delimiter, join } from 'node:path'
+import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
+import { approvalsOf, type SkillApproval } from '../shared/skills'
 import { createFakeAdapter } from './adapters/fake'
 import type { AgentAdapter } from './adapters/types'
-import { commitAll } from './agent-runs.fixtures'
+import { canCreateSymlink, commitAll } from './agent-runs.fixtures'
 import { heapUsed } from './briefs/testkit'
 import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
+import { addIgnoredNotice, agentsLinkForCheck, agentsLinkInGit } from './skills'
 import { watchProject } from './watch'
+
+// They work as always. The mocks count how many checks have come to each lookup, and let a test act when git answers.
+vi.mock('./skills', async (importActual) => {
+  const actual = await importActual<typeof import('./skills')>()
+  return {
+    ...actual,
+    addIgnoredNotice: vi.fn(actual.addIgnoredNotice),
+    agentsLinkForCheck: vi.fn(actual.agentsLinkForCheck),
+    agentsLinkInGit: vi.fn(actual.agentsLinkInGit)
+  }
+})
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
 afterEach(async () => {
+  vi.unstubAllEnvs()
   await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
@@ -174,7 +189,7 @@ function createRecorder(): {
   failures: Array<{ root: string; error: string }>
   runUpdates: Array<{ runs: Array<{ id: string; status: string; projectRoot: string }> }>
   adapterEvents: AdapterEvent[]
-  post: (request: { id: string; type: string; path?: string }) => void
+  post: (request: { id: string; type: string; path?: string } | HostRequest) => void
 } {
   const snapshots: GraphSnapshot[] = []
   const responses: HostResponse[] = []
@@ -224,6 +239,337 @@ function createRecorder(): {
     }
   }
 }
+
+describe('brief skills', () => {
+  const paths = [
+    '.carbon/skills/update/scripts/briefs.mjs',
+    '.carbon/skills/update/SKILL.md',
+    '.carbon/skills/initialize/SKILL.md',
+    '.claude/rules/carbonide-briefs.md',
+    'AGENTS.md'
+  ]
+
+  function askThroughPort(recorder: ReturnType<typeof createRecorder>) {
+    return async (request: HostRequest): Promise<HostResponse | undefined> => {
+      recorder.post(request)
+      const answer = (): HostResponse | undefined => recorder.responses.find(({ id }) => id === request.id)
+      // The answer can wait for a project open and a git process, which are slow on a busy computer.
+      await waitFor(() => answer() !== undefined, 15_000)
+      return answer()
+    }
+  }
+
+  let checks = 0
+  /** What the user approves after a check: all there is to add, or all there is to remove. */
+  async function seen(
+    ask: ReturnType<typeof askThroughPort>,
+    root: string,
+    kind: 'changes' | 'removals'
+  ): Promise<SkillApproval[]> {
+    checks += 1
+    const answer = await ask({ id: `seen-${checks}`, type: 'skills.check', root })
+    const state = answer?.type === 'skills.state' ? answer.state : null
+    if (!state || 'error' in state) {
+      throw new Error('The files could not be checked.')
+    }
+    return approvalsOf(state[kind])
+  }
+
+  it('are only checked, added and removed in the open project', async () => {
+    const [root, other] = [writeNextApp('one'), writeNextApp('other')]
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    // Sent before the project is open, so the check has to wait for its turn.
+    recorder.post({ id: 'open', type: 'project.open', path: root })
+    const ask = askThroughPort(recorder)
+    expect(await ask({ id: 'first', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
+
+    expect(await ask({ id: 'a', type: 'skills.check', root: other })).toEqual({ id: 'a', type: 'skills.state', state: null })
+    // Both projects are the same, so only the open one makes the difference.
+    const changes = await seen(ask, root, 'changes')
+    expect(await ask({ id: 'b', type: 'skills.add', root: other, folder: realpathSync(other), changes })).toMatchObject({
+      result: { ok: false }
+    })
+    expect(existsSync(join(other, 'AGENTS.md'))).toBe(false)
+
+    expect(await ask({ id: 'c', type: 'skills.check', root })).toMatchObject({ state: { root, offer: 'add' } })
+    const folder = realpathSync(root)
+    expect(await ask({ id: 'd', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true, changed: paths } })
+    expect(existsSync(join(root, 'AGENTS.md'))).toBe(true)
+    const removals = await seen(ask, root, 'removals')
+    const stale = await ask({ id: 'stale', type: 'skills.remove', root, folder, changes: removals.slice(1) })
+    expect(stale).toMatchObject({ result: { ok: false, changed: [], error: expect.stringContaining('Look at them again') } })
+    expect(await ask({ id: 'e', type: 'skills.remove', root, folder, changes: removals })).toMatchObject({ result: { ok: true } })
+    expect(existsSync(join(root, '.carbon'))).toBe(false)
+  })
+
+  it.skipIf(!canCreateSymlink())('leave an AGENTS.md alone that is a link in git and a plain file on disk', async () => {
+    const root = writeNextApp('one')
+    writeFileSync(join(root, 'CLAUDE.md'), '# Claude\n')
+    symlinkSync('CLAUDE.md', join(root, 'AGENTS.md'))
+    commitAll(root)
+    unlinkSync(join(root, 'AGENTS.md'))
+    execFileSync('git', ['config', 'core.symlinks', 'false'], { cwd: root })
+    execFileSync('git', ['checkout', '--', 'AGENTS.md'], { cwd: root })
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const ask = askThroughPort(recorder)
+    await ask({ id: 'open', type: 'project.open', path: root })
+    const text = (): string => readFileSync(join(root, 'AGENTS.md'), 'utf8')
+    expect(text()).toBe('CLAUDE.md')
+    expect(await ask({ id: 'check', type: 'skills.check', root })).toMatchObject({ state: { paste: { path: 'CLAUDE.md' } } })
+
+    const folder = realpathSync(root)
+    const files = paths.slice(0, -1)
+    const changes = await seen(ask, root, 'changes')
+    expect(await ask({ id: 'add', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true, changed: files } })
+    expect(text()).toBe('CLAUDE.md')
+    const pasted = readFileSync(join(root, '.claude/rules/carbonide-briefs.md'), 'utf8')
+    writeFileSync(join(root, 'AGENTS.md'), pasted)
+    const removals = await seen(ask, root, 'removals')
+    expect(await ask({ id: 'remove', type: 'skills.remove', root, folder, changes: removals })).toMatchObject({
+      result: { ok: true, changed: [files[3], files[2], files[0], files[1]] }
+    })
+    expect(text()).toBe(pasted)
+  })
+
+  it.skipIf(!canCreateSymlink())('are left alone when the project path leads to another folder', async () => {
+    const [opened, withSkills, without] = [writeNextApp('one'), writeNextApp('two'), writeNextApp('three')]
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const ask = askThroughPort(recorder)
+    await ask({ id: 'open', type: 'project.open', path: withSkills })
+    const changes = await seen(ask, withSkills, 'changes')
+    const added = await ask({ id: 'add', type: 'skills.add', root: withSkills, folder: realpathSync(withSkills), changes })
+    expect(added).toMatchObject({ result: { ok: true } })
+    const removals = await seen(ask, withSkills, 'removals')
+    symlinkSync(opened, link)
+    await ask({ id: 'open-link', type: 'project.open', path: link })
+    expect(await ask({ id: 'check', type: 'skills.check', root: link })).toMatchObject({
+      state: { root: link, folder: realpathSync(opened), offer: 'add' }
+    })
+    const folder = realpathSync(opened)
+
+    const refused = { result: { ok: false, changed: [], error: expect.stringContaining('another folder') } }
+    unlinkSync(link)
+    symlinkSync(without, link)
+    const movedCheck = await ask({ id: 'moved-check', type: 'skills.check', root: link })
+    expect(movedCheck).toMatchObject({ state: { error: expect.stringContaining('Open the project again') } })
+    expect(await ask({ id: 'moved-add', type: 'skills.add', root: link, folder, changes })).toMatchObject(refused)
+    expect(existsSync(join(without, 'AGENTS.md'))).toBe(false)
+    unlinkSync(link)
+    symlinkSync(withSkills, link)
+    const remove = { type: 'skills.remove' as const, root: link, folder, changes: removals }
+    expect(await ask({ id: 'moved-remove', ...remove })).toMatchObject(refused)
+
+    // Opened again, the path is the other project, but the question on screen was about the first one.
+    await ask({ id: 'open-moved', type: 'project.open', path: link })
+    expect(await ask({ id: 'late-remove', ...remove })).toMatchObject(refused)
+    expect(await ask({ id: 'late-add', type: 'skills.add', root: link, folder, changes })).toMatchObject(refused)
+    expect(paths.filter((path) => !existsSync(join(withSkills, path)))).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32').each(['skills.add', 'skills.remove'] as const)(
+    'are left alone when the project path is moved while git runs, for %s',
+    async (type) => {
+      const [opened, other] = [writeNextApp('one'), writeNextApp('two')]
+      const tools = mkdtempSync(join(tmpdir(), 'carbonide-host-git-'))
+      const link = join(tools, 'project')
+      const host = createHostRuntime({ watch: () => silentWatch() })
+      hosts.push(host)
+      const recorder = createRecorder()
+      host.attachPort(recorder.port)
+      const ask = askThroughPort(recorder)
+      // Approved for the other folder, so only the check of the folder can stop the work there.
+      await ask({ id: 'open', type: 'project.open', path: other })
+      let changes = await seen(ask, other, 'changes')
+      if (type === 'skills.remove') {
+        const added = await ask({ id: 'add', type: 'skills.add', root: other, folder: realpathSync(other), changes })
+        expect(added).toMatchObject({ result: { ok: true } })
+        changes = await seen(ask, other, 'removals')
+      }
+      symlinkSync(opened, link)
+      await ask({ id: 'open-link', type: 'project.open', path: link })
+
+      const path = process.env.PATH ?? ''
+      const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+      writeFileSync(
+        join(tools, 'git'),
+        `#!/bin/sh
+case "$*" in *ls-files*AGENTS.md*) rm '${link}'; ln -s '${other}' '${link}';; esac
+exec '${real}' "$@"
+`
+      )
+      chmodSync(join(tools, 'git'), 0o755)
+      vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+      const answer = await ask({ id: 'moved', type, root: link, folder: realpathSync(opened), changes })
+      expect(realpathSync(link)).toBe(realpathSync(other))
+      expect(answer).toMatchObject({
+        result: { ok: false, changed: [], error: expect.stringContaining('another folder') }
+      })
+      const left = paths.filter((file) => existsSync(join(other, file)))
+      expect(left).toEqual(type === 'skills.remove' ? paths : [])
+    }
+  )
+
+  /** Puts a git first in PATH that hangs at the commands matching the shell `pattern`, until `release` is called. */
+  function hangGit(pattern: string): { hanging: () => number; release: () => void } {
+    const path = process.env.PATH ?? ''
+    const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+    const tools = mkdtempSync(join(tmpdir(), 'carbonide-host-git-'))
+    const [log, go] = [join(tools, 'log'), join(tools, 'go')]
+    writeFileSync(log, '')
+    writeFileSync(
+      join(tools, 'git'),
+      `#!/bin/sh
+case "$*" in ${pattern}) echo hangs >> '${log}'; while [ ! -e '${go}' ]; do sleep 0.05; done;; esac
+exec '${real}' "$@"
+`
+    )
+    chmodSync(join(tools, 'git'), 0o755)
+    vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
+    return {
+      hanging: () => readFileSync(log, 'utf8').split('\n').filter(Boolean).length,
+      release: () => writeFileSync(go, '')
+    }
+  }
+
+  const LINK_LOOKUP = '*ls-files*AGENTS.md*'
+  const IGNORED_LOOKUP = '*check-ignore*--stdin*'
+
+  function startHost(): { recorder: ReturnType<typeof createRecorder>; ask: ReturnType<typeof askThroughPort> } {
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
+    const host = createHostRuntime({ watch: () => silentWatch(), runsDir })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    return { recorder, ask: askThroughPort(recorder) }
+  }
+
+  it.skipIf(process.platform === 'win32').each([
+    ['looks for a link', LINK_LOOKUP, agentsLinkForCheck],
+    ['looks for ignored files', IGNORED_LOOKUP, addIgnoredNotice]
+  ])('hold up neither Stop, Close nor Open while git hangs when it %s, and share one git', async (_name, pattern, lookup) => {
+    const [root, other] = [writeNextApp('one'), writeNextApp('two')]
+    const { recorder, ask } = startHost()
+    await ask({ id: 'open', type: 'project.open', path: root })
+    const started = await ask({ id: 'start', type: 'agent-run.start' })
+    if (started?.type !== 'agent-run.started') {
+      throw new Error('The run did not start.')
+    }
+    const { id: runId, cwd } = started.run
+    await ask({ id: 'work', type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
+
+    const git = hangGit(pattern)
+    const checks = ['check-1', 'check-2', 'check-3']
+    vi.mocked(lookup).mockClear()
+    recorder.post({ id: 'check-1', type: 'skills.check', root })
+    await waitFor(() => git.hanging() > 0, 15_000)
+    recorder.post({ id: 'check-2', type: 'skills.check', root })
+    recorder.post({ id: 'check-3', type: 'skills.check', root })
+    // A check that has not come to the lookup that hangs would be answered right after Close.
+    await waitFor(() => vi.mocked(lookup).mock.calls.length === checks.length, 15_000)
+    expect(await ask({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({ type: 'agent-run.updated' })
+    expect(await ask({ id: 'close', type: 'project.close' })).toMatchObject({ type: 'project.closed' })
+    expect(await ask({ id: 'open-other', type: 'project.open', path: other })).toMatchObject({ type: 'project.opened' })
+    expect(recorder.responses.filter(({ id }) => checks.includes(id))).toEqual([])
+    expect(git.hanging()).toBe(1)
+
+    git.release()
+    await waitFor(() => recorder.responses.filter(({ id }) => checks.includes(id)).length === checks.length, 15_000)
+    // The project was closed before git answered.
+    for (const id of checks) {
+      expect(recorder.responses).toContainEqual({ id, type: 'skills.state', state: null })
+    }
+    // A check after that asks git again.
+    expect(await ask({ id: 'later', type: 'skills.check', root: other })).toMatchObject({ state: { offer: 'add' } })
+    expect(git.hanging()).toBe(2)
+  })
+
+  // Root may read every folder.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'get an answer when the project cannot be read any more after git answered',
+    async () => {
+      const root = writeNextApp('one')
+      const folder = realpathSync(root)
+      const { ask } = startHost()
+      await ask({ id: 'open', type: 'project.open', path: root })
+      const changes = await seen(ask, root, 'changes')
+      const lock = async (): Promise<null> => {
+        chmodSync(root, 0o000)
+        return null
+      }
+      const askLocked = async (request: HostRequest): Promise<HostResponse | undefined> => {
+        try {
+          return await ask(request)
+        } finally {
+          chmodSync(root, 0o755)
+        }
+      }
+
+      vi.mocked(agentsLinkForCheck).mockImplementationOnce(lock)
+      expect(await askLocked({ id: 'check', type: 'skills.check', root })).toEqual({
+        id: 'check',
+        type: 'skills.state',
+        state: { error: 'The brief skills could not be checked.' }
+      })
+      const result = { ok: false, changed: [], error: 'The brief skills could not be checked. Nothing was changed.' }
+      for (const type of ['skills.add', 'skills.remove'] as const) {
+        vi.mocked(agentsLinkInGit).mockImplementationOnce(lock)
+        expect(await askLocked({ id: type, type, root, folder, changes })).toEqual({ id: type, type: 'skills.done', result })
+      }
+
+      // The host works on, and the same request succeeds once the project can be read again.
+      expect(await ask({ id: 'again', type: 'skills.add', root, folder, changes })).toMatchObject({ result: { ok: true } })
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')('are not added to a project that was closed, or that moved, while git hangs', async () => {
+    const [first, second] = [writeNextApp('one'), writeNextApp('two')]
+    const link = join(mkdtempSync(join(tmpdir(), 'carbonide-host-link-')), 'project')
+    symlinkSync(first, link)
+    const { recorder, ask } = startHost()
+    await ask({ id: 'open', type: 'project.open', path: link })
+    const changes = await seen(ask, link, 'changes')
+    const add = { type: 'skills.add' as const, root: link, folder: realpathSync(first), changes }
+
+    const closing = hangGit(LINK_LOOKUP)
+    recorder.post({ id: 'add-closed', ...add })
+    await waitFor(() => closing.hanging() === 1, 15_000)
+    await ask({ id: 'close', type: 'project.close' })
+    closing.release()
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'add-closed'), 15_000)
+    expect(recorder.responses.find(({ id }) => id === 'add-closed')).toMatchObject({
+      result: { ok: false, changed: [], error: expect.stringContaining('no longer open') }
+    })
+
+    await ask({ id: 'open-again', type: 'project.open', path: link })
+    const moving = hangGit(LINK_LOOKUP)
+    recorder.post({ id: 'check-moved', type: 'skills.check', root: link })
+    recorder.post({ id: 'add-moved', ...add })
+    await waitFor(() => moving.hanging() === 2, 15_000)
+    unlinkSync(link)
+    symlinkSync(second, link)
+    // The same path is open again, but it is another project now.
+    expect(await ask({ id: 'open-moved', type: 'project.open', path: link })).toMatchObject({ type: 'project.opened' })
+    moving.release()
+    const error = expect.stringContaining('leads to another folder')
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'add-moved'), 15_000)
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'check-moved'), 15_000)
+    expect(recorder.responses).toContainEqual(expect.objectContaining({ id: 'add-moved', result: { ok: false, changed: [], error } }))
+    expect(recorder.responses).toContainEqual({ id: 'check-moved', type: 'skills.state', state: { error } })
+    for (const root of [first, second]) {
+      expect(paths.filter((path) => existsSync(join(root, path)))).toEqual([])
+    }
+  })
+})
 
 describe('host graph loads', () => {
   it('shows only the new project when switching during a slow load', async () => {
@@ -746,7 +1092,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(recorder.snapshots.at(-1)?.root).toBe(first)
   })
 
@@ -778,7 +1124,7 @@ describe('host graph loads', () => {
     await waitFor(() => firstLoads > 1)
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: second })
 
-    expect(recorder.responses.at(-1)).toEqual({
+    expect(recorder.responses.at(-1)).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: second
@@ -837,7 +1183,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('ignores a close-time flush so the next project can reload immediately', async () => {
@@ -926,7 +1272,7 @@ describe('host graph loads', () => {
     releaseInitial?.()
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     releaseReload?.()
   })
 
@@ -958,7 +1304,7 @@ describe('host graph loads', () => {
     await waitFor(() => recorder.snapshots.length > 0)
     await opening
 
-    expect(recorder.responses.at(-1)).toEqual({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened', root })
     expect(recorder.snapshots.at(-1)?.root).toBe(root)
     release?.()
   })
@@ -994,7 +1340,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The project could not be opened in time.'
     })
-    expect(recorder.responses.find((response) => response.id === 'project')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'project')).toMatchObject({
       id: 'project',
       type: 'project.state',
       root: first
@@ -1059,8 +1405,8 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     await host.handleRequest({ id: 'project', type: 'project.get' })
 
-    expect(recorder.responses[0]).toEqual({ id: 'open', type: 'project.opened', root })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses[0]).toMatchObject({ id: 'open', type: 'project.opened', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
   })
 
   it('rejects an open when the compiler detector rejects', async () => {
@@ -1088,7 +1434,7 @@ describe('host graph loads', () => {
       type: 'project.rejected',
       error: 'The compiler detector rejected.'
     })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
   })
 
   it('restores the previous project without waiting for a failed watcher compile', async () => {
@@ -1140,7 +1486,7 @@ describe('host graph loads', () => {
       error: 'The project could not be watched.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     release?.()
   })
 
@@ -1271,7 +1617,7 @@ describe('host graph loads', () => {
       type: 'project.rejected'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -1585,7 +1931,7 @@ describe('host graph loads', () => {
     )
     await host.handleRequest({ id: 'open-2', type: 'project.open', path: alias })
 
-    expect(recorder.responses.find((response) => response.id === 'open-2')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'open-2')).toMatchObject({
       id: 'open-2',
       type: 'project.opened',
       root: alias
@@ -1746,7 +2092,7 @@ describe('host graph loads', () => {
       error: 'The project could not be opened in time.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     await new Promise((resolve) => setTimeout(resolve, 50))
     expect(
       started &&
@@ -1854,7 +2200,7 @@ describe('host graph loads', () => {
       error: 'The project path changed while it was opening.'
     })
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: first })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: first })
     expect(started?.type).toBe('adapter.started')
     if (started?.type === 'adapter.started') {
       await waitFor(() =>
@@ -1926,7 +2272,7 @@ describe('host graph loads', () => {
     expect(watchClosed).toBe(true)
     await waitFor(() => recorder.adapterEvents.some((event) => event.type === 'session.ended'))
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('releases the project when its watch and the replacement watch both fail during a reopen', async () => {
@@ -1994,7 +2340,7 @@ describe('host graph loads', () => {
       )
     )
     await host.handleRequest({ id: 'project', type: 'project.get' })
-    expect(recorder.responses.at(-1)).toEqual({ id: 'project', type: 'project.state', root: null })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'project', type: 'project.state', root: null })
   })
 
   it('does not let a delayed watch fault stop a run started after recovery', async () => {
@@ -2043,7 +2389,7 @@ describe('host graph loads', () => {
       )
     }
     await host.handleRequest({ id: 'reopen', type: 'project.open', path: root })
-    expect(recorder.responses.find((response) => response.id === 'reopen')).toEqual({
+    expect(recorder.responses.find((response) => response.id === 'reopen')).toMatchObject({
       id: 'reopen',
       type: 'project.opened',
       root
@@ -2188,11 +2534,14 @@ describe('agent run isolation', () => {
           }
         }),
         stop: () => ({ ok: false, error: 'unused' }),
+        resume: () => ({ ok: false, error: 'unused', finished: true }),
+        unchanged: () => false,
         list: () => [],
         unreadable: () => [],
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
         },
@@ -2419,8 +2768,104 @@ describe('a live session in the folder of a run', () => {
     const work = (id: string) =>
       respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
     const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
-    return { root, runId, cwd, respond, work, ended }
+    return { root, runId, cwd, runsDir, respond, work, ended }
   }
+
+  it.each([false, true])('cannot start while the Accept of its run is not finished (git: %s)', async (git) => {
+    const { root, runId, cwd, runsDir, respond, work } = await startLiveRun(false, git)
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // A folder in the place of the record keeps the run from being saved as accepted.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({ type: 'agent-run.rejected' })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(true)
+    expect(await work('refused')).toMatchObject({
+      type: 'adapter.rejected',
+      error: expect.stringContaining('Finish the Accept or discard the run first')
+    })
+
+    // Another run is not affected.
+    const other = await respond({ id: 'start-other', type: 'agent-run.start' })
+    const otherCwd = other?.type === 'agent-run.started' ? other.run.cwd : ''
+    const started = await respond({
+      id: 'other-work',
+      type: 'adapter.start',
+      provider: 'fake',
+      cwd: otherCwd,
+      prompt: 'Work',
+      permissionMode: 'auto'
+    })
+    expect(started).toMatchObject({ type: 'adapter.started' })
+
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: null
+    })
+  })
+
+  it('removes a kept copy only when the request says that the question about it was shown', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The first Accept cannot be saved, and the copy is edited before the next one.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    writeFileSync(join(cwd, 'newer.txt'), 'newer\n')
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+    expect(await respond({ id: 'accept-again', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      run: { copyKept: true }
+    })
+
+    for (const id of ['remove', 'remove-again']) {
+      expect(await respond({ id, type: 'agent-run.discard', runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksAboutCopy: true
+      })
+      expect(existsSync(join(cwd, 'newer.txt'))).toBe(true)
+    }
+    expect(
+      await respond({ id: 'remove-shown', type: 'agent-run.discard', runId, copyQuestionShown: true })
+    ).toEqual({ id: 'remove-shown', type: 'agent-run.discarded' })
+    expect(existsSync(cwd)).toBe(false)
+  })
+
+  it('discards a run with applied edits only when the request has the current warning', async () => {
+    const { runId, cwd, runsDir, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    // The edits are applied, but the Accept cannot be saved.
+    const record = join(runsDir, runId, 'run.json')
+    const saved = readFileSync(record, 'utf8')
+    rmSync(record)
+    mkdirSync(join(record, 'blocked'), { recursive: true })
+    const failed = await respond({ id: 'accept', type: 'agent-run.accept', runId })
+    expect(failed).toMatchObject({ type: 'agent-run.rejected', discardToken: expect.any(String) })
+    const { discardToken } = failed as { discardToken?: string }
+    rmSync(record, { recursive: true })
+    writeFileSync(record, saved)
+
+    expect(await respond({ id: 'reloaded', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.rejected',
+      error: expect.stringContaining('This run was not discarded yet'),
+      discardToken
+    })
+    expect(existsSync(cwd)).toBe(true)
+    expect(await respond({ id: 'shown', type: 'agent-run.discard', runId, discardToken })).toEqual({
+      id: 'shown',
+      type: 'agent-run.discarded'
+    })
+    expect(existsSync(cwd)).toBe(false)
+  })
 
   it('ends before Stop reviews the edits', async () => {
     const { runId, respond, work, ended } = await startLiveRun()

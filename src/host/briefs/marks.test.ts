@@ -65,6 +65,18 @@ describe('createBriefMarks', () => {
     expect(marked([place('a.ts', 'missing')])).toEqual(['a.ts'])
   })
 
+  it('remembers a place that leaves the graph and comes back', () => {
+    marked([place('never.css', 'missing'), place('had.css', 'current')])
+    wait(QUIET)
+    marked([])
+    wait(QUIET)
+    const back = [place('never.css', 'missing'), place('had.css', 'missing')]
+    expect(marks.update(back, GIT)).toEqual({ marked: new Set(), wait: QUIET })
+    wait(QUIET)
+    // The second one lost its brief in the meantime.
+    expect(marked(back)).toEqual(['had.css'])
+  })
+
   it('never marks an unknown brief, and goes on from what was known before', () => {
     const unknown = [place('had.ts', 'unknown'), place('never.ts', 'unknown')]
     const missing = [place('had.ts', 'missing'), place('never.ts', 'missing')]

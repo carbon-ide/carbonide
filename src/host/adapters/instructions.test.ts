@@ -1,10 +1,10 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { extraInstructions } from './claude-input'
-import { loadProjectInstructions } from './instructions'
+import { isSkillPointer, loadProjectInstructions } from './instructions'
 
 describe('loadProjectInstructions', () => {
   it('loads root instruction files and rule files from the run worktree', () => {
@@ -43,6 +43,32 @@ describe('loadProjectInstructions', () => {
     ])
     expect(extraInstructions(files, false)).toContain('Use port 4000.')
     expect(extraInstructions(files, true)).toBeUndefined()
+  })
+
+  it('points to the initialize and update skills without loading their full text', () => {
+    const cwd = mkdtempSync(join(tmpdir(), 'carbonide-instructions-skills-'))
+    for (const name of ['initialize', 'update', 'other']) {
+      mkdirSync(join(cwd, '.carbon/skills', name), { recursive: true })
+      writeFileSync(
+        join(cwd, '.carbon/skills', name, 'SKILL.md'),
+        `---\nname: ${name}\ndescription: How to ${name} briefs.\n---\n\n# Long body\n`
+      )
+    }
+
+    const files = loadProjectInstructions(cwd)
+    expect(files.map((file) => file.path)).toEqual([
+      '.carbon/skills/initialize/SKILL.md',
+      '.carbon/skills/update/SKILL.md'
+    ])
+    expect(files[1]?.text).toBe(
+      'Skill "update": How to update briefs.\nRead .carbon/skills/update/SKILL.md before you use this skill.'
+    )
+    expect(extraInstructions(files, true)).toContain('Skill "initialize"')
+  })
+
+  it('finds both skills that ship in this repository', () => {
+    const files = loadProjectInstructions(resolve(__dirname, '../../..'))
+    expect(files.filter(isSkillPointer)).toHaveLength(2)
   })
 
   it('returns an empty list when the worktree has no instruction files', () => {

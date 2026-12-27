@@ -11,6 +11,7 @@ import {
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
+import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { readSettings, updateSettings } from './persist'
@@ -47,10 +48,12 @@ app.on('second-instance', () => {
 })
 
 const host = createHostRuntime({
-  fork: () =>
+  endProcesses,
+  fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
-      CARBONIDE_HARNESS_CHILD: harnessChildPath
+      CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      [HOST_TAG]: tag
     })
 })
 
@@ -135,7 +138,12 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
+    host.stopAllChats()
   })
+
+  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
+  mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
+  mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }
@@ -179,6 +187,9 @@ app.whenReady().then(() => {
   })
   host.onAgentRunsUpdated((list) => {
     broadcastToWindows(IPC_CHANNELS.agentRunUpdated, list)
+  })
+  host.onChatEvent((event) => {
+    broadcastToWindows(IPC_CHANNELS.chatEvent, event)
   })
 
   registerIpc({

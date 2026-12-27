@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { HOST_MESSAGE } from '../shared/ipc'
+import { EMPTY_CAPABILITIES } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { HOST_MESSAGE, type ChatEvent } from '../shared/ipc'
+import { HOST_TAG, type ProcessTarget } from '../host/process-tree'
+import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { createHostRuntime, type HostChild } from './host'
 
 class FakePort extends EventEmitter {
@@ -70,6 +74,161 @@ describe('createHostRuntime', () => {
     expect(children).toHaveLength(2)
   })
 
+  it('sends a chat turn, passes its events on, and ends the turn when the host exits', async () => {
+    const child = new FakeChild()
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const events: ChatEvent[] = []
+    runtime.onChatEvent((event) => events.push(event))
+    runtime.start()
+
+    const sending = runtime.sendChat({ chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
+    const { request } = port2.sent[0] as { request: { id: string; type: string } }
+    expect(request).toMatchObject({ type: 'chat.send', chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' })
+    const emit = (chatId: string, event: object): void => {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
+      })
+    }
+    for (const chatId of ['chat-1', 'chat-2']) {
+      emit(chatId, { type: 'session.started', sessionId: `${chatId}-s`, provider: 'fake', cwd: '/tmp/run' })
+    }
+    port2.emit('message', { data: { id: request.id, type: 'chat.done', result: { ok: true } } })
+    await expect(sending).resolves.toEqual({ ok: true })
+    emit('chat-2', { type: 'session.ended', sessionId: 'chat-2-s', reason: 'completed' })
+    emit('chat-1', { type: 'nonsense', sessionId: 'chat-1-s' })
+    emit('chat-2', { type: 'chat.released' })
+    expect(events.slice(3)).toEqual([{ chatId: 'chat-2', event: { type: 'chat.released' } }])
+
+    child.emit('exit', 1)
+    expect(events.slice(4)).toEqual([
+      { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) },
+      { chatId: 'chat-1', event: expect.objectContaining({ type: 'warning' }) }
+    ])
+  })
+
+  it('notes once in a finished chat that a restarted host forgot it', () => {
+    const children: FakeChild[] = []
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = new FakeChild()
+        children.push(child)
+        return child
+      },
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const events: ChatEvent[] = []
+    runtime.onChatEvent((event) => events.push(event))
+    runtime.start()
+    for (const event of [
+      { type: 'session.started', sessionId: 's', provider: 'fake', cwd: '/tmp/run' },
+      { type: 'session.ended', sessionId: 's', reason: 'completed' }
+    ]) {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId: 'chat-1', event } } }
+      })
+    }
+
+    children[0]?.emit('exit', 1)
+    expect(events.slice(2)).toEqual([
+      {
+        chatId: 'chat-1',
+        event: { type: 'warning', sessionId: 's', message: expect.stringContaining('earlier messages as text') }
+      }
+    ])
+    // The new host never knew this chat, so its exit has nothing to add.
+    children[1]?.emit('exit', 1)
+    expect(children).toHaveLength(3)
+    expect(events).toHaveLength(3)
+  })
+
+  it('stops the starting and running turns when their window is gone, and no ended one', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    for (const chatId of ['starting', 'running', 'ended']) {
+      void runtime.sendChat({ chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' }).catch(() => undefined)
+    }
+    const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
+    const emit = (chatId: string, event: object): void => {
+      port2.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'chat.event', payload: { chatId, event } } }
+      })
+    }
+    for (const [index, chatId] of [[1, 'running'], [2, 'ended']] as const) {
+      emit(chatId, { type: 'session.started', sessionId: chatId, provider: 'fake', cwd: '/tmp/run' })
+      port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
+    }
+    emit('ended', { type: 'session.ended', sessionId: 'ended', reason: 'completed' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    runtime.stopAllChats()
+    expect(requests().slice(3)).toEqual([
+      expect.objectContaining({ type: 'chat.stop', chatId: 'starting' }),
+      expect.objectContaining({ type: 'chat.stop', chatId: 'running' })
+    ])
+  })
+
+  it('stops a turn that is still starting after an earlier send of the same chat was answered', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const chat = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
+    const requests = () => port2.sent.map((message) => (message as { request: { id: string; type: string } }).request)
+    const reply = (index: number): void => {
+      port2.emit('message', { data: { id: requests()[index]?.id, type: 'chat.done', result: { ok: true } } })
+    }
+    const sends = [runtime.sendChat(chat), runtime.sendChat(chat)]
+    reply(0)
+    await sends[0]
+    runtime.stopAllChats()
+    expect(requests().slice(2)).toEqual([expect.objectContaining({ type: 'chat.stop', chatId: 'chat-1' })])
+
+    reply(1)
+    await sends[1]
+    runtime.stopAllChats()
+    expect(requests()).toHaveLength(3)
+  })
+
+  it('lists the vendors for chat with their models, and says why one is not ready', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const listed = runtime.chatOptions()
+    const { request } = port2.sent[0] as { request: { id: string; type: string } }
+    expect(request.type).toBe('chat.options')
+    const models = [{ id: 'opus', label: 'Opus', efforts: ['low'] }]
+    const adapter = (provider: string, available: boolean, state: string | null, hint: string | null = null) => ({
+      provider,
+      available,
+      capabilities: { ...EMPTY_CAPABILITIES, models },
+      login: state === null ? null : { provider, state, hint }
+    })
+    const adapters = [
+      adapter('claude', true, 'ready'),
+      adapter('codex', true, 'missing', 'Run `codex login`.'),
+      adapter('cursor', false, 'ready'),
+      adapter('fake', true, null),
+      { provider: 'claude' }
+    ]
+    port2.emit('message', { data: { id: request.id, type: 'chat.options', adapters } })
+    // The rail reads the reason from the login. The test agent and a damaged entry are left out.
+    await expect(listed).resolves.toEqual(adapters.slice(0, 3))
+  })
+
   it('asks the host to shut down, and kills it only when it does not exit in time', async () => {
     vi.useFakeTimers()
     try {
@@ -98,13 +257,145 @@ describe('createHostRuntime', () => {
 
       runtime.start()
       const forced = runtime.stop()
-      await vi.advanceTimersByTimeAsync(8000)
+      await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS - 1)
+      expect(children[1]?.killed).toBe(false)
+      await vi.advanceTimersByTimeAsync(1)
       await forced
       expect(children[1]?.killed).toBe(true)
       expect(children).toHaveLength(2)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  describe('with agents that outlive the host', () => {
+    const host = { pid: 50, startedAt: 1 }
+    const agent = { pid: 51, startedAt: 2 }
+
+    function setup() {
+      const children: FakeChild[] = []
+      const ports: FakePort[] = []
+      const tags: string[] = []
+      let finish: (result: 'gone' | 'running') => void = () => undefined
+      const endProcesses = vi.fn(
+        (_target: ProcessTarget, _timeoutMs: number) =>
+          new Promise<'gone' | 'running'>((resolve) => {
+            finish = resolve
+          })
+      )
+      const runtime = createHostRuntime({
+        fork: (tag) => {
+          tags.push(tag)
+          const child = new FakeChild()
+          children.push(child)
+          return child
+        },
+        createChannel: () => {
+          const port2 = new FakePort()
+          ports.push(port2)
+          return { port1: new FakePort() as never, port2: port2 as never }
+        },
+        endProcesses
+      })
+      runtime.start()
+      children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [agent, { pid: 'none' }] })
+      return { runtime, children, ports, tags, endProcesses, finish: (result: 'gone' | 'running') => finish(result) }
+    }
+
+    it('ends them after a crash, and only then starts the next host and answers', async () => {
+      const { runtime, children, ports, tags, endProcesses, finish } = setup()
+      children[0]?.emit('exit', 1)
+      expect(endProcesses).toHaveBeenCalledExactlyOnceWith(
+        { roots: [{ ...host, ended: true, held: false }, agent], tags: [`${HOST_TAG}=${tags[0]}`] },
+        CRASH_END_MS
+      )
+      const heartbeat = runtime.heartbeat()
+      runtime.start()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(children).toHaveLength(1)
+
+      finish('gone')
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+      expect(children).toHaveLength(2)
+      expect(tags[1]).not.toBe(tags[0])
+      const { request } = ports[1]?.sent[0] as { request: { id: string } }
+      ports[1]?.emit('message', { data: { id: request.id, type: 'heartbeat', payload: { at: 1, count: 1 } } })
+      await expect(heartbeat).resolves.toEqual({ at: 1, count: 1 })
+    })
+
+    it('waits for them when the app closes right after a crash, and starts no other host', async () => {
+      const { runtime, children, finish } = setup()
+      children[0]?.emit('exit', 1)
+      const stopped = vi.fn()
+      const stopping = runtime.stop().then(stopped)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(stopped).not.toHaveBeenCalled()
+      finish('gone')
+      await stopping
+      expect(children).toHaveLength(1)
+    })
+
+    it.each([
+      { code: 0, calls: 0 },
+      { code: 1, calls: 1 }
+    ])('checks for them after a stop only when the host exits with an error: $code', async ({ code, calls }) => {
+      const { runtime, children, endProcesses, finish } = setup()
+      const stopping = runtime.stop()
+      children[0]?.emit('exit', code)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(endProcesses).toHaveBeenCalledTimes(calls)
+      finish('gone')
+      await stopping
+      expect(children[0]?.killed).toBe(false)
+    })
+
+    it('ends them together with a host that does not stop in time', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, endProcesses, finish } = setup()
+        const stopping = runtime.stop()
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
+        // The host is still there, so the agents are found below it.
+        const target = endProcesses.mock.calls[0]?.[0]
+        expect(target?.roots).toEqual([{ ...host, ended: false, held: true }, agent])
+        expect(endProcesses.mock.calls[0]?.[1]).toBe(LEFTOVER_END_MS)
+        expect(children[0]?.killed).toBe(false)
+        // Another program can get its number once its exit is reported, also while the agents are still being ended.
+        children[0]?.emit('exit', 1)
+        expect(target?.roots).toEqual([{ ...host, ended: true, held: false }, agent])
+        finish('running')
+        await stopping
+        expect(children[0]?.killed).toBe(true)
+        expect(report).toHaveBeenCalledOnce()
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+  })
+
+  it('passes on the folder of the project', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const project = { root: '/tmp/mini-next', folder: { ino: '1', birthtime: '1' } }
+    const reply = (type: 'project.opened' | 'project.state', canonicalRoot: string): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, type, canonicalRoot, ...project } })
+    }
+    expect(runtime.openedFolder(project.root)).toBeNull()
+    const opened = runtime.openProject(project.root)
+    reply('project.opened', '/tmp/one')
+    await expect(opened).resolves.toEqual({ ok: true, ...project })
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/one')
+    const current = runtime.getProject()
+    reply('project.state', '/tmp/two')
+    await expect(current).resolves.toEqual(project)
+    expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
   })
 
   it('reopens the active project after the host restarts', async () => {
@@ -546,15 +837,31 @@ describe('createHostRuntime', () => {
     })
     await expect(discarded).resolves.toEqual({ ok: true, run: null })
 
+    const asked = runtime.discardAgentRun('run-3', true)
+    const askRequest = port2.sent[3] as { request: { id: string } }
+    expect(askRequest.request).toMatchObject({ type: 'agent-run.discard', runId: 'run-3', copyQuestionShown: true })
+    port2.emit('message', {
+      data: { id: askRequest.request.id, type: 'agent-run.rejected', error: 'Remove it?', asksAboutCopy: true }
+    })
+    await expect(asked).resolves.toEqual({ ok: false, error: 'Remove it?', asksAboutCopy: true })
+
+    const warned = runtime.discardAgentRun('run-4', false, 'old')
+    const warnRequest = port2.sent[4] as { request: { id: string } }
+    expect(warnRequest.request).toMatchObject({ type: 'agent-run.discard', runId: 'run-4', discardToken: 'old' })
+    port2.emit('message', {
+      data: { id: warnRequest.request.id, type: 'agent-run.rejected', error: 'Not yet.', discardToken: 'new' }
+    })
+    await expect(warned).resolves.toEqual({ ok: false, error: 'Not yet.', discardToken: 'new' })
+
     const rejected = runtime.stopAgentRun('missing')
-    const rejectRequest = port2.sent[3] as { request: { id: string } }
+    const rejectRequest = port2.sent[5] as { request: { id: string } }
     port2.emit('message', {
       data: { id: rejectRequest.request.id, type: 'agent-run.rejected', error: 'That agent run is not available.' }
     })
     await expect(rejected).resolves.toEqual({ ok: false, error: 'That agent run is not available.' })
   })
 
-  describe('an accept or discard that takes long or loses its host', () => {
+  describe('a request that takes long or loses its host', () => {
     type Sent = { request: { id: string; type: string } }
 
     function startHost(): { runtime: ReturnType<typeof createHostRuntime>; children: FakeChild[]; ports: FakePort[] } {
@@ -594,6 +901,32 @@ describe('createHostRuntime', () => {
       }
     })
 
+    it.each(['check', 'add', 'remove'] as const)('waits for a skills %s for as long as the host works on it', async (action) => {
+      vi.useFakeTimers()
+      try {
+        const { runtime, ports } = startHost()
+        const root = '/tmp/mini-next'
+        const folder = '/work/mini-next'
+        const changes = [{ path: 'AGENTS.md', action: 'edit' as const, hash: 'a1' }]
+        const done = { ok: true, changed: ['AGENTS.md'] }
+        const work = [{ root, folder, changes }, { type: 'skills.done', result: done }, done] as const
+        const [start, sent, answer, expected] = {
+          check: [() => runtime.checkSkills(root), { root }, { type: 'skills.state', state: null }, null] as const,
+          add: [() => runtime.addSkills(root, folder, changes), ...work] as const,
+          remove: [() => runtime.removeSkills(root, folder, changes), ...work] as const
+        }[action]
+        const settled = vi.fn()
+        const result = Promise.resolve<unknown>(start()).finally(settled)
+        expect((ports[0]?.sent.at(-1) as Sent).request).toEqual({ id: expect.any(String), type: `skills.${action}`, ...sent })
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+        expect(settled).not.toHaveBeenCalled()
+        reply(ports[0], answer)
+        await expect(result).resolves.toEqual(expected)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it.each([
       ['accept', [], [], { ok: true, run: null }],
       ['accept', [], ['run-2'], { ok: true, run: null }],
@@ -602,6 +935,12 @@ describe('createHostRuntime', () => {
       [
         'accept',
         [{ id: 'run-1', settled: 'accepted', copyLeft: false, backups: ['a.txt'] }],
+        [],
+        { ok: true, run: { id: 'run-1' } }
+      ],
+      [
+        'accept',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: [] }],
         [],
         { ok: true, run: { id: 'run-1' } }
       ],
@@ -630,7 +969,26 @@ describe('createHostRuntime', () => {
         [],
         { ok: false, error: expect.stringContaining('choose Discard again') }
       ],
-      ['discard', [], [], { ok: true, run: null }],
+      // No list came before the exit, so it is not known if an Accept had started.
+      ['discard', [], [], { ok: false, error: RUN_NOT_AVAILABLE }],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: false, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/already applied, so it was not discarded\. Choose Dismiss .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, copyKept: true, backups: ['a.txt'] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy .* keeps the backups/) }
+      ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: true, backups: [] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy (?!.*backups)/) }
+      ],
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [
         'discard',
@@ -647,6 +1005,93 @@ describe('createHostRuntime', () => {
       expect((ports[1]?.sent[0] as Sent).request.type).toBe('agent-run.list')
       reply(ports[1], { type: 'agent-run.state', runs, unreadable })
       await expect(result).resolves.toMatchObject(expected)
+    })
+
+    const listed = {
+      id: 'run-1',
+      projectRoot: '/tmp/mini-next',
+      canonicalRoot: '/tmp/mini-next',
+      cwd: '/tmp/runs/run-1/tree',
+      isolation: 'copy',
+      warning: null,
+      status: 'review',
+      changed: [],
+      changes: [],
+      settled: null,
+      copyLeft: false,
+      backups: [],
+      projectMissing: false
+    }
+
+    it.each([
+      { source: 'event', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'answer', acceptStarted: false, expected: { ok: true, run: null } },
+      { source: 'event', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } },
+      { source: 'answer', acceptStarted: true, expected: { ok: false, error: RUN_NOT_AVAILABLE } }
+    ])(
+      'answers a discard of a run that is gone from the last list before the exit: $source, Accept started: $acceptStarted',
+      async ({ source, acceptStarted, expected }) => {
+        const { runtime, children, ports } = startHost()
+        const send = (started: boolean): void => {
+          ports[0]?.emit('message', {
+            data: {
+              type: HOST_MESSAGE.event,
+              event: { type: 'agent-run.updated', payload: { runs: [{ ...listed, acceptStarted: started }] } }
+            }
+          })
+        }
+        // Only the last list counts.
+        send(!acceptStarted)
+        if (source === 'event') {
+          send(acceptStarted)
+        } else {
+          const list = runtime.listAgentRuns()
+          reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted }], unreadable: [] })
+          await list
+        }
+        const result = runtime.discardAgentRun('run-1')
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual(expected)
+      }
+    )
+
+    it.each(['accepted', 'discarded'] as const)(
+      'calls the removal of a run done when the last list showed it as %s and it is gone after the exit',
+      async (settled) => {
+        const { runtime, children, ports } = startHost()
+        const list = runtime.listAgentRuns()
+        reply(ports[0], {
+          type: 'agent-run.state',
+          runs: [{ ...listed, settled, copyLeft: true, acceptStarted: true }],
+          unreadable: []
+        })
+        await list
+        // Discard, Dismiss and Remove copy all send this request.
+        const result = runtime.discardAgentRun('run-1', true)
+        children[0]?.emit('exit', 1)
+        await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(1))
+        reply(ports[1], { type: 'agent-run.state', runs: [], unreadable: [] })
+        await expect(result).resolves.toEqual({ ok: true, run: null })
+      }
+    )
+
+    it('does not call a run discarded when an Accept of it had no answer before the exit', async () => {
+      const { runtime, children, ports } = startHost()
+      const list = runtime.listAgentRuns()
+      reply(ports[0], { type: 'agent-run.state', runs: [{ ...listed, acceptStarted: false }], unreadable: [] })
+      await list
+      // A window that reloads during the Accept offers Discard again.
+      const accepted = runtime.acceptAgentRun('run-1')
+      const discarded = runtime.discardAgentRun('run-1')
+      children[0]?.emit('exit', 1)
+      await vi.waitFor(() => expect(ports[1]?.sent).toHaveLength(2))
+      for (const { request } of ports[1]?.sent as Sent[]) {
+        ports[1]?.emit('message', { data: { id: request.id, type: 'agent-run.state', runs: [], unreadable: [] } })
+      }
+      await expect(accepted).resolves.toEqual({ ok: true, run: null })
+      await expect(discarded).resolves.toEqual({ ok: false, error: RUN_NOT_AVAILABLE })
     })
 
     it('says that an accept can still finish when the host keeps exiting', async () => {

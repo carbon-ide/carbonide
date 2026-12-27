@@ -1,7 +1,14 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { AgentOptions, SDKMessage, SDKUserMessage, ToolApprovalDecision, ToolApprovalRequest } from '@cursor/sdk'
+import type {
+  AgentOptions,
+  InteractionUpdate,
+  SDKMessage,
+  SDKUserMessage,
+  ToolApprovalDecision,
+  ToolApprovalRequest
+} from '@cursor/sdk'
 import { describe, expect, it, vi } from 'vitest'
 import type { AdapterEvent, AdapterStartRequest } from '../../shared/adapters'
 import {
@@ -17,6 +24,8 @@ import { createSessionHost } from './session'
 type RunTools = {
   approve: (request: ToolApprovalRequest) => Promise<ToolApprovalDecision>
   signal: AbortSignal
+  /** Sends an update that is not in the stream of the run. */
+  delta: (update: object) => void
 }
 
 type Script = (tools: RunTools) => AsyncGenerator<SDKMessage, void>
@@ -62,6 +71,7 @@ function fakeSdk(script: Script, overrides: Partial<CursorSdk> = {}, run: Partia
           stream: () =>
             script({
               signal,
+              delta: (update) => void sendOptions?.onDelta?.({ update: update as InteractionUpdate }),
               approve: (request) => {
                 const handler = options.local?.onToolApproval
                 // Like the SDK: without a handler, tools run without asking.
@@ -182,6 +192,92 @@ describe('createCursorAdapter', () => {
     host.answerPermission(sessionId, (await next('permission')).requestId, 'deny')
     await next('session.ended')
     expect(decisions).toEqual([{ kind: 'rejected', reason: 'The user denied this operation.' }])
+  })
+
+  it('gives Cursor what the user wrote with a denial', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve(shell('rm -rf build')), await approve(shell('ls')))
+    })
+    const { host, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    host.answerPermission(sessionId, (await next('permission')).requestId, 'deny', 'Keep the build')
+    host.answerPermission(sessionId, (await next('permission', 1)).requestId, 'deny')
+    await next('session.ended')
+    expect(decisions).toEqual([
+      { kind: 'rejected', reason: 'The user denied this operation and wrote: Keep the build' },
+      { kind: 'rejected', reason: 'The user denied this operation.' }
+    ])
+  })
+
+  it('reports reasoning and the result of each tool call', async () => {
+    const done = (callId: string, name: string, result: unknown): SDKMessage =>
+      ({ ...call(callId, name, 'completed', { path: 'a.ts' }), result }) as SDKMessage
+    const fake = fakeSdk(async function* () {
+      yield { type: 'thinking', ...ids, text: 'Look first' }
+      yield done('c1', 'shell', { status: 'success', value: { exitCode: 1, stdout: 'out', stderr: 'err' } })
+      yield done('c2', 'edit', { status: 'success', value: { diffString: '-one\n+two' } })
+      yield done('c3', 'read', { status: 'error', error: { message: 'No such file' } })
+      yield done('c4', 'grep', undefined)
+    })
+    const { events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    await next('session.ended')
+    expect(events).toContainEqual({ type: 'reasoning', sessionId, text: 'Look first' })
+    const ended = { type: 'tool.ended', sessionId }
+    expect(events.filter((event) => event.type === 'tool.ended')).toEqual([
+      { ...ended, callId: 'c1', status: 'error', output: 'out\nerr', exitCode: 1 },
+      { ...ended, callId: 'c2', status: 'completed', diff: '-one\n+two' },
+      { ...ended, callId: 'c3', status: 'error', output: 'No such file' },
+      { ...ended, callId: 'c4', status: 'completed' }
+    ])
+  })
+
+  it('says when a usage limit ended the run', async () => {
+    const limited = Object.assign(new Error('Usage limit exceeded'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_800_000_000 }
+    })
+    const fake = fakeSdk(async function* () {
+      throw limited
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({ reason: 'error', usagePause: { resetsAt: 1_800_000_000 } })
+  })
+
+  it.each([
+    'API_KEY_RATE_LIMIT',
+    'FREE_USER_RATE_LIMIT_EXCEEDED',
+    'FREE_USER_USAGE_LIMIT',
+    'GENERIC_RATE_LIMIT_EXCEEDED',
+    'GPT_4_VISION_PREVIEW_RATE_LIMIT',
+    'OPENAI_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_RATE_LIMIT_EXCEEDED',
+    'PRO_USER_USAGE_LIMIT',
+    'RATE_LIMITED',
+    'RATE_LIMITED_CHANGEABLE',
+    'RESOURCE_EXHAUSTED'
+  ])('says that a usage limit ended a run with status error and the code %s', async (code) => {
+    const error = { message: 'Limit reached', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Limit reached',
+      usagePause: { resetsAt: null }
+    })
+  })
+
+  it.each(['SOMETHING_NEW', undefined])('keeps a run that ends with the code %s a plain error', async (code) => {
+    const error = { message: 'It broke', code }
+    const fake = fakeSdk(async function* () {}, {}, { wait: async () => ({ id: 'run-1', status: 'error', error }) })
+    const { start, next } = open(fake.sdk)
+    await start()
+    const ended = await next('session.ended')
+    expect(ended).toMatchObject({ reason: 'error', error: 'It broke' })
+    expect(ended.usagePause).toBeUndefined()
   })
 
   it('asks about parallel operations one at a time so each can be answered', async () => {
@@ -312,6 +408,25 @@ describe('createCursorAdapter', () => {
     expect(await next('session.ended')).toMatchObject({ reason: 'error', error: 'Usage limit reached.' })
   })
 
+  it('says when a rate limit resets', async () => {
+    const refused = Object.assign(new Error('Too many requests'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_700_000_000 }
+    })
+    const fake = fakeSdk(async function* () {}, {}, {
+      wait: async () => {
+        throw refused
+      }
+    })
+    const { start, next } = open(fake.sdk)
+    await start()
+    expect(await next('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Too many requests',
+      usagePause: { resetsAt: 1_700_000_000 }
+    })
+  })
+
   it('reports a missing login and starts nothing', async () => {
     const fake = fakeSdk(async function* () {}, { isLoggedIn: async () => false })
     const { host, start } = open(fake.sdk)
@@ -342,6 +457,47 @@ describe('createCursorAdapter', () => {
     await start()
     await start({ model: 'composer-2' })
     expect(fake.created.map((options) => options.model?.id)).toEqual(['default', 'composer-2'])
+  })
+
+  it('offers the effort and speed that a model lists, and passes the chosen ones', async () => {
+    const fake = fakeSdk(async function* () {}, {
+      listModels: async () => [
+        {
+          id: 'gpt',
+          displayName: 'GPT',
+          parameters: [
+            { id: 'reasoning', values: [{ value: 'low' }, { value: 'high' }] },
+            { id: 'fast', values: [{ value: 'false' }, { value: 'true' }] }
+          ],
+          variants: [{ displayName: 'GPT', isDefault: true, params: [{ id: 'reasoning', value: 'low' }] }]
+        },
+        { id: 'plain', displayName: 'Plain' }
+      ]
+    })
+    const { host, start } = open(fake.sdk)
+    // Nothing has listed the models yet, so the adapter does it for the parameters.
+    await start({ model: 'gpt', effort: 'high', serviceTier: 'true' })
+    expect(fake.created[0]?.model).toEqual({
+      id: 'gpt',
+      params: [
+        { id: 'reasoning', value: 'high' },
+        { id: 'fast', value: 'true' }
+      ]
+    })
+    expect((await host.describe('cursor')).capabilities.models).toEqual([
+      {
+        id: 'gpt',
+        label: 'GPT',
+        efforts: ['low', 'high'],
+        defaultEffort: 'low',
+        serviceTiers: [
+          { id: 'false', label: 'Standard' },
+          { id: 'true', label: 'Fast' }
+        ]
+      },
+      { id: 'plain', label: 'Plain' }
+    ])
+    await expect(start({ model: 'plain', serviceTier: 'true' })).rejects.toThrow('service tier is not available')
   })
 
   it('sends project instructions, images, and session MCP servers', async () => {
@@ -406,6 +562,56 @@ describe('createCursorAdapter', () => {
       { ...subagent, status: 'running' },
       { ...subagent, status: 'completed' }
     ])
+  })
+
+  it('reports what a subagent does and names it when it asks', async () => {
+    const fake = fakeSdk(async function* ({ approve, delta }) {
+      yield call('t1', 'task', 'running', { description: 'Find callers' })
+      const step = (taskUpdate: object) => delta({ type: 'tool-call-delta', callId: 't1', taskUpdate })
+      const shellCall = { type: 'shell', args: { command: 'npm test' } }
+      step({ type: 'thinking-delta', text: 'Where?' })
+      step({ type: 'text-delta', text: 'Running the tests.' })
+      step({ type: 'tool-call-started', callId: 's1', toolCall: shellCall })
+      await approve({ ...shell('npm test'), toolCallId: 's1' })
+      step({ type: 'tool-call-completed', callId: 's1', toolCall: shellCall })
+      yield call('t1', 'task', 'completed', { description: 'Find callers' })
+      await approve({ ...shell('ls'), toolCallId: 'main' })
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const sessionId = await start()
+    const permission = await next('permission')
+    expect(permission.subagent).toBe('Find callers')
+    host.answerPermission(sessionId, permission.requestId, 'allow')
+    const own = await next('permission', 1)
+    expect(own.subagent).toBeUndefined()
+    host.answerPermission(sessionId, own.requestId, 'allow')
+    await next('session.ended')
+    expect(events.filter((event) => 'subagentId' in event && event.type !== 'subagent')).toEqual([
+      { type: 'reasoning', sessionId, text: 'Where?', subagentId: 't1' },
+      { type: 'text', sessionId, text: 'Running the tests.', subagentId: 't1' },
+      { type: 'tool', sessionId, callId: 's1', name: 'shell', target: 'npm test', subagentId: 't1' }
+    ])
+    expect(events).toContainEqual({ type: 'tool.ended', sessionId, callId: 's1', status: 'completed' })
+  })
+
+  it('does not ask before a tool of Carbonide itself, but asks for every other MCP server', async () => {
+    const decisions: ToolApprovalDecision[] = []
+    const mcp = (serverName: string) => ({ kind: 'mcp', serverName, toolName: 'x', args: {} }) as ToolApprovalRequest
+    const fake = fakeSdk(async function* ({ approve }) {
+      decisions.push(await approve(mcp('carbonide')), await approve(mcp('docs')))
+    })
+    const { host, events, start, next } = open(fake.sdk)
+    const url = 'http://127.0.0.1:4000/mcp'
+    const sessionId = await start({
+      mcpServers: { carbonide: { type: 'http', url, trusted: true }, docs: { type: 'http', url } }
+    })
+    const permission = await next('permission')
+    expect(permission.detail).toContain('docs: x')
+    host.answerPermission(sessionId, permission.requestId, 'deny')
+    await next('session.ended')
+    expect(decisions.map(({ kind }) => kind)).toEqual(['approved', 'rejected'])
+    expect(events.filter((event) => event.type === 'permission')).toHaveLength(1)
+    expect(fake.created[0]?.mcpServers?.carbonide).toEqual({ type: 'http', url })
   })
 
   it('corrects a call when Cursor streams its arguments', async () => {

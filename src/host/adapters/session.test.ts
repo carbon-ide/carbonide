@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { FAKE_CAPABILITIES, type AdapterEvent } from '../../shared/adapters'
+import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { handleAdapterRequest } from './requests'
 import { createSessionHost, type SessionHost } from './session'
@@ -80,6 +81,43 @@ describe('createSessionHost', () => {
     expect(
       events.some((event) => event.type === 'text' && event.text.includes('Loaded AGENTS.md'))
     ).toBe(true)
+  })
+
+  it('keeps the end of a long output and the start of a long diff, each with a note', async () => {
+    const limit = 100_000
+    const long = `START${'x'.repeat(limit)}END`
+    const exact = 'y'.repeat(limit)
+    const fake = createFakeAdapter()
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...fake,
+          start: async (context) => {
+            const { sessionId, emit } = context
+            emit({ type: 'tool.output', sessionId, callId: 'long', text: long })
+            emit({ type: 'tool.ended', sessionId, callId: 'long', status: 'error', output: long, diff: long, exitCode: 1 })
+            emit({ type: 'tool.ended', sessionId, callId: 'exact', status: 'completed', output: exact, diff: exact })
+            emit({ type: 'tool.ended', sessionId, callId: 'none', status: 'completed' })
+            return fake.start(context)
+          }
+        }
+      ]
+    })
+    const events = collect(host)
+    await host.start({ provider: 'fake', cwd: worktree(), prompt: 'Work', permissionMode: 'supervised' })
+    const [ended, untouched, empty] = events.filter((event) => event.type === 'tool.ended')
+    expect(ended).toMatchObject({ callId: 'long', status: 'error', exitCode: 1 })
+    // Compared as booleans, because a failure would print 100,000 characters.
+    expect(ended?.output === `Only the last ${limit} characters are shown.\n${long.slice(-limit)}`).toBe(true)
+    expect(ended?.output?.endsWith('END')).toBe(true)
+    expect(ended?.diff === `Only the first ${limit} characters are shown.\n${long.slice(0, limit)}`).toBe(true)
+    expect(ended?.diff?.includes('\nSTART')).toBe(true)
+    expect(untouched?.output === exact && untouched.diff === exact).toBe(true)
+    expect(empty).not.toHaveProperty('output')
+    expect(empty).not.toHaveProperty('diff')
+    const printed = events.find((event) => event.type === 'tool.output')
+    expect(printed?.text === long.slice(-limit)).toBe(true)
+    await host.close()
   })
 
   it('cancels while waiting for permission', async () => {
@@ -164,6 +202,40 @@ describe('createSessionHost', () => {
     await host.close()
   })
 
+  it('keeps the folder in use after an action, until the process that the action left is gone', async () => {
+    let processGone: () => void = () => undefined
+    const gone = new Promise<void>((resolve) => {
+      processGone = resolve
+    })
+    const host = createSessionHost({
+      adapters: [
+        {
+          ...createFakeAdapter({ ...FAKE_CAPABILITIES, rewind: true }),
+          control: async ({ hold }) => hold(gone)
+        }
+      ]
+    })
+    const events = collect(host)
+    const cwd = worktree()
+    const started = await host.start({ provider: 'fake', cwd, prompt: 'Edit', permissionMode: 'supervised' })
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.cancel(started.sessionId)
+    await waitFor(events, (event) => event.type === 'session.ended')
+    expect(host.worksIn(cwd)).toBe(false)
+
+    await expect(host.control(started.sessionId, { type: 'rewind', turns: 1 })).resolves.toEqual({ ok: true })
+    expect(host.worksIn(cwd)).toBe(true)
+    expect(host.worksIn(worktree())).toBe(false)
+    await expect(host.stopSessionsIn([cwd], { timeoutMs: 20 })).resolves.toBe(false)
+
+    const stopping = host.stopSessionsIn([cwd], { timeoutMs: 5000 })
+    processGone()
+    await expect(stopping).resolves.toBe(true)
+    expect(host.worksIn(cwd)).toBe(false)
+  })
+
   it('waits for a running rewind before it closes', async () => {
     let finishRewind: () => void = () => undefined
     const host = createSessionHost({
@@ -208,7 +280,7 @@ describe('createSessionHost', () => {
     await expect(rewound).resolves.toMatchObject({ ok: true, changed: ['app/page.tsx'] })
   })
 
-  it('closes after five seconds when a session never ends', async () => {
+  it('closes after a short time when a session never ends, so that the host can kill it', async () => {
     const cancel = vi.fn()
     const host = createSessionHost({
       adapters: [
@@ -232,7 +304,7 @@ describe('createSessionHost', () => {
         closed = true
       })
       expect(cancel).toHaveBeenCalledOnce()
-      await vi.advanceTimersByTimeAsync(4999)
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_CANCEL_MS - 1)
       expect(closed).toBe(false)
       await vi.advanceTimersByTimeAsync(1)
       await closing
@@ -585,6 +657,64 @@ describe('createSessionHost', () => {
     })
     finish?.()
     expect(host.cancel(started.sessionId)).toEqual({ ok: true })
+  })
+
+  it('refuses every way to work in a folder that is blocked, and allows it again later', async () => {
+    let blocked: string | null = null
+    const work = vi.fn()
+    const turn: AgentAdapter['start'] = async (context) => {
+      work()
+      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason: 'completed' })
+      return {
+        sessionId: context.sessionId,
+        cwd: context.cwd,
+        answerPermission: () => undefined,
+        answerQuestion: () => undefined,
+        cancel: () => undefined
+      }
+    }
+    const host = createSessionHost({
+      adapters: [
+        {
+          provider: 'fake',
+          capabilities: () => ({ ...FAKE_CAPABILITIES, resume: true, compact: true, rewind: true, goals: true }),
+          start: turn,
+          resume: turn,
+          compact: turn,
+          control: async () => work(),
+          rewind: async () => {
+            work()
+            return { changed: [], skipped: 0 }
+          }
+        }
+      ],
+      blocked: () => blocked
+    })
+    const request = { provider: 'fake', cwd: worktree(), prompt: 'Work', permissionMode: 'auto' } as const
+    const started = await host.start(request)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { sessionId } = started
+    const ways: Array<() => Promise<{ ok: boolean }>> = [
+      () => host.start(request),
+      () => host.resume({ sessionId, prompt: 'Again' }),
+      () => host.compact(sessionId),
+      () => host.control(sessionId, { type: 'compact' }),
+      () => host.control(sessionId, { type: 'goal', objective: 'Finish' }),
+      () => host.rewind(sessionId, 'checkpoint')
+    ]
+    work.mockClear()
+    blocked = 'Finish the Accept first.'
+    for (const way of ways) {
+      await expect(way()).resolves.toEqual({ ok: false, error: blocked })
+    }
+    expect(work).not.toHaveBeenCalled()
+    blocked = null
+    for (const way of ways) {
+      await expect(way()).resolves.toMatchObject({ ok: true })
+    }
+    expect(work).toHaveBeenCalledTimes(ways.length)
   })
 
   it('refuses to resume after the saved worktree path points somewhere else', async () => {

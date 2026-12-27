@@ -7,6 +7,7 @@ import type {
   AdapterMcpServers,
   AdapterProvider,
   AdapterRewindResult,
+  AdapterUsageWindow,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -21,6 +22,7 @@ export type AdapterSessionContext = {
   model: string | null
   instructions: InstructionFile[]
   effort?: string
+  serviceTier?: string
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
@@ -36,6 +38,8 @@ export type AdapterControlContext = {
   cwd: string
   signal: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the action was answered, until the process that worked in it is gone. */
+  hold: (gone: Promise<void>) => void
 }
 
 export type SteerResult = { ok: true } | { ok: false; error: string }
@@ -43,7 +47,8 @@ export type SteerResult = { ok: true } | { ok: false; error: string }
 export type AdapterSessionHandle = {
   sessionId: string
   cwd: string
-  answerPermission: (requestId: string, decision: PermissionDecision) => void
+  /** `feedback` is what the user wrote with a denial. It goes to the agent that asked. */
+  answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
   steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
   setGoal?: (objective: string | null) => Promise<void>
@@ -86,6 +91,10 @@ export type AgentAdapter = {
   compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   /** Restores the files of a checkpoint and drops the turns after it. */
   rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
+  /** Asks for the account's limits that apply to a model, without a turn. Empty when none apply. */
+  usageLimits?: (model: string | null) => Promise<AdapterUsageWindow[]>
+  /** The context window of a model that has not run yet, when the adapter can tell. */
+  contextWindow?: (model: string | null) => number
   /** Works on a session that has no turn running. */
   control?: (context: AdapterControlContext, control: AdapterControl) => Promise<void>
 }
@@ -96,6 +105,8 @@ export type CommandResult = {
   stderr: string
   timedOut: boolean
   missing: boolean
+  /** The system refused to start the command, so it is not installed or not allowed to run. `missing` is true as well. */
+  blocked?: boolean
 }
 
 export type CommandRunner = (

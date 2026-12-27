@@ -19,6 +19,7 @@ type ChildPermission = {
   type: 'carbonide.harness.permission'
   requestId: string
   decision: PermissionDecision
+  feedback?: string
 }
 
 type ChildQuestion = {
@@ -79,7 +80,7 @@ function dispatch(parsed: unknown): void {
   }
   const message = parsed as ChildPermission | ChildQuestion | ChildCancel
   if (message.type === HARNESS_CHILD_MESSAGE.permission && isPermissionDecision(message.decision)) {
-    handle.answerPermission(message.requestId, message.decision)
+    handle.answerPermission(message.requestId, message.decision, message.feedback)
     return
   }
   if (message.type === HARNESS_CHILD_MESSAGE.question && typeof message.answer === 'string') {

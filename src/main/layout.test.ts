@@ -14,8 +14,48 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   layoutFilePath,
   readProjectLayout,
+  writeJsonFile,
   writeProjectLayoutCanvas
 } from './layout'
+
+const disk = vi.hoisted(() => ({ full: false }))
+
+vi.mock('node:fs', async (importActual) => {
+  const actual = await importActual<typeof import('node:fs')>()
+  return {
+    ...actual,
+    /** A full disk takes a part of the file before the write fails. */
+    writeFileSync: (...[path, data, options]: Parameters<typeof actual.writeFileSync>): void => {
+      actual.writeFileSync(path, disk.full ? String(data).slice(0, 1) : data, options)
+      if (disk.full) {
+        throw new Error('The disk is full.')
+      }
+    }
+  }
+})
+
+describe('writing a file as a whole', () => {
+  it('leaves no temporary file behind when the write fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-write-'))
+    writeJsonFile(join(dir, 'a.json'), '1')
+    disk.full = true
+    try {
+      expect(() => writeJsonFile(join(dir, 'a.json'), '2')).toThrow('The disk is full.')
+    } finally {
+      disk.full = false
+    }
+    expect(readdirSync(dir)).toEqual(['a.json'])
+    expect(readFileSync(join(dir, 'a.json'), 'utf8')).toBe('1\n')
+  })
+
+  it('leaves no temporary file behind when the rename fails', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-write-'))
+    // A file cannot replace a folder.
+    mkdirSync(join(dir, 'a.json'))
+    expect(() => writeJsonFile(join(dir, 'a.json'), '1')).toThrow()
+    expect(readdirSync(dir)).toEqual(['a.json'])
+  })
+})
 
 describe('personal layout files', () => {
   it('round-trips moved cards for one project and keeps another project separate', () => {

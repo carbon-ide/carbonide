@@ -2,14 +2,18 @@ import {
   PERMISSION_MODES,
   VENDOR_LOGIN_HINTS,
   isInlineAttachment,
+  trustedServers,
   type AdapterAttachment,
   type AdapterCapabilities,
   type AdapterControl,
   type AdapterEvent,
   type AdapterMcpServers,
   type AdapterModel,
+  type AdapterUsagePause,
+  type AdapterUsageWindow,
   type PermissionMode
 } from '../../shared/adapters'
+import { CODEX_INTERRUPT_GRACE_MS } from '../stop-times'
 import {
   CodexMissingError,
   CodexRpcError,
@@ -20,7 +24,16 @@ import {
   type RpcId
 } from './codex-connection'
 import { createCodexPrompts } from './codex-prompts'
-import { itemEvents, planSteps, usageWindows, type CodexItem, type CodexRateLimits } from './codex-events'
+import {
+  itemEvents,
+  planSteps,
+  usagePause,
+  usageWindows,
+  type CodexItem,
+  type CodexRateLimits
+} from './codex-events'
+import { isSkillPointer } from './instructions'
+import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterControlContext,
   AdapterProbe,
@@ -29,7 +42,6 @@ import type {
   AgentAdapter
 } from './types'
 
-const INTERRUPT_GRACE_MS = 5000
 const GOAL_GRACE_MS = 5000
 const COMPACT_TIMEOUT_MS = 300_000
 
@@ -72,6 +84,7 @@ export const CODEX_CAPABILITIES: AdapterCapabilities = {
   plans: true,
   subagents: true,
   usageLimits: true,
+  customModels: true,
   mcpServers: true
 }
 
@@ -88,6 +101,7 @@ type CodexModel = {
   isDefault?: boolean
   supportedReasoningEfforts?: Array<{ reasoningEffort: string }>
   defaultReasoningEffort?: string
+  serviceTiers?: Array<{ id: string; name?: string }>
 }
 
 type ThreadOpened = {
@@ -106,10 +120,12 @@ type NotificationParams = {
   requestId?: RpcId
   item?: CodexItem
   turn?: TurnRef
+  thread?: { id?: string; agentNickname?: string | null; agentRole?: string | null }
   explanation?: string | null
   plan?: unknown
   goal?: { objective?: string; status?: string }
   rateLimits?: CodexRateLimits
+  tokenUsage?: { last?: { totalTokens?: number }; modelContextWindow?: number | null }
 }
 
 /**
@@ -118,13 +134,24 @@ type NotificationParams = {
  */
 type UnconfirmedRewind = { turns: number; firstDropped: string; kept: number; stopping: boolean }
 
-type StoredThread = { threadId: string; planned: boolean; unconfirmedRewind?: UnconfirmedRewind }
+type StoredThread = {
+  threadId: string
+  planned: boolean
+  /** The last turn used a model that the user chose. Codex keeps it on resume unless another one is named. */
+  modelChosen: boolean
+  unconfirmedRewind?: UnconfirmedRewind
+}
 
 /** A late rewind drops the newest turns, so nothing may open the thread until the old process is gone. */
 function refuseWhileStopping(stored: StoredThread): void {
   if (stored.unconfirmedRewind?.stopping) {
     throw new Error('Codex is still stopping after the earlier rewind. Wait a moment, then try again.')
   }
+}
+
+/** Codex saves a thread only once it records the first user message, which is after it answers `turn/start`. */
+function neverSaved(error: unknown): boolean {
+  return error instanceof CodexRpcError && error.message.startsWith('no rollout found')
 }
 
 const SILENT_HANDLERS: CodexHandlers = {
@@ -184,8 +211,32 @@ async function listModels(connection: CodexConnection): Promise<AdapterModel[]> 
       id: model.model,
       label: model.displayName ?? model.model,
       efforts: (model.supportedReasoningEfforts ?? []).map((effort) => effort.reasoningEffort),
-      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {})
+      ...(model.defaultReasoningEffort ? { defaultEffort: model.defaultReasoningEffort } : {}),
+      ...(model.serviceTiers?.length
+        ? { serviceTiers: model.serviceTiers.map((tier) => ({ id: tier.id, label: tier.name ?? tier.id })) }
+        : {})
     }))
+}
+
+/**
+ * The model a new thread in `cwd` would get: the one in the project's or the user's config, or Codex's own default.
+ * Reading writes nothing.
+ */
+async function defaultModel(connection: CodexConnection, cwd: string): Promise<string | null> {
+  try {
+    const { config } = await connection.request<{ config: { model?: string | null } }>('config/read', {
+      includeLayers: false,
+      cwd
+    })
+    if (config.model) {
+      return config.model
+    }
+  } catch (error) {
+    if (!(error instanceof CodexRpcError && error.unsupported)) {
+      throw error
+    }
+  }
+  return (await listModels(connection))[0]?.id ?? null
 }
 
 function userInput(prompt: string, attachments: AdapterAttachment[] = []): unknown[] {
@@ -232,13 +283,37 @@ function sessionConfig(servers: AdapterMcpServers = {}): Record<string, unknown>
   }
 }
 
-export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAdapter {
+export function createCodexAdapter(
+  options: Partial<CodexLaunch> & { interruptGraceMs?: number } = {}
+): AgentAdapter {
+  const interruptGraceMs = options.interruptGraceMs ?? CODEX_INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
     command: options.command ?? 'codex',
     args: options.args ?? ['app-server'],
     env: options.env ?? process.env
   }
   const threads = new Map<string, StoredThread>()
+  /** The service tier of each session's last turn. Codex keeps it for a thread until a turn changes it. */
+  const tiers = new Map<string, string>()
+  /**
+   * The last message and the last reasoning item of each agent, by session. A subagent can go on in a later turn, where
+   * the chat adds to the same entry.
+   */
+  const lastItems = new Map<string, LastWritten>()
+
+  async function usageLimits(): Promise<AdapterUsageWindow[]> {
+    const connection = await connectCodex(launch, SILENT_HANDLERS)
+    try {
+      // Only a ChatGPT plan has limits.
+      if (!(await loggedIn(connection)).chatgpt) {
+        return []
+      }
+      const read = await connection.request<{ rateLimits: CodexRateLimits }>('account/rateLimits/read')
+      return usageWindows(read.rateLimits)
+    } finally {
+      connection.close()
+    }
+  }
 
   async function probe(): Promise<AdapterProbe> {
     const unavailable = (hint: string): AdapterProbe => ({
@@ -276,7 +351,14 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     const { sessionId, cwd } = context
     const settings = MODE_SETTINGS[context.permissionMode]
     const streamed = new Set<string>()
+    /** Which text of a reasoning item is shown. Codex can stream a summary and the raw text of the same one. */
+    const reasoning = new Map<string, string>()
+    const lastWritten: LastWritten = lastItems.get(sessionId) ?? new Map()
+    lastItems.set(sessionId, lastWritten)
+    const agentNames = new Map<string, string>()
     const finishedTurns = new Set<string>()
+    /** Replies to an approval that Codex has not accepted yet. */
+    const replies = new Set<{ text: string }>()
     let connection: CodexConnection | null = null
     let threadId: string | null = null
     let activeTurn: string | null = null
@@ -295,22 +377,59 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
     }
 
-    function finish(reason: 'completed' | 'cancelled' | 'error', error?: string): void {
+    function reportUnsent(reply: { text: string }): void {
+      if (replies.delete(reply)) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'Codex did not take your reply. Send it as a new message.',
+          unsent: reply.text
+        })
+      }
+    }
+
+    async function finish(
+      reason: 'completed' | 'cancelled' | 'error',
+      error?: string,
+      pause?: AdapterUsagePause
+    ): Promise<void> {
       if (ended) {
         return
       }
-      emit({ type: 'session.ended', sessionId, reason, ...(error ? { error } : {}) })
+      // A refused reply can arrive together with the end of the turn, and nothing is reported after the end.
+      replies.forEach(reportUnsent)
+      prompts.clear()
       ended = true
       clearTimeout(waitTimer)
-      prompts.clear()
+      // Codex can still write files until its process is gone. One that ignores the end of its input is killed.
       connection?.close()
+      await connection?.exited
+      context.emit({
+        type: 'session.ended',
+        sessionId,
+        reason,
+        ...(error ? { error } : {}),
+        ...(pause ? { usagePause: pause } : {})
+      })
     }
 
     const prompts = createCodexPrompts({
       sessionId,
       emit,
       respond: (id, result) => connection?.respond(id, result),
-      refuse: (id, message) => connection?.refuse(id, message)
+      refuse: (id, message) => connection?.refuse(id, message),
+      tell: (askingThread, turnId, text) => {
+        const reply = { text }
+        replies.add(reply)
+        connection
+          ?.request('turn/steer', { threadId: askingThread, input: userInput(text), expectedTurnId: turnId }, () => {
+            replies.delete(reply)
+          })
+          .catch(() => reportUnsent(reply))
+      },
+      subagentName: (askingThread) =>
+        threadId && askingThread !== threadId ? (agentNames.get(askingThread) ?? 'Subagent') : null,
+      trusted: trustedServers(context.mcpServers)
     })
 
     function finishWhenIdle(): void {
@@ -350,11 +469,64 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           'error',
           turn.error?.codexErrorInfo === 'unauthorized'
             ? VENDOR_LOGIN_HINTS.codex
-            : (turn.error?.message ?? 'Codex could not finish the turn.')
+            : (turn.error?.message ?? 'Codex could not finish the turn.'),
+          turn.error?.codexErrorInfo === 'usageLimitExceeded' ? usagePause(limits) : undefined
         )
         return
       }
       finishWhenIdle()
+    }
+
+    function onReasoning(
+      method: string,
+      { itemId = '', delta }: NotificationParams,
+      subagent: { subagentId?: string } = {}
+    ): void {
+      const kind = method === 'item/reasoning/textDelta' ? 'raw' : 'summary'
+      if (method === 'item/reasoning/summaryPartAdded') {
+        if (reasoning.get(itemId) === kind) {
+          emit({ type: 'reasoning', sessionId, text: '\n\n', ...subagent })
+        }
+        return
+      }
+      if (delta && (reasoning.get(itemId) ?? kind) === kind) {
+        reasoning.set(itemId, kind)
+        streamed.add(itemId)
+        onWritten('reasoning', itemId, delta, subagent)
+      }
+    }
+
+    function onWritten(
+      type: 'text' | 'reasoning',
+      itemId: string,
+      text: string,
+      subagent: { subagentId?: string } = {}
+    ): void {
+      const gap = gapBefore(lastWritten, type, itemId, subagent.subagentId)
+      emit({ type, sessionId, text: gap + text, ...subagent })
+    }
+
+    /** Subagents run in threads of their own. Their turns must not end this session or mix into its text. */
+    function onSubagentNotification(subagentId: string, method: string, params: NotificationParams): void {
+      const { item, itemId, delta } = params
+      if (method === 'item/agentMessage/delta' && delta) {
+        streamed.add(itemId ?? '')
+        onWritten('text', itemId ?? '', delta, { subagentId })
+      } else if (method.startsWith('item/reasoning/')) {
+        onReasoning(method, params, { subagentId })
+      } else if (method === 'item/commandExecution/outputDelta' && itemId && delta) {
+        emit({ type: 'tool.output', sessionId, callId: itemId, text: delta })
+      } else if ((method === 'item/started' || method === 'item/completed') && item && !streamed.has(item.id)) {
+        for (const event of itemEvents(sessionId, item, method === 'item/started' ? 'started' : 'completed')) {
+          if (event.type === 'text' || event.type === 'reasoning') {
+            onWritten(event.type, item.id, event.text, { subagentId })
+          } else if (event.type === 'tool') {
+            emit({ ...event, subagentId })
+          } else if (event.type === 'tool.ended' || event.type === 'subagent') {
+            emit(event)
+          }
+        }
+      }
     }
 
     function onNotification(method: string, raw: unknown): void {
@@ -372,24 +544,48 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       if ((method === 'item/started' || method === 'item/completed') && params.item) {
         prompts.noteItem(params.item)
       }
-      // Subagents run in threads of their own. Their turns must not end this session or mix into its text.
-      if (!threadId || params.threadId !== threadId) {
+      if (method === 'thread/started' && params.thread?.id) {
+        const name = params.thread.agentNickname || params.thread.agentRole
+        if (name) {
+          agentNames.set(params.thread.id, name)
+        }
+        return
+      }
+      if (!threadId || !params.threadId) {
+        return
+      }
+      if (params.threadId !== threadId) {
+        onSubagentNotification(params.threadId, method, params)
         return
       }
       if (method === 'turn/started' && params.turn) {
         activeTurn = params.turn.id
         turnStarted = true
-        clearTimeout(waitTimer)
+        // This can arrive right after a cancel, whose timer must still stop a Codex that ignores the interrupt.
+        if (!cancelling) {
+          clearTimeout(waitTimer)
+        }
       } else if (method === 'turn/completed' && params.turn) {
         turnCompleted(params.turn)
       } else if (method === 'item/agentMessage/delta' && params.delta) {
         streamed.add(params.itemId ?? '')
-        emit({ type: 'text', sessionId, text: params.delta })
+        onWritten('text', params.itemId ?? '', params.delta)
+      } else if (method.startsWith('item/reasoning/')) {
+        onReasoning(method, params)
+      } else if (method === 'item/commandExecution/outputDelta' && params.itemId && params.delta) {
+        emit({ type: 'tool.output', sessionId, callId: params.itemId, text: params.delta })
       } else if (method === 'item/started' && params.item) {
         itemEvents(sessionId, params.item, 'started').forEach(emit)
       } else if (method === 'item/completed' && params.item) {
-        if (!streamed.has(params.item.id)) {
-          itemEvents(sessionId, params.item, 'completed').forEach(emit)
+        const { item } = params
+        if (!streamed.has(item.id)) {
+          for (const event of itemEvents(sessionId, item, 'completed')) {
+            if (event.type === 'text' || event.type === 'reasoning') {
+              onWritten(event.type, item.id, event.text)
+            } else {
+              emit(event)
+            }
+          }
         }
       } else if (method === 'turn/plan/updated') {
         emit({
@@ -398,6 +594,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           explanation: params.explanation ?? null,
           steps: planSteps(params.plan)
         })
+      } else if (method === 'thread/tokenUsage/updated') {
+        const usedTokens = params.tokenUsage?.last?.totalTokens
+        const maxTokens = params.tokenUsage?.modelContextWindow
+        if (typeof usedTokens === 'number' && maxTokens) {
+          emit({ type: 'context-usage', sessionId, usedTokens, maxTokens })
+        }
       } else if (method === 'thread/goal/updated' && params.goal) {
         goalActive = params.goal.status === 'active'
         emit({
@@ -483,7 +685,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
           return
         }
         clearTimeout(waitTimer)
-        waitTimer = setTimeout(() => finish('cancelled'), INTERRUPT_GRACE_MS)
+        waitTimer = setTimeout(() => finish('cancelled'), interruptGraceMs)
         // The interrupted turn ends the session. If Codex refuses, stopping the process does.
         connection.request('turn/interrupt', { threadId, turnId: activeTurn }).catch(() => finish('cancelled'))
       }
@@ -500,7 +702,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       // These throw for anything Codex cannot take, so they run before the process starts.
       const input = userInput(context.prompt, context.attachments)
       const config = sessionConfig(context.mcpServers)
-      connection =await connectCodex(
+      connection = await connectCodex(
         launch,
         {
           onNotification,
@@ -535,22 +737,44 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
 
       // Opening a thread with a writable sandbox makes Codex mark the project as trusted in the user's
       // config file. The thread opens read-only and the turn sets the sandbox, which writes nothing.
+      const model = context.model ?? (stored?.modelChosen ? await defaultModel(connection, cwd) : null)
       const overrides = {
         cwd,
-        ...(context.model ? { model: context.model } : {}),
+        ...(model ? { model } : {}),
         approvalPolicy: settings.approvalPolicy,
         approvalsReviewer: settings.reviewer,
         sandbox: 'read-only',
         config
       }
-      const opened = stored
-        ? await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: stored.threadId })
-        : await connection.request<ThreadOpened>('thread/start', overrides)
+      let earlier = stored
+      let opened: ThreadOpened | null = null
+      if (earlier) {
+        try {
+          opened = await connection.request<ThreadOpened>('thread/resume', { ...overrides, threadId: earlier.threadId })
+        } catch (error) {
+          if (!neverSaved(error)) {
+            throw error
+          }
+          earlier = null
+        }
+      }
+      opened ??= await connection.request<ThreadOpened>('thread/start', overrides)
       threadId = opened.thread.id
+      const skills = context.instructions.filter(isSkillPointer)
+      if (!earlier && skills.length > 0) {
+        // Codex reads AGENTS.md itself, but not Carbonide's skills. The thread keeps this for later turns.
+        const text = ['Project skills:', ...skills.map((skill) => skill.text)].join('\n\n')
+        input.push({ type: 'text', text, text_elements: [] })
+      }
       const planned = context.plan ?? false
       // Plan mode stays on for a thread until it is changed back.
-      const collaboration = planned || stored?.planned
-      threads.set(sessionId, { ...stored, threadId, planned: planned || (stored?.planned ?? false) })
+      const collaboration = planned || earlier?.planned
+      threads.set(sessionId, {
+        ...earlier,
+        threadId,
+        planned: planned || (earlier?.planned ?? false),
+        modelChosen: context.model !== null || (earlier?.modelChosen ?? false)
+      })
       emit({ type: 'instructions', sessionId, files: opened.instructionSources ?? [] })
       if (login.chatgpt) {
         connection
@@ -573,6 +797,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         approvalsReviewer: settings.reviewer,
         sandboxPolicy: SANDBOX_POLICIES[settings.sandbox],
         ...(context.effort ? { effort: context.effort } : {}),
+        // Null goes back to the tier of the user's own configuration.
+        ...(context.serviceTier || tiers.has(sessionId) ? { serviceTier: context.serviceTier ?? null } : {}),
         ...(collaboration
           ? {
               collaborationMode: {
@@ -586,7 +812,12 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
             }
           : {})
       })
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, { threadId, planned, modelChosen: context.model !== null })
+      if (context.serviceTier) {
+        tiers.set(sessionId, context.serviceTier)
+      } else {
+        tiers.delete(sessionId)
+      }
       starting = false
       if (!ended && !finishedTurns.has(startedTurn.turn.id)) {
         activeTurn = startedTurn.turn.id
@@ -608,11 +839,17 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       return handle
     } catch (error) {
       if (context.signal?.aborted) {
-        finish('cancelled')
+        await finish('cancelled')
+        return handle
+      }
+      if (turnStarted) {
+        // The turn can begin, and even end, before the reply to its start. Then the start did not fail.
+        finish('error', error instanceof Error ? error.message : 'Codex stopped before the session finished.')
         return handle
       }
       ended = true
       connection?.close()
+      await connection?.exited
       throw error
     } finally {
       context.signal?.removeEventListener('abort', stopStarting)
@@ -629,7 +866,8 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     stored: StoredThread,
     turns: number
   ): Promise<void> {
-    const { threadId, planned, unconfirmedRewind: earlier } = stored
+    const { unconfirmedRewind: earlier, ...settled } = stored
+    const { threadId } = settled
     const { thread } = await connection.request<{ thread: { turns?: Array<{ id: string }> } }>('thread/read', {
       threadId,
       includeTurns: true
@@ -639,7 +877,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list the turns, so the earlier rewind could not be checked.')
     }
     if (earlier && !turnIds.includes(earlier.firstDropped)) {
-      threads.set(sessionId, { threadId, planned })
+      threads.set(sessionId, settled)
       if (earlier.turns === turns && earlier.kept === turnIds.length) {
         return
       }
@@ -651,7 +889,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       throw new Error('Codex did not list any turns to rewind.')
     }
     const unconfirmedRewind: UnconfirmedRewind = { turns, firstDropped, kept, stopping: false }
-    threads.set(sessionId, { threadId, planned, unconfirmedRewind })
+    threads.set(sessionId, { ...settled, unconfirmedRewind })
     try {
       await connection.request('thread/rollback', { threadId, numTurns: turns })
     } catch (error) {
@@ -672,7 +910,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
         'Codex did not confirm the rewind. Send the same rewind again to finish it. It will not drop more turns.'
       )
     }
-    threads.set(sessionId, { threadId, planned })
+    threads.set(sessionId, settled)
   }
 
   async function control(context: AdapterControlContext, action: AdapterControl): Promise<void> {
@@ -732,7 +970,10 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
       }
       context.emit({ type: 'compacted', sessionId: context.sessionId })
     } finally {
-      connection.close()
+      // The session counts as busy until this returns, and its folder until the process is gone.
+      if (!(await connection.closeAndWait())) {
+        context.hold(connection.exited)
+      }
     }
   }
 
@@ -740,6 +981,7 @@ export function createCodexAdapter(options: Partial<CodexLaunch> = {}): AgentAda
     provider: 'codex',
     capabilities: () => CODEX_CAPABILITIES,
     probe,
+    usageLimits,
     start: (context) => run(context, null),
     resume: async (context) => {
       const stored = threads.get(context.sessionId)

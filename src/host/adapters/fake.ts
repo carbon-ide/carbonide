@@ -10,6 +10,8 @@ type FakeSessionState = {
   cancelled: boolean
   cancelWaiters: Array<() => void>
   permission: { requestId: string; resolve: (decision: PermissionDecision) => void } | null
+  /** What the user wrote with the last denial. */
+  feedback: string | undefined
   question: { requestId: string; resolve: (answer: string) => void } | null
 }
 
@@ -30,7 +32,21 @@ function markCancelled(state: FakeSessionState): void {
   state.cancelWaiters = []
 }
 
-async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionState): Promise<void> {
+/** What a vendor can report between two answers: reasoning, a group of tool calls and a plan. */
+function emitActivity({ sessionId, emit }: AdapterSessionContext): void {
+  emit({ type: 'reasoning', sessionId, text: 'I should look at ' })
+  emit({ type: 'reasoning', sessionId, text: 'the page first.' })
+  emit({ type: 'tool', sessionId, callId: 'search', name: 'Grep', target: 'Page' })
+  emit({ type: 'tool.ended', sessionId, callId: 'search', status: 'completed', output: 'app/page.tsx' })
+  emit({ type: 'tool', sessionId, callId: 'test', name: 'Bash', target: 'npm test' })
+  emit({ type: 'tool.output', sessionId, callId: 'test', text: '1 failed\n' })
+  emit({ type: 'tool.ended', sessionId, callId: 'test', status: 'error', exitCode: 1 })
+  emit({ type: 'tool', sessionId, callId: 'edit', name: 'Edit', target: 'app/page.tsx' })
+  emit({ type: 'tool.ended', sessionId, callId: 'edit', status: 'completed', diff: '@@ -1 +1 @@\n-one\n+two' })
+  emit({ type: 'plan', sessionId, explanation: '1. Edit the page', steps: [] })
+}
+
+async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionState, activity: boolean): Promise<void> {
   context.emit({
     type: 'text',
     sessionId: context.sessionId,
@@ -42,6 +58,9 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
     name: 'Read',
     target: 'AGENTS.md'
   })
+  if (activity) {
+    emitActivity(context)
+  }
 
   if (state.cancelled) {
     return
@@ -70,7 +89,7 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
       context.emit({
         type: 'text',
         sessionId: context.sessionId,
-        text: 'Permission denied.'
+        text: state.feedback ? `Permission denied: ${state.feedback}` : 'Permission denied.'
       })
       return
     }
@@ -85,7 +104,8 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
     type: 'question',
     sessionId: context.sessionId,
     requestId: questionId,
-    prompt: 'Which file should I update?'
+    prompt: 'Which file should I update?',
+    files: true
   })
   const answer = await Promise.race([
     new Promise<string>((resolve) => {
@@ -109,15 +129,16 @@ async function runFakeTurn(context: AdapterSessionContext, state: FakeSessionSta
   })
 }
 
-async function startSession(context: AdapterSessionContext): Promise<AdapterSessionHandle> {
+async function startSession(context: AdapterSessionContext, activity: boolean): Promise<AdapterSessionHandle> {
   const state: FakeSessionState = {
     cancelled: false,
     cancelWaiters: [],
     permission: null,
+    feedback: undefined,
     question: null
   }
 
-  void runFakeTurn(context, state).then(
+  void runFakeTurn(context, state, activity).then(
     () => {
       context.emit({
         type: 'session.ended',
@@ -138,8 +159,9 @@ async function startSession(context: AdapterSessionContext): Promise<AdapterSess
   return {
     sessionId: context.sessionId,
     cwd: context.cwd,
-    answerPermission: (requestId, decision) => {
+    answerPermission: (requestId, decision, feedback) => {
       if (state.permission?.requestId === requestId) {
+        state.feedback = feedback
         state.permission.resolve(decision)
       }
     },
@@ -154,16 +176,20 @@ async function startSession(context: AdapterSessionContext): Promise<AdapterSess
   }
 }
 
-export function createFakeAdapter(capabilities: AdapterCapabilities = FAKE_CAPABILITIES): AgentAdapter {
+/** With `activity`, each turn also reports reasoning, tool results and a plan before it asks. */
+export function createFakeAdapter(
+  capabilities: AdapterCapabilities = FAKE_CAPABILITIES,
+  { activity = false }: { activity?: boolean } = {}
+): AgentAdapter {
   return {
     provider: 'fake',
     capabilities: () => capabilities,
-    start: startSession,
+    start: (context) => startSession(context, activity),
     resume: async (context) => {
       if (!capabilities.resume) {
         throw new Error('The fake adapter cannot resume.')
       }
-      return startSession(context)
+      return startSession(context, activity)
     }
   }
 }

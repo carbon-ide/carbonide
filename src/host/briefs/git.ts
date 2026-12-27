@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync, statSync } from 'node:fs'
-import { dirname, join, resolve as resolvePath, win32 } from 'node:path'
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve as resolvePath, sep, win32 } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BRIEFS_DIR, fileInputHash } from './format'
 import { readSmallFile } from './store'
@@ -11,6 +11,10 @@ const PATHS_PER_COMMAND = 100
 const BLOBS_PER_READ = 100
 const LOCK_WAIT_MS = 50
 const LOCK_WAITS = 6
+/** A link can lead to other links, and also back to itself. */
+const MAX_LINKS = 10
+/** No path is longer. A file that replaced a link can be, and git takes all its text as the target. */
+const MAX_LINK_BYTES = 4096
 
 /** These would point git at another repository than the folder it runs in. Git sets some of them for hooks. */
 export const REPOSITORY_VARIABLES = [
@@ -67,13 +71,15 @@ export function resolveGit(
 function startGit(
   root: string,
   args: readonly string[],
-  timeoutMs = GIT_TIMEOUT_MS
+  timeoutMs = GIT_TIMEOUT_MS,
+  errors: 'pipe' | 'ignore' = 'ignore'
 ): ReturnType<typeof spawn> | null {
   const command = resolveGit()
   if (!command) {
     return null
   }
-  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' }
+  // `NO_REPOSITORY` needs the messages in English.
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1', LC_ALL: 'C' }
   for (const name of REPOSITORY_VARIABLES) {
     delete env[name]
   }
@@ -81,42 +87,68 @@ function startGit(
   return spawn(command, ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', ...args], {
     cwd: root,
     env,
-    stdio: ['pipe', 'pipe', 'ignore'],
+    stdio: ['pipe', 'pipe', errors],
     timeout: timeoutMs,
     windowsHide: true
   })
 }
 
-/** Runs a git command that only reads. The code is null when git could not run or was stopped. */
+/**
+ * What git says when it looked in every folder it may and found no repository. It exits with 128 then,
+ * as it does for a repository it refuses or cannot use, but those messages are different.
+ */
+const NO_REPOSITORY = /^fatal: not a git repository \(or any /m
+
+type GitResult = {
+  /** Null when git could not run or was stopped. */
+  code: number | null
+  output: Buffer
+  /** Git ran and answered that the folder is in no repository. */
+  noRepository: boolean
+}
+
+/** Runs a git command that only reads. */
 function runGit(
   root: string,
   args: readonly string[],
   input = '',
   timeoutMs = GIT_TIMEOUT_MS
-): Promise<{ code: number | null; output: Buffer }> {
+): Promise<GitResult> {
   return new Promise((resolve) => {
-    const child = startGit(root, args, timeoutMs)
+    const failed: GitResult = { code: null, output: Buffer.alloc(0), noRepository: false }
+    let child: ReturnType<typeof startGit> = null
+    try {
+      child = startGit(root, args, timeoutMs, 'pipe')
+    } catch {
+      // Node throws for some errors, such as a command line that is too long, and emits `error` for others.
+    }
     if (!child) {
-      resolve({ code: null, output: Buffer.alloc(0) })
+      resolve(failed)
       return
     }
     const chunks: Buffer[] = []
+    const errors: Buffer[] = []
     child.stdout?.on('data', (chunk: Buffer) => chunks.push(chunk))
-    child.on('error', () => resolve({ code: null, output: Buffer.alloc(0) }))
-    child.on('close', (code) => resolve({ code, output: Buffer.concat(chunks) }))
+    child.stderr?.on('data', (chunk: Buffer) => errors.push(chunk))
+    child.on('error', () => resolve(failed))
+    child.on('close', (code) => {
+      const noRepository = code === 128 && NO_REPOSITORY.test(Buffer.concat(errors).toString('utf8'))
+      resolve({ code, output: Buffer.concat(chunks), noRepository })
+    })
     child.stdin?.on('error', () => undefined)
     child.stdin?.end(input)
   })
 }
 
-async function readLine(root: string, args: readonly string[]): Promise<string | null> {
-  const { code, output } = await runGit(root, args)
+function firstLine({ code, output }: GitResult): string | null {
   return code === 0 ? output.toString('utf8').replace(/\r?\n$/, '') : null
 }
 
 /** The git directory of this checkout. A worktree has its own. Null when the project does not use git. */
 export async function findGitDir(root: string): Promise<string | null> {
-  return (await readLine(root, ['rev-parse', '--absolute-git-dir'])) ?? findGitDirOnDisk(root)
+  const result = await runGit(root, ['rev-parse', '--absolute-git-dir'])
+  // Git stops at limits that the search on disk does not know, such as another disk or `GIT_CEILING_DIRECTORIES`.
+  return result.noRepository ? null : (firstLine(result) ?? findGitDirOnDisk(root))
 }
 
 /** Git may be missing or refuse to run. The project can still be in the middle of an operation. */
@@ -152,17 +184,24 @@ export async function gitHasConflicts(root: string): Promise<boolean | null> {
   return code === 0 ? output.length > 0 : null
 }
 
-/** The reftable format keeps these refs in its tables, so there is no file to look for. */
-export async function gitPickInProgress(root: string, gitDir: string): Promise<boolean> {
+/**
+ * The reftable format keeps these refs in its tables, so there is no file to look for. Null when git
+ * could not tell.
+ */
+export async function gitPickInProgress(root: string, gitDir: string): Promise<boolean | null> {
   if (!existsSync(join(gitDir, 'reftable'))) {
     return false
   }
+  let failed = false
   for (const name of ['CHERRY_PICK_HEAD', 'REVERT_HEAD']) {
-    if (await readLine(root, ['rev-parse', '--verify', '--quiet', name])) {
+    const { code } = await runGit(root, ['rev-parse', '--verify', '--quiet', name])
+    if (code === 0) {
       return true
     }
+    // Git answers 1 when there is no such ref.
+    failed ||= code !== 1
   }
-  return false
+  return failed ? null : false
 }
 
 /** Git holds this lock while it updates the index and the files of a checkout. */
@@ -178,19 +217,21 @@ export async function waitForIndexLock(gitDir: string): Promise<void> {
 }
 
 /**
- * Whether briefs must not be written now. `updating` means that an update was really seen. When git
- * could not tell, `conflicts` is null and that alone only counts as busy.
+ * Whether briefs must not be written now. `updating` means that an update was really seen. `failed`
+ * means that git could not answer a check, and that alone only counts as busy. `conflicts` is null when
+ * it was the check for conflicts.
  */
 export async function checkGitBusy(
   root: string,
   gitDir: string
-): Promise<{ busy: boolean; updating: boolean; conflicts: boolean | null }> {
+): Promise<{ busy: boolean; updating: boolean; failed: boolean; conflicts: boolean | null }> {
   const conflicts = await gitHasConflicts(root)
   const picking = await gitPickInProgress(root, gitDir)
   // The checks of files come last, so they are as fresh as they can be when the caller writes.
   const updating =
-    conflicts === true || picking || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir)
-  return { busy: updating || conflicts === null, updating, conflicts }
+    conflicts === true || picking === true || gitOperationInProgress(gitDir) || gitIndexLocked(gitDir)
+  const failed = conflicts === null || picking === null
+  return { busy: updating || failed, updating, failed, conflicts }
 }
 
 /**
@@ -261,6 +302,101 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
   return code === 0
 }
 
+/** The paths that git rules ignore. A file that is committed anyway is not ignored. */
+export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<string[]> {
+  const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
+  return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+}
+
+/** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
+export type GitLink = { target: string | null }
+
+/** Null when the path is not such a link. `unknown` when the project uses git and git could not tell. */
+export type GitLinkAnswer = GitLink | null | 'unknown'
+
+/**
+ * The path as a link, when git records it as one but `core.symlinks` is false. Git then keeps a plain file on disk, and
+ * commits all text in it as the target of the link.
+ */
+export async function gitLinkAsFile(root: string, path: string): Promise<GitLinkAnswer> {
+  let link = await recordedLink(root, path)
+  if (!link || link === 'unknown') {
+    return link
+  }
+  const setting = await runGit(root, ['config', '--type=bool', 'core.symlinks'])
+  // Git answers 1 without the setting, and then links work.
+  if (setting.code !== 0 && setting.code !== 1) {
+    return 'unknown'
+  }
+  if (firstLine(setting) !== 'false') {
+    return null
+  }
+  for (let turn = 0; turn < MAX_LINKS && link.target !== null; turn += 1) {
+    const next = await recordedLink(root, link.target)
+    if (!next || next === 'unknown') {
+      return next ?? link
+    }
+    link = next
+  }
+  return { target: null }
+}
+
+/** Whether this folder or one above it has a `.git`, also one that git cannot use. */
+function hasGitEntry(root: string): boolean {
+  for (let folder = root; ; folder = dirname(folder)) {
+    if (lstatSync(join(folder, '.git'), { throwIfNoEntry: false })) {
+      return true
+    }
+    if (dirname(folder) === folder) {
+      return false
+    }
+  }
+}
+
+/** Where git's index says that the path leads. Null when it records no link there. */
+async function recordedLink(root: string, path: string): Promise<GitLinkAnswer> {
+  const { code, output, noRepository } = await runGit(root, ['--literal-pathspecs', 'ls-files', '--stage', '-z', '--', path])
+  if (code !== 0) {
+    return noRepository || !hasGitEntry(root) ? null : 'unknown'
+  }
+  // `<mode> <id> <stage>\t<path>`, more than once during a conflict.
+  const entries = output.toString('utf8').split('\0').filter((entry) => entry.endsWith(`\t${path}`))
+  const [id, ...others] = new Set(entries.flatMap((entry) => /^120000 ([0-9a-f]+) /.exec(entry)?.[1] ?? []))
+  if (!id) {
+    return null
+  }
+  // The size comes first, because a project can record a blob of any size as a link.
+  const size = others.length === 0 ? await blobSize(root, id) : 0
+  if (size === null) {
+    return 'unknown'
+  }
+  if (size === 0 || size > MAX_LINK_BYTES) {
+    return { target: null }
+  }
+  const { blobs, complete } = await readBlobs(root, [id])
+  const blob = blobs.get(id)
+  if (!complete || !blob) {
+    return 'unknown'
+  }
+  if (blob.includes(0)) {
+    return { target: null }
+  }
+  const text = blob.toString('utf8')
+  const target = relative(root, resolvePath(root, dirname(path), text)).replaceAll(sep, '/')
+  const outside = target === '' || target === '..' || target.startsWith('../') || isAbsolute(target)
+  return { target: outside ? null : target }
+}
+
+/** The size in bytes, without reading the content. Null when git failed or cannot find the blob. */
+async function blobSize(root: string, id: string): Promise<number | null> {
+  const { code, output } = await runGit(root, ['cat-file', '--batch-check'], `${id}\n`)
+  if (code !== 0) {
+    return null
+  }
+  const size = /^[0-9a-f]+ blob (\d+)$/m.exec(output.toString('utf8'))?.[1]
+  return size === undefined ? null : Number(size)
+}
+
 /**
  * Finds old versions of files by the hash their briefs have. Only versions in the history of HEAD
  * count. A version that was staged but never committed exists in one clone only, and clones must agree.
@@ -269,6 +405,8 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
   committed: (versions: Iterable<FileVersion>) => Promise<CommittedVersions>
   /** A version that is left out could not be read. */
   read: (ids: Iterable<string>) => Promise<Map<string, string>>
+  /** Whether the walk failed for this HEAD, so it is not repeated until HEAD moves. */
+  gaveUp: () => boolean
 } {
   /** The blobs of versions that git stores under another id than the brief has. */
   const blobs = new Map<string, string>()
@@ -279,10 +417,10 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
 
   /** Forgets what was found for another HEAD. Null when there are no commits, or no git directory. */
   async function currentHead(): Promise<string | null | 'unknown'> {
-    const { code, output } = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
+    const { code, output, noRepository } = await runGit(root, ['rev-parse', '--verify', '--quiet', 'HEAD'])
     if (code !== 0) {
-      // Git answers 1 when there are no commits. Anything else means it did not run or refused the folder.
-      return code === 1 || findGitDirOnDisk(root) === null ? null : 'unknown'
+      // Git answers 1 when there are no commits. Without either answer it did not run or refused the folder.
+      return code === 1 || noRepository || findGitDirOnDisk(root) === null ? null : 'unknown'
     }
     const current = output.toString('utf8').trim()
     if (current !== head) {
@@ -307,12 +445,18 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
       if (!current) {
         return { found: new Set(), unknown: new Set() }
       }
+      const answer = (): CommittedVersions => ({
+        found: new Set([...wanted].filter((id) => known.get(id))),
+        unknown: new Set([...wanted].filter((id) => !known.has(id)))
+      })
       const open = new Set([...wanted].filter((id) => !known.has(id)))
       if (open.size > 0 && !walkFailed) {
         // An id that is not in this clone would make the walk go through the whole history for nothing.
         const local = await findLocal(root, open)
-        walkFailed = !local
-        if (local && local.size > 0) {
+        if (!local) {
+          return answer()
+        }
+        if (local.size > 0) {
           const { found, complete } = await findInHistory(root, current, local, timeoutMs)
           walkFailed = !complete
           for (const id of found) {
@@ -334,10 +478,7 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
           known.set(id, known.has(id))
         }
       }
-      return {
-        found: new Set([...wanted].filter((id) => known.get(id))),
-        unknown: new Set([...wanted].filter((id) => !known.has(id)))
-      }
+      return answer()
     },
     read: async (ids) => {
       const list = [...new Set(ids)]
@@ -348,7 +489,8 @@ export function createGitHistory(root: string, timeoutMs = GIT_TIMEOUT_MS): {
           return content ? [[id, content.toString('utf8')]] : []
         })
       )
-    }
+    },
+    gaveUp: () => walkFailed
   }
 }
 

@@ -10,10 +10,29 @@ export const PERMISSION_MODES = ['supervised', 'accept-edits', 'auto', 'full-acc
 
 export type PermissionMode = (typeof PERMISSION_MODES)[number]
 
+/** Whether `mode` lets an agent do more without asking than `limit` does. The modes go from strict to open. */
+export function isWiderMode(mode: PermissionMode, limit: PermissionMode): boolean {
+  return PERMISSION_MODES.indexOf(mode) > PERMISSION_MODES.indexOf(limit)
+}
+
+/** The most open of the modes that is not wider than `limit`. */
+export function widestMode(modes: PermissionMode[], limit: PermissionMode): PermissionMode | undefined {
+  return PERMISSION_MODES.filter((mode) => modes.includes(mode) && !isWiderMode(mode, limit)).at(-1)
+}
+
+export const PERMISSION_MODE_LABELS: Record<PermissionMode, string> = {
+  supervised: 'Supervised',
+  'accept-edits': 'Auto-accept edits',
+  auto: 'Auto',
+  'full-access': 'Full access'
+}
+
 /** The effort levels Claude knows. Other vendors name their own in `AdapterModel.efforts`. */
 export const ADAPTER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 export type AdapterEffort = (typeof ADAPTER_EFFORTS)[number]
+
+export type AdapterServiceTier = { id: string; label: string }
 
 export type AdapterModel = {
   id: string
@@ -21,6 +40,8 @@ export type AdapterModel = {
   /** Effort levels this model accepts. Absent when the model takes none. */
   efforts?: string[]
   defaultEffort?: string
+  /** Speeds the vendor offers for this model. Absent when there is only one. */
+  serviceTiers?: AdapterServiceTier[]
 }
 
 export type AdapterCapabilities = {
@@ -38,9 +59,11 @@ export type AdapterCapabilities = {
   goals?: boolean
   plans?: boolean
   usageLimits?: boolean
+  /** The vendor takes a model that is not in `models`. */
+  customModels?: boolean
 }
 
-const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits'] as const
+const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits', 'customModels'] as const
 
 /** File contents the caller already holds, or a file on this computer named by its absolute path. */
 export type AdapterAttachment =
@@ -61,7 +84,16 @@ export function isInlineAttachment(
 
 export type AdapterMcpServer =
   | { type: 'stdio'; command: string; args?: string[]; env?: Record<string, string> }
-  | { type: 'http' | 'sse'; url: string; headers?: Record<string, string> }
+  | {
+      type: 'http' | 'sse'
+      url: string
+      headers?: Record<string, string>
+      /**
+       * Carbonide's own server, which asks the user itself, so the adapter does not ask before its tools run. Only the
+       * host sets this, and a request that sets it is refused.
+       */
+      trusted?: true
+    }
 
 export type AdapterMcpServers = Record<string, AdapterMcpServer>
 
@@ -88,6 +120,7 @@ export type InstructionFile = {
 export type AdapterTurnOptions = {
   model?: string
   effort?: string
+  serviceTier?: string
   attachments?: AdapterAttachment[]
   /** Plan first, without changing the project. */
   plan?: boolean
@@ -108,6 +141,10 @@ export type AdapterStartRequest = AdapterTurnOptions & {
 export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+  /** For this turn and the later ones. Without it the session keeps its mode. */
+  permissionMode?: PermissionMode
+  /** The model, effort and service tier replace the earlier ones, also when they are absent. */
+  replaceModel?: true
 }
 
 /** What going back to a checkpoint did to the files. */
@@ -150,20 +187,49 @@ export type SubagentStatus = (typeof SUBAGENT_STATUSES)[number]
 
 export type PermissionDecision = 'allow' | 'deny'
 
+const TOOL_RESULTS = ['completed', 'error'] as const
+
+export type ToolResult = (typeof TOOL_RESULTS)[number]
+
+/** Set when a turn ended because the account has no usage left. The time is in Unix seconds, or null when unknown. */
+export type AdapterUsagePause = { resetsAt: number | null }
+
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
-  | { type: 'text'; sessionId: string; text: string }
+  /** With a `subagentId`, a subagent wrote it. It belongs to the timeline of that subagent, not to the answer. */
+  | { type: 'text'; sessionId: string; text: string; subagentId?: string }
+  /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
+  | { type: 'reasoning'; sessionId: string; text: string; subagentId?: string }
   /** Something the user should know about the session that does not stop it. It comes from the host, not the agent. */
-  | { type: 'warning'; sessionId: string; message: string }
+  | {
+      type: 'warning'
+      sessionId: string
+      message: string
+      /** What the user wrote with a denial, when the agent did not get it. The denial itself still counts. */
+      unsent?: string
+    }
   | {
       type: 'tool'
       sessionId: string
-      /** A later event with the same id replaces this one. Absent when the adapter reports a call once. */
+      /** A later event with the same id replaces this one. Absent when the adapter reports a call without its result. */
       callId?: string
       name: string
       target: string | null
       /** The subagent that made the call, when the vendor names it. */
       subagentId?: string
+    }
+  /** More output of a call that still runs. */
+  | { type: 'tool.output'; sessionId: string; callId: string; text: string }
+  | {
+      type: 'tool.ended'
+      sessionId: string
+      callId: string
+      status: ToolResult
+      /** The whole output. It replaces what `tool.output` sent. Absent when there is nothing to add to that. */
+      output?: string
+      exitCode?: number
+      /** What the call changed in files, as a unified diff. */
+      diff?: string
     }
   | {
       type: 'subagent'
@@ -179,6 +245,10 @@ export type AdapterEvent =
       requestId: string
       tool: string
       detail: string
+      /** The name of the subagent that asks. Absent when the main agent asks, or when the vendor does not say. */
+      subagent?: string
+      /** Carbonide asks whether the agent may start a child thread. */
+      delegate?: true
     }
   | {
       type: 'question'
@@ -188,6 +258,12 @@ export type AdapterEvent =
       options?: AdapterQuestionOption[]
       multiSelect?: boolean
       secret?: boolean
+      /** An empty answer leaves the question out. Every other question needs one. */
+      optional?: boolean
+      /** The answer is free text, so it can also name files for the agent to read. */
+      files?: boolean
+      /** Questions with the same id are answered together. */
+      setId?: string
     }
   /** The vendor withdrew a permission request or question, or a cancel dropped it. It no longer takes an answer. */
   | { type: 'request.resolved'; sessionId: string; requestId: string }
@@ -196,10 +272,19 @@ export type AdapterEvent =
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
   | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
+  /** How full the context window of the running model is. */
+  | { type: 'context-usage'; sessionId: string; usedTokens: number; maxTokens: number }
   | { type: 'checkpoint'; sessionId: string; checkpointId: string }
   /** `trigger` is absent when the vendor does not say what started it. */
   | { type: 'compacted'; sessionId: string; trigger?: 'manual' | 'auto' }
-  | { type: 'session.ended'; sessionId: string; reason: 'completed' | 'cancelled' | 'error'; error?: string }
+  | {
+      type: 'session.ended'
+      sessionId: string
+      reason: 'completed' | 'cancelled' | 'error'
+      error?: string
+      /** Set when the turn failed because the account reached its usage limit. */
+      usagePause?: AdapterUsagePause
+    }
 
 export const EMPTY_CAPABILITIES: AdapterCapabilities = {
   permissionModes: [],
@@ -277,7 +362,7 @@ function isNonEmptyString(value: unknown): value is string {
 }
 
 /** Also takes a Windows network path, such as `\\server\share\shot.png`. */
-function isAbsoluteAttachmentPath(value: unknown): boolean {
+export function isAbsoluteAttachmentPath(value: unknown): value is string {
   return isAbsoluteAdapterCwd(value) || (typeof value === 'string' && /^\\\\[^\\/]+[\\/][^\\/]+/.test(value))
 }
 
@@ -329,8 +414,30 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
   return (
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
+    server.trusted === undefined &&
     /^https?:\/\//i.test(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
+  )
+}
+
+/** The names of the servers whose tools run without a question from the adapter. */
+export function trustedServers(servers: AdapterMcpServers = {}): string[] {
+  return Object.entries(servers).flatMap(([name, server]) => (server.type !== 'stdio' && server.trusted ? [name] : []))
+}
+
+/** The servers as a vendor takes them, without what is only for Carbonide. */
+export function vendorServers(servers: AdapterMcpServers | undefined): AdapterMcpServers | undefined {
+  return (
+    servers &&
+    Object.fromEntries(
+      Object.entries(servers).map(([name, server]) => {
+        if (server.type === 'stdio') {
+          return [name, server]
+        }
+        const { trusted: _trusted, ...rest } = server
+        return [name, rest]
+      })
+    )
   )
 }
 
@@ -347,6 +454,7 @@ export function isAdapterTurnOptions(value: AdapterTurnOptions): boolean {
   return (
     (value.model === undefined || typeof value.model === 'string') &&
     (value.effort === undefined || isNonEmptyString(value.effort)) &&
+    (value.serviceTier === undefined || isNonEmptyString(value.serviceTier)) &&
     (value.attachments === undefined ||
       (Array.isArray(value.attachments) && value.attachments.every(isAdapterAttachment))) &&
     (value.plan === undefined || typeof value.plan === 'boolean') &&
@@ -385,7 +493,12 @@ export function isAdapterCapabilities(value: unknown): value is AdapterCapabilit
         model.id.length > 0 &&
         typeof model.label === 'string' &&
         (model.efforts === undefined || isStringArray(model.efforts)) &&
-        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string')
+        (model.defaultEffort === undefined || typeof model.defaultEffort === 'string') &&
+        (model.serviceTiers === undefined ||
+          (Array.isArray(model.serviceTiers) &&
+            model.serviceTiers.every(
+              (tier) => !!tier && isNonEmptyString(tier.id) && typeof tier.label === 'string'
+            )))
     ) &&
     typeof capabilities.steer === 'boolean' &&
     typeof capabilities.attachments === 'boolean' &&
@@ -436,11 +549,25 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'session.started') {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
   }
-  if (event.type === 'text') {
-    return typeof event.text === 'string'
+  if (event.type === 'text' || event.type === 'reasoning') {
+    return (
+      typeof event.text === 'string' && (event.subagentId === undefined || typeof event.subagentId === 'string')
+    )
+  }
+  if (event.type === 'tool.output') {
+    return isNonEmptyString(event.callId) && typeof event.text === 'string'
+  }
+  if (event.type === 'tool.ended') {
+    return (
+      isNonEmptyString(event.callId) &&
+      TOOL_RESULTS.includes(event.status) &&
+      (event.output === undefined || typeof event.output === 'string') &&
+      (event.exitCode === undefined || typeof event.exitCode === 'number') &&
+      (event.diff === undefined || typeof event.diff === 'string')
+    )
   }
   if (event.type === 'warning') {
-    return typeof event.message === 'string'
+    return typeof event.message === 'string' && (event.unsent === undefined || typeof event.unsent === 'string')
   }
   if (event.type === 'tool') {
     return (
@@ -463,7 +590,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       typeof event.requestId === 'string' &&
       event.requestId.length > 0 &&
       typeof event.tool === 'string' &&
-      typeof event.detail === 'string'
+      typeof event.detail === 'string' &&
+      (event.subagent === undefined || typeof event.subagent === 'string') &&
+      (event.delegate === undefined || event.delegate === true)
     )
   }
   if (event.type === 'question') {
@@ -477,7 +606,10 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
             (option) => !!option && typeof option.label === 'string' && typeof option.description === 'string'
           ))) &&
       (event.multiSelect === undefined || typeof event.multiSelect === 'boolean') &&
-      (event.secret === undefined || typeof event.secret === 'boolean')
+      (event.secret === undefined || typeof event.secret === 'boolean') &&
+      (event.optional === undefined || typeof event.optional === 'boolean') &&
+      (event.files === undefined || typeof event.files === 'boolean') &&
+      (event.setId === undefined || typeof event.setId === 'string')
     )
   }
   if (event.type === 'request.resolved') {
@@ -514,6 +646,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       )
     )
   }
+  if (event.type === 'context-usage') {
+    return Number.isFinite(event.usedTokens) && Number.isFinite(event.maxTokens) && event.maxTokens > 0
+  }
   if (event.type === 'checkpoint') {
     return typeof event.checkpointId === 'string' && event.checkpointId.length > 0
   }
@@ -523,7 +658,8 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (event.type === 'session.ended') {
     return (
       (event.reason === 'completed' || event.reason === 'cancelled' || event.reason === 'error') &&
-      (event.error === undefined || typeof event.error === 'string')
+      (event.error === undefined || typeof event.error === 'string') &&
+      (event.usagePause === undefined || (!!event.usagePause && isNullableNumber(event.usagePause.resetsAt)))
     )
   }
   return false

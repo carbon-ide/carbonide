@@ -2,42 +2,75 @@ import { MessageChannelMain, utilityProcess, type MessagePortMain, type UtilityP
 import { randomUUID } from 'node:crypto'
 import {
   HOST_MESSAGE,
+  isAdapterDescriptor,
   isBriefSnapshot,
   isAgentRunList,
+  isChatEvent,
   isGraphFailedEvent,
   isGraphSnapshot,
   isHeartbeatPayload,
   isProjectChangedEvent,
+  type AdapterDescriptor,
+  type AdapterUsageWindow,
   type BriefSnapshot,
   type AgentRunActionResult,
   type AgentRunList,
   type AgentRunStartResult,
+  type ChatAgentResult,
+  type ChatAnswerRequest,
+  type ChatEvent,
+  type ChatLimitsRequest,
+  type ChatResult,
+  type ChatSendRequest,
+  type ChatSendResult,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
   type HostRequest,
   type HostResponse,
-  type ProjectChangedEvent
+  type ProjectChangedEvent,
+  type ProjectSnapshot
 } from '../shared/ipc'
+import { isVendorProvider } from '../shared/adapters'
+import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
+import { HOST_TAG, type EndResult, type ProcessRoot, type ProcessTarget } from '../host/process-tree'
+import { CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
+import {
+  SKILLS_CHECK_FAILED,
+  type SkillApproval,
+  type SkillsHostRequest,
+  type SkillsRefusal,
+  type SkillsResult,
+  type SkillsState
+} from '../shared/skills'
 
 export type HostChild = {
   postMessage: (message: unknown, transfer?: MessagePortMain[]) => void
-  on: (event: 'exit', listener: (code: number) => void) => void
+  on: {
+    (event: 'exit', listener: (code: number) => void): unknown
+    (event: 'message', listener: (message: unknown) => void): unknown
+  }
   kill: () => boolean
 }
 
+export type HostOpenResult =
+  | { ok: true; root: string; folder?: ProjectSnapshot['folder'] }
+  | { ok: false; error: string; code?: string }
+
 export type HostRuntime = {
   start: () => void
-  /** Asks the host to end its agent sessions and exit, and kills it if it does not. Resolves when it is gone. */
+  /** Asks the host to end its agents and exit, and kills it and them if it does not. Resolves after that. */
   stop: () => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
   /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
   openProject: (
     path: string,
     onLateOpen?: (root: string) => void
-  ) => Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }>
-  getProject: () => Promise<string | null>
+  ) => Promise<HostOpenResult>
+  getProject: () => Promise<ProjectSnapshot>
+  /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
+  openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
@@ -45,12 +78,32 @@ export type HostRuntime = {
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
   onBriefsUpdated: (listener: (snapshot: BriefSnapshot) => void) => void
+  /** Null when that project is not open. */
+  checkSkills: (root: string) => Promise<SkillsState | SkillsRefusal | null>
+  /** Refused when `folder` is not the folder that is open, or when `changes` is not what there is to do. */
+  addSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
+  /** Refused for the same reasons as `addSkills`. */
+  removeSkills: (root: string, folder: string, changes: SkillApproval[]) => Promise<SkillsResult>
   startAgentRun: () => Promise<AgentRunStartResult>
   stopAgentRun: (runId: string) => Promise<AgentRunActionResult>
   listAgentRuns: () => Promise<AgentRunList>
   acceptAgentRun: (runId: string) => Promise<AgentRunActionResult>
-  discardAgentRun: (runId: string) => Promise<AgentRunActionResult>
+  discardAgentRun: (
+    runId: string,
+    copyQuestionShown?: boolean,
+    discardToken?: string
+  ) => Promise<AgentRunActionResult>
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
+  /** The vendors with their login and models. */
+  chatOptions: () => Promise<AdapterDescriptor[]>
+  chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
+  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
+  stopChat: (chatId: string) => Promise<ChatResult>
+  /** Stops every turn. A window that closes or reloads takes the chat with it, so nobody could answer or stop them. */
+  stopAllChats: () => void
+  answerChat: (request: ChatAnswerRequest) => Promise<ChatResult>
+  chatAgent: (chatId: string) => Promise<ChatAgentResult>
+  onChatEvent: (listener: (event: ChatEvent) => void) => void
 }
 
 type Pending = {
@@ -61,18 +114,41 @@ type Pending = {
 const REQUEST_TIMEOUT_MS = 5000
 const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
+const CHAT_FORGOTTEN =
+  'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
 const HOST_RESTART_TRIES = 3
-const STOP_TIMEOUT_MS = 8000
+
+/** What a host started, as it last reported it. */
+type HostProcesses = {
+  tag: string
+  host: ProcessRoot | null
+  agents: ProcessRoot[]
+  /** The exit of the host was reported. */
+  exited: boolean
+}
+
+function isProcessRoot(value: unknown): value is ProcessRoot {
+  const root = value as ProcessRoot | null | undefined
+  return typeof root?.pid === 'number' && typeof root.startedAt === 'number'
+}
 
 export function createHostRuntime(options: {
-  fork: () => HostChild
+  /** The tag goes into the environment of the host, and everything that the host starts gets it from there. */
+  fork: (tag: string) => HostChild
   createChannel?: () => { port1: MessagePortMain; port2: MessagePortMain }
+  /** Kills the agents that a host left behind when it crashed or did not stop in time. */
+  endProcesses?: (target: ProcessTarget, timeoutMs: number) => Promise<EndResult>
 }): HostRuntime {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
   let stopped = false
   let stopping: Promise<void> = Promise.resolve()
+  /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
+  let restarting: Promise<void> | null = null
+  let processes: HostProcesses = { tag: '', host: null, agents: [], exited: false }
   let openRoot: string | null = null
+  /** Where each opened path led at that time, by path. */
+  const openedFolders = new Map<string, string>()
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
   const lateOpens = new Map<string, (root: string) => void>()
@@ -82,6 +158,20 @@ export function createHostRuntime(options: {
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
   const agentRunListeners = new Set<(list: AgentRunList) => void>()
+  const chatListeners = new Set<(event: ChatEvent) => void>()
+  /** The session of each chat turn that is running, by chat id. */
+  const chatTurns = new Map<string, string>()
+  /** The last session of each chat that the running host knows, by chat id. */
+  const knownChats = new Map<string, string>()
+  /**
+   * How many sends of each chat the host has not answered, for example while the login is checked. The next send can
+   * begin before the last one is answered.
+   */
+  const startingChats = new Map<string, number>()
+  /** The runs of the last list that a host sent. */
+  let lastRuns: AgentRunList['runs'] = []
+  /** The run of each Accept without an answer. The last list can be older than such an Accept. */
+  const openAccepts = new Set<{ runId: string }>()
 
   const createChannel =
     options.createChannel ??
@@ -96,6 +186,44 @@ export function createHostRuntime(options: {
     }
     pending.clear()
     lateOpens.clear()
+  }
+
+  function publishChat(payload: ChatEvent): void {
+    const { chatId, event } = payload
+    if (event.type === 'session.started') {
+      chatTurns.set(chatId, event.sessionId)
+      knownChats.set(chatId, event.sessionId)
+    } else if (event.type === 'chat.released') {
+      knownChats.delete(chatId)
+    } else if (event.type === 'session.ended') {
+      chatTurns.delete(chatId)
+    }
+    for (const listener of chatListeners) {
+      listener(payload)
+    }
+  }
+
+  /** A host that exits cannot report the end of its turns, and the chat would wait for it forever. */
+  function endChatTurns(): void {
+    for (const [chatId, sessionId] of [...chatTurns]) {
+      publishChat({
+        chatId,
+        event: {
+          type: 'session.ended',
+          sessionId,
+          reason: 'error',
+          error: 'The host stopped before the turn finished. The edits so far are in the run list.'
+        }
+      })
+    }
+  }
+
+  /** The next host knows none of these chats, but the window still shows their messages. */
+  function noteForgottenChats(): void {
+    for (const [chatId, sessionId] of knownChats) {
+      publishChat({ chatId, event: { type: 'warning', sessionId, message: CHAT_FORGOTTEN } })
+    }
+    knownChats.clear()
   }
 
   function handleHostMessage(message: unknown): void {
@@ -132,14 +260,25 @@ export function createHostRuntime(options: {
         }
       }
       if (event?.type === 'agent-run.updated' && isAgentRunList(event.payload)) {
+        lastRuns = event.payload.runs
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
+      }
+      if (event?.type === 'chat.event' && isChatEvent(event.payload)) {
+        publishChat(event.payload)
       }
       return
     }
 
     if (typeof envelope.id === 'string') {
+      const answer = envelope as HostResponse
+      if ((answer.type === 'project.opened' || answer.type === 'project.state') && answer.root && answer.canonicalRoot) {
+        openedFolders.set(answer.root, answer.canonicalRoot)
+      }
+      if (answer.type === 'agent-run.state') {
+        lastRuns = answer.runs
+      }
       const waiter = pending.get(envelope.id)
       if (waiter) {
         pending.delete(envelope.id)
@@ -159,8 +298,57 @@ export function createHostRuntime(options: {
     }
   }
 
+  /** An agent runs on when its host is gone, so it is ended here. */
+  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<void> {
+    if (!options.endProcesses) {
+      return
+    }
+    // The host is a child of this process, which holds it until its exit is reported. That can happen during the call.
+    const host = left.host
+      ? [
+          {
+            ...left.host,
+            get ended() {
+              return left.exited
+            },
+            get held() {
+              return !left.exited
+            }
+          }
+        ]
+      : []
+    const target = { roots: [...host, ...left.agents], tags: [`${HOST_TAG}=${left.tag}`] }
+    const result = await options.endProcesses(target, timeoutMs).catch((): EndResult => 'unknown')
+    if (result !== 'gone') {
+      console.error('Carbonide could not confirm that every agent of the last host has ended.')
+    }
+  }
+
+  function restart(): void {
+    if (stopped) {
+      return
+    }
+    spawn()
+    const root = openRoot
+    if (root) {
+      void openProject(root).catch(() => {
+        // openProject already syncs openRoot with the host when it can.
+      })
+    }
+  }
+
   function spawn(): void {
-    const nextChild = options.fork()
+    const tag = randomUUID()
+    const nextChild = options.fork(tag)
+    const started: HostProcesses = { tag, host: null, agents: [], exited: false }
+    processes = started
+    nextChild.on('message', (message) => {
+      const report = message as { type?: unknown; host?: unknown; agents?: unknown } | null | undefined
+      if (report?.type === HOST_MESSAGE.processes && isProcessRoot(report.host) && Array.isArray(report.agents)) {
+        started.host = report.host
+        started.agents = report.agents.filter(isProcessRoot)
+      }
+    })
     const channel = createChannel()
     child = nextChild
     port = channel.port2
@@ -170,29 +358,50 @@ export function createHostRuntime(options: {
     port.start()
     nextChild.postMessage({ type: 'carbonide.host.port' }, [channel.port1])
     nextChild.on('exit', () => {
+      started.exited = true
       if (child !== nextChild) {
         return
       }
       child = null
       port = null
       rejectPending(new Error(HOST_EXITED))
-      if (!stopped) {
-        spawn()
-        const root = openRoot
-        if (root) {
-          void openProject(root).catch(() => {
-            // openProject already syncs openRoot with the host when it can.
-          })
-        }
+      endChatTurns()
+      noteForgottenChats()
+      if (!options.endProcesses) {
+        restart()
+        return
       }
+      // The next host lets the user accept and discard these runs, so no agent may still write in them.
+      restarting = endLeftovers(started, CRASH_END_MS).then(() => {
+        restarting = null
+        restart()
+      })
     })
+  }
+
+  async function stopHost(ending: HostChild, left: HostProcesses): Promise<void> {
+    const code = await new Promise<number | null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), HOST_STOP_TIMEOUT_MS)
+      ending.on('exit', (exitCode) => {
+        clearTimeout(timer)
+        resolve(exitCode)
+      })
+      ending.postMessage({ type: HOST_MESSAGE.shutdown })
+    })
+    // A host exits with 0 only when it saw that all of its processes are gone.
+    if (code !== 0) {
+      await endLeftovers(left, LEFTOVER_END_MS)
+    }
+    if (code === null) {
+      ending.kill()
+    }
   }
 
   function timeoutFor(type: HostRequest['type']): number | null {
     if (type === 'project.open' || type === 'graph.get') {
       return GRAPH_TIMEOUT_MS
     }
-    if (type.startsWith('agent-run.')) {
+    if (type.startsWith('agent-run.') || type.startsWith('chat.') || type.startsWith('skills.')) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
       // The request still ends when the host exits.
       return null
@@ -202,7 +411,9 @@ export function createHostRuntime(options: {
 
   function request(payload: HostRequest): Promise<HostResponse> {
     if (!port) {
-      return Promise.reject(new Error('Host process is not running'))
+      return restarting
+        ? restarting.then(() => request(payload))
+        : Promise.reject(new Error('Host process is not running'))
     }
 
     return new Promise((resolve, reject) => {
@@ -230,9 +441,25 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function readProject(): Promise<string | null> {
+  async function readProject(): Promise<ProjectSnapshot> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
-    return response.type === 'project.state' ? response.root : null
+    return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
+  }
+
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatSendResult> {
+    const response = await request(payload)
+    return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
+  }
+
+  async function changeSkills(payload: SkillsHostRequest): Promise<SkillsResult> {
+    const response = await request({ ...payload, id: randomUUID() })
+    return response.type === 'skills.done'
+      ? response.result
+      : { ok: false, changed: [], error: 'The host could not change the files.' }
+  }
+
+  function stopChat(chatId: string): Promise<ChatResult> {
+    return requestChat({ id: randomUUID(), type: 'chat.stop', chatId })
   }
 
   async function listAgentRuns(): Promise<AgentRunList> {
@@ -244,10 +471,15 @@ export function createHostRuntime(options: {
    * Accept and Discard are saved before they change anything, and a restarted host finishes them. So when the
    * host exits before it answers, its new run list says what happened.
    */
-  async function settleAgentRun(type: 'agent-run.accept' | 'agent-run.discard', runId: string): Promise<AgentRunActionResult> {
-    const action = type === 'agent-run.accept' ? 'accept' : 'discard'
+  async function settleAgentRun(
+    work:
+      | { type: 'agent-run.accept' }
+      | { type: 'agent-run.discard'; copyQuestionShown: boolean; discardToken?: string },
+    runId: string
+  ): Promise<AgentRunActionResult> {
+    const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
     try {
-      const response = await request({ id: randomUUID(), type, runId })
+      const response = await request({ ...work, id: randomUUID(), runId })
       if (response.type === 'agent-run.accepted') {
         return { ok: true, run: response.run }
       }
@@ -255,7 +487,13 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
+        const { error, asksAboutCopy, discardToken } = response
+        return {
+          ok: false,
+          error,
+          ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
+          ...(discardToken ? { discardToken } : {})
+        }
       }
       return { ok: false, error: `The host could not ${action} the agent run.` }
     } catch (error) {
@@ -263,6 +501,11 @@ export function createHostRuntime(options: {
         throw error
       }
     }
+    // The new host has not sent a list yet, so this is what was known before the exit.
+    const lastRun = lastRuns.find((entry) => entry.id === runId)
+    const wasSettled = lastRun?.settled === 'accepted' || lastRun?.settled === 'discarded'
+    const noAcceptStarted =
+      lastRun?.acceptStarted === false && ![...openAccepts].some((accept) => accept.runId === runId)
     for (let tries = 0; tries < HOST_RESTART_TRIES && !stopped; tries += 1) {
       let response: HostResponse
       try {
@@ -281,10 +524,22 @@ export function createHostRuntime(options: {
         }
       }
       if (!run) {
-        return { ok: true, run: null }
+        // The new host can also have finished an Accept of this run, and the edits are then in the project.
+        // When the run was already settled, only its removal was left, so nothing is unknown.
+        return action === 'accept' || wasSettled || noAcceptStarted
+          ? { ok: true, run: null }
+          : { ok: false, error: RUN_NOT_AVAILABLE }
+      }
+      if (action === 'discard' && run.settled === 'accepted') {
+        const next =
+          run.backups.length === 0
+            ? 'Choose Remove copy to remove the isolated copy.'
+            : `Choose ${run.copyKept ? 'Remove copy' : 'Dismiss'} to remove it from the list. This keeps the backups.`
+        return { ok: false, error: `The edits of this run were already applied, so it was not discarded. ${next}` }
       }
       if (run.settled === (action === 'accept' ? 'accepted' : 'discarded')) {
-        if (!run.copyLeft) {
+        // A copy with newer edits is kept on purpose, and the run list says so.
+        if (!run.copyLeft || run.copyKept) {
           return { ok: true, run }
         }
         const done = action === 'accept' ? 'The edits were applied' : 'This run was discarded'
@@ -315,7 +570,7 @@ export function createHostRuntime(options: {
   async function openProject(
     path: string,
     onLateOpen?: (root: string) => void
-  ): Promise<{ ok: true; root: string } | { ok: false; error: string; code?: string }> {
+  ): Promise<HostOpenResult> {
     const id = randomUUID()
     try {
       const response = await request({
@@ -326,11 +581,11 @@ export function createHostRuntime(options: {
       })
       if (response.type === 'project.opened') {
         openRoot = response.root
-        return { ok: true, root: response.root }
+        return { ok: true, root: response.root, folder: response.folder }
       }
       if (response.type === 'project.rejected') {
         try {
-          openRoot = await readProject()
+          openRoot = (await readProject()).root
         } catch {
           // Keep the remembered root if the host cannot say what is still open.
         }
@@ -345,7 +600,7 @@ export function createHostRuntime(options: {
       }
       lateOpens.set(id, (root) => onLateOpen?.(root))
       try {
-        openRoot = await readProject()
+        openRoot = (await readProject()).root
       } catch {
         // Keep the remembered root if the follow-up lookup also fails.
       }
@@ -356,7 +611,7 @@ export function createHostRuntime(options: {
   return {
     start: () => {
       stopped = false
-      if (!child) {
+      if (!child && !restarting) {
         spawn()
       }
     },
@@ -367,17 +622,9 @@ export function createHostRuntime(options: {
       port = null
       rejectPending(new Error('Host process stopped'))
       if (ending) {
-        stopping = new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            ending.kill()
-            resolve()
-          }, STOP_TIMEOUT_MS)
-          ending.on('exit', () => {
-            clearTimeout(timer)
-            resolve()
-          })
-          ending.postMessage({ type: HOST_MESSAGE.shutdown })
-        })
+        stopping = stopHost(ending, processes)
+      } else if (restarting) {
+        stopping = restarting
       }
       return stopping
     },
@@ -390,6 +637,7 @@ export function createHostRuntime(options: {
     },
     openProject,
     getProject: readProject,
+    openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
     },
@@ -413,6 +661,12 @@ export function createHostRuntime(options: {
     onBriefsUpdated: (listener) => {
       briefsUpdatedListeners.add(listener)
     },
+    checkSkills: async (root) => {
+      const response = await request({ id: randomUUID(), type: 'skills.check', root })
+      return response.type === 'skills.state' ? response.state : { error: SKILLS_CHECK_FAILED }
+    },
+    addSkills: (root, folder, changes) => changeSkills({ type: 'skills.add', root, folder, changes }),
+    removeSkills: (root, folder, changes) => changeSkills({ type: 'skills.remove', root, folder, changes }),
     startAgentRun: async () => {
       const response = await request({ id: randomUUID(), type: 'agent-run.start' })
       if (response.type === 'agent-run.started') {
@@ -434,10 +688,60 @@ export function createHostRuntime(options: {
       return { ok: false, error: 'The host could not stop the agent run.' }
     },
     listAgentRuns,
-    acceptAgentRun: (runId) => settleAgentRun('agent-run.accept', runId),
-    discardAgentRun: (runId) => settleAgentRun('agent-run.discard', runId),
+    acceptAgentRun: async (runId) => {
+      const accept = { runId }
+      openAccepts.add(accept)
+      try {
+        return await settleAgentRun({ type: 'agent-run.accept' }, runId)
+      } finally {
+        openAccepts.delete(accept)
+      }
+    },
+    discardAgentRun: (runId, copyQuestionShown = false, discardToken) =>
+      settleAgentRun({ type: 'agent-run.discard', copyQuestionShown, discardToken }, runId),
     onAgentRunsUpdated: (listener) => {
       agentRunListeners.add(listener)
+    },
+    chatOptions: async () => {
+      const response = await request({ id: randomUUID(), type: 'chat.options' })
+      const adapters = response.type === 'chat.options' ? response.adapters.filter(isAdapterDescriptor) : []
+      // The test agent is not a vendor, so nobody can choose it.
+      return adapters.filter(({ provider }) => isVendorProvider(provider))
+    },
+    chatLimits: async ({ provider, model }) => {
+      const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })
+      return response.type === 'chat.limits' ? response.windows : []
+    },
+    sendChat: async (chat) => {
+      startingChats.set(chat.chatId, (startingChats.get(chat.chatId) ?? 0) + 1)
+      try {
+        return await requestChat({ ...chat, id: randomUUID(), type: 'chat.send' })
+      } finally {
+        const left = (startingChats.get(chat.chatId) ?? 1) - 1
+        if (left > 0) {
+          startingChats.set(chat.chatId, left)
+        } else {
+          startingChats.delete(chat.chatId)
+        }
+      }
+    },
+    stopChat,
+    stopAllChats: () => {
+      for (const chatId of new Set([...startingChats.keys(), ...chatTurns.keys()])) {
+        stopChat(chatId).catch(() => {
+          // A host that is gone has no turn left to stop.
+        })
+      }
+    },
+    answerChat: (answer) => requestChat({ ...answer, id: randomUUID(), type: 'chat.answer' }),
+    chatAgent: async (chatId) => {
+      const response = await request({ id: randomUUID(), type: 'chat.agent', chatId })
+      return response.type === 'chat.agent'
+        ? response.result
+        : { ok: false, error: 'The host could not check the agents.' }
+    },
+    onChatEvent: (listener) => {
+      chatListeners.add(listener)
     }
   }
 }

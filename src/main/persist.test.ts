@@ -2,6 +2,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import type { CarbonideSettings } from '../shared/ipc'
+import { DEFAULT_CHAT_PREFERENCES, MAX_LIST_WIDTH } from '../shared/threads'
 import { readSettings, rememberOpenedProject, updateSettings, writeSettings } from './persist'
 
 describe('persist', () => {
@@ -11,24 +13,42 @@ describe('persist', () => {
       theme: 'graphite',
       lastProjectPath: null,
       recentProjects: [],
-      windowBounds: null
+      windowBounds: null,
+      chat: DEFAULT_CHAT_PREFERENCES,
+      chatView: { toolDisplay: 'all', announceMessages: false, announceSteps: false, titleStatus: false },
+      permissionModes: {},
+      delegateApprovals: {}
     })
   })
 
-  it('round-trips window bounds, theme, and last project path', () => {
+  it('round-trips window bounds, theme, last project path, and chat preferences', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
-    writeSettings(dir, {
+    const settings: CarbonideSettings = {
       theme: 'docs',
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
-    })
+      windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
+      chat: { ...DEFAULT_CHAT_PREFERENCES, listWidth: 300, listHidden: true, onLimit: 'snooze' },
+      chatView: { toolDisplay: 'zen', announceMessages: true, announceSteps: false, titleStatus: true },
+      permissionModes: { '/tmp/mini-next': { mode: 'accept-edits', folder: { ino: '1', birthtime: null } } },
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+    }
+    writeSettings(dir, settings)
 
-    expect(readSettings(dir)).toEqual({
-      theme: 'docs',
-      lastProjectPath: '/tmp/mini-next',
-      recentProjects: ['/tmp/mini-next'],
-      windowBounds: { x: 12, y: 24, width: 1400, height: 900 }
+    expect(readSettings(dir)).toEqual(settings)
+    expect(updateSettings(dir, { theme: 'graphite' }).chat).toEqual(settings.chat)
+  })
+
+  it('keeps valid chat preferences next to wrong ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    writeFileSync(
+      join(dir, 'carbonide-state.json'),
+      JSON.stringify({ chat: { listWidth: 9000, onLimit: 'later', titles: { model: 'small', endpoint: 3 } } })
+    )
+    expect(readSettings(dir).chat).toEqual({
+      ...DEFAULT_CHAT_PREFERENCES,
+      listWidth: MAX_LIST_WIDTH,
+      titles: { ...DEFAULT_CHAT_PREFERENCES.titles, model: 'small' }
     })
   })
 
@@ -44,6 +64,27 @@ describe('persist', () => {
     const next = rememberOpenedProject(dir, '/tmp/two')
     expect(next.lastProjectPath).toBe('/tmp/two')
     expect(next.recentProjects).toEqual(['/tmp/two', '/tmp/one'])
+  })
+
+  it('keeps the chat preferences when something else is saved, and drops damaged ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    const lastChoice = { provider: 'codex' as const, model: 'gpt', effort: 'high' }
+    const custom = { provider: 'claude' as const, id: 'claude-next', label: 'Next' }
+    updateSettings(dir, {
+      chat: {
+        ...DEFAULT_CHAT_PREFERENCES,
+        lastChoice,
+        projectChoices: { '/tmp/one': { provider: 'claude' }, '/tmp/two': { provider: 'gone' as 'claude' } },
+        customModels: [custom, { ...custom, id: '' }]
+      }
+    })
+    rememberOpenedProject(dir, '/tmp/one')
+    expect(updateSettings(dir, { theme: 'docs' }).chat).toEqual({
+      ...DEFAULT_CHAT_PREFERENCES,
+      lastChoice,
+      projectChoices: { '/tmp/one': { provider: 'claude' } },
+      customModels: [custom]
+    })
   })
 
   it('updates only the patched theme', () => {

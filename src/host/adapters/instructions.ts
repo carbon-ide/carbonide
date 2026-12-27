@@ -5,6 +5,8 @@ import { containedPath, readContainedFile } from '../contained-file'
 
 const ROOT_FILES = ['AGENTS.md', 'CLAUDE.md', '.claude/CLAUDE.md', 'CLAUDE.local.md', 'AGENT.md'] as const
 const RULE_DIRS = ['.claude/rules', '.cursor/rules'] as const
+/** Carbonide's own skills. No vendor looks in this folder, so the session is told where they are. */
+const SKILL_FILES = ['.carbon/skills/initialize/SKILL.md', '.carbon/skills/update/SKILL.md'] as const
 const MAX_FILE_BYTES = 256_000
 const MAX_FILES = 32
 
@@ -60,6 +62,22 @@ function collectRuleFiles(root: string, relativeDir: string, budget: number): In
   return files
 }
 
+/** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
+function loadSkillPointer(root: string, path: string): InstructionFile | null {
+  const loaded = readBoundedFile(root, join(root, path))
+  const header = loaded && /^---\r?\n([\s\S]*?)\r?\n---/.exec(loaded.text)?.[1]
+  const name = header && /^name:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
+  const description = header && /^description:[ \t]*(\S.*)$/m.exec(header)?.[1]?.trim()
+  if (!name || !description) {
+    return null
+  }
+  return { path, text: `Skill "${name}": ${description}\nRead ${path} before you use this skill.` }
+}
+
+export function isSkillPointer(file: InstructionFile): boolean {
+  return (SKILL_FILES as readonly string[]).includes(file.path)
+}
+
 export function loadProjectInstructions(cwd: string): InstructionFile[] {
   const files: InstructionFile[] = []
   for (const name of ROOT_FILES) {
@@ -69,6 +87,12 @@ export function loadProjectInstructions(cwd: string): InstructionFile[] {
     const loaded = readBoundedFile(cwd, join(cwd, name))
     if (loaded) {
       files.push(loaded)
+    }
+  }
+  for (const path of SKILL_FILES) {
+    const skill = loadSkillPointer(cwd, path)
+    if (skill) {
+      files.push(skill)
     }
   }
   for (const dir of RULE_DIRS) {

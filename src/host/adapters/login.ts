@@ -59,6 +59,18 @@ export function windowsShimCommand(resolved: string, args: string[]): string {
   return `"${quoted.join(' ')}"`
 }
 
+export function isMissingCommand(error: NodeJS.ErrnoException): boolean {
+  return error.code === 'ENOENT' || isBlockedCommand(error)
+}
+
+/**
+ * Linux reports EACCES for a command that may not run, and also for one that is nowhere when it may not look into one
+ * of the PATH folders. Nothing tells the two apart.
+ */
+export function isBlockedCommand(error: NodeJS.ErrnoException): boolean {
+  return error.code === 'EACCES'
+}
+
 export function runVendorCommand(
   command: string,
   args: string[],
@@ -107,7 +119,8 @@ export function runVendorCommand(
         stdout,
         stderr,
         timedOut: false,
-        missing: error.code === 'ENOENT'
+        missing: isMissingCommand(error),
+        blocked: isBlockedCommand(error)
       })
     })
     child.on('close', (code) => {
@@ -174,17 +187,21 @@ function interpretStatus(provider: VendorProvider, result: CommandResult): boole
   return parseCursorStatus(result.stdout)
 }
 
-function missingHint(provider: VendorProvider, result: CommandResult | null): string {
-  if (result?.missing) {
-    if (provider === 'claude') {
-      return 'Install Claude and sign in with the vendor tool, then try again.'
-    }
-    if (provider === 'codex') {
-      return 'Install Codex and run `codex login`, then try again.'
-    }
-    return 'Install the Cursor agent CLI and sign in with the vendor tool, then try again.'
+const VENDOR_INSTALL: Record<VendorProvider, { name: string; install: string }> = {
+  claude: { name: 'Claude', install: 'Install Claude and sign in with the vendor tool, then try again.' },
+  codex: { name: 'Codex', install: 'Install Codex and run `codex login`, then try again.' },
+  cursor: {
+    name: 'The Cursor agent CLI',
+    install: 'Install the Cursor agent CLI and sign in with the vendor tool, then try again.'
   }
-  return VENDOR_LOGIN_HINTS[provider]
+}
+
+/** What to do about a vendor command that did not start. `blocked` means that the system refused to start it. */
+export function missingHint(provider: VendorProvider, blocked: boolean): string {
+  const { name, install } = VENDOR_INSTALL[provider]
+  return blocked
+    ? `${name} is not installed, or Carbonide is not allowed to run it. If it is installed, check its permissions. If not: ${install}`
+    : install
 }
 
 export async function detectVendorLogin(
@@ -218,7 +235,7 @@ export async function detectVendorLogin(
     return {
       provider,
       state: 'unavailable',
-      hint: missingHint(provider, result)
+      hint: missingHint(provider, result.blocked === true)
     }
   }
   return {
