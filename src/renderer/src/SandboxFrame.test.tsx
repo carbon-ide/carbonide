@@ -103,6 +103,35 @@ describe('SandboxFrame', () => {
     expect(onMessage).toHaveBeenCalledExactlyOnceWith({ type: 'other' }, expect.any(Function))
   })
 
+  it.each([
+    ['stays small for a page that is always higher than its frame', (frame: number) => frame + 24, 232],
+    ['stays small for a page that is a multiple of its frame', (frame: number) => frame * 1.2, 277],
+    ['fits a page that is partly as high as its frame', (frame: number) => 200 + frame / 2, 400],
+    ['fits a page with a height of its own', () => 500, 500]
+  ])('%s', (_what, heightIn, expected) => {
+    // Runs the script of the page in a frame that takes each height that the script asks for.
+    const [, script = ''] = /<script>([\s\S]*?)<\/script>/.exec(framePage('', readTheme())) ?? []
+    let observe: () => void = () => undefined
+    const view = { innerHeight: 160 }
+    const root = { getBoundingClientRect: () => ({ height: heightIn(view.innerHeight) }) }
+    const asked: number[] = []
+    const names = ['addEventListener', 'parent', 'document', 'ResizeObserver']
+    class Observer {
+      constructor(callback: () => void) {
+        observe = callback
+      }
+      observe(): void {}
+    }
+    const run = new Function('view', ...names, `with (view) {${script}}`)
+    const parent = { postMessage: ({ height }: { height: number }) => asked.push(height) }
+    run(view, () => undefined, parent, { documentElement: root }, Observer)
+    for (let count = 0; count < 50; count += 1) {
+      observe()
+      view.innerHeight = asked.at(-1) ?? view.innerHeight
+    }
+    expect(Math.abs(view.innerHeight - expected)).toBeLessThanOrEqual(2)
+  })
+
   it('follows the theme of the app', async () => {
     applyTheme(CARBONIDE_DARK)
     render(<SandboxFrame title="App" html="x" />)

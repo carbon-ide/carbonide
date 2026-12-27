@@ -28,9 +28,17 @@ addEventListener('message', ({ source, data }) => {
     for (const [name, value] of Object.entries(data.tokens)) style.setProperty(name, value)
   }
 })
+let frame = innerHeight
+let page = 0
+let loops = 0
 new ResizeObserver(() => {
-  const { height } = document.documentElement.getBoundingClientRect()
-  parent.postMessage({ type: 'carbonide.size', height: Math.ceil(height) }, '*')
+  const height = Math.ceil(document.documentElement.getBoundingClientRect().height)
+  if (height === page) return
+  // A page with a height such as 100vh and a margin grows with the frame each time, and never fits.
+  loops = innerHeight > frame && height - page >= innerHeight - frame ? loops + 1 : 0
+  frame = innerHeight
+  page = height
+  if (loops < 3) parent.postMessage({ type: 'carbonide.size', height }, '*')
 }).observe(document.documentElement)
 `
 
@@ -40,7 +48,7 @@ export function framePage(html: string, { dark, tokens }: FrameTheme): string {
   return [
     '<!doctype html><meta charset="utf-8">',
     `<style>:root { color-scheme: ${dark ? 'dark' : 'light'}; ${variables.join(' ')} }`,
-    'body { margin: 0; padding: 12px; background: var(--color-panel-background); color: var(--color-text); font: 13px/1.5 var(--font-ui); }',
+    'body { box-sizing: border-box; margin: 0; padding: 12px; background: var(--color-panel-background); color: var(--color-text); font: 13px/1.5 var(--font-ui); }',
     `img, svg, video { max-width: 100%; }</style><script>${HELPER}</script>`,
     html
   ].join('\n')
