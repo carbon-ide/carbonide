@@ -181,6 +181,8 @@ type HostProcesses = {
   tag: string
   host: ProcessRoot | null
   agents: ProcessRoot[]
+  /** The ids of the runs that existed when the host went away. Its agents can write in no other run. */
+  runs: Set<string>
   /** When the exit of the host was reported. */
   exitedAt?: number
   /** The window was told that the turns of this host ended, so nothing more from it is passed on. */
@@ -231,10 +233,10 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
-  let processes: HostProcesses = { tag: '', host: null, agents: [], released: false, tree: null }
+  let processes: HostProcesses = { tag: '', host: null, agents: [], runs: new Set(), released: false, tree: null }
   /**
    * Earlier hosts with agents that can still write, and how long the next look for them may take. The running host
-   * does not know these agents, so everything that touches an existing run is held back here.
+   * does not know these agents, so everything that touches a run from before is held back here.
    */
   const oldWriters = new Map<HostProcesses, number>()
   let checkingWriters: Promise<void> | null = null
@@ -270,6 +272,8 @@ export function createHostRuntime(options: {
   const heldMessages = new Set<{ chatId: string }>()
   /** The runs of the last list that a host sent. */
   let lastRuns: AgentRunList['runs'] = []
+  /** The last host that went away, until the next one has sent its first list. */
+  let beforeFirstList: HostProcesses | null = null
   /** The run of each Accept without an answer. The last list can be older than such an Accept. */
   const openAccepts = new Set<{ runId: string }>()
 
@@ -326,6 +330,14 @@ export function createHostRuntime(options: {
     knownChats.clear()
   }
 
+  /** A host lists the runs of all projects, first when it starts and then after each change. */
+  function takeRuns(runs: AgentRunList['runs']): void {
+    lastRuns = runs
+    // The first list only has runs from before that host, also one that the last host could not report any more.
+    runs.forEach(({ id }) => beforeFirstList?.runs.add(id))
+    beforeFirstList = null
+  }
+
   function handleHostMessage(message: unknown): void {
     if (!message || typeof message !== 'object') {
       return
@@ -360,7 +372,7 @@ export function createHostRuntime(options: {
         }
       }
       if (event?.type === 'agent-run.updated' && isAgentRunList(event.payload)) {
-        lastRuns = event.payload.runs
+        takeRuns(event.payload.runs)
         for (const listener of agentRunListeners) {
           listener(event.payload)
         }
@@ -380,7 +392,7 @@ export function createHostRuntime(options: {
         openedFolders.set(answer.root, answer.canonicalRoot)
       }
       if (answer.type === 'agent-run.state') {
-        lastRuns = answer.runs
+        takeRuns(answer.runs)
       }
       const waiter = pending.get(envelope.id)
       if (waiter) {
@@ -468,20 +480,28 @@ export function createHostRuntime(options: {
     }
   }
 
-  /** Whether an existing run may only be touched once `oldWritersEnded` says so. */
-  function mustLookFirst(): boolean {
-    return restarting !== null || oldWriters.size > 0
+  /** The earlier hosts whose agents can still write in the folder of this run. */
+  function writersIn(runId: string): HostProcesses[] {
+    return [...oldWriters.keys()].filter(({ runs }) => runs.has(runId))
   }
 
-  /** Resolves with false while an agent of an earlier host can still write in the folder of its run. */
-  async function oldWritersEnded(): Promise<boolean> {
+  /** The same for a message. One without a run, or with a finished or removed one, starts a new run. */
+  function writersBefore({ runId }: ChatSendRequest): HostProcesses[] {
+    const goesOn = lastRuns.some(({ id, settled }) => id === runId && settled === null)
+    return runId !== undefined && goesOn ? writersIn(runId) : []
+  }
+
+  /** Looks for the agents in the way, and resolves with the hosts whose agents can still write. */
+  async function writersLeft(inTheWay: () => HostProcesses[]): Promise<HostProcesses[]> {
     do {
       // After a crash it is only known who can still write once the processes were looked for.
       await restarting
-      // A look that takes longer goes on in the background, so the next try can use what it finds.
-      await atMost(CRASH_END_MS, endOldWriters())
+      if (inTheWay().length > 0) {
+        // A look that takes longer goes on in the background, so the next try can use what it finds.
+        await atMost(CRASH_END_MS, endOldWriters())
+      }
     } while (restarting)
-    return oldWriters.size === 0
+    return inTheWay()
   }
 
   function notice(text: string): void {
@@ -504,6 +524,8 @@ export function createHostRuntime(options: {
     child = null
     port = null
     processes.released = true
+    processes.runs = new Set(lastRuns.map(({ id }) => id))
+    beforeFirstList = processes
     rejectPending(new Error(HOST_EXITED))
     endChatTurns()
     noteForgottenChats()
@@ -555,7 +577,7 @@ export function createHostRuntime(options: {
   function spawn(): void {
     const tag = randomUUID()
     const nextChild = options.fork(tag)
-    const started: HostProcesses = { tag, host: null, agents: [], released: false, tree: null }
+    const started: HostProcesses = { tag, host: null, agents: [], runs: new Set(), released: false, tree: null }
     started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
@@ -721,15 +743,15 @@ export function createHostRuntime(options: {
 
   /** A message that goes on in an existing run must not put a second agent next to an old one. */
   async function sendMessage(chat: ChatSendRequest): Promise<ChatSendResult> {
-    if (chat.runId !== undefined && mustLookFirst()) {
+    if (restarting || writersBefore(chat).length > 0) {
       const held = { chatId: chat.chatId }
       heldMessages.add(held)
-      const ended = await oldWritersEnded()
+      const writers = await writersLeft(() => writersBefore(chat))
       if (!heldMessages.delete(held)) {
         return { ok: false, error: STOPPED }
       }
-      if (!ended) {
-        return { ok: false, error: oldAgentWrites([...oldWriters.keys()], 'the message was not sent') }
+      if (writers.length > 0) {
+        return { ok: false, error: oldAgentWrites(writers, 'the message was not sent') }
       }
     }
     return deliverChat(requestChat({ ...chat, id: randomUUID(), type: 'chat.send' }))
@@ -805,8 +827,11 @@ export function createHostRuntime(options: {
     runId: string
   ): Promise<AgentRunActionResult> {
     const action = work.type === 'agent-run.accept' ? 'accept' : 'discard'
-    if (mustLookFirst() && !(await oldWritersEnded())) {
-      return { ok: false, error: oldAgentWrites([...oldWriters.keys()], 'nothing was changed') }
+    if (restarting || writersIn(runId).length > 0) {
+      const writers = await writersLeft(() => writersIn(runId))
+      if (writers.length > 0) {
+        return { ok: false, error: oldAgentWrites(writers, 'nothing was changed') }
+      }
     }
     try {
       const response = await request({ ...work, id: randomUUID(), runId })

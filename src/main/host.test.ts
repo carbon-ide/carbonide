@@ -395,6 +395,28 @@ describe('createHostRuntime', () => {
     const host = { pid: 50, startedAt: 1 }
     const agent = { pid: 51, startedAt: 2 }
 
+    /** Sends the list of all runs, as a host does when it starts and after each change. */
+    function listRuns(port: FakePort | undefined, settled: Record<string, 'accepted' | null>): void {
+      const runs = Object.entries(settled).map(([id, state]) => ({
+        id,
+        projectRoot: '/tmp/project',
+        canonicalRoot: '/tmp/project',
+        cwd: `/tmp/runs/${id}/tree`,
+        isolation: 'copy',
+        warning: null,
+        status: 'review',
+        changed: [],
+        changes: [],
+        settled: state,
+        copyLeft: state !== null,
+        backups: [],
+        projectMissing: false
+      }))
+      port?.emit('message', {
+        data: { type: HOST_MESSAGE.event, event: { type: 'agent-run.updated', payload: { runs } } }
+      })
+    }
+
     function setup() {
       const children: FakeChild[] = []
       const ports: FakePort[] = []
@@ -436,6 +458,7 @@ describe('createHostRuntime', () => {
       })
       runtime.start()
       children[0]?.emit('message', { type: HOST_MESSAGE.processes, host, agents: [agent, { pid: 'none' }] })
+      listRuns(ports[0], { 'run-1': null, 'run-2': null })
       return {
         runtime,
         children,
@@ -641,6 +664,39 @@ describe('createHostRuntime', () => {
         finish('gone')
         await vi.advanceTimersByTimeAsync(0)
         expect(sentTypes(ports[1])).toEqual(['chat.send', 'chat.send'])
+      })
+
+      it('hold back only the runs from before the crash, and no message that starts a new run', async () => {
+        const { runtime, ports, endProcesses, finish } = crash()
+        finish('running')
+        await vi.waitFor(() => expect(ports).toHaveLength(2))
+        // The last host started run-3, but crashed before it could report it.
+        const before = { 'run-1': null, 'run-3': null }
+        listRuns(ports[1], before)
+        const message = { chatId: 'chat-new', root: '/tmp/project', folder: { ino: '1', birthtime: '1' }, prompt: 'Go' }
+        void runtime.sendChat(message)
+        listRuns(ports[1], { ...before, 'run-new': null })
+        // The second message of the new thread names the run that the first one started.
+        void runtime.sendChat({ ...message, runId: 'run-new' })
+        void runtime.acceptAgentRun('run-new')
+        const sent = ['chat.send', 'chat.send', 'agent-run.accept']
+        expect(sentTypes(ports[1])).toEqual(sent)
+        expect(endProcesses).toHaveBeenCalledTimes(1)
+
+        for (const runId of ['run-1', 'run-3']) {
+          const refused = runtime.sendChat({ ...message, chatId: runId, runId })
+          await vi.advanceTimersByTimeAsync(0)
+          finish('running')
+          await expect(refused).resolves.toMatchObject({ ok: false })
+        }
+        expect(sentTypes(ports[1])).toEqual(sent)
+
+        // One run was accepted, and its copy is still there. The other one was removed.
+        listRuns(ports[1], { 'run-1': 'accepted' })
+        void runtime.sendChat({ ...message, chatId: 'chat-1', runId: 'run-1' })
+        void runtime.sendChat({ ...message, chatId: 'chat-3', runId: 'run-3' })
+        expect(sentTypes(ports[1])).toEqual([...sent, 'chat.send', 'chat.send'])
+        expect(endProcesses).toHaveBeenCalledTimes(3)
       })
 
       it('let a stop take back a message that waits for the look', async () => {
