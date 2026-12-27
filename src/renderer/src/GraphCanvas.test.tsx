@@ -621,11 +621,12 @@ describe('briefs on cards', () => {
   describe('actions', () => {
     const MISSING: NodeBrief = { status: 'missing', line: null }
     const actions = (canAsk = true) => ({ canAsk, ask: vi.fn<BriefActions['ask']>(), confirm: vi.fn<BriefActions['confirm']>() })
-    const withActions = (briefs: BriefSnapshot, briefActions: BriefActions) => (
+    const withActions = (briefs: BriefSnapshot, briefActions: BriefActions, waiting?: ReadonlySet<string>) => (
       <div style={{ width: 800, height: 600 }}>
         <GraphCanvas
           snapshot={graphWithDoc(null)}
           briefs={briefs}
+          waitingBriefs={waiting}
           briefActions={briefActions}
           layout={LAYOUT}
           onLayoutChange={vi.fn()}
@@ -639,13 +640,13 @@ describe('briefs on cards', () => {
       const { rerender } = render(withActions(briefsOf({ ...page, 'cap:api': MISSING, 'file:lib/greet.ts': MISSING }), does))
       // The route and its file have one brief.
       fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 4 briefs' }))
-      expect(does.ask).toHaveBeenLastCalledWith({ scope: 'canvas', ids: expect.arrayContaining(['cap:api', PAGE]) })
+      expect(does.ask).toHaveBeenLastCalledWith(expect.arrayContaining(['cap:api', PAGE]))
       expect(screen.queryByRole('button', { name: /this brief/ })).not.toBeInTheDocument()
 
       await openPageFile()
       expect(screen.getByRole('button', { name: 'Ask agent to update 2 briefs' })).toBeInTheDocument()
       fireEvent.click(screen.getByRole('button', { name: 'Ask agent for this brief' }))
-      expect(does.ask).toHaveBeenLastCalledWith({ scope: 'card', ids: ['file:app/page.tsx'] })
+      expect(does.ask).toHaveBeenLastCalledWith(['file:app/page.tsx'])
 
       rerender(withActions(briefsOf({}), does))
       expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
@@ -657,7 +658,23 @@ describe('briefs on cards', () => {
       await openPageFile()
       fireEvent.click(screen.getByText('Page'))
       fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' }))
-      expect(does.ask.mock.lastCall?.[0].ids[0]).toBe(PAGE)
+      expect(does.ask.mock.lastCall?.[0][0]).toBe(PAGE)
+    })
+
+    it('counts only what does not wait for Accept, and says when all of it does', async () => {
+      const briefs = briefsOf({ 'cap:pages': MISSING, 'file:lib/greet.ts': MISSING })
+      const does = actions()
+      const pages = '.carbon/briefs/groups/cap/pages.json'
+      const { rerender } = render(withActions(briefs, does, new Set([pages])))
+      expect(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' })).toBeInTheDocument()
+      expect(screen.queryByText('Briefs wait for Accept')).not.toBeInTheDocument()
+
+      rerender(withActions(briefs, does, new Set([pages, '.carbon/briefs/files/lib/greet.ts.json'])))
+      expect(screen.getByText('Briefs wait for Accept')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+      rerender(withActions(briefs, does))
+      expect(screen.getByRole('button', { name: 'Ask agent to update 2 briefs' })).toBeInTheDocument()
     })
 
     it("offers Still correct for a stale line, also a person's and without an agent, but asks for neither", async () => {

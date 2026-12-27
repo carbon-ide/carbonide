@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NodeBrief } from './briefs'
-import { MAX_REQUEST_FILES, briefRequest } from './brief-request'
+import { MAX_REQUEST_FILES, allBriefsWait, briefRequest } from './brief-request'
 import type { Graph, GraphNode } from './graph'
 
 const MISSING: NodeBrief = { status: 'missing', line: null }
@@ -38,7 +38,7 @@ function lines(prompt: string | undefined): string[] {
 describe('briefRequest', () => {
   it('names the skill, the file and only the symbols that need a brief', () => {
     const request = briefRequest(GREET, { [FILE]: STALE, [HI]: MISSING, [BYE]: CURRENT }, [FILE, HI, BYE])
-    expect(request).toMatchObject({ count: 2, covered: 2, keys: ['file:lib/greet.ts'] })
+    expect(request).toMatchObject({ count: 2, covered: 2 })
     expect(request?.prompt).toContain('.carbon/skills/initialize/SKILL.md')
     expect(lines(request?.prompt)).toEqual(['- File "lib/greet.ts": the file itself and the symbol "greet"'])
     expect(request?.prompt).not.toContain('Old words')
@@ -74,7 +74,7 @@ describe('briefRequest', () => {
     const graph = graphOf([fileNode('logo.png'), fileNode('data.json'), fileNode('site.css')])
     const ids = graph.nodes.map((node) => node.id)
     const request = briefRequest(graph, Object.fromEntries(ids.map((id) => [id, MISSING])), ids)
-    expect(request?.keys).toEqual(['file:site.css'])
+    expect(lines(request?.prompt)).toEqual(['- File "site.css": the file itself'])
   })
 
   it('takes 20 files in the given order, and the next ones when asked again', () => {
@@ -83,17 +83,29 @@ describe('briefRequest', () => {
     const ids = ['file:f24.ts', ...graph.nodes.map((node) => node.id)]
     const first = briefRequest(graph, briefs, ids)
     expect(first).toMatchObject({ count: 25, covered: MAX_REQUEST_FILES })
-    expect(first?.keys.slice(0, 2)).toEqual(['file:f24.ts', 'file:f00.ts'])
-    expect(lines(first?.prompt)).toHaveLength(20)
+    const files = (prompt: string | undefined): string[] => lines(prompt).map((line) => line.split('"')[1] ?? '')
+    const asked = files(first?.prompt)
+    expect(asked.slice(0, 2)).toEqual(['f24.ts', 'f00.ts'])
+    expect(asked).toHaveLength(20)
 
-    const second = briefRequest(graph, briefs, ids, new Set(first?.keys))
-    // The ones that were asked for do not fill it up, because their briefs can be waiting for the Accept.
-    expect(second?.keys).toEqual(['file:f19.ts', 'file:f20.ts', 'file:f21.ts', 'file:f22.ts', 'file:f23.ts'])
-    expect(second).toMatchObject({ count: 25, covered: 5 })
-    expect(second?.pending).toHaveLength(25)
+    // The briefs of the first request wait for the Accept.
+    const waiting = new Set(asked.map((path) => `.carbon/briefs/files/${path}.json`))
+    const second = briefRequest(graph, briefs, ids, waiting)
+    expect(files(second?.prompt)).toEqual(['f19.ts', 'f20.ts', 'f21.ts', 'f22.ts', 'f23.ts'])
+    expect(second).toMatchObject({ count: 5, covered: 5 })
+  })
 
-    const third = briefRequest(graph, briefs, ids, new Set([...(first?.keys ?? []), ...(second?.keys ?? [])]))
-    expect(third?.keys).toEqual(first?.keys)
+  it('leaves out a file and a group whose brief files wait, and says when nothing else is left', () => {
+    const briefs = { [FILE]: MISSING, [HI]: MISSING, 'cap:pages': MISSING }
+    const ids = [FILE, HI, 'cap:pages']
+    const file = '.carbon/briefs/files/lib/greet.ts.json'
+    const group = '.carbon/briefs/groups/cap/pages.json'
+    expect(briefRequest(GREET, briefs, ids, new Set([file]))).toMatchObject({ count: 1, covered: 1 })
+    expect(briefRequest(GREET, briefs, ids, new Set([group]))).toMatchObject({ count: 2, covered: 2 })
+    expect(allBriefsWait(GREET, briefs, ids, new Set([group]))).toBe(false)
+    expect(briefRequest(GREET, briefs, ids, new Set([file, group]))).toBeNull()
+    expect(allBriefsWait(GREET, briefs, ids, new Set([file, group]))).toBe(true)
+    expect(allBriefsWait(GREET, {}, ids, new Set([file, group]))).toBe(false)
   })
 
   it('writes a name so that it cannot pass for a line of the request', () => {

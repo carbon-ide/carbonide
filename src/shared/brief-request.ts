@@ -1,3 +1,4 @@
+import { briefFileOf } from './brief-paths'
 import type { NodeBrief } from './briefs'
 import { groupMembers, type Graph } from './graph'
 import { SKILL_PATHS } from './skills'
@@ -14,10 +15,6 @@ export type BriefRequest = {
   count: number
   /** How many of them are in this request. */
   covered: number
-  /** Names what this request asks for. Passed as `asked` to the next one, they wait there until nothing else is left. */
-  keys: string[]
-  /** Like `keys`, for everything that needs a brief, also what does not fit in this request. */
-  pending: string[]
   prompt: string
 }
 
@@ -61,13 +58,14 @@ function intro(): string {
 /**
  * The request to an agent for the briefs of these cards, in this order, or null when none of them needs one. It has only
  * paths and names, and never code. A line that a person wrote is left out, because agents do not change it. So is what
- * git ignores, because the copy that an agent works in does not have it.
+ * git ignores, because the copy that an agent works in does not have it. `waiting` has the brief files that wait for the
+ * user to accept or discard them. Their source files and groups are left out and not counted.
  */
 export function briefRequest(
   graph: Graph,
   briefs: Readonly<Record<string, NodeBrief>>,
   ids: Iterable<string>,
-  asked: ReadonlySet<string> = new Set()
+  waiting: ReadonlySet<string> = new Set()
 ): BriefRequest | null {
   const nodes = new Map(graph.nodes.map((node) => [node.id, node]))
   const groups = new Map(graph.groups.map((group) => [group.id, group]))
@@ -83,6 +81,9 @@ export function briefRequest(
     if (file === null ? !groups.has(id) : !BRIEFED_FILE.test(file)) {
       continue
     }
+    if (waiting.has(briefFileOf(file === null ? { kind: 'group', id } : { kind: 'file', path: file }))) {
+      continue
+    }
     const symbol = node?.symbol ?? null
     const target: Target = { file, group: file === null ? id : null, symbols: [] }
     const known = targets.get(keyOf(target)) ?? target
@@ -93,19 +94,15 @@ export function briefRequest(
     targets.set(keyOf(known), known)
   }
 
-  const listed = [...targets].map(([key, target]) => ({
-    key,
+  const listed = [...targets.values()].map((target) => ({
     size: target.symbols.length,
     line: describe(target, members, groups.get(target.group ?? '')?.kind === 'feat')
   }))
   // One that can never fit would keep the count above zero for good.
   const fitting = listed.filter(({ line }) => line.length <= MAX_REQUEST_LENGTH)
-  // The agent can have written the briefs that were asked for, with only the Accept missing. So they do not fill up a
-  // request for others.
-  const others = fitting.filter(({ key }) => !asked.has(key))
   const chosen: typeof fitting = []
   let length = 0
-  for (const entry of others.length > 0 ? others : fitting) {
+  for (const entry of fitting) {
     length += entry.line.length + 1
     if (chosen.length === MAX_REQUEST_FILES || length > MAX_REQUEST_LENGTH + 1) {
       break
@@ -119,8 +116,16 @@ export function briefRequest(
   return {
     count: total(fitting),
     covered: total(chosen),
-    keys: chosen.map(({ key }) => key),
-    pending: fitting.map(({ key }) => key),
     prompt: `${intro()}\n\n${chosen.map(({ line }) => line).join('\n')}`
   }
+}
+
+/** Whether there is nothing to ask for only because all of it is in brief files that wait for the user. */
+export function allBriefsWait(
+  graph: Graph,
+  briefs: Readonly<Record<string, NodeBrief>>,
+  ids: readonly string[],
+  waiting: ReadonlySet<string>
+): boolean {
+  return waiting.size > 0 && !briefRequest(graph, briefs, ids, waiting) && briefRequest(graph, briefs, ids) !== null
 }

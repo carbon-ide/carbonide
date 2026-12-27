@@ -1,4 +1,5 @@
 import type { AgentRunSnapshot, ChangedLines } from '../../../shared/agent-runs'
+import { BRIEFS_DIR } from '../../../shared/brief-paths'
 
 /** A file that one run of an agent changed and that waits for a review. */
 export type ChangedFile = {
@@ -48,6 +49,12 @@ export function changesToReview(runs: AgentRunSnapshot[], root: string | null): 
     }
   }
   return changed
+}
+
+/** The brief files that agents wrote and that wait for a review. */
+export function briefsToReview(changes: FileChanges): ReadonlySet<string> {
+  const written = [...changes].filter(([path, made]) => path.startsWith(`${BRIEFS_DIR}/`) && made.some((change) => !change.deleted))
+  return new Set(written.map(([path]) => path))
 }
 
 const { compare } = new Intl.Collator('en', { numeric: true })

@@ -10,6 +10,7 @@ import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
 import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
   type BriefSnapshot,
   type CarbonideSettings,
   type GraphSnapshot,
@@ -73,7 +74,7 @@ vi.mock('./GraphCanvas', () => ({
           <button
             type="button"
             onClick={() =>
-              briefActions.ask({ scope: 'canvas', ids: [...snapshot.graph.groups, ...snapshot.graph.nodes].map(({ id }) => id) })
+              briefActions.ask([...snapshot.graph.groups, ...snapshot.graph.nodes].map(({ id }) => id))
             }
           >
             Ask for briefs
@@ -1008,7 +1009,7 @@ describe('ProductWindow', () => {
       expect(chat.send).toHaveBeenCalledTimes(2)
     })
 
-    it('covers the next files when the user asks again', async () => {
+    it('leaves out what waits for Accept, and asks for it again after Discard', async () => {
       const { user, chat, update } = await openWithAgent()
       const paths = Array.from({ length: 25 }, (_, index) => `lib/f${String(index).padStart(2, '0')}.ts`)
       const node = SAMPLE_GRAPH.graph.nodes[2]!
@@ -1031,14 +1032,51 @@ describe('ProductWindow', () => {
       expect(asked(0)).toEqual(paths.slice(0, 20))
 
       const { chatId } = chat.send.mock.calls[0]![0]
-      act(() => {
-        for (const [listener] of chat.onEvent.mock.calls) {
-          listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
-        }
-      })
+      const endTurn = (): void =>
+        act(() => {
+          for (const [listener] of chat.onEvent.mock.calls) {
+            listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+          }
+        })
+      const run: AgentRunSnapshot = {
+        id: 'run-1',
+        projectRoot: '/tmp/mini-next',
+        canonicalRoot: '/tmp/mini-next',
+        cwd: '/copies/run-1',
+        isolation: 'worktree',
+        warning: null,
+        status: 'review',
+        changed: [],
+        changes: [],
+        settled: null,
+        copyLeft: false,
+        backups: [],
+        projectMissing: false
+      }
+      const wrote = (files: string[]): void =>
+        act(() => {
+          const changes = files.map((path) => ({ path: `.carbon/briefs/files/${path}.json`, kind: 'added' as const }))
+          for (const [listener] of vi.mocked(window.carbonide.agentRun.onUpdated).mock.calls) {
+            listener({ runs: files.length > 0 ? [{ ...run, changes }] : [] })
+          }
+        })
+      endTurn()
+      wrote(paths.slice(0, 20))
       await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
       await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
       expect(asked(1)).toEqual(paths.slice(20))
+
+      endTurn()
+      wrote(paths)
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByText(/They wait for Accept/)).toBeInTheDocument()
+      expect(chat.send).toHaveBeenCalledTimes(2)
+
+      // The run was discarded.
+      wrote([])
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(3))
+      expect(asked(2)).toEqual(paths.slice(0, 20))
     })
 
     it('offers the skills first when the project does not have them', async () => {

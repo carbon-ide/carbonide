@@ -119,7 +119,7 @@ describe('the texts', () => {
     expect(
       { version: SKILLS_VERSION, digest },
       'Raise `version` in both SKILL.md files, unless this version was never released. Then update this test.'
-    ).toEqual({ version: 1, digest: 'acb8dc7bb6a071beb10cec057fd3a0d48fb44f102b4c073a681fcf29378590a5' })
+    ).toEqual({ version: 1, digest: '41cd76acc1db5e3e3895c38550a25e990b6b7b8ff6f9a0d86a47e6633fe0b473' })
     for (const path of [UPDATE, INITIALIZE]) {
       expect(skillVersion(readFileSync(resolve(path), 'utf8'))).toBe(SKILLS_VERSION)
     }

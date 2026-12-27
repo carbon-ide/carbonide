@@ -12,7 +12,7 @@ import {
   type OnNodeDrag
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { MAX_REQUEST_FILES, briefRequest, type BriefRequest } from '../../shared/brief-request'
+import { MAX_REQUEST_FILES, allBriefsWait, briefRequest, type BriefRequest } from '../../shared/brief-request'
 import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
 import { canvasCards, focusedCard } from './briefScope'
@@ -27,13 +27,13 @@ const nodeTypes = { carbon: CarbonNode }
 const NODE_WIDTH = 200
 const NODE_HEIGHT = 92
 
-/** What an ask for briefs is about: one card, or everything on the canvas. */
-export type BriefAsk = { scope: 'card' | 'canvas'; ids: string[] }
+const NONE_WAIT: ReadonlySet<string> = new Set()
 
 export type BriefActions = {
   /** False while no agent is ready. The briefs then only keep their marks. */
   canAsk: boolean
-  ask: (ask: BriefAsk) => void
+  /** Asks for the briefs of these cards. */
+  ask: (ids: string[]) => void
   /** The user says that the out-of-date line still fits. */
   confirm: (id: string, line: string) => void
 }
@@ -42,6 +42,8 @@ type GraphCanvasProps = {
   snapshot: GraphSnapshot
   /** The briefs of the project in `snapshot`, or null until they arrive. */
   briefs?: BriefSnapshot | null
+  /** The brief files that agents wrote and that wait for Accept or Discard. Nobody can ask for them until then. */
+  waitingBriefs?: ReadonlySet<string>
   briefActions?: BriefActions
   layout: LayoutFile
   layoutEpoch?: number
@@ -108,6 +110,7 @@ function ZoomButton({ onFit }: { onFit: () => void }): ReactElement {
 function GraphCanvasInner({
   snapshot,
   briefs = null,
+  waitingBriefs = NONE_WAIT,
   briefActions,
   layout,
   layoutEpoch = 0,
@@ -306,10 +309,11 @@ function GraphCanvasInner({
       focused,
       brief: focused === null ? undefined : briefs.briefs[focused],
       ids,
-      ofCard: focused === null ? null : briefRequest(shownGraph, briefs.briefs, [focused]),
-      ofCanvas: briefRequest(shownGraph, briefs.briefs, ids)
+      ofCard: focused === null ? null : briefRequest(shownGraph, briefs.briefs, [focused], waitingBriefs),
+      ofCanvas: briefRequest(shownGraph, briefs.briefs, ids, waitingBriefs),
+      allWait: allBriefsWait(shownGraph, briefs.briefs, ids, waitingBriefs)
     }
-  }, [briefs, canvas, selectedId, shownGraph])
+  }, [briefs, canvas, selectedId, shownGraph, waitingBriefs])
 
   return (
     <div className="graph-canvas">
@@ -368,12 +372,13 @@ type PendingBriefs = {
   ids: string[]
   ofCard: BriefRequest | null
   ofCanvas: BriefRequest | null
+  allWait: boolean
 }
 
 /** `settled` is false while git changes the files, when a brief can look out of date for a moment. */
 function BriefButtons({
   actions,
-  pending: { focused, brief, ids, ofCard, ofCanvas },
+  pending: { focused, brief, ids, ofCard, ofCanvas, allWait },
   settled
 }: {
   actions: BriefActions
@@ -399,7 +404,7 @@ function BriefButtons({
           kind="ghost"
           size="small"
           disabled={!settled}
-          onClick={() => actions.ask({ scope: 'card', ids: [focused] })}
+          onClick={() => actions.ask([focused])}
         >
           {brief?.status === 'stale' ? 'Ask agent to update this brief' : 'Ask agent for this brief'}
         </Button>
@@ -411,14 +416,15 @@ function BriefButtons({
           disabled={!settled}
           title={
             ofCanvas.covered < ofCanvas.count
-              ? `One request covers up to ${MAX_REQUEST_FILES} files. Ask again for the next ones.`
+              ? `One request covers up to ${MAX_REQUEST_FILES} files. When the agent is done, ask again for the next ones.`
               : undefined
           }
-          onClick={() => actions.ask({ scope: 'canvas', ids })}
+          onClick={() => actions.ask(ids)}
         >
           {`Ask agent to update ${ofCanvas.count} ${ofCanvas.count === 1 ? 'brief' : 'briefs'}`}
         </Button>
       ) : null}
+      {allWait ? <span className="graph-canvas__hint">Briefs wait for Accept</span> : null}
     </div>
   )
 }

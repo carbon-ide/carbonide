@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import { flushSync } from 'react-dom'
 import { PERMISSION_MODES } from '../../shared/adapters'
 import type { LeftOutSkill } from '../../shared/chat'
-import { briefRequest } from '../../shared/brief-request'
+import { allBriefsWait, briefRequest } from '../../shared/brief-request'
 import type { BriefConfirmResult } from '../../shared/briefs'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
@@ -28,12 +28,12 @@ import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { McpServerFields, SkillFields } from './SessionSettings'
-import { GraphCanvas, type BriefAsk } from './GraphCanvas'
+import { GraphCanvas } from './GraphCanvas'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
-import { changesToReview, folderName } from './shell/fileTree'
+import { briefsToReview, changesToReview, folderName } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
 import { usePanels } from './shell/panels'
 import { StatusBar } from './shell/StatusBar'
@@ -551,53 +551,37 @@ export function ProductWindow(): ReactElement {
   /** The same as `threads.manager`, for answers that arrive after a later render. */
   const currentManager = useRef<ThreadManager | null>(null)
   currentManager.current = threads?.manager ?? null
-  /** The ask that waits for the user to say yes to a new chat. */
-  const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ask: BriefAsk } | null>(null)
+  /** The ask for the briefs of some cards that waits for the user to say yes to a new chat. */
+  const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ids: string[] } | null>(null)
   /** The project whose skills are being checked for an ask. A slow check must not hold up an ask in another project. */
   const checkingBriefAsk = useRef<ThreadManager | null>(null)
-  /** What this window asked an agent for in the open project. The next ask for a canvas takes the others first. */
-  const askedBriefs = useRef(new Set<string>())
 
-  useEffect(
-    () => () => {
-      setBriefStart(null)
-      askedBriefs.current.clear()
-    },
-    [projectRoot]
-  )
-
-  // A brief that arrived is done. If it goes out of date later, it is like one that nobody asked for.
-  useEffect(() => {
-    const map = graphRef.current
-    if (askedBriefs.current.size === 0 || !map || !briefs?.settled || briefs.root !== map.root) {
-      return
-    }
-    const cards = [...map.graph.groups, ...map.graph.nodes].map((card) => card.id)
-    const pending = new Set(briefRequest(map.graph, briefs.briefs, cards)?.pending)
-    askedBriefs.current = new Set([...askedBriefs.current].filter((key) => pending.has(key)))
-  }, [briefs])
+  useEffect(() => () => setBriefStart(null), [projectRoot])
 
   /** Makes the request from the newest briefs, because an agent or git can have brought some since the click. */
-  const sendBriefAsk = (manager: ThreadManager, { scope, ids }: BriefAsk, startNew: boolean): void => {
+  const sendBriefAsk = (manager: ThreadManager, ids: string[], startNew: boolean): void => {
     const map = graphRef.current
     const known = newestBriefs.current
     if (map?.root !== manager.root || known?.root !== map.root || known.hostId !== map.hostId || !known.settled) {
       pushLine('The briefs are being read again. Ask again in a moment.')
       return
     }
-    const request = briefRequest(map.graph, known.briefs, ids, scope === 'canvas' ? askedBriefs.current : undefined)
+    const waiting = briefsToReview(changesToReview(listedRuns.current, manager.root))
+    const request = briefRequest(map.graph, known.briefs, ids, waiting)
     if (!request) {
-      pushLine('The briefs were updated in the meantime, so there is nothing to ask for.')
+      pushLine(
+        allBriefsWait(map.graph, known.briefs, ids, waiting)
+          ? 'An agent already wrote these briefs. They wait for Accept.'
+          : 'The briefs were updated in the meantime, so there is nothing to ask for.'
+      )
       return
     }
     // The chat shows the request, or says why it was not sent.
     openPanel('right', true)
-    if (manager.askForBriefs(request.prompt, startNew)) {
-      request.keys.forEach((key) => askedBriefs.current.add(key))
-    }
+    manager.askForBriefs(request.prompt, startNew)
   }
 
-  const askForBriefs = async (ask: BriefAsk): Promise<void> => {
+  const askForBriefs = async (ids: string[]): Promise<void> => {
     const manager = currentManager.current
     if (!manager || checkingBriefAsk.current === manager) {
       return
@@ -610,9 +594,9 @@ export function ProductWindow(): ReactElement {
         return
       }
       if (manager.hasSession()) {
-        sendBriefAsk(manager, ask, false)
+        sendBriefAsk(manager, ids, false)
       } else {
-        setBriefStart({ manager, ask })
+        setBriefStart({ manager, ids })
       }
     } finally {
       if (checkingBriefAsk.current === manager) {
@@ -909,6 +893,7 @@ export function ProductWindow(): ReactElement {
       ? ({ kind: 'error', text: 'Needs attention' } as const)
       : null
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
+  const waitingBriefs = useMemo(() => briefsToReview(changes), [changes])
   const waitingThreads =
     threads && manager
       ? threads.state.threads.filter((thread) => ['approval', 'input'].includes(statusOf(threads.state, thread))).length
@@ -987,9 +972,10 @@ export function ProductWindow(): ReactElement {
                 <GraphCanvas
                   snapshot={graph}
                   briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
+                  waitingBriefs={waitingBriefs}
                   briefActions={{
                     canAsk: agent !== null,
-                    ask: (ask) => void askForBriefs(ask),
+                    ask: (ids) => void askForBriefs(ids),
                     confirm: (id, line) => void confirmBrief(id, line)
                   }}
                   layout={layout}
@@ -1103,7 +1089,7 @@ export function ProductWindow(): ReactElement {
         confirmKind="primary"
         onConfirm={() => {
           if (briefStart) {
-            sendBriefAsk(briefStart.manager, briefStart.ask, true)
+            sendBriefAsk(briefStart.manager, briefStart.ids, true)
           }
         }}
         onOpenChange={() => setBriefStart(null)}

@@ -14,6 +14,7 @@ import {
   BRIEFS_DIR,
   CARBON_DIR,
   applyDrafts,
+  briefFileOf,
   briefPath,
   briefStatus,
   copyDoc,
@@ -974,11 +975,6 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       clearTimeout(markTimer)
     }
   }
-}
-
-/** The brief file below the project root. */
-function briefFileOf(target: BriefTarget): string {
-  return `${BRIEFS_DIR}/${briefPath(target)}`
 }
 
 function nodeBrief(brief: Brief | null, status: NodeBrief['status'], blocked: boolean, ignored: boolean): NodeBrief {
