@@ -125,15 +125,23 @@ describe('a server with a sign-in page', () => {
   /** An MCP server that is also its own authorization server, unless that one is `elsewhere`. */
   async function startServer(
     expiresIn = 3600,
-    /** `renewal` answers a refresh with this status, or never. */
+    /** `renewal` answers a refresh with this status, or never, and `code` is the error in that answer. */
     {
       page = '',
       renewal = 200,
-      elsewhere = false
-    }: { page?: string; renewal?: number | 'never'; elsewhere?: boolean } = {}
-  ): Promise<{ url: string; grants: string[]; hideLoginServer: () => void }> {
+      code,
+      elsewhere = false,
+      once = false
+    }: { page?: string; renewal?: number | 'never'; code?: string; elsewhere?: boolean; once?: boolean } = {}
+  ): Promise<{
+    url: string
+    grants: string[]
+    hideLoginServer: (status: number) => void
+    moveLoginServer: () => void
+  }> {
     const grants: string[] = []
-    let hidden = false
+    /** The status of the answer that should say where the login server is. */
+    let lookup = 200
     let origin = ''
     /** The same server under another name. */
     let loginOrigin = ''
@@ -149,7 +157,7 @@ describe('a server with a sign-in page', () => {
       request.on('data', (chunk: Buffer) => (body += chunk.toString()))
       request.on('end', () => {
         if (url.pathname.startsWith('/.well-known/oauth-protected-resource')) {
-          json(hidden ? {} : { resource: `${origin}/mcp`, authorization_servers: [loginOrigin] }, hidden ? 503 : 200)
+          json(lookup === 200 ? { resource: `${origin}/mcp`, authorization_servers: [loginOrigin] } : {}, lookup)
         } else if (`http://${request.headers.host}` !== loginOrigin) {
           json({}, 404)
         } else if (url.pathname.startsWith('/.well-known/oauth-authorization-server')) {
@@ -170,7 +178,7 @@ describe('a server with a sign-in page', () => {
           grants.push(grant)
           if (grant === 'refresh_token' && renewal !== 200) {
             if (renewal !== 'never') {
-              json(renewal === 400 ? { error: 'invalid_grant' } : {}, renewal)
+              json(code ? { error: code } : {}, renewal)
             }
             return
           }
@@ -182,7 +190,7 @@ describe('a server with a sign-in page', () => {
           json({
             access_token: `${SECRET}-${grants.length}`,
             token_type: 'Bearer',
-            refresh_token: refresh,
+            ...(once ? {} : { refresh_token: refresh }),
             expires_in: expiresIn
           })
         } else {
@@ -192,8 +200,14 @@ describe('a server with a sign-in page', () => {
     })
     await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
-    loginOrigin = elsewhere ? origin.replace('127.0.0.1', 'localhost') : origin
-    return { url: `${origin}/mcp`, grants, hideLoginServer: () => (hidden = true) }
+    const otherOrigin = origin.replace('127.0.0.1', 'localhost')
+    loginOrigin = elsewhere ? otherOrigin : origin
+    return {
+      url: `${origin}/mcp`,
+      grants,
+      hideLoginServer: (status) => (lookup = status),
+      moveLoginServer: () => (loginOrigin = otherOrigin)
+    }
   }
 
   /** The user signs in, and the server sends the browser back to Carbonide. */
@@ -254,23 +268,41 @@ describe('a server with a sign-in page', () => {
 
   const LATER = 'did not answer'
   const SIGN_IN = 'Sign in again'
-  type Failure = { renewal?: number | 'never'; elsewhere?: boolean; hides?: boolean }
+  /** `hides` is the status of the lookup of the login server, after the sign-in. */
+  type Failure = {
+    renewal?: number | 'never'
+    code?: string
+    elsewhere?: boolean
+    once?: boolean
+    hides?: number
+    moves?: boolean
+  }
   it.each<[string, Failure, string]>([
     // Signing in again would not help.
     ['an error of the server', { renewal: 503 }, LATER],
     ['too many requests', { renewal: 429 }, LATER],
     ['no answer', { renewal: 'never' }, LATER],
-    ['a refusal', { renewal: 400 }, SIGN_IN],
-    ['no word of where the login server is', { elsewhere: true, hides: true }, LATER],
-    ['a refusal from a server that cannot say where it is', { renewal: 400, hides: true }, SIGN_IN]
-  ])('keeps a login that still works when its renewal gets %s', async (_what, { hides = false, ...options }, problem) => {
+    ['a gateway that finds nothing', { renewal: 404, hides: 404 }, LATER],
+    ['no word of where the login server is', { elsewhere: true, hides: 503 }, LATER],
+    ['a gateway that does not find the login server', { elsewhere: true, hides: 404 }, LATER],
+    ['a refusal', { renewal: 400, code: 'invalid_grant' }, SIGN_IN],
+    ['a refusal with another status', { renewal: 403, code: 'invalid_grant' }, SIGN_IN],
+    ['a refusal from a server that cannot say where it is', { renewal: 400, code: 'invalid_grant', hides: 503 }, SIGN_IN],
+    ['a refusal of the client', { renewal: 401, code: 'invalid_client', hides: 503 }, SIGN_IN],
+    ['no refresh token', { once: true, hides: 503 }, SIGN_IN],
+    ['another login server', { moves: true }, SIGN_IN]
+  ])('keeps a login that still works when its renewal gets %s', async (_what, failure, problem) => {
+    const { hides, moves = false, ...options } = failure
     const signIn = createMcpSignIn(browser((state) => `code=ok&state=${state}`), 200)
-    const { url, hideLoginServer } = await startServer(60, options)
+    const { url, hideLoginServer, moveLoginServer } = await startServer(60, options)
     const store = testStore(newDir(), { signIn })
     store.save(site({ url }))
     await expect(store.signIn('web')).resolves.toMatchObject({ ok: true })
     if (hides) {
-      hideLoginServer()
+      hideLoginServer(hides)
+    }
+    if (moves) {
+      moveLoginServer()
     }
     await expect(store.resolve()).resolves.toMatchObject({
       servers: { web: { headers: { Authorization: `Bearer ${SECRET}-1` } } },

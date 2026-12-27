@@ -146,33 +146,44 @@ export function createMcpSignIn(
       if (login.expiresAt === undefined || login.expiresAt - Date.now() > RENEW_BEFORE_MS) {
         return login
       }
+      if (!login.tokens.refresh_token) {
+        throw new Error('The login ended.')
+      }
       const { auth } = await import('@modelcontextprotocol/sdk/client/auth.js')
       const { InvalidGrantError } = await import('@modelcontextprotocol/sdk/server/auth/errors.js')
+      // The library hides a request that failed, and goes on with another server or with the sign-in page instead. So
+      // only the answer to the refresh token itself says that the login ended. A gateway can give any other answer.
+      let asked = false
+      let refused = false
+      /** The server itself said where its login server is. */
+      let located = false
       const renewing = createProvider(login.redirectUrl, {
         login,
         redirect: () => {
+          // The library sends a refresh token only to the login server that gave it, so the server has another one now.
+          refused ||= located && !asked
           throw new Error('The login ended.')
         }
       })
       const signal = AbortSignal.timeout(renewTimeoutMs)
-      // The library hides a request that failed, and goes on with another server or with the sign-in page instead. So
-      // after any such request, only a clear refusal of the login counts as one.
-      let unanswered = false
       const fetchFn: FetchLike = async (url, init) => {
-        try {
-          const response = await fetch(url, { ...init, signal })
-          unanswered ||= response.status >= 500 || response.status === 429
-          return response
-        } catch (error) {
-          unanswered = true
-          throw error
+        const refreshes = init?.body instanceof URLSearchParams && init.body.get('grant_type') === 'refresh_token'
+        asked ||= refreshes
+        const response = await fetch(url, { ...init, signal })
+        if (refreshes) {
+          refused ||= response.status === 400 || response.status === 401
+        } else if (new URL(url).pathname.startsWith('/.well-known/oauth-protected-resource')) {
+          located ||= response.ok
         }
+        return response
       }
       try {
         await auth(renewing.provider, { serverUrl, fetchFn })
       } catch (error) {
-        const refused = error instanceof InvalidGrantError || !(unanswered || signal.aborted)
-        throw refused ? error : new NoAnswerError('The server did not answer.', { cause: error })
+        // Some servers refuse a refresh token with another status, such as 403.
+        throw refused || error instanceof InvalidGrantError
+          ? error
+          : new NoAnswerError('The server did not answer.', { cause: error })
       }
       return renewing.login() ?? login
     }
