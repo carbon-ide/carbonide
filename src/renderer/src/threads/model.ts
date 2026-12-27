@@ -14,6 +14,7 @@ import {
   type ThreadLink,
   type ThreadText
 } from '../../../shared/threads'
+import { visualMessage } from '../../../shared/visual'
 import { filesOf, quoted } from '../draft'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
@@ -105,7 +106,7 @@ export function isReply(item: ThreadItem): item is ThreadText {
   return (item.kind === 'agent' || item.kind === 'plan') && !item.asked
 }
 
-const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'tool', 'subagent']
+const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'visual', 'tool', 'subagent']
 
 /** The agent did something in these items, so it got the prompt before them. */
 export function hasWork(items: ThreadItem[]): boolean {
@@ -139,9 +140,19 @@ export function settleRest(thread: Thread, began: boolean): Thread {
   return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
+/**
+ * Nothing says if the agent got the message of the last turn, so only the Send again of that message sends it once more.
+ * A message with a `messageId` joined a running turn, and the thread can go on with that turn.
+ */
+export function awaitsResend({ items }: Thread): boolean {
+  const last = items.filter(isPrompt).findLast((item) => !(item.messageId && item.delivery === 'unknown'))
+  return last?.delivery === 'unknown'
+}
+
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
-export function canResumeAtReset({ limit, provider }: Thread): boolean {
-  return limit !== null && (limit.provider ?? null) === provider
+export function canResumeAtReset(thread: Thread): boolean {
+  const { limit, provider } = thread
+  return limit !== null && (limit.provider ?? null) === provider && !awaitsResend(thread)
 }
 
 function shorten(text: string, length: number): string {
@@ -217,7 +228,7 @@ export function compareThreads(left: Thread, right: Thread): number {
   return right.activeAt - left.activeAt
 }
 
-function itemMatch(item: ThreadText, needle: string): string | null {
+function itemMatch(item: { text: string }, needle: string): string | null {
   const at = item.text.toLowerCase().indexOf(needle)
   if (at < 0) {
     return null
@@ -238,7 +249,11 @@ export function matchThread(thread: Thread, query: string): { excerpt: string | 
   }
   for (const item of thread.items) {
     const excerpt =
-      item.kind === 'user' || item.kind === 'agent' || item.kind === 'plan' || item.kind === 'side'
+      item.kind === 'user' ||
+      item.kind === 'agent' ||
+      item.kind === 'plan' ||
+      item.kind === 'side' ||
+      item.kind === 'visual'
         ? itemMatch(item, needle)
         : null
     if (excerpt) {
@@ -320,19 +335,34 @@ export function messagesOf(items: ThreadItem[]): ChatMessage[] {
     if (item.kind === 'agent' || item.kind === 'plan') {
       return [{ from: 'agent', text: item.text, ...named }]
     }
+    if (item.kind === 'visual') {
+      return [{ from: 'agent', text: visualMessage(item.text) }]
+    }
     return item.kind === 'side' ? [{ ...sideResult(item.text, item.delegated), ...named }] : []
   })
 }
 
-/** The messages of a thread for its own next session, which also has to know the threads that the user referred to. */
-export function historyOf(thread: Thread): ChatMessage[] {
+/** Everything that was said in a thread, with the threads that the user referred to. */
+function allMessages({ context, items }: Pick<Thread, 'context' | 'items'>): ChatMessage[] {
   return [
-    ...thread.context,
-    ...thread.items.flatMap((item) => [
+    ...context,
+    ...items.flatMap((item) => [
       ...messagesOf([item]),
       ...('linked' in item ? (item.linked ?? []) : []).map((message): ChatMessage => ({ ...message, linked: true }))
     ])
   ]
+}
+
+/**
+ * The messages of a thread for its own next session, which also has to know the threads that the user referred to. A
+ * message that started a turn is left out when the agent may not have got it, because only the user can send it again.
+ * One that joined a running turn stays, because the agent may have followed it in what it wrote next. One that was sent
+ * again is in the transcript a second time.
+ */
+export function historyOf({ context, items }: Thread): ChatMessage[] {
+  const isLeftOut = (item: ThreadItem): boolean =>
+    item.kind === 'user' && (item.delivery === 'resent' || (item.delivery === 'unknown' && !item.messageId))
+  return allMessages({ context, items: items.filter((item) => !isLeftOut(item)) })
 }
 
 export function sideResult(text: string, delegated?: true): ChatMessage {
@@ -369,7 +399,8 @@ export function goesOnFrom(
  */
 export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
-  const read = reader ? historyOf(reader) : []
+  // What the history of the reader leaves out counts too, so it cannot come back through a copy in `thread`.
+  const read = reader ? allMessages(reader) : []
   const known = new Set(read.flatMap(({ id }) => id ?? []))
   // A context that was saved before messages had ids can only be compared by its text. It can also come from a thread
   // in between, which the reader does not have.

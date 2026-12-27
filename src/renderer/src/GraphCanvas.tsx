@@ -1,4 +1,5 @@
 import {
+  Background,
   ReactFlow,
   ReactFlowProvider,
   useNodesInitialized,
@@ -82,8 +83,7 @@ function sceneEdges(scene: Scene): Edge[] {
     id: `${edge.kind}:${edge.from}:${edge.to}:${index}`,
     source: edge.from,
     target: edge.to,
-    label: edge.label || undefined,
-    style: { stroke: 'var(--color-stroke-strong)' }
+    label: edge.label || undefined
   }))
 }
 
@@ -333,7 +333,9 @@ function GraphCanvasInner({
           nodesConnectable={false}
           nodesDraggable
           elementsSelectable
-        />
+        >
+          <Background />
+        </ReactFlow>
       </div>
     </div>
   )

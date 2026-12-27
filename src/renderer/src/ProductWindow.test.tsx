@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { useState } from 'react'
-import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
@@ -18,6 +21,7 @@ import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
 import { Scene } from './scene'
+import { stubThemeApi, themeState } from './theme.fixtures'
 import { lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
@@ -198,6 +202,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       remove: vi.fn().mockResolvedValue({ ok: true, changed: [] }),
       notNow: vi.fn().mockResolvedValue(undefined)
     },
+    mcp: { save: vi.fn(), enable: vi.fn(), remove: vi.fn(), signIn: vi.fn() },
     layout: {
       get: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true }),
       set: vi.fn().mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
@@ -212,7 +217,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
           delegateApprovals: delegateApproval?.folder
             ? { ...delegateApprovals, [delegateApproval.root]: delegateApproval.folder }
             : delegateApprovals,
-          theme: theme ?? settings.theme,
+          theme: { ...settings.theme, ...theme },
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
           permissionModes: permissionMode
@@ -225,6 +230,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         return settings
       })
     },
+    theme: stubThemeApi().api,
     agentRun: {
       start: vi.fn(),
       stop: vi.fn().mockResolvedValue({ ok: true, run: null }),
@@ -273,6 +279,57 @@ describe('ProductWindow', () => {
     expect(screen.getByText('Host 3')).toBeInTheDocument()
   })
 
+  it('offers the modes and all themes, and says what is wrong with a theme file', async () => {
+    stubApi()
+    const { api: theme, emit } = stubThemeApi()
+    window.carbonide.theme = theme
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(screen.getByRole('button', { name: 'Settings' }))
+    const dialog = within(screen.getByRole('dialog', { name: 'Settings' }))
+    const offered = async (name: string): Promise<Array<string | null>> => {
+      await user.click(dialog.getByRole('combobox', { name }))
+      return dialog.getAllByRole('option').map((option) => option.textContent)
+    }
+
+    expect(await offered('Theme')).toEqual(['System', 'Light', 'Dark'])
+    await user.click(dialog.getByRole('option', { name: 'Dark' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { mode: 'dark' } })
+    expect(await offered('Light theme')).toEqual(['Carbonide Light', 'Docs'])
+    await user.click(dialog.getByRole('option', { name: 'Docs' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { light: 'docs' } })
+
+    const problem = 'kelp.json: "text" must be a hex color such as "#1F4A3B", not "red".'
+    const themes = [...themeState().themes, { id: 'kelp', name: 'Kelp', type: 'dark' as const }]
+    act(() => emit(themeState({ themes, problems: [problem] })))
+    act(() => emit(themeState({ themes, problems: [problem] })))
+    expect(await offered('Dark theme')).toEqual(['Carbonide Dark', 'Graphite', 'Kelp'])
+    await user.click(dialog.getByRole('option', { name: 'Kelp' }))
+    expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { dark: 'kelp' } })
+    // Once in the settings, and once in the console.
+    expect(screen.getAllByText(problem)).toHaveLength(2)
+  })
+
+  it('keeps the settings inside the window and scrolls their body', async () => {
+    const styles = join(dirname(fileURLToPath(import.meta.url)), 'styles.css')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
+    document.head.append(style)
+    try {
+      stubApi()
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(screen.getByRole('button', { name: 'Settings' }))
+      const dialog = screen.getByRole('dialog', { name: 'Settings' })
+      expect(getComputedStyle(dialog).maxHeight).toBe('100%')
+      const body = getComputedStyle(dialog.querySelector('.ui-dialog__body')!)
+      expect(body.overflowY).toBe('auto')
+      expect(body.minHeight).toMatch(/^0(px)?$/)
+    } finally {
+      style.remove()
+    }
+  })
+
   it('sends a chat turn for the open project from the rail', async () => {
     stubApi()
     const user = userEvent.setup()
@@ -304,8 +361,21 @@ describe('ProductWindow', () => {
     await user.click(dialog.getByRole('combobox', { name: 'While the agent works' }))
     await user.click(dialog.getByRole('option', { name: 'Steer the running turn' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { followUp: 'steer' } })
-    await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
-    await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    const chooseModEnter = async (): Promise<void> => {
+      await user.click(dialog.getByRole('combobox', { name: 'Send with' }))
+      await user.click(dialog.getByRole('option', { name: 'Cmd or Ctrl + Enter' }))
+    }
+    // The same key cannot both send and steer.
+    const steer = dialog.getByLabelText(/^Steer instead of queue.* shortcut$/)
+    fireEvent.keyDown(steer, { key: 'Enter', ctrlKey: true })
+    await waitFor(() => expect(steer).toHaveValue('Ctrl+Enter'))
+    await chooseModEnter()
+    expect(dialog.getByRole('alert')).toHaveTextContent('Mod+Enter is already the shortcut for "Steer instead of queue')
+    expect(saved.composer.sendKey).toBe('enter')
+    fireEvent.keyDown(steer, { key: 'Backspace' })
+    await waitFor(() => expect(steer).toHaveValue(''))
+    expect(dialog.queryByRole('alert')).not.toBeInTheDocument()
+    await chooseModEnter()
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ composer: { sendKey: 'mod-enter' } })
     await user.click(dialog.getByRole('button', { name: 'Done' }))
 

@@ -1,20 +1,19 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   APP_NAME,
   DEFAULT_WINDOW_HEIGHT,
   DEFAULT_WINDOW_WIDTH,
-  GRAPHITE_BACKGROUND,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH
 } from '../shared/shell'
 import { createMainWindowOptions } from './window'
 
 describe('createMainWindowOptions', () => {
-  it('creates a graphite Carbonide window with a secure renderer', () => {
-    const options = createMainWindowOptions('/app/out/preload/index.js')
+  it('creates a Carbonide window in the color of the theme with a secure renderer', () => {
+    const options = createMainWindowOptions('/app/out/preload/index.js', '#e4e9f4')
 
     expect(options.title).toBe(APP_NAME)
-    expect(options.backgroundColor).toBe(GRAPHITE_BACKGROUND)
+    expect(options.backgroundColor).toBe('#e4e9f4')
     expect(options.width).toBe(DEFAULT_WINDOW_WIDTH)
     expect(options.height).toBe(DEFAULT_WINDOW_HEIGHT)
     expect(options.minWidth).toBe(MIN_WINDOW_WIDTH)
@@ -34,8 +33,22 @@ describe('createMainWindowOptions', () => {
     })
   })
 
+  it.each([
+    ['darwin', true],
+    ['linux', false],
+    ['win32', false]
+  ])('checks spelling only where the system has the dictionary: %s', (platform, spellcheck) => {
+    vi.stubGlobal('process', { ...process, platform })
+    try {
+      const { webPreferences } = createMainWindowOptions('/app/out/preload/index.js', '#e4e9f4')
+      expect(webPreferences).toMatchObject({ spellcheck })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('restores persisted window bounds', () => {
-    const options = createMainWindowOptions('/app/out/preload/index.js', {
+    const options = createMainWindowOptions('/app/out/preload/index.js', '#e4e9f4', {
       x: 40,
       y: 50,
       width: 1280,
@@ -50,6 +63,6 @@ describe('createMainWindowOptions', () => {
   })
 
   it('rejects a missing preload path instead of launching an insecure window', () => {
-    expect(() => createMainWindowOptions('')).toThrow('Preload path is required')
+    expect(() => createMainWindowOptions('', '#e4e9f4')).toThrow('Preload path is required')
   })
 })

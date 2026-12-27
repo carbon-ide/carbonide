@@ -465,6 +465,79 @@ describe('a restart', () => {
     expect(cut).toMatchObject({ kind: 'tool', status: 'stopped' })
   })
 
+  it('saves a long page once, however often it is shown and its thread is saved', async () => {
+    const page = `<p>Cart</p>${'x'.repeat(50_000)}`
+    const visual = `<p>Sales</p>${'y'.repeat(50_000)}`
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    for (const callId of ['a', 'b']) {
+      before.emit(id, { type: 'tool', callId, name: 'cart', target: null })
+      before.emit(id, { type: 'tool.ended', callId, status: 'completed', output: '' })
+      before.emit(id, { type: 'app', callId, app: { server: 'shop', tool: 'cart', input: {}, html: page, result: null } })
+    }
+    before.emit(id, { type: 'visual', title: 'Sales', html: visual, text: 'Sales' })
+    before.manager.flush()
+    const [, first] = before.store.flush.mock.lastCall ?? []
+    expect(Object.values(first?.pages ?? {})).toEqual([page, visual])
+    before.emit(id, { type: 'text', text: 'Done' })
+    before.manager.flush()
+    const [, second] = before.store.flush.mock.lastCall ?? []
+    expect(JSON.stringify(second).length).toBeLessThan(10_000)
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    const [, one, two, shown] = after.get(id).items
+    expect(one).toMatchObject({ app: { html: page } })
+    expect(two).toMatchObject({ app: { html: page } })
+    expect(shown).toMatchObject({ kind: 'visual', html: visual })
+    // The next launch knows which pages are saved.
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.flush()
+    expect(after.store.flush.mock.lastCall?.[1].changed).toHaveLength(1)
+    expect(after.store.flush.mock.lastCall?.[1]).not.toHaveProperty('pages')
+  })
+
+  it.each(['carbonide-page:constructor', 'constructor'])('keeps a page that consists only of "%s"', async (html) => {
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'visual', title: 'Sales', html, text: 'Sales' })
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    expect(after.get(id).items.at(-1)).toEqual({ kind: 'visual', title: 'Sales', html, text: 'Sales' })
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.flush()
+    expect(after.store.saved['/project']?.threads.find((thread) => thread.id === id)?.items.at(-1)).toMatchObject({ html })
+  })
+
+  it.each([undefined, 'constructor'])('keeps the reference to a page that is missing, until its file is back', async (named) => {
+    const page = `<p>Cart</p>${'x'.repeat(50_000)}`
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'tool', callId: 'a', name: 'cart', target: null })
+    before.emit(id, { type: 'app', callId: 'a', app: { server: 'shop', tool: 'cart', input: {}, html: page, result: null } })
+    before.emit(id, { type: 'visual', title: 'Sales', html: page, text: 'Sales' })
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    before.manager.flush()
+    const written = before.store.saved['/project']!
+    const [made = ''] = Object.keys(written.pages ?? {})
+    const pageId = named ?? made
+    const store: typeof written = JSON.parse(JSON.stringify(written).replaceAll(made, pageId))
+
+    const without = await setup({ store: memoryStore({ '/project': { ...store, pages: {} } }) })
+    const itemsOf = (rail: typeof without) => rail.get(id).items.slice(1, 3)
+    expect(itemsOf(without)).toMatchObject([{ app: { pageId } }, { kind: 'visual', pageId }])
+    without.manager.setDraft(id, { text: 'Go on' })
+    without.manager.flush()
+    const changed = without.store.saved['/project']!
+    expect(without.store.flush.mock.lastCall?.[1].changed).toMatchObject([{ id, draft: { text: 'Go on' } }])
+    expect(JSON.stringify(changed)).not.toContain('could not be read')
+
+    const restored = await setup({ store: memoryStore({ '/project': { ...changed, pages: { [pageId]: page } } }) })
+    expect(restored.get(id).draft.text).toBe('Go on')
+    expect(itemsOf(restored)).toMatchObject([{ app: { html: page } }, { kind: 'visual', html: page }])
+  })
+
   it('goes on with the request of a thread that a limit stopped before the restart', async () => {
     const before = await setup()
     const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]
@@ -746,6 +819,146 @@ describe('sending', () => {
     emit(id, { type: 'warning', message: 'The host restarted.' })
     expect(get(id).items.at(-1)).toEqual({ kind: 'note', text: 'The host restarted.' })
     expect(get(id).running).toBe(false)
+  })
+
+  describe('a message that the agent may have got when the host exits', () => {
+    const LOST = { ok: false, error: 'Host process exited', unknown: true } as const
+    const HOST_ENDED = { type: 'session.ended', reason: 'error', error: 'The host stopped.' } as const
+    const delivery = (thread: Thread) => thread.items.flatMap((item) => (item.kind === 'user' ? [item.delivery] : []))
+
+    it('is sent again with its goal, and is not in the history twice', async () => {
+      const { manager, api, get, openId } = await setup({ agent: { ...CLAUDE, goals: true } })
+      manager.findAgent(openId())
+      await vi.advanceTimersByTimeAsync(0)
+      const id = openId()
+      api.send.mockResolvedValueOnce(LOST)
+      expect(manager.setGoal(id, 'All tests pass')).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivery(get(id))).toEqual(['unknown'])
+      const [item] = get(id).items
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      manager.resend(id, item)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: item.text, goal: 'All tests pass' })
+      expect(api.send.mock.lastCall?.[0].history).toBeUndefined()
+      expect(delivery(get(id))).toEqual(['resent', undefined])
+    })
+
+    it('is marked too when the end of its turn arrives first, but not when the agent worked on it', async () => {
+      const { manager, api, emit, get, openId } = await setup()
+      for (const works of [false, true]) {
+        let lose: () => void = () => undefined
+        api.send.mockReturnValueOnce(new Promise((resolve) => (lose = () => resolve(LOST))))
+        manager.newThread()
+        const id = openId()
+        manager.setDraft(id, { text: 'Work' })
+        manager.send(id)
+        if (works) {
+          emit(id, { type: 'text', text: 'Looking.' })
+        }
+        emit(id, HOST_ENDED)
+        lose()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(get(id).running).toBe(false)
+        expect(delivery(get(id))).toEqual([works ? undefined : 'unknown'])
+        expect(texts(get(id).items).filter((text) => text === 'The host stopped.')).toHaveLength(1)
+      }
+    })
+
+    it('is not sent by itself when an earlier limit resets', async () => {
+      const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+      const id = await talk('Work', null)
+      emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      expect(get(id).limit?.resume).toBe(true)
+      api.send.mockResolvedValueOnce(LOST)
+      manager.setDraft(id, { text: 'Go on' })
+      manager.send(id)
+      await vi.advanceTimersByTimeAsync(2 * HOUR)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(get(id).limit?.resume).toBe(false)
+    })
+
+    it('is not sent by Resume or at the reset of a limit, also after a restart', async () => {
+      const store = memoryStore()
+      const before = await setup({ store, onLimit: 'resume' })
+      const id = await before.talk('Work', null)
+      before.emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      before.api.send.mockResolvedValueOnce(LOST)
+      before.manager.setDraft(id, { text: 'Go on' })
+      before.manager.send(id)
+      await vi.advanceTimersByTimeAsync(0)
+      const tryToGoOn = async ({ manager, get }: typeof before): Promise<void> => {
+        manager.resume(id)
+        manager.setResumeAtReset(id, true)
+        expect(get(id).limit?.resume).toBe(false)
+        await vi.advanceTimersByTimeAsync(2 * HOUR)
+        expect(delivery(get(id))).toEqual([undefined, 'unknown'])
+      }
+      await tryToGoOn(before)
+      expect(before.api.send).toHaveBeenCalledTimes(2)
+      before.manager.dispose()
+
+      const after = await setup({ store })
+      after.manager.follow({ provider: 'claude', agents: [CLAUDE] })
+      await tryToGoOn(after)
+      expect(after.api.send).not.toHaveBeenCalled()
+      const item = after.get(id).items.findLast((entry) => entry.kind === 'user')
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      after.manager.resend(id, item)
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Go on' })
+    })
+
+    it('is not in the history, and is there once after it was sent again', async () => {
+      const { manager, api, emit, get, openId } = await setup()
+      const id = openId()
+      const send = async (text: string): Promise<string[]> => {
+        manager.setDraft(id, { text })
+        manager.send(id)
+        await vi.advanceTimersByTimeAsync(0)
+        return (api.send.mock.lastCall?.[0].history ?? []).map((message) => message.text)
+      }
+      api.send.mockResolvedValueOnce(LOST)
+      await send('Delete it')
+      expect(await send('Explain it')).toEqual([])
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      const [item] = get(id).items
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      manager.resend(id, item)
+      await vi.advanceTimersByTimeAsync(0)
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      expect(await send('Go on')).toEqual(['Explain it', 'Delete it'])
+    })
+
+    it('is not what a thread goes on with after a restart when it joined a running turn', async () => {
+      const store = memoryStore()
+      const before = await setup({ store, onLimit: 'resume' })
+      const id = await before.talk('Work', null)
+      before.publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+      before.publish({
+        chatId: id,
+        event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities: { ...EMPTY_CAPABILITIES, steer: true } }
+      })
+      before.emit(id, { type: 'text', text: 'Half' })
+      before.api.steer.mockResolvedValueOnce(LOST)
+      before.manager.setDraft(id, { text: 'Use tabs' })
+      before.manager.submit(id, { followUp: 'steer' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivery(before.get(id))).toEqual([undefined, 'unknown'])
+      before.emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      before.manager.dispose()
+
+      const after = await setup({ store })
+      after.manager.follow({ provider: 'claude', agents: [CLAUDE] })
+      await vi.advanceTimersByTimeAsync(2 * HOUR)
+      expect(after.api.send).toHaveBeenCalledOnce()
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Continue where you stopped.', original: 'Work' })
+    })
   })
 
   it('sends the files and thread references again when it retries a message that the agent did not get', async () => {
@@ -1965,6 +2178,65 @@ describe('child threads', () => {
       })
     )
     expect(get(id)).toMatchObject({ provider: 'claude', model: 'opus' })
+  })
+
+  describe('an allowed message of an app', () => {
+    const message = { type: 'message' as const, text: 'Buy it' }
+    const withTurn = async (canSteer = true) => {
+      const rail = await setup()
+      const id = await rail.talk('Show my cart', null)
+      const capabilities = { ...EMPTY_CAPABILITIES, steer: canSteer }
+      rail.publish({ chatId: id, event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities } })
+      rail.publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+      return { ...rail, id }
+    }
+    /** Ends the turn, and says whether the message started one of its own. */
+    const startsTurn = async ({ api, emit, id }: Awaited<ReturnType<typeof withTurn>>): Promise<boolean> => {
+      emit(id, { type: 'session.ended', reason: 'completed' })
+      await vi.advanceTimersByTimeAsync(0)
+      return api.send.mock.calls.length > 1
+    }
+
+    it('joins the running turn, also when another model is picked for the next message', async () => {
+      const rail = await withTurn()
+      rail.manager.pick.current = () => ({ provider: 'claude', model: 'opus' })
+      await expect(rail.manager.useApp(rail.id, 'shop', message)).resolves.toEqual({ ok: true })
+      expect(rail.api.steer).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ chatId: rail.id, turnId: 'turn-1', prompt: 'Buy it' })
+      )
+      expect(texts(rail.get(rail.id).items)).toContain('Buy it')
+      expect(await startsTurn(rail)).toBe(false)
+    })
+
+    it('is not sent later when the agent takes no message, or refuses this one', async () => {
+      const without = await withTurn(false)
+      await expect(without.manager.useApp(without.id, 'shop', message)).resolves.toMatchObject({ ok: false })
+      expect(without.api.steer).not.toHaveBeenCalled()
+      expect(await startsTurn(without)).toBe(false)
+
+      const refused = await withTurn()
+      refused.api.steer.mockResolvedValueOnce({ ok: false, error: 'Too late.' })
+      await expect(refused.manager.useApp(refused.id, 'shop', message)).resolves.toEqual({ ok: false, error: 'Too late.' })
+      const shown = texts(refused.get(refused.id).items)
+      expect(shown).toContain('Too late. The message of the app was not sent.')
+      expect(shown).not.toContain('Buy it')
+      expect(await startsTurn(refused)).toBe(false)
+    })
+
+    it('does not go to a turn that started while the user was asked', async () => {
+      const rail = await withTurn()
+      let allow: () => void = () => undefined
+      rail.api.app.mockReturnValueOnce(new Promise((resolve) => (allow = () => resolve({ ok: true }))))
+      const answer = rail.manager.useApp(rail.id, 'shop', message)
+      rail.emit(rail.id, { type: 'session.ended', reason: 'completed' })
+      rail.manager.setDraft(rail.id, { text: 'Something else' })
+      rail.manager.send(rail.id)
+      await vi.advanceTimersByTimeAsync(0)
+      rail.publish({ chatId: rail.id, event: { type: 'chat.turn', turnId: 'turn-2' } })
+      allow()
+      await expect(answer).resolves.toMatchObject({ ok: false })
+      expect(rail.api.steer).not.toHaveBeenCalled()
+    })
   })
 
   it('names the model of a message that joins the running turn, but not in a child thread', async () => {

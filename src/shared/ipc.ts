@@ -35,6 +35,9 @@ import {
 } from './adapters'
 
 import { isFolderIdentity, type FolderIdentity } from './folder'
+import { parseChatKeys, type ChatKeyChanges } from './keys'
+import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
+import { isChatAppRequest, type ChatAppRequest, type ChatAppResult } from './mcp-apps'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -47,6 +50,7 @@ import type {
   ChatResult,
   ChatSendRequest,
   ChatSendResult,
+  ChatSetup,
   ChatSteerRequest,
   FilesApi
 } from './chat'
@@ -56,9 +60,11 @@ import {
   isChatEvent,
   isChatId,
   isChatSendRequest,
+  isChatSetup,
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
 export type {
@@ -74,6 +80,7 @@ export type {
   ChatResult,
   ChatSendRequest,
   ChatSendResult,
+  ChatSetup,
   ChatSteerRequest,
   FilesApi
 }
@@ -124,6 +131,8 @@ export const IPC_CHANNELS = {
   recentsGet: 'carbonide:recents:get',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
+  themeCurrent: 'carbonide:theme:current',
+  themeUpdated: 'carbonide:theme:updated',
   appAbout: 'carbonide:app:about',
   agentRunStart: 'carbonide:agent-run:start',
   agentRunStop: 'carbonide:agent-run:stop',
@@ -135,6 +144,10 @@ export const IPC_CHANNELS = {
   skillsAdd: 'carbonide:skills:add',
   skillsRemove: 'carbonide:skills:remove',
   skillsNotNow: 'carbonide:skills:not-now',
+  mcpSave: 'carbonide:mcp:save',
+  mcpEnable: 'carbonide:mcp:enable',
+  mcpRemove: 'carbonide:mcp:remove',
+  mcpSignIn: 'carbonide:mcp:sign-in',
   chatOptions: 'carbonide:chat:options',
   chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
@@ -142,6 +155,7 @@ export const IPC_CHANNELS = {
   chatControl: 'carbonide:chat:control',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
+  chatApp: 'carbonide:chat:app',
   chatCatalog: 'carbonide:chat:catalog',
   chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
@@ -150,14 +164,14 @@ export const IPC_CHANNELS = {
   filesDescribe: 'carbonide:files:describe',
   filesSave: 'carbonide:files:save',
   filesPick: 'carbonide:files:pick',
+  filesExport: 'carbonide:files:export',
   filesPreview: 'carbonide:files:preview',
+  filesRemoveOld: 'carbonide:files:remove-old',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
   threadsFlush: 'carbonide:threads:flush',
   threadsTitle: 'carbonide:threads:title'
 } as const
-
-export type ThemeName = 'graphite' | 'docs'
 
 export type HeartbeatPayload = {
   at: number
@@ -205,6 +219,8 @@ export type ChatSettings = {
   /** What Send does while a turn runs. */
   followUp: 'queue' | 'steer'
   sendKey: 'enter' | 'mod-enter'
+  /** The shortcuts that the user changed. One for Send counts instead of `sendKey`. */
+  keys?: ChatKeyChanges
 }
 
 export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as const
@@ -224,7 +240,7 @@ export type ChatViewPreferences = {
 }
 
 export type CarbonideSettings = {
-  theme: ThemeName
+  theme: ThemeSettings
   /** How the composer behaves. The model choices are in `chat`. */
   composer: ChatSettings
   lastProjectPath: string | null
@@ -239,6 +255,10 @@ export type CarbonideSettings = {
   permissionModes: Record<string, SavedPermissionMode>
   /** The projects whose agents start child threads without asking, by path, with the folder that the user allowed. */
   delegateApprovals: Record<string, FolderIdentity>
+  /** The servers that agent sessions get. Only `mcp` of the API changes them, and their secrets are not here. */
+  mcpServers: SavedMcpServer[]
+  /** The names of the skills that agents do not get, by project path. */
+  hiddenSkills: Record<string, string[]>
 }
 
 /** A mode the user saved for one folder. Another folder that is put at the same path does not get it. */
@@ -248,7 +268,8 @@ export type SavedPermissionMode = {
 }
 
 export type SettingsPatch = {
-  theme?: ThemeName
+  /** Changes only the fields it has. */
+  theme?: Partial<ThemeSettings>
   composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
@@ -257,6 +278,8 @@ export type SettingsPatch = {
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
+  /** Replaces the hidden skills of one project. */
+  hiddenSkills?: { root: string; names: string[] }
 }
 
 export type CarbonideApi = {
@@ -284,6 +307,7 @@ export type CarbonideApi = {
     onUpdated: (listener: (snapshot: BriefSnapshot) => void) => () => void
   }
   skills: SkillsApi
+  mcp: McpApi
   layout: {
     get: (root: string) => Promise<LayoutLoad>
     set: (root: string, canvas: string, positions: LayoutPositions) => Promise<LayoutLoad>
@@ -292,6 +316,7 @@ export type CarbonideApi = {
     get: () => Promise<CarbonideSettings>
     set: (patch: SettingsPatch) => Promise<CarbonideSettings>
   }
+  theme: ThemeApi
   agentRun: {
     start: () => Promise<AgentRunStartResult>
     stop: (runId: string) => Promise<AgentRunActionResult>
@@ -354,7 +379,10 @@ export type HostRequest =
   | { id: string; type: 'chat.catalog'; root: string }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
+  | ({ id: string; type: 'chat.app' } & ChatAppRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
+  /** Answers `chat.setup-wanted` and has its id. Null when the settings could not be read. */
+  | { id: string; type: 'chat.setup'; setup: ChatSetup | null }
   | { id: string; type: 'adapter.list' }
   | ({ id: string; type: 'adapter.start' } & AdapterStartRequest)
   | ({ id: string; type: 'adapter.resume' } & AdapterResumeRequest)
@@ -409,6 +437,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatSendResult }
+  | { id: string; type: 'chat.app-done'; result: ChatAppResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   /** The catalog was not read. An empty one would say that there are no files and skills. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }
@@ -432,6 +461,8 @@ export type HostEvent =
   | { type: 'briefs.updated'; payload: BriefSnapshot }
   | { type: 'agent-run.updated'; payload: AgentRunList }
   | { type: 'chat.event'; payload: ChatEvent }
+  /** The host starts work without a message of the user, and only the main process can renew a login for it. */
+  | { type: 'chat.setup-wanted'; payload: { id: string; root: string } }
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
@@ -445,7 +476,7 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
 }
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
-  theme: 'graphite',
+  theme: DEFAULT_THEME_SETTINGS,
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
@@ -453,7 +484,9 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
   permissionModes: {},
-  delegateApprovals: {}
+  delegateApprovals: {},
+  mcpServers: [],
+  hiddenSkills: {}
 }
 
 export const MAX_RECENT_PROJECTS = 8
@@ -488,10 +521,6 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
 function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
   const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
   return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
-}
-
-export function isThemeName(value: unknown): value is ThemeName {
-  return value === 'graphite' || value === 'docs'
 }
 
 export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
@@ -552,7 +581,9 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.control' && isChatControlRequest(request)) ||
     (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
-    (request.type === 'chat.answer' && isChatAnswerRequest(request))
+    (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
+    (request.type === 'chat.app' && isChatAppRequest(request)) ||
+    (request.type === 'chat.setup' && (request.setup === null || isChatSetup(request.setup)))
   )
 }
 
@@ -645,7 +676,8 @@ export function parseChatSettings(value: unknown): Partial<ChatSettings> {
   return {
     ...(typeof raw.liveMarkdown === 'boolean' ? { liveMarkdown: raw.liveMarkdown } : {}),
     ...(raw.followUp === 'queue' || raw.followUp === 'steer' ? { followUp: raw.followUp } : {}),
-    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {})
+    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {}),
+    ...(raw.keys && typeof raw.keys === 'object' ? { keys: parseChatKeys(raw.keys) } : {})
   }
 }
 
@@ -672,7 +704,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
       : null
 
   return {
-    theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
+    // Older versions saved one name here, `graphite` or `docs`. It becomes the default.
+    theme: { ...DEFAULT_THEME_SETTINGS, ...parseThemeSettings(raw.theme) },
     composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
@@ -685,6 +718,8 @@ export function parseSettings(value: unknown): CarbonideSettings {
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     permissionModes: readPermissionModes(raw.permissionModes),
-    delegateApprovals: readDelegateApprovals(raw.delegateApprovals)
+    delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
+    mcpServers: parseMcpServers(raw.mcpServers),
+    hiddenSkills: parseHiddenSkills(raw.hiddenSkills)
   }
 }

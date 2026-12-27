@@ -9,6 +9,7 @@ import type {
   AdapterRewindResult,
   AdapterUsagePause,
   AdapterUsageWindow,
+  HiddenSkill,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -30,6 +31,7 @@ export type AdapterSessionContext = {
   /** Set on a resumed turn after skills, plugins, or MCP servers changed. */
   reloaded?: boolean
   mcpServers?: AdapterMcpServers
+  hiddenSkills?: HiddenSkill[]
   trustProject?: boolean
   /** Aborts when the session is cancelled, including while it is still starting. */
   signal?: AbortSignal

@@ -129,6 +129,21 @@ describe('createHostRuntime', () => {
     await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
   })
 
+  it('does not know if the agent got a message that starts a turn when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', root: '/tmp/mini-next', folder: null, prompt: 'Go' }
+    // The message never left, so it is known that the agent does not have it.
+    await expect(runtime.sendChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const sending = runtime.sendChat(message)
+    child.emit('exit', 1)
+    await expect(sending).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
   it('fails to read the catalog when the host refuses it', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({
@@ -213,6 +228,67 @@ describe('createHostRuntime', () => {
     expect(requests().slice(3)).toEqual([
       expect.objectContaining({ type: 'chat.stop', chatId: 'starting' }),
       expect.objectContaining({ type: 'chat.stop', chatId: 'running' })
+    ])
+  })
+
+  it('does not send a message that is stopped, or loses its window, while its setup is read', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const types = () => port2.sent.map((message) => (message as { request: { type: string } }).request.type)
+    const send = (chatId: string) => {
+      let finish: () => void = () => undefined
+      const result = runtime.sendChat(
+        { chatId, root: '/tmp/mini-next', folder: null, prompt: 'Go' },
+        () => new Promise((resolve) => (finish = () => resolve({ hiddenSkills: ['deploy'] })))
+      )
+      return { result, finish: () => finish() }
+    }
+    const stopped = send('stopped')
+    const goesOn = send('goes-on')
+    // The host does not know the message, so it is not asked.
+    await expect(runtime.stopChat('stopped')).resolves.toEqual({ ok: true })
+    stopped.finish()
+    await expect(stopped.result).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+    expect(types()).toEqual([])
+
+    goesOn.finish()
+    await vi.waitFor(() => expect(types()).toEqual(['chat.send']))
+    expect(port2.sent[0]).toMatchObject({ request: { chatId: 'goes-on', hiddenSkills: ['deploy'] } })
+    goesOn.result.catch(() => undefined)
+
+    const closed = send('closed')
+    runtime.stopAllChats()
+    closed.finish()
+    await expect(closed.result).resolves.toMatchObject({ ok: false })
+    expect(types()).toEqual(['chat.send', 'chat.stop'])
+  })
+
+  it('gives the host the settings that it asks for, and answers also when they cannot be read', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    const read = vi.fn(async (_root: string) => ({ hiddenSkills: ['deploy'] }))
+    runtime.provideChatSetup(read)
+    runtime.start()
+    const ask = (id: string): void => {
+      const event = { type: 'chat.setup-wanted', payload: { id, root: '/tmp/mini-next' } }
+      port2.emit('message', { data: { type: HOST_MESSAGE.event, event } })
+    }
+    ask('a')
+    await vi.waitFor(() => expect(port2.sent).toHaveLength(1))
+    read.mockRejectedValueOnce(new Error('The settings file is gone.'))
+    ask('b')
+    await vi.waitFor(() => expect(port2.sent).toHaveLength(2))
+    expect(read).toHaveBeenCalledWith('/tmp/mini-next')
+    expect(port2.sent).toEqual([
+      { type: HOST_MESSAGE.request, request: { id: 'a', type: 'chat.setup', setup: { hiddenSkills: ['deploy'] } } },
+      { type: HOST_MESSAGE.request, request: { id: 'b', type: 'chat.setup', setup: null } }
     ])
   })
 

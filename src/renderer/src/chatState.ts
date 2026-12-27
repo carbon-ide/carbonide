@@ -38,7 +38,11 @@ export type ChatRequest = {
 }
 
 /** What to send to go on after a turn that ended early, or that did not take a reply of the user. */
-export type ChatRecovery = Omit<ChatRequest, 'text'> & { pause: AdapterUsagePause | null }
+export type ChatRecovery = Omit<ChatRequest, 'text'> & {
+  pause: AdapterUsagePause | null
+  /** The message in the transcript, when nothing says if the agent got it. The user sends it again from there. */
+  lost?: ChatText
+}
 
 export type ChatState = {
   items: ChatItem[]
@@ -334,7 +338,7 @@ export function taken(state: ChatState, item: ChatItem, steeredId?: string): Cha
  * Whether the queue waits for Resume after a turn that did not complete. A turn that was stopped for a message sent now
  * changes nothing, so the rest of the queue goes on after that message.
  */
-function pausedAfter(state: ChatState): boolean {
+export function pausedAfter(state: ChatState): boolean {
   return state.urgent.length > 0 && state.status === 'stopping' ? state.paused : true
 }
 
@@ -473,6 +477,33 @@ export function refuseTurn(current: ChatState, item: ChatItem, error: string, qu
   }
 }
 
+/**
+ * Nothing says if the agent got the message that started a turn. It leaves the queue and stays in the transcript, where
+ * only the user can send it again.
+ */
+export function loseTurn(current: ChatState, item: ChatItem, error: string): ChatState {
+  const left = taken(current, item)
+  // The end of the turn can arrive as an event first, and it already said why.
+  const ended =
+    current.starting === item
+      ? {
+          ...withItem(endTurn(left, current.status === 'stopping' ? 'cancelled' : 'error'), { kind: 'error', text: error }),
+          agent: current.cwd ? current.agent : null
+        }
+      : left
+  if (current.began || item.kind !== 'user') {
+    // The agent worked on the message, so it has it.
+    return ended
+  }
+  const lost: ChatText = { ...item, delivery: 'unknown' }
+  const { draft, earlier, goal } = current.request ?? {}
+  return {
+    ...ended,
+    items: ended.items.map((other) => (other === item ? lost : other)),
+    recovery: draft && earlier ? { draft, earlier, goal, pause: ended.recovery?.pause ?? null, lost } : null
+  }
+}
+
 export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAgentEvent | ChatTurnEvent): ChatState {
   if (event.type === 'chat.turn') {
     // An agent with a goal goes on to more turns by itself. Only the first one was started for the message.
@@ -497,6 +528,14 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
   }
   if (event.type === 'context-usage') {
     return { ...current, context: event }
+  }
+  if (event.type === 'app') {
+    // The page comes after the end of its call, and sometimes after the end of the turn.
+    const index = current.items.findLastIndex((item) => item.kind === 'tool' && item.callId === event.callId)
+    const call = current.items[index]
+    return call?.kind === 'tool'
+      ? { ...current, items: current.items.with(index, { ...call, app: event.app }) }
+      : current
   }
   if (event.type === 'instructions') {
     return { ...current, instructions: event.files }
@@ -548,6 +587,10 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
     return last?.kind === 'media' && last.text === event.path
       ? state
       : withItem(state, { kind: 'media', text: event.path })
+  }
+  if (event.type === 'visual') {
+    const { title, html, text } = event
+    return withItem(state, { kind: 'visual', title, html, text })
   }
   if (event.type === 'plan') {
     // A plan with steps is a progress update that comes again and again. Without steps, it is for the user to read.

@@ -16,13 +16,16 @@ import {
   type LayoutPositions,
   type ProjectChangedEvent,
   type ProjectOpenResult,
-  type SettingsPatch,
-  type ThemeName
+  type SettingsPatch
 } from '../../shared/ipc'
+import { chatKeys } from '../../shared/keys'
+import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
-import logoMark from './assets/logo-mark.svg'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
+import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
+import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas, type BriefAsk } from './GraphCanvas'
+import { LogoMark } from './LogoMark'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
 import { useSkills } from './skills'
@@ -92,6 +95,8 @@ function sameRunState(a: AgentRunSnapshot | undefined, b: AgentRunSnapshot | und
 export function ProductWindow(): ReactElement {
   const api = typeof window === 'undefined' ? undefined : window.carbonide
   const [settings, setSettings] = useState<CarbonideSettings>(DEFAULT_SETTINGS)
+  const [themes, setThemes] = useState<ThemeState | null>(null)
+  const reportedThemes = useRef<string[]>([])
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
@@ -103,6 +108,8 @@ export function ProductWindow(): ReactElement {
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  /** Why the key that was chosen for Send was not saved. */
+  const [sendProblem, setSendProblem] = useState<string | null>(null)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
@@ -133,10 +140,6 @@ export function ProductWindow(): ReactElement {
   const newestBriefs = useRef<BriefSnapshot | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
-
-  const applyTheme = useCallback((theme: ThemeName) => {
-    document.documentElement.dataset.theme = theme
-  }, [])
 
   const showProject = useCallback((root: string | null) => {
     currentProject.current = root
@@ -356,19 +359,32 @@ export function ProductWindow(): ReactElement {
     await loadGraph(Boolean(current))
   }, [api, loadGraph, showProject])
 
+  // `startTheme` shows the colors. This only has what the settings and the console say about the themes.
   useEffect(() => {
-    applyTheme(settings.theme)
-  }, [applyTheme, settings.theme])
+    if (!api) {
+      return
+    }
+    const take = (state: ThemeState): void => {
+      const reported = reportedThemes.current
+      reportedThemes.current = state.problems
+      setThemes(state)
+      for (const problem of state.problems) {
+        if (!reported.includes(problem)) {
+          pushLine(problem)
+        }
+      }
+    }
+    const stop = api.theme.onUpdated(take)
+    take(api.theme.current())
+    return stop
+  }, [api, pushLine])
 
   useEffect(() => {
     if (!api) {
       return
     }
 
-    void api.settings.get().then((next) => {
-      setSettings(next)
-      applyTheme(next.theme)
-    })
+    void api.settings.get().then(setSettings)
     void api.host
       .heartbeat()
       .then((payload) => {
@@ -430,7 +446,7 @@ export function ProductWindow(): ReactElement {
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, applyTheme, pushLine, refreshProject, takeBriefs])
+  }, [api, pushLine, refreshProject, takeBriefs])
 
   // Read them all when the window or a project opens. Updates bring the rest.
   useEffect(() => {
@@ -753,6 +769,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const ownSendKey = settings.composer.keys?.send
   const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
   const statusLabel = skillsRun
     ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
@@ -766,7 +783,7 @@ export function ProductWindow(): ReactElement {
     <div className="product-shell">
       <header className="product-shell__top">
         <p className="product-shell__wordmark">
-          <img src={logoMark} alt="" width={18} height={18} />
+          <LogoMark size={18} />
           Carbonide
         </p>
         <div className="product-shell__top-end">
@@ -920,6 +937,7 @@ export function ProductWindow(): ReactElement {
       <Dialog
         open={settingsOpen}
         title="Settings"
+        className="settings-dialog"
         description="Settings are saved on this machine. Clear a shortcut with Backspace."
         kind="form"
         confirmLabel="Done"
@@ -930,13 +948,33 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__preferences">
           <Select
             label="Theme"
-            value={settings.theme}
+            value={settings.theme.mode}
             options={[
-              { value: 'graphite', label: 'Graphite' },
-              { value: 'docs', label: 'Docs' }
+              { value: 'system', label: 'System' },
+              { value: 'light', label: 'Light' },
+              { value: 'dark', label: 'Dark' }
             ]}
-            onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+            onValueChange={(value) =>
+              saveSettings({ theme: { mode: THEME_MODES.find((mode) => mode === value) ?? 'system' } })
+            }
           />
+          {(['light', 'dark'] as const).map((type) => (
+            <Select
+              key={type}
+              label={type === 'light' ? 'Light theme' : 'Dark theme'}
+              value={settings.theme[type]}
+              placeholder="Choose a theme"
+              options={(themes?.themes ?? [])
+                .filter((theme) => theme.type === type)
+                .map(({ id, name }) => ({ value: id, label: name }))}
+              onValueChange={(id) => saveSettings({ theme: { [type]: id } })}
+            />
+          ))}
+          {themes?.problems.map((problem) => (
+            <p key={problem} className="chat-composer__problem">
+              {problem}
+            </p>
+          ))}
           <Toggle
             checked={settings.composer.liveMarkdown}
             onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
@@ -954,15 +992,30 @@ export function ProductWindow(): ReactElement {
           />
           <Select
             label="Send with"
-            value={settings.composer.sendKey}
+            value={ownSendKey ? 'own' : settings.composer.sendKey}
             options={[
               { value: 'enter', label: 'Enter' },
-              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' },
+              ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
             ]}
-            onValueChange={(value) =>
-              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
-            }
+            onValueChange={(value) => {
+              if (value === 'own') {
+                return
+              }
+              const sendKey = value === 'mod-enter' ? 'mod-enter' : 'enter'
+              const taken = sendKeyProblem(settings.composer, sendKey, settings.chat.effortKeys)
+              setSendProblem(taken)
+              if (!taken) {
+                const { send, ...keys } = settings.composer.keys ?? {}
+                saveSettings({ composer: { sendKey, ...(send ? { keys } : {}) } })
+              }
+            }}
           />
+          {sendProblem ? (
+            <p className="chat-rail__hint" role="alert">
+              {sendProblem}
+            </p>
+          ) : null}
           {projectRoot && projectFolder && agent ? (
             <Select
               label="Permissions for new chats in this project"
@@ -1030,7 +1083,34 @@ export function ProductWindow(): ReactElement {
               }}
             />
           ))}
-          <EffortKeyFields preferences={settings.chat} savePreferences={savePreferences} />
+          <EffortKeyFields
+            preferences={settings.chat}
+            savePreferences={savePreferences}
+            isTaken={(shortcut) => usedBy(shortcut, chatKeys(settings.composer), undefined) !== null}
+          />
+          <ChatKeyFields
+            settings={settings.composer}
+            effortKeys={settings.chat.effortKeys}
+            onChange={(keys) => {
+              setSendProblem(null)
+              saveSettings({ composer: { keys } })
+            }}
+          />
+          {api ? (
+            <McpServerFields
+              api={api.mcp}
+              servers={settings.mcpServers}
+              onChange={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
+            />
+          ) : null}
+          {api && projectRoot ? (
+            <SkillFields
+              catalog={api.chat.catalog}
+              root={projectRoot}
+              hidden={settings.hiddenSkills[projectRoot] ?? []}
+              onChange={(names) => saveSettings({ hiddenSkills: { root: projectRoot, names } })}
+            />
+          ) : null}
         </div>
       </Dialog>
     </div>

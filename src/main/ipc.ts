@@ -1,5 +1,6 @@
-import { BrowserWindow, dialog, ipcMain, type OpenDialogOptions } from 'electron'
-import { isAbsolute } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
+import { writeFile } from 'node:fs/promises'
+import { isAbsolute, join } from 'node:path'
 import {
   IPC_CHANNELS,
   isChatAnswerRequest,
@@ -10,7 +11,6 @@ import {
   isLayoutPositions,
   isModelChoice,
   isSavedPermissionMode,
-  isThemeName,
   parseChatPreferences,
   parseChatSettings,
   readChatView,
@@ -27,8 +27,10 @@ import {
 } from '../shared/ipc'
 import { isAbsoluteAdapterCwd } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { isPreviewRequest, type FilesResult, type PreviewResult } from '../shared/chat'
+import { isPreviewRequest, type ChatSetup, type FilesResult, type PreviewResult } from '../shared/chat'
 import { isFolderIdentity } from '../shared/folder'
+import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
+import { isChatAppRequest, isFileData, safeFileName, type ChatAppResult } from '../shared/mcp-apps'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -37,20 +39,25 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
-import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
+import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
+import type { McpStore } from './mcp-servers'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
 
 export type IpcContext = {
   userDataDir: string
   host: HostRuntime
+  themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
+  mcp: McpStore
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
@@ -264,10 +271,8 @@ export function registerIpc(context: IpcContext): void {
   ipcMain.handle(IPC_CHANNELS.settingsSet, (_event, patch: unknown) => {
     const nextPatch: SettingsPatch = {}
     const raw = (patch && typeof patch === 'object' ? patch : {}) as SettingsPatch
-    const { theme, chat, chatView, permissionMode, delegateApproval } = raw
-    if (isThemeName(theme)) {
-      nextPatch.theme = theme
-    }
+    const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
+    nextPatch.theme = parseThemeSettings(theme)
     nextPatch.composer = parseChatSettings(raw.composer)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
@@ -285,8 +290,44 @@ export function registerIpc(context: IpcContext): void {
         nextPatch.delegateApproval = { root, folder }
       }
     }
-    return updateSettings(context.userDataDir, nextPatch)
+    if (hiddenSkills && isAbsoluteAdapterCwd(hiddenSkills.root)) {
+      const { root } = hiddenSkills
+      const names = parseHiddenSkills({ [root]: hiddenSkills.names })[root]
+      if (names) {
+        nextPatch.hiddenSkills = { root, names }
+      }
+    }
+    const saved = updateSettings(context.userDataDir, nextPatch)
+    context.themes.settingsChanged()
+    return saved
   })
+
+  ipcMain.on(IPC_CHANNELS.themeCurrent, (event) => {
+    // The page waits for this, so it never paints with other colors first.
+    event.returnValue = context.themes.state()
+  })
+
+  const NOT_VALID: McpResult = { ok: false, error: 'That MCP server is not valid.' }
+  const changeServers = async (work: () => McpResult | Promise<McpResult>): Promise<McpResult> => {
+    try {
+      return await work()
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The MCP servers could not be changed.' }
+    }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.mcpSave, (_event, input: unknown) =>
+    isMcpServerInput(input) ? changeServers(() => context.mcp.save(input)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpEnable, (_event, name: unknown, enabled: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.enable(name, enabled === true)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpRemove, (_event, name: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.remove(name)) : NOT_VALID
+  )
+  ipcMain.handle(IPC_CHANNELS.mcpSignIn, (_event, name: unknown) =>
+    typeof name === 'string' ? changeServers(() => context.mcp.signIn(name)) : NOT_VALID
+  )
 
   ipcMain.handle(IPC_CHANNELS.agentRunStart, async () => {
     try {
@@ -371,9 +412,22 @@ export function registerIpc(context: IpcContext): void {
     isModelChoice(request) ? context.host.chatLimits(request) : []
   )
 
+  const readChatSetup = async (root: string): Promise<ChatSetup> => {
+    const { servers, logins, problems } = await context.mcp.resolve()
+    return {
+      visuals: true,
+      mcpServers: servers,
+      mcpLogins: logins,
+      hiddenSkills: readSettings(context.userDataDir).hiddenSkills[root] ?? [],
+      setupProblems: problems
+    }
+  }
+  context.host.provideChatSetup(readChatSetup)
+
   ipcMain.handle(IPC_CHANNELS.chatSend, (_event, request: unknown) =>
     isChatSendRequest(request)
-      ? chatRequest(() => context.host.sendChat(request))
+      ? // The setup replaces whatever the window sent. It does not know the secrets, and it must not name servers itself.
+        chatRequest(() => context.host.sendChat(request, () => readChatSetup(request.root)))
       : ({ ok: false, error: 'Open a project and write a message first.' } satisfies ChatResult)
   )
 
@@ -389,6 +443,17 @@ export function registerIpc(context: IpcContext): void {
       : ({ ok: false, error: 'That answer is not valid.' } satisfies ChatResult)
   )
 
+  ipcMain.handle(IPC_CHANNELS.chatApp, async (_event, request: unknown): Promise<ChatAppResult> => {
+    if (!isChatAppRequest(request)) {
+      return { ok: false, error: 'That request of the app is not valid.' }
+    }
+    try {
+      return await context.host.useChatApp(request)
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The host could not answer the app.' }
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.chatSteer, (_event, request: unknown) =>
     isChatSteerRequest(request)
       ? chatRequest(() => context.host.steerChat(request))
@@ -402,15 +467,24 @@ export function registerIpc(context: IpcContext): void {
   )
 
   // A failure of these two reaches the renderer, because an empty list would say that there are no skills or agents.
-  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> =>
-    typeof root === 'string' && root ? context.host.getChatCatalog(root) : { files: [], skills: [] }
-  )
+  ipcMain.handle(IPC_CHANNELS.chatCatalog, async (_event, root: unknown): Promise<ChatCatalog> => {
+    if (typeof root !== 'string' || !root) {
+      return { files: [], skills: [] }
+    }
+    const catalog = await context.host.getChatCatalog(root)
+    const names = readSettings(context.userDataDir).hiddenSkills[root] ?? []
+    const hidden = catalog.skills.filter(({ name }) => names.includes(name))
+    return hidden.length > 0
+      ? { ...catalog, skills: catalog.skills.filter((skill) => !hidden.includes(skill)), hidden }
+      : catalog
+  })
 
   ipcMain.handle(IPC_CHANNELS.chatAgents, () => context.host.listAgents())
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
-    return describeFiles(valid)
+    // The host can be busy for seconds, so a file on this computer must not wait for it.
+    return describeFiles(valid, knownFolders(), openProject)
   })
 
   ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
@@ -427,7 +501,31 @@ export function registerIpc(context: IpcContext): void {
         ? { title: 'Attach a folder', properties: ['openDirectory'] }
         : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
-    return describeFiles(result.canceled ? [] : result.filePaths)
+    return describePicked(result.canceled ? [] : result.filePaths)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesExport, async (_event, name: unknown, data: unknown): Promise<ChatResult> => {
+    if (typeof name !== 'string' || !isFileData(data)) {
+      return { ok: false, error: 'That file is not valid.' }
+    }
+    const window = context.getWindow()
+    // Only the user chooses the place. A name alone would let a page write next to the app.
+    const options: SaveDialogOptions = {
+      title: 'Save a file from an app',
+      defaultPath: join(app.getPath('downloads'), safeFileName(name))
+    }
+    const { canceled, filePath } = window
+      ? await dialog.showSaveDialog(window, options)
+      : await dialog.showSaveDialog(options)
+    if (canceled || !filePath) {
+      return { ok: false, error: 'The file was not saved.' }
+    }
+    try {
+      await writeFile(filePath, Buffer.from(data, 'base64'))
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'The file could not be saved.' }
+    }
   })
 
   /** The folders of the runs. The host sends the list before the agent of a new run starts. */
@@ -436,20 +534,22 @@ export function registerIpc(context: IpcContext): void {
     runFolders = runs.map((run) => run.cwd)
   })
 
+  const knownFolders = (): string[] => [...runFolders, ...readSettings(context.userDataDir).recentProjects]
+
+  /** The project is missing from the recent ones when the settings could not be saved. */
+  async function openProject(): Promise<string[]> {
+    const project = await context.host.getProject().catch(() => null)
+    return project?.root ? [project.root] : []
+  }
+
   /**
    * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
    * another computer inside them, so the window can only choose among folders that are known here.
    */
   async function openedFolders(folders: string[]): Promise<string[]> {
-    const known = new Set([...runFolders, ...readSettings(context.userDataDir).recentProjects])
-    if (folders.some((folder) => !known.has(folder))) {
-      // The project is missing from the recent ones when the settings could not be saved.
-      const project = await context.host.getProject().catch(() => null)
-      if (project?.root) {
-        known.add(project.root)
-      }
-    }
-    return folders.filter((folder) => known.has(folder))
+    const saved = knownFolders()
+    const known = folders.every((folder) => saved.includes(folder)) ? saved : [...saved, ...(await openProject())]
+    return folders.filter((folder) => known.includes(folder))
   }
 
   ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
@@ -458,7 +558,11 @@ export function registerIpc(context: IpcContext): void {
       : { ok: false, error: 'That file could not be opened.' }
   })
 
-  void removeOldAttachments(context.userDataDir)
+  // Only the window can read the stashes, so it asks for this when it starts.
+  ipcMain.handle(IPC_CHANNELS.filesRemoveOld, async (_event, stashed: unknown): Promise<void> => {
+    const isKnown = Array.isArray(stashed) && stashed.every((text) => typeof text === 'string')
+    await removeOldAttachments(context.userDataDir, isKnown ? stashed : null)
+  })
 
   /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()

@@ -54,7 +54,9 @@ describe('itemEvents', () => {
 
   it('reports an MCP result and error', () => {
     const item = { id: 'i', type: 'mcpToolCall', status: 'completed', result: { content: [{ text: 'found' }] } }
-    expect(itemEvents('s', item, 'completed')).toEqual([{ ...ended, status: 'completed', output: 'found' }])
+    expect(itemEvents('s', item, 'completed')).toEqual([
+      { ...ended, status: 'completed', output: 'found', result: { content: [{ text: 'found' }] } }
+    ])
     const failed = { id: 'i', type: 'mcpToolCall', status: 'failed', error: { message: 'offline' } }
     expect(itemEvents('s', failed, 'completed')).toEqual([{ ...ended, status: 'error', output: 'offline' }])
   })

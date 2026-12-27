@@ -9,17 +9,28 @@ import {
   type AdapterEvent,
   type AdapterProvider
 } from '../shared/adapters'
-import type { ChatControl, ChatEvent, ChatResult, ChatSendRequest } from '../shared/chat'
+import {
+  isChatEvent,
+  type ChatControl,
+  type ChatEvent,
+  type ChatResult,
+  type ChatSendRequest,
+  type ChatSetup
+} from '../shared/chat'
 import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
 import { initGitProject } from './agent-runs.fixtures'
+import type { ConnectMcp, McpConnection } from './mcp-client'
 import { folderIdentity } from './run-files'
 import { createHostRuntime } from './runtime'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
+/** What a test puts in place of real MCP servers. */
+let connectMcp: ConnectMcp | undefined
 
 afterEach(async () => {
+  connectMcp = undefined
   await Promise.all(hosts.map((host) => host.stop()))
   hosts.length = 0
 })
@@ -61,18 +72,21 @@ function agent(capabilities: Partial<AdapterCapabilities> = {}, provider: Adapte
   return { adapter, contexts, steer, setGoal }
 }
 
-async function open(adapter: AgentAdapter) {
+async function open(adapter: AgentAdapter, ...others: AgentAdapter[]) {
   const root = initGitProject('one')
   const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-home-'))
   const host = createHostRuntime({
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
-    adapters: [adapter],
-    home
+    adapters: [adapter, ...others],
+    home,
+    connectMcp
   })
   hosts.push(host)
   const responses = new Map<string, HostResponse>()
   const events: Array<ChatEvent['event']> = []
+  /** What the main process answers when the host asks for the settings. A promise makes the host wait. */
+  const settings: { now: ChatSetup | null | Promise<ChatSetup | null> } = { now: null }
   let post: ((event: { data: unknown }) => void) | undefined
   host.attachPort({
     on: (_event, listener) => {
@@ -85,6 +99,11 @@ async function open(adapter: AgentAdapter) {
         responses.set(envelope.id, envelope)
       } else if (envelope.event.type === 'chat.event') {
         events.push(envelope.event.payload.event)
+      } else if (envelope.event.type === 'chat.setup-wanted') {
+        const { id } = envelope.event.payload
+        void Promise.resolve(settings.now).then((setup) =>
+          post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup } } })
+        )
       }
     }
   })
@@ -108,6 +127,7 @@ async function open(adapter: AgentAdapter) {
   return {
     root,
     home,
+    settings,
     request,
     chat,
     events,
@@ -388,6 +408,230 @@ describe('goals and compacting', () => {
     ])
     await expect(send('More')).resolves.toEqual({ ok: true })
     await ended(3)
+  })
+})
+
+describe('the MCP servers and hidden skills from the settings', () => {
+  const docs = { type: 'stdio' as const, command: 'docs-mcp', env: { KEY: 'x1' } }
+  const old = { type: 'sse' as const, url: 'https://example.com/sse' }
+
+  it('are in the next session, which restarts when they change', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { home, send, of, ended } = await open(adapter)
+    const path = join(home, '.claude/skills/deploy/SKILL.md')
+    mkdirSync(join(home, '.claude/skills/deploy'), { recursive: true })
+    writeFileSync(path, '---\nname: deploy\ndescription: Deploys the app\n---\n')
+
+    await send('One', { mcpServers: { docs }, hiddenSkills: [] })
+    await ended(1)
+    expect(contexts[0]?.mcpServers).toEqual({ docs })
+    expect(contexts[0]).not.toHaveProperty('hiddenSkills')
+
+    // The server was turned off, and the skill was hidden.
+    await send('Two', { mcpServers: {}, hiddenSkills: ['deploy'] })
+    await ended(2)
+    expect(contexts[1]?.mcpServers).toEqual({})
+    expect(contexts[1]?.hiddenSkills).toEqual([{ name: 'deploy', path: realpathSync(path) }])
+    expect(contexts[1]?.reloaded).toBe(true)
+    expect(contexts[1]?.sessionId).toBe(contexts[0]?.sessionId)
+    expect(of('warning').map(({ message }) => message)).toEqual([expect.stringContaining('restarts')])
+
+    await send('Three', { mcpServers: {}, hiddenSkills: ['deploy'] })
+    await ended(3)
+    expect(contexts[2]?.reloaded).toBe(false)
+  })
+
+  it('turn off also the skills of Carbonide, which its own text in the project points to', async () => {
+    const { adapter, contexts } = agent()
+    const { root, send, ended } = await open(adapter)
+    for (const name of ['initialize', 'update']) {
+      mkdirSync(join(root, '.carbon/skills', name), { recursive: true })
+      writeFileSync(join(root, '.carbon/skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: Briefs\n---\n`)
+    }
+    const told = (index: number) =>
+      contexts[index]?.instructions.filter(({ path }) => path.startsWith('.carbon/')).map(({ text }) => text)
+    const use = (name: string) => expect.stringContaining(`Read .carbon/skills/${name}/SKILL.md before`)
+    await send('One', { hiddenSkills: [] })
+    await ended(1)
+    expect(told(0)).toEqual([use('initialize'), use('update')])
+    await send('Two', { hiddenSkills: ['update'] })
+    await ended(2)
+    // The other skill takes its rules from this file.
+    const only = expect.stringMatching(/Do not use it, .* Read \.carbon\/skills\/update\/SKILL\.md only .* "initialize"/)
+    expect(told(1)).toEqual([use('initialize'), only])
+    const off = (name: string) => expect.stringContaining(`Do not read or follow .carbon/skills/${name}/SKILL.md`)
+    await send('Three', { hiddenSkills: ['initialize', 'update'] })
+    await ended(3)
+    expect(told(2)).toEqual([off('initialize'), off('update')])
+    await send('Four', { hiddenSkills: [] })
+    await ended(4)
+    expect(told(3)).toEqual([use('initialize'), use('update')])
+  })
+
+  it('restart no agent when only a login was renewed', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { send, of, ended } = await open(adapter)
+    const web = (Authorization: string) => ({
+      mcpServers: { web: { type: 'http' as const, url: 'https://example.com/mcp', headers: { Authorization } } }
+    })
+    await send('One', { ...web('Bearer one'), mcpLogins: ['web'] })
+    await ended(1)
+    await send('Two', { ...web('Bearer two'), mcpLogins: ['web'] })
+    await ended(2)
+    // The agent still gets the new one.
+    expect(contexts[1]?.mcpServers).toEqual(web('Bearer two').mcpServers)
+    expect(contexts[1]?.reloaded).toBe(false)
+    expect(of('warning')).toEqual([])
+
+    // A header that the user typed is a setting.
+    await send('Three', web('Bearer two'))
+    await ended(3)
+    await send('Four', web('Bearer three'))
+    await ended(4)
+    expect(contexts[3]?.reloaded).toBe(true)
+  })
+
+  it('have their renewed logins while the agent compacts, and are otherwise the ones of the last turn', async () => {
+    const { adapter } = agent({ mcpServers: true, compact: true }, 'claude')
+    const compact = vi.fn(adapter.resume)
+    adapter.compact = compact
+    const { send, control, ended, settings } = await open(adapter)
+    const web = (token: string) => ({
+      type: 'http' as const,
+      url: 'https://example.com/mcp',
+      headers: { Authorization: `Bearer ${token}` }
+    })
+    await send('One', { mcpServers: { docs, web: web('one') }, mcpLogins: ['web'] })
+    await ended(1)
+    settings.now = { mcpServers: { old, web: web('two') }, mcpLogins: ['web'] }
+    await expect(control({ type: 'compact' })).resolves.toEqual({ ok: true })
+    expect(compact.mock.calls[0]?.[0].mcpServers).toEqual({ docs, web: web('two') })
+    await ended(2)
+  })
+
+  it.each(['the user stops it', 'its project is closed'])('do not start a compaction when %s while they are read', async (what) => {
+    const { adapter } = agent({ compact: true })
+    const compact = vi.fn(adapter.resume)
+    adapter.compact = compact
+    const { chat, request, send, control, of, ended, settings, turnIds } = await open(adapter)
+    await send('One')
+    await ended(1)
+    let answer: (setup: null) => void = () => undefined
+    settings.now = new Promise((resolve) => (answer = resolve))
+    const compacting = control({ type: 'compact' })
+    await vi.waitFor(() => expect(turnIds()).toHaveLength(2))
+    if (what === 'the user stops it') {
+      await expect(chat({ type: 'chat.stop', chatId: 'chat-1' })).resolves.toEqual({ ok: true })
+      answer(null)
+      await expect(compacting).resolves.toEqual({ ok: true })
+      expect(of('session.ended').map(({ reason }) => reason)).toEqual(['completed', 'cancelled'])
+      await expect(send('Two')).resolves.toEqual({ ok: true })
+    } else {
+      await request({ type: 'project.open', path: initGitProject('two') })
+      answer(null)
+      await expect(compacting).resolves.toMatchObject({ ok: false })
+      expect(of('session.ended')).toHaveLength(1)
+    }
+    expect(compact).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an agent that takes none', 'cursor' as const, false, undefined, ['bad login', 'takes no MCP servers']],
+    ['Codex, which has no SSE', 'codex' as const, true, { docs }, ['bad login', 'without the MCP server "old"']]
+  ])('are left out with a reason for %s', async (_what, provider, mcpServers, expected, reasons) => {
+    const { adapter, contexts } = agent({ mcpServers }, provider)
+    const { send, of, ended } = await open(adapter)
+    await send('One', { mcpServers: { docs, old }, setupProblems: ['A server has a bad login.'] })
+    await ended(1)
+    expect(contexts[0]?.mcpServers).toEqual(expected)
+    expect(of('warning').map(({ message }) => message)).toEqual(reasons.map((reason) => expect.stringContaining(reason)))
+  })
+})
+
+describe('the app of an MCP server', () => {
+  it('shows below its call, and its write tool waits for the user while the turn runs', async () => {
+    const shop = { type: 'stdio' as const, command: 'shop-mcp' }
+    const call = vi.fn<McpConnection['call']>(async () => ({ content: [] }))
+    const connect = vi.fn<ConnectMcp>(async () => ({
+      tools: new Map([['cart', { page: 'ui://cart', readOnly: false, forApps: true }]]),
+      page: async () => '<p>Cart</p>',
+      read: async () => ({}),
+      call,
+      close: async () => undefined
+    }))
+    connectMcp = connect
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const { chat, request, send, of, ended, events } = await open(adapter)
+    await send('wait', { mcpServers: { shop } })
+    const [context] = contexts
+    const base = { sessionId: context?.sessionId ?? '', callId: 'c' }
+    const input = { secretCode: 'x1' }
+    context?.emit({ type: 'tool', ...base, name: 'mcp__shop__cart', target: null, mcp: { server: 'shop', tool: 'cart', input } })
+    context?.emit({ type: 'tool.ended', ...base, status: 'completed', output: 'one', result: { content: [] } })
+    await vi.waitFor(() => expect(of('app')).toHaveLength(1))
+    expect(of('app')[0]).toMatchObject({ callId: 'c', app: { server: 'shop', input, html: '<p>Cart</p>' } })
+    expect(connect).toHaveBeenCalledExactlyOnceWith(shop, context?.cwd)
+    // The window gets the data only with a page.
+    expect(of('tool')[0]).not.toHaveProperty('mcp')
+    expect(of('tool.ended')[0]).not.toHaveProperty('result')
+
+    const write = { type: 'tool' as const, name: 'cart', input: { add: 1 } }
+    const use = () => request({ type: 'chat.app', chatId: 'chat-1', server: 'shop', action: write })
+    const first = use()
+    await vi.waitFor(() => expect(of('permission')).toHaveLength(1))
+    expect(call).not.toHaveBeenCalled()
+    const requestId = of('permission')[0]?.requestId ?? ''
+    await expect(chat({ type: 'chat.answer', chatId: 'chat-1', requestId, decision: 'allow' })).resolves.toEqual({ ok: true })
+    await expect(first).resolves.toMatchObject({ type: 'chat.app-done', result: { ok: true } })
+    expect(call).toHaveBeenCalledExactlyOnceWith('cart', { add: 1 })
+    expect(events.every((event) => isChatEvent({ chatId: 'chat-1', event }))).toBe(true)
+
+    await chat({ type: 'chat.stop', chatId: 'chat-1' })
+    await ended(1)
+    await expect(use()).resolves.toMatchObject({ result: { ok: false } })
+    expect(call).toHaveBeenCalledOnce()
+  })
+})
+
+describe('a visual', () => {
+  const show = async (context: AdapterSessionContext | undefined, args: object): Promise<string> => {
+    const server = context?.mcpServers?.carbonide
+    if (server?.type !== 'http') {
+      throw new Error('The session has no tool for visuals.')
+    }
+    const response = await fetch(server.url, {
+      method: 'POST',
+      headers: server.headers,
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'show_visual', arguments: args } })
+    })
+    return ((await response.json()) as { result: { content: Array<{ text: string }> } }).result.content[0]?.text ?? ''
+  }
+
+  it('is shown in the thread with its images, and a later session knows what it said', async () => {
+    const { adapter, contexts } = agent({ mcpServers: true }, 'claude')
+    const other = agent({}, 'codex')
+    const { chat, send, of, ended, events } = await open(adapter, other.adapter)
+    await send('wait', { visuals: true })
+    writeFileSync(join(contexts[0]?.cwd ?? '', 'chart.png'), 'PNG')
+    const answer = await show(contexts[0], { title: 'Sales', html: '<img src="chart.png"><img src="gone.png">', text: 'Up by 4%' })
+    expect(answer).toMatch(/^The user sees the visual now\.\ngone\.png was not found/)
+    expect(of('visual')).toEqual([
+      {
+        type: 'visual',
+        sessionId: contexts[0]?.sessionId,
+        title: 'Sales',
+        html: `<img src="data:image/png;base64,${Buffer.from('PNG').toString('base64')}"><img src="gone.png">`,
+        text: 'Sales\nUp by 4%'
+      }
+    ])
+    expect(events.every((event) => isChatEvent({ chatId: 'chat-1', event }))).toBe(true)
+
+    await chat({ type: 'chat.stop', chatId: 'chat-1' })
+    await ended(1)
+    await expect(show(contexts[0], { html: 'Late' })).resolves.toContain('is over')
+    expect(of('visual')).toHaveLength(1)
+    await send('Go on', { provider: 'codex' })
+    expect(other.contexts[0]?.prompt).toContain('Up by 4%')
   })
 })
 

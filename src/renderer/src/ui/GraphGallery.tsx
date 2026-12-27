@@ -64,12 +64,11 @@ export function GraphGallery(): ReactElement {
     <section className="forms-gallery graph-gallery" aria-labelledby="graph-gallery-title">
       <h1 id="graph-gallery-title">A4.F6 — Graph / IDE</h1>
       <p className="forms-gallery__lead">
-        NodeCard · Port · Console · Inspector — role color on the node · Phosphor 16 · Switzer +
-        JetBrains Mono · graphite
+        NodeCard · Port · Console · Inspector — role color on the node
       </p>
 
       <section className="forms-gallery__section">
-        <h2>NodeCard — roles × selected (fn badge on-accent, JetBrains snippet)</h2>
+        <h2>NodeCard — roles × selected (fn badge, snippet)</h2>
         <div className="graph-gallery__panel">
           <div className="graph-gallery__nodes">
             {FLOW_ROLES.map((role) =>
@@ -143,7 +142,7 @@ export function GraphGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Console — Empty False / True · Tabs + Phosphor · JetBrains Mono</h2>
+        <h2>Console — Empty False / True · Tabs</h2>
         <div className="graph-gallery__panel graph-gallery__panel--stack">
           <Console
             label="Build console"

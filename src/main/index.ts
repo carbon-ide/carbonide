@@ -1,4 +1,4 @@
-import { app, BrowserWindow } from 'electron'
+import { app, BrowserWindow, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -12,10 +12,15 @@ import {
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
 import { endProcesses, HOST_TAG } from '../host/process-tree'
+import { FRAME_SCHEME } from '../shared/visual'
+import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
-import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
+import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
+import { createMcpSignIn } from './mcp-login'
+import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
+import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions } from './window'
 
 let mainWindow: BrowserWindow | null = null
@@ -23,6 +28,27 @@ const singleInstance = app.requestSingleInstanceLock()
 
 if (!singleInstance) {
   app.quit()
+}
+
+// Electron takes these only before it is ready.
+for (const [name, value] of networkSwitches(getDevRendererUrl() !== undefined)) {
+  app.commandLine.appendSwitch(name, value)
+}
+protocol.registerSchemesAsPrivileged([{ scheme: FRAME_SCHEME, privileges: { standard: true, secure: true } }])
+
+let openThemes: Themes | null = null
+
+function themes(): Themes {
+  openThemes ??= createThemes({
+    userDataDir: app.getPath('userData'),
+    system: nativeTheme,
+    onChange: (state) => {
+      // A reload and a resize show this color before the page paints.
+      mainWindow?.setBackgroundColor(state.active.colors['app.background'])
+      broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
+    }
+  })
+  return openThemes
 }
 
 let quitting = false
@@ -56,6 +82,15 @@ const host = createHostRuntime({
       [HOST_TAG]: tag
     })
 })
+
+const cipher: SecretCipher = {
+  // Without a keychain, Electron on Linux uses a password that everybody knows.
+  available: () =>
+    safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+  encrypt: (text) => safeStorage.encryptString(text),
+  decrypt: (data) => safeStorage.decryptString(data)
+}
 
 function getDevRendererUrl(): string | undefined {
   return resolveDevRendererUrl(process.env.ELECTRON_RENDERER_URL, app.isPackaged)
@@ -121,6 +156,7 @@ function createWindow(): void {
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
+      themes().state().active.colors['app.background'],
       settings.windowBounds,
       iconPath()
     )
@@ -157,6 +193,14 @@ function createWindow(): void {
 
   mainWindow.webContents.on('will-navigate', blockDisallowedNavigation)
   mainWindow.webContents.on('will-redirect', blockDisallowedNavigation)
+  // A page of an agent could otherwise send what it knows to a website, as a part of an address.
+  mainWindow.webContents.on('will-frame-navigate', (event) => {
+    if (!event.isMainFrame && !isAllowedFrameUrl(event.url)) {
+      event.preventDefault()
+    }
+  })
+  // Carbonide has no calls, so nothing in the window may look for other computers through WebRTC.
+  mainWindow.webContents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp')
 
   void loadRenderer(mainWindow).catch((error: unknown) => {
     const message = error instanceof Error ? error.message : 'The renderer failed to load.'
@@ -169,6 +213,7 @@ app.whenReady().then(() => {
   if (!singleInstance) {
     return
   }
+  protocol.handle(FRAME_SCHEME, ({ url }) => frameResponse(url))
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
@@ -192,18 +237,18 @@ app.whenReady().then(() => {
     broadcastToWindows(IPC_CHANNELS.chatEvent, event)
   })
 
-  registerIpc({
-    userDataDir: app.getPath('userData'),
+  const userDataDir = app.getPath('userData')
+  const context: IpcContext = {
+    userDataDir,
     host,
-    getWindow: () => mainWindow
-  })
+    themes: themes(),
+    getWindow: () => mainWindow,
+    mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
+  }
+  registerIpc(context)
 
   createWindow()
-  void restoreLastProject({
-    userDataDir: app.getPath('userData'),
-    host,
-    getWindow: () => mainWindow
-  })
+  void restoreLastProject(context)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -227,6 +272,7 @@ app.on('before-quit', (event) => {
   }
   // Wait for the host, so an agent does not keep editing after the app is gone.
   event.preventDefault()
+  void openThemes?.close()
   void host.stop().finally(() => {
     hostStopped = true
     app.quit()
