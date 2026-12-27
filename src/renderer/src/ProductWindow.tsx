@@ -479,6 +479,7 @@ export function ProductWindow(): ReactElement {
     }
     setOpenTabs(openTabs.filter((open) => open !== id))
     setUnsavedThemes((current) => current.filter((theme) => theme !== themeOf(id)))
+    setFileVersions((current) => Object.fromEntries(Object.entries(current).filter(([path]) => fileTab(path) !== id)))
   }
   // The window wears the theme that is edited, also on the map. The settings show the chosen one, or a new choice there
   // would not be seen.

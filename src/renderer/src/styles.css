@@ -2819,6 +2819,18 @@ body,
   flex-shrink: 0;
 }
 
+.file-tab__bar > .ui-button {
+  min-height: 26px;
+}
+
+.file-tab__bar > .ui-button--secondary {
+  background: var(--color-card-background);
+}
+
+.file-tab__content > .ui-empty-state {
+  margin: auto;
+}
+
 .file-tab__lock {
   display: inline-flex;
   flex-shrink: 0;
@@ -3046,9 +3058,9 @@ body,
 .code-view__ask .ui-button {
   position: sticky;
   left: min(400px, 40%);
-  display: inline-flex;
   gap: 8px;
-  align-items: center;
+  min-height: 28px;
+  padding: 4px 12px;
   pointer-events: auto;
 }
 
