@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { flushSync } from 'react-dom'
 import { PERMISSION_MODES } from '../../shared/adapters'
 import type { LeftOutSkill } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
@@ -7,6 +8,7 @@ import {
   type AgentRunSnapshot,
   type BriefSnapshot,
   type CarbonideSettings,
+  type EditAction,
   type GraphFailedEvent,
   type GraphSnapshot,
   type HeartbeatPayload,
@@ -16,21 +18,30 @@ import {
   type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
-import { chatKeys } from '../../shared/keys'
+import { chatKeys, isPressed } from '../../shared/keys'
+import type { Panel, PanelLayout } from '../../shared/panels'
 import { THEME_MODES, type ThemeState } from '../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
 import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
 import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
+import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
-import { LogoMark } from './LogoMark'
 import { EffortKeyFields } from './ModelPicker'
 import type { RunAction, RunMessage } from './RunReview'
+import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
+import { FilesPanel } from './shell/FilesPanel'
+import { changesToReview, folderName } from './shell/fileTree'
+import { PanelEdge } from './shell/PanelEdge'
+import { usePanels } from './shell/panels'
+import { StatusBar } from './shell/StatusBar'
+import { TitleBar } from './shell/TitleBar'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
-import { threadSections } from './threads/manager'
+import { statusOf, threadSections, threadToStop } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
+import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
 import { useThreads } from './threads/useThreads'
 import {
   Checkbox,
@@ -39,26 +50,14 @@ import {
   Dialog,
   EmptyState,
   Field,
-  IconButton,
-  Kbd,
-  SearchField,
   Select,
-  Status,
+  Tabs,
   Toggle,
-  Toolbar,
-  ToolbarSeparator,
   type CommandItem,
   type ConsoleLine
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
-import {
-  ArrowClockwiseIcon,
-  FolderOpenIcon,
-  GearIcon,
-  PlayIcon,
-  SidebarIcon,
-  StopIcon
-} from './ui/icons/Icon'
+import { ChatIcon, FolderIcon, FolderOpenIcon, MapIcon } from './ui/icons/Icon'
 
 const TITLE_FIELDS: Array<{ name: keyof TitlePreferences; label: string; placeholder: string }> = [
   { name: 'endpoint', label: 'Title endpoint', placeholder: 'http://localhost:11434/v1' },
@@ -69,12 +68,24 @@ const TITLE_FIELDS: Array<{ name: keyof TitlePreferences; label: string; placeho
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
-function formatHeartbeat(payload: HeartbeatPayload | null): string {
-  if (!payload) {
-    return 'Host starting'
-  }
-  return `Host ${payload.count}`
-}
+const EDIT_COMMANDS: Array<{ action: EditAction; title: string; shortcut: string }> = [
+  { action: 'undo', title: 'Undo', shortcut: 'Mod+Z' },
+  { action: 'redo', title: 'Redo', shortcut: 'Mod+Shift+Z' },
+  { action: 'cut', title: 'Cut', shortcut: 'Mod+X' },
+  { action: 'copy', title: 'Copy', shortcut: 'Mod+C' },
+  { action: 'paste', title: 'Paste', shortcut: 'Mod+V' },
+  { action: 'selectAll', title: 'Select all', shortcut: 'Mod+A' }
+]
+
+const PANEL_COMMANDS: Array<{ panel: Panel; name: string; shortcut: string }> = [
+  { panel: 'left', name: 'sidebar', shortcut: 'Mod+B' },
+  { panel: 'bottom', name: 'bottom panel', shortcut: 'Mod+J' },
+  { panel: 'right', name: 'chat', shortcut: 'Mod+Shift+B' }
+]
+
+const PALETTE_COMMAND = 'palette'
+
+type SidebarTab = 'files' | 'threads'
 
 /**
  * `listed` is the run in the list at the moment the error arrived, if it was there. `discardToken` comes with a text
@@ -99,6 +110,8 @@ export function ProductWindow(): ReactElement {
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
+  const [branch, setBranch] = useState<string | null>(null)
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
   const error = shownError?.text ?? null
@@ -314,6 +327,7 @@ export function ProductWindow(): ReactElement {
     if (!snapshot.unknown) {
       showProject(snapshot.root)
       setProjectFolder(snapshot.folder ?? null)
+      setBranch(snapshot.branch ?? null)
     }
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
@@ -451,17 +465,6 @@ export function ProductWindow(): ReactElement {
     void api?.briefs.get().then(takeBriefs)
   }, [api, graph?.root, graph?.hostId, takeBriefs])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        setPaletteOpen(true)
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [])
-
   /** Shows the project that was opened. Returns the reason when none was. */
   const showOpened = useCallback(
     async (result: ProjectOpenResult): Promise<string | null> => {
@@ -476,6 +479,8 @@ export function ProductWindow(): ReactElement {
       setError(null)
       showProject(result.root)
       setProjectFolder(result.folder ?? null)
+      // The next heartbeat brings the one of this project.
+      setBranch(null)
       pushLine(`Opened ${result.root}`)
       setRecents((await api?.project.recents()) ?? [])
       await loadGraph()
@@ -512,9 +517,20 @@ export function ProductWindow(): ReactElement {
     : false
 
   const saveSettings = (patch: SettingsPatch): void => {
-    // Changed chat preferences can still wait to be saved, so the answer may not have them yet.
-    void api?.settings.set(patch).then((next) => setSettings((current) => ({ ...next, chat: current.chat })))
+    // Changed chat preferences and panels can still wait to be saved, so the answer may not have them yet.
+    void api?.settings
+      .set(patch)
+      .then((next) => setSettings((current) => ({ ...next, chat: current.chat, panels: current.panels })))
   }
+  const savePanels = (root: string, layout: PanelLayout): void => {
+    setSettings((current) => ({ ...current, panels: { ...current.panels, [root]: layout } }))
+    api?.settings
+      .set({ panels: { root, layout } })
+      .catch(() => pushLine('The sizes of the panels could not be saved.'))
+  }
+  const panels = usePanels(projectRoot, projectRoot === null ? undefined : settings.panels[projectRoot], savePanels)
+  const { left, right, bottom } = panels.shown
+  const openPanel = panels.setOpen
   const allowDelegates = (allowed: boolean): void => {
     if (projectRoot && projectFolder) {
       saveSettings({ delegateApproval: { root: projectRoot, folder: allowed ? projectFolder : null } })
@@ -523,6 +539,7 @@ export function ProductWindow(): ReactElement {
 
   const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
     defaultMode,
+    hidden: !right.open,
     folder: projectFolder,
     delegates: { allowed: delegatesAllowed, allow: () => allowDelegates(true) },
     reopen: openRecent,
@@ -606,29 +623,165 @@ export function ProductWindow(): ReactElement {
         : null
   const canRemoveSkills = gitFailed || (skills.state?.removals.length ?? 0) > 0
 
-  const commands = useMemo(() => {
-    // The arrow keys follow this order, so the items of a group stay together.
-    const items: CommandItem[] = [{ id: 'open', title: 'Open project', shortcut: '⌘O', group: 'Project' }]
-    if (offerTitle && !skillsRunning) {
-      items.push({ id: 'skills:offer', title: offerTitle, group: 'Project' })
+  const mac = api?.platform === 'darwin'
+  const manager = threads?.manager ?? null
+  const toStop = threads && manager ? threadToStop(threads.state) : null
+  const showChat = (): void => openPanel('right', true)
+  const keys = chatKeys(settings.composer)
+  const showSidebar = (tab: SidebarTab): void => {
+    setSidebarTab(tab)
+    openPanel('left', true)
+  }
+
+  // The arrow keys of the palette follow this order, so the commands of a group stay together.
+  const projectCommands: Command[] = [
+    {
+      id: 'open',
+      title: 'Open project',
+      shortcut: 'Mod+O',
+      group: 'Project',
+      menu: 'File',
+      run: () => void openProject()
+    },
+    ...(offerTitle && !skillsRunning
+      ? [{ id: 'skills:offer', title: offerTitle, group: 'Project', menu: 'File' as const, run: () => skills.ask('offer') }]
+      : []),
+    ...(canRemoveSkills && !skillsRunning
+      ? [
+          {
+            id: 'skills:remove',
+            title: 'Remove brief skills',
+            group: 'Project',
+            menu: 'File' as const,
+            run: () => skills.ask('remove')
+          }
+        ]
+      : []),
+    {
+      id: 'settings',
+      title: 'Settings',
+      shortcut: 'Mod+,',
+      group: 'App',
+      menu: 'File',
+      run: () => setSettingsOpen(true)
+    },
+    { id: 'about', title: 'About Carbonide', group: 'App', menu: 'Help', run: () => void api?.app.about() },
+    ...recents.map((path) => ({
+      id: `recent:${path}`,
+      title: path,
+      subtitle: 'Recent project',
+      group: 'Recent',
+      menu: 'File' as const,
+      run: () => void openRecent(path)
+    })),
+    {
+      id: 'new-thread',
+      title: 'New thread',
+      shortcut: 'Mod+N',
+      group: 'Threads',
+      menu: 'Run',
+      disabled: !manager,
+      run: () => {
+        manager?.newThread()
+        showChat()
+      }
+    },
+    {
+      id: 'stop-turn',
+      title: 'Stop turn',
+      // The chat listens to this key itself, and only while it is on screen.
+      shortcut: right.open ? keys.stop?.replace('Escape', 'Esc') : undefined,
+      handled: true,
+      group: 'Threads',
+      menu: 'Run',
+      disabled: !toStop,
+      run: () => {
+        if (toStop) {
+          manager?.stop(toStop.id)
+        }
+      }
     }
-    if (canRemoveSkills && !skillsRunning) {
-      items.push({ id: 'skills:remove', title: 'Remove brief skills', group: 'Project' })
+  ]
+  const windowCommands: Command[] = [
+    {
+      id: PALETTE_COMMAND,
+      title: 'Command palette',
+      shortcut: 'Mod+K',
+      group: 'Palette',
+      menu: 'View',
+      run: () => setPaletteOpen(true)
+    },
+    ...PANEL_COMMANDS.map(({ panel, name, shortcut }) => ({
+      id: `panel:${panel}`,
+      title: `${panels.shown[panel].open ? 'Hide' : 'Show'} ${name}`,
+      shortcut,
+      group: 'View',
+      menu: 'View' as const,
+      run: () => panels.toggle(panel)
+    })),
+    { id: 'files', title: 'Go to files', group: 'View', menu: 'View', run: () => showSidebar('files') },
+    { id: 'threads', title: 'Go to threads', group: 'View', menu: 'View', run: () => showSidebar('threads') },
+    ...EDIT_COMMANDS.map(({ action, title, shortcut }) => ({
+      id: `edit:${action}`,
+      title,
+      shortcut,
+      handled: true,
+      group: 'Edit',
+      menu: 'Edit' as const,
+      run: () => void api?.frame.edit(action)
+    })),
+    ...(import.meta.env.DEV
+      ? [
+          {
+            id: 'galleries',
+            title: 'Open component galleries',
+            group: 'Dev',
+            menu: 'Help' as const,
+            run: () => {
+              window.location.search = '?gallery=1'
+            }
+          }
+        ]
+      : [])
+  ]
+  const commands = [...projectCommands, ...windowCommands]
+
+  const latestCommands = useRef({ commands, mac, keys, chatShown: right.open, showChat })
+  latestCommands.current = { commands, mac, keys, chatShown: right.open, showChat }
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      const { commands, mac, keys } = latestCommands.current
+      if (Object.values(keys).some((shortcut) => isPressed(event, shortcut))) {
+        // The user can have given this key to the chat before the window used it.
+        return
+      }
+      const command = commands.find(
+        ({ shortcut, handled }) => shortcut && !handled && matchesShortcut(event, shortcut, mac)
+      )
+      // A dialog keeps the keyboard, except that the palette can always open.
+      const covered = command?.id !== PALETTE_COMMAND && document.querySelector('[aria-modal="true"]') !== null
+      if (!command || command.disabled || covered || event.defaultPrevented) {
+        return
+      }
+      event.preventDefault()
+      if (!event.repeat) {
+        command.run()
+      }
     }
-    items.push({ id: 'settings', title: 'Settings', group: 'App' }, { id: 'about', title: 'About Carbonide', group: 'App' })
-    for (const path of recents) {
-      items.push({
-        id: `recent:${path}`,
-        title: path,
-        subtitle: 'Recent project',
-        group: 'Recent'
-      })
+    // The chat opens its own search. It has to be on screen before that, or the search could not take the focus.
+    const onFind = (event: KeyboardEvent): void => {
+      const { keys, chatShown, showChat } = latestCommands.current
+      if (!chatShown && isPressed(event, keys.find) && !document.querySelector('[aria-modal="true"]')) {
+        flushSync(showChat)
+      }
     }
-    if (import.meta.env.DEV) {
-      items.push({ id: 'galleries', title: 'Open component galleries', group: 'Dev' })
+    window.addEventListener('keydown', onFind, true)
+    window.addEventListener('keydown', onKey)
+    return () => {
+      window.removeEventListener('keydown', onFind, true)
+      window.removeEventListener('keydown', onKey)
     }
-    return items
-  }, [canRemoveSkills, offerTitle, recents, skillsRunning])
+  }, [])
 
   // Built only for an open palette, because every part of a reply changes the threads.
   const threadCommands = useMemo<CommandItem[]>(
@@ -649,180 +802,199 @@ export function ProductWindow(): ReactElement {
 
   const onCommand = (id: string): void => {
     if (id.startsWith('thread:')) {
-      threads?.manager?.open(id.slice('thread:'.length))
+      manager?.open(id.slice('thread:'.length))
+      showChat()
       return
     }
-    if (id === 'new-thread') {
-      threads?.manager?.newThread()
-      return
-    }
-    if (id === 'open') {
-      void openProject()
-      return
-    }
-    if (id === 'settings') {
-      setSettingsOpen(true)
-      return
-    }
-    if (id === 'skills:offer' || id === 'skills:remove') {
-      skills.ask(id === 'skills:remove' ? 'remove' : 'offer')
-      return
-    }
-    if (id === 'about') {
-      void api?.app.about()
-      return
-    }
-    if (id === 'galleries') {
-      window.location.search = '?gallery=1'
-      return
-    }
-    if (id.startsWith('recent:')) {
-      void openRecent(id.slice('recent:'.length))
+    const command = commands.find((entry) => entry.id === id)
+    if (!command?.disabled) {
+      command?.run()
     }
   }
 
   const ownSendKey = settings.composer.keys?.send
-  const statusKind = skillsRun ? 'running' : error ? 'error' : projectRoot ? 'ready' : 'idle'
-  const statusLabel = skillsRun
-    ? `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills`
+  const work = skillsRun
+    ? ({ kind: 'running', text: `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills` } as const)
     : error
-      ? 'Needs attention'
-      : projectRoot
-        ? 'Ready'
-        : 'Idle'
+      ? ({ kind: 'error', text: 'Needs attention' } as const)
+      : null
+  const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
+  const waitingThreads =
+    threads && manager
+      ? threads.state.threads.filter((thread) => ['approval', 'input'].includes(statusOf(threads.state, thread))).length
+      : 0
+  const projectName = projectRoot && folderName(projectRoot)
+  const { drag } = panels
+  const panelClass = (panel: Panel): string =>
+    drag?.panel === panel && drag.closing ? 'shell-panel shell-panel--closing' : 'shell-panel'
 
   return (
-    <div className="product-shell">
-      <header className="product-shell__top">
-        <p className="product-shell__wordmark">
-          <LogoMark size={18} />
-          Carbonide
-        </p>
-        <div className="product-shell__top-end">
-          <label className="product-shell__search">
-            <SearchField
-              label="Find a node"
-              placeholder="Find a node"
-              readOnly
-              onClick={() => setPaletteOpen(true)}
+    <div className={drag ? 'product-shell product-shell--dragged' : 'product-shell'}>
+      <TitleBar
+        frame={api?.frame}
+        mac={mac}
+        menus={menusOf(commands, mac)}
+        onCommand={onCommand}
+        status={titleStatusOf(threads?.state ?? null, settings.chatView)}
+        project={projectName}
+        searches={manager ? 'find a thread or run a command' : 'run a command'}
+        shown={{ left: left.open, bottom: bottom.open, right: right.open }}
+        onToggle={panels.toggle}
+        onOpenPalette={() => setPaletteOpen(true)}
+      />
+      <div className="product-shell__body">
+        <section
+          id="sidebar"
+          className={panelClass('left')}
+          aria-label="Sidebar"
+          hidden={!left.open}
+          style={{ width: left.size }}
+        >
+          <Tabs
+            className="sidebar"
+            label="Sidebar views"
+            value={sidebarTab}
+            onValueChange={(tab) => setSidebarTab(tab === 'threads' ? 'threads' : 'files')}
+            keepPanels
+            items={[
+              {
+                id: 'files',
+                label: 'Files',
+                icon: <FolderIcon size={16} />,
+                iconOnly: true,
+                panel: projectRoot ? (
+                  <FilesPanel
+                    key={projectRoot}
+                    api={api}
+                    root={projectRoot}
+                    changes={changes}
+                    visible={left.open && sidebarTab === 'files'}
+                  />
+                ) : (
+                  <p className="sidebar__empty">Open a project to see its files.</p>
+                )
+              },
+              {
+                id: 'threads',
+                label: 'Threads',
+                icon: <ChatIcon size={16} />,
+                iconOnly: true,
+                panel: <ThreadsPanel api={api} root={projectRoot} open={threads} notice={pushLine} onOpen={showChat} />
+              }
+            ]}
+          />
+        </section>
+        {left.open ? <PanelEdge panel="left" label="Resize sidebar" controls="sidebar" panels={panels} /> : null}
+        <div className="product-shell__middle">
+          <section className="shell-panel product-shell__center" aria-label="Canvas">
+            <Tabs
+              className="product-shell__tabs"
+              label="Open tabs"
+              items={[{ id: 'map', label: 'map', icon: <MapIcon size={16} /> }]}
             />
-            <Kbd>Cmd K</Kbd>
-          </label>
-          <Toolbar label="Window controls">
-            <IconButton label="Sidebar">
-              <SidebarIcon size={16} />
-            </IconButton>
-            <IconButton label="Play" variant="filled">
-              <PlayIcon size={16} />
-            </IconButton>
-            <IconButton label="Stop">
-              <StopIcon size={16} />
-            </IconButton>
-            <IconButton label="Refresh">
-              <ArrowClockwiseIcon size={16} />
-            </IconButton>
-            <ToolbarSeparator />
-            <IconButton label="Open folder" onClick={() => void openProject()}>
-              <FolderOpenIcon size={16} />
-            </IconButton>
-            <IconButton label="Settings" onClick={() => setSettingsOpen(true)}>
-              <GearIcon size={16} />
-            </IconButton>
-          </Toolbar>
-        </div>
-      </header>
-      <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
-      <div className="product-shell__mid">
-        <section className="product-shell__center" aria-label="Canvas">
-          {projectRoot ? (
-            mapShown ? (
-              <GraphCanvas
-                snapshot={graph}
-                briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
-                layout={layout}
-                layoutEpoch={layoutEpoch}
-                onLayoutChange={saveLayout}
-              />
+            {projectRoot ? (
+              mapShown ? (
+                <GraphCanvas
+                  snapshot={graph}
+                  briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
+                  layout={layout}
+                  layoutEpoch={layoutEpoch}
+                  onLayoutChange={saveLayout}
+                />
+              ) : (
+                <EmptyState
+                  title={graphLoading ? 'Loading map' : 'Map unavailable'}
+                  description={
+                    graphError ??
+                    (graphLoading
+                      ? 'Reading the Next.js project into the graph.'
+                      : 'The last good map stays on screen after a failed reload.')
+                  }
+                />
+              )
             ) : (
               <EmptyState
-                title={graphLoading ? 'Loading map' : 'Map unavailable'}
-                description={
-                  graphError ??
-                  (graphLoading
-                    ? 'Reading the Next.js project into the graph.'
-                    : 'The last good map stays on screen after a failed reload.')
+                title="No graph yet"
+                description="The folder must be a Next.js app."
+                action={
+                  <button type="button" className="product-shell__text-link" onClick={() => void openProject()}>
+                    <FolderOpenIcon size={16} />
+                    Open project
+                  </button>
                 }
               />
-            )
-          ) : (
-            <EmptyState
-              title="No graph yet"
-              description="The folder must be a Next.js app."
-              action={
-                <button type="button" className="product-shell__text-link" onClick={() => void openProject()}>
-                  <FolderOpenIcon size={16} />
-                  Open project
-                </button>
-              }
-            />
-          )}
-          {error ? <p className="product-shell__error">{error}</p> : null}
-          {projectRoot && graph && graphError ? (
-            <p className="product-shell__error">{graphError}</p>
+            )}
+            {error ? <p className="product-shell__error">{error}</p> : null}
+            {projectRoot && graph && graphError ? <p className="product-shell__error">{graphError}</p> : null}
+          </section>
+          {bottom.open ? (
+            <PanelEdge panel="bottom" label="Resize bottom panel" controls="bottom-panel" panels={panels} />
           ) : null}
-        </section>
-        <div className="product-shell__sash product-shell__sash--vertical" role="separator" />
-        <ThreadRail
-          api={api}
-          root={projectRoot}
-          open={threads}
-          preferences={settings.chat}
-          savePreferences={savePreferences}
-          view={settings.chatView}
-          onViewChange={(chatView) => saveSettings({ chatView })}
-          composer={settings.composer}
-          runs={agentRuns.filter(
-            (run) =>
-              !projectRoot ||
-              run.projectRoot === projectRoot ||
-              run.canonicalRoot === projectRoot ||
-              // Its folder cannot be opened, so the run must stay in reach from any project.
-              run.projectMissing
-          )}
-          busyRunIds={busyRunIds}
-          runErrors={runErrors}
-          copyQuestions={copyQuestions}
-          onHideRunError={clearRunError}
-          onHideCopyQuestion={clearCopyQuestion}
-          onRunAction={runAction}
-          notice={pushLine}
-        />
-      </div>
-      <div className="product-shell__sash product-shell__sash--horizontal" role="separator" />
-      <div className="product-shell__console">
-        <Console
-          lines={lines}
-          showPlay={false}
-          emptyLabel="No output yet."
-          onClear={() => setLines([])}
-        />
-      </div>
-      <footer className="product-shell__status">
-        <div className="product-shell__status-left">
-          <span>{projectRoot ?? 'No project'}</span>
-          <span>{formatHeartbeat(heartbeat)}</span>
+          <div
+            id="bottom-panel"
+            className={panelClass('bottom')}
+            hidden={!bottom.open}
+            style={{ height: bottom.size }}
+          >
+            <Console
+              lines={lines}
+              showPlay={false}
+              emptyLabel="No output yet."
+              onClear={() => setLines([])}
+              onClose={() => openPanel('bottom', false)}
+            />
+          </div>
         </div>
-        <div className="product-shell__status-right">
-          <Status kind={statusKind}>{statusLabel}</Status>
+        {right.open ? <PanelEdge panel="right" label="Resize chat" controls="chat-panel" panels={panels} /> : null}
+        <div id="chat-panel" className={panelClass('right')} hidden={!right.open} style={{ width: right.size }}>
+          <ThreadRail
+            api={api}
+            hidden={!right.open}
+            onShow={showChat}
+            root={projectRoot}
+            open={threads}
+            preferences={settings.chat}
+            savePreferences={savePreferences}
+            view={settings.chatView}
+            onViewChange={(chatView) => saveSettings({ chatView })}
+            composer={settings.composer}
+            runs={agentRuns.filter(
+              (run) =>
+                !projectRoot ||
+                run.projectRoot === projectRoot ||
+                run.canonicalRoot === projectRoot ||
+                // Its folder cannot be opened, so the run must stay in reach from any project.
+                run.projectMissing
+            )}
+            busyRunIds={busyRunIds}
+            runErrors={runErrors}
+            copyQuestions={copyQuestions}
+            onHideRunError={clearRunError}
+            onHideCopyQuestion={clearCopyQuestion}
+            onRunAction={runAction}
+            notice={pushLine}
+          />
         </div>
-      </footer>
+      </div>
+      <StatusBar
+        project={projectName}
+        branch={branch}
+        waiting={waitingThreads}
+        changes={changes.size}
+        work={work}
+        agent={agent?.label ?? null}
+        heartbeat={heartbeat?.count ?? null}
+      />
+      {/* These speak and stay in reach also while the chat is closed. */}
+      <ChatAnnouncer state={threads?.state ?? null} preferences={settings.chatView} />
+      <ThreadUndo open={threads} />
       <CommandPalette
         open={paletteOpen}
-        items={
-          threads?.manager
-            ? [...commands, { id: 'new-thread', title: 'New thread', group: 'Threads' }, ...threadCommands]
-            : commands
-        }
+        items={[
+          ...paletteItems(projectCommands, mac),
+          ...threadCommands,
+          ...paletteItems(windowCommands.filter(({ id }) => id !== PALETTE_COMMAND), mac)
+        ]}
         placeholder="Find a command or a thread"
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}

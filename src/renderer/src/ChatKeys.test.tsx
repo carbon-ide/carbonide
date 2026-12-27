@@ -129,6 +129,13 @@ describe('the shortcut settings', () => {
     expect(document.querySelector('output')).toHaveTextContent('{}')
   })
 
+  it('refuses a key that the window uses', () => {
+    render(<Fields />)
+    fireEvent.keyDown(field('Find in chat'), { key: 'b', ctrlKey: true })
+    expect(screen.getByRole('alert')).toHaveTextContent('Ctrl+B is already the shortcut for "Show or hide the sidebar".')
+    expect(field('Find in chat')).toHaveValue('Mod+F')
+  })
+
   it('keeps an own key for Send while another action has the one that it would go back to', () => {
     const keys = { send: 'Alt+Enter', 'follow-up': 'Ctrl+Enter' }
     const onChange = vi.fn()

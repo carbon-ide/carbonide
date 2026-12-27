@@ -878,10 +878,65 @@ describe('the review list', () => {
       expect(JSON.parse(readFileSync(path, 'utf8')).reviewSnapshot).toBeNull()
     }
     expect(run.host.list()[0]?.changes).toEqual([
-      { path: 'added.txt', kind: 'added' },
-      { path: 'deleted.txt', kind: 'deleted' },
-      { path: 'edited.txt', kind: 'edited' }
+      { path: 'added.txt', kind: 'added', lines: { added: 1, removed: 0 } },
+      { path: 'deleted.txt', kind: 'deleted', lines: { added: 0, removed: 5 } },
+      { path: 'edited.txt', kind: 'edited', lines: { added: 1, removed: 5 } }
     ])
+  })
+
+  it('counts the changed lines of text files, and lists other files without a count', () => {
+    const project = newProject({ 'a.txt': START, 'logo.png': PNG('old'), 'large.txt': 'x' })
+    const run = startRun(project)
+    change(run.cwd, {
+      'a.txt': START.replace('two', 'agent').replace('four\n', 'four\nmore\n'),
+      'logo.png': PNG('new'),
+      'large.txt': 'line\n'.repeat(300_000)
+    })
+    stopRun(run)
+    expect(run.host.list()[0]?.changes).toEqual([
+      { path: 'a.txt', kind: 'edited', lines: { added: 2, removed: 1 } },
+      { path: 'large.txt', kind: 'edited' },
+      { path: 'logo.png', kind: 'edited' }
+    ])
+  })
+
+  it('counts only the reviewed version of a file that was changed later', () => {
+    const run = startRun(newProject({ 'a.txt': 'base\n' }))
+    change(run.cwd, { 'a.txt': 'base\nreviewed\n' })
+    stopRun(run)
+    change(run.cwd, { 'a.txt': 'base\nlater\nextra\n' })
+    run.host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited' }])
+    change(run.cwd, { 'a.txt': 'base\nreviewed\n' })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited', lines: { added: 1, removed: 0 } }])
+  })
+
+  it('does not count the versions of earlier turns toward the limit', () => {
+    // Two turns together change more than the limit of 1,000.
+    const paths = Array.from({ length: 501 }, (_, index) => `new/${index}.txt`)
+    const run = startRun(newProject({ 'a.txt': START }))
+    for (const turn of [1, 2]) {
+      change(run.cwd, Object.fromEntries(paths.map((path) => [path, 'line\n'.repeat(turn)])))
+      const { changes } = stopRun(run)
+      expect(changes).toHaveLength(paths.length)
+      expect(changes.filter(({ lines }) => lines?.added !== turn)).toEqual([])
+      expect(run.host.resume(run.id).ok).toBe(true)
+    }
+  })
+
+  it('counts no file that a link leads to outside the copy', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const run = startRun(newProject({ 'lib/a.txt': 'base\n' }))
+    change(run.cwd, { 'lib/a.txt': 'base\nreviewed\n' })
+    stopRun(run)
+    // The same contents, so only the place of the file is wrong.
+    const outside = newProject({ 'a.txt': 'base\nreviewed\n' })
+    change(run.cwd, { lib: null })
+    symlinkSync(outside, join(run.cwd, 'lib'), 'junction')
+    run.host = createAgentRunHost({ runsDir: run.runsDir })
+    expect(run.host.list()[0]?.changes).toEqual([{ path: 'lib/a.txt', kind: 'edited' }])
   })
 
   it.each([true, false])('names new files in tool folders before the only copy is deleted (git: %s)', (useGit) => {

@@ -10,6 +10,7 @@ import {
   parseSettings,
   rememberRecentProject
 } from './ipc'
+import { DEFAULT_PANELS } from './panels'
 
 describe('isHeartbeatPayload', () => {
   it('accepts a finite timestamp and a non-negative count', () => {
@@ -204,7 +205,8 @@ describe('theme and settings', () => {
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
         '/tmp/no-folder': { mode: 'full-access' }
       },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null }, '/tmp/no-folder': true }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null }, '/tmp/no-folder': true },
+      panels: { '/tmp/mini-next': { left: { size: 300, open: false } }, '/tmp/other': 'wide' }
     })
 
     expect(parsed).toEqual({
@@ -217,6 +219,7 @@ describe('theme and settings', () => {
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
       delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } },
       mcpServers: [],
       hiddenSkills: {}
     })

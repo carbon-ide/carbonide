@@ -56,6 +56,36 @@ afterEach(() => {
 })
 
 describe('the thread list', () => {
+  it('asks for a project only when none is open, not while the saved threads are read', async () => {
+    const store = memoryStore()
+    const rail = await setupRail(null, store)
+    expect(screen.getByText('Open a project to see its threads.')).toBeInTheDocument()
+
+    const saved = await store.load('/tmp/one')
+    let finish: () => void = () => undefined
+    store.load.mockImplementationOnce(() => new Promise((resolve) => (finish = () => resolve(saved))))
+    await rail.open('/tmp/one')
+    expect(screen.getByText('Reading the threads')).toBeInTheDocument()
+    expect(screen.queryByText('Open a project to see its threads.')).not.toBeInTheDocument()
+
+    await settle(async () => finish())
+    expect(screen.queryByText('Reading the threads')).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
+  })
+
+  it('keeps a result unread when a project with an open chat takes the place of one with a closed chat', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { hidden: true })
+    await finished(rail, 'Work')
+    expect(list().getByText(/Unread result/)).toBeInTheDocument()
+
+    await rail.open('/tmp/two', { hidden: false })
+    expect(list().queryByText(/Unread result/)).not.toBeInTheDocument()
+    await rail.open('/tmp/one', { hidden: true })
+    expect(list().getByText(/Unread result/)).toBeInTheDocument()
+    await rail.open('/tmp/one', { hidden: false })
+    expect(list().queryByText(/Unread result/)).not.toBeInTheDocument()
+  })
+
   it('pins, settles, snoozes, archives and finds threads, also after a restart', async () => {
     const store = memoryStore()
     const rail = await setupRail('/tmp/one', store)
@@ -184,19 +214,6 @@ describe('the thread list', () => {
     await settle(async () => read({ files: [fileOf('/files/a.txt')], errors: [] }))
     await rail.user.click(section('Active').getByText('New thread'))
     expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
-  })
-
-  it('can be resized and hidden', async () => {
-    const { user } = await setupRail()
-    const separator = screen.getByRole('separator', { name: 'Resize thread list' })
-    separator.focus()
-    await user.keyboard('{ArrowRight}')
-    expect(separator).toHaveAttribute('aria-valuenow', '240')
-    expect(screen.getByRole('navigation', { name: 'Threads' })).toHaveStyle({ width: '240px' })
-    await user.click(screen.getByRole('button', { name: 'Hide thread list' }))
-    expect(screen.queryByRole('navigation', { name: 'Threads' })).not.toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Show thread list' }))
-    expect(screen.getByRole('navigation', { name: 'Threads' })).toBeInTheDocument()
   })
 })
 

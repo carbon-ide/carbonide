@@ -22,9 +22,11 @@ import {
   type ThreadsChange
 } from '../../../shared/threads'
 import { stubFilesApi } from '../chat.fixtures'
+import { ChatAnnouncer } from '../ChatRail'
 import { EffortKeyFields } from '../ModelPicker'
 import type { RunMessage } from '../RunReview'
 import { ThreadRail } from './ThreadRail'
+import { ThreadsPanel, ThreadUndo } from './ThreadsPanel'
 import { useThreads, type ThreadsOptions } from './useThreads'
 
 export type Unsent = AdapterEvent extends infer Event ? (Event extends AdapterEvent ? Omit<Event, 'sessionId'> : never) : never
@@ -79,6 +81,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
       steer: vi.fn<ChatApi['steer']>(async () => ({ ok: true })),
       control: vi.fn<ChatApi['control']>(async () => ({ ok: true })),
       catalog: vi.fn<ChatApi['catalog']>(async () => ({ files: [], skills: [] })),
+      folder: vi.fn<ChatApi['folder']>(async () => ({ files: [], more: false })),
       agents: vi.fn<ChatApi['agents']>(async () => []),
       stop: vi.fn<ChatApi['stop']>(async () => ({ ok: true })),
       answer: vi.fn<ChatApi['answer']>(async () => ({ ok: true })),
@@ -134,6 +137,10 @@ function Rail({
   onSave(preferences)
   return (
     <>
+      {/* The parts of the window that belong to the threads. */}
+      <ThreadsPanel api={api} root={root} open={open} notice={notice} />
+      <ChatAnnouncer state={open?.state ?? null} preferences={view} />
+      <ThreadUndo open={open} />
       <ThreadRail
         api={api as CarbonideApi}
         root={root}
@@ -194,14 +201,14 @@ export async function setupRail(
   const files = stubFilesApi()
   files.pathFor.mockImplementation((file) => `/files/${file.name}`)
   const api: RailApi = { chat: chat.api, threads: store, files }
-  const rail = (shown: string | null) => (
+  const rail = (shown: string | null, changed: ThreadsOptions = {}) => (
     <Rail
       api={api}
       root={shown}
       notice={notice}
       initial={initial}
       initialView={{ ...DEFAULT_CHAT_VIEW, ...viewPreferences }}
-      options={threadsOptions}
+      options={{ ...threadsOptions, ...changed }}
       runs={runs}
       runErrors={runErrors}
       copyQuestions={copyQuestions}
@@ -223,7 +230,7 @@ export async function setupRail(
     close: () => view.unmount(),
     release: (chatId: string) => act(async () => chat.publish({ chatId, event: { type: 'chat.released' } })),
     preferences: () => saved,
-    open: (next: string | null) => act(async () => view.rerender(rail(next))),
+    open: (next: string | null, changed?: ThreadsOptions) => act(async () => view.rerender(rail(next, changed))),
     publish: (event: ChatEvent) => act(() => chat.publish(event)),
     emit: (chatId: string, event: Unsent) => act(() => chat.emit(chatId, event)),
     send: async (text: string): Promise<string> => {
