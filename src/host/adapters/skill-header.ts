@@ -139,7 +139,8 @@ export function skillHeader(text: string, folder: string): SkillHeader {
   const keyIndent = indentOf(lines.find((line) => !isBlankOrComment(line)) ?? '')
   const values = new Map<string, string>()
   lines.forEach((line, at) => {
-    const [, key = '', rest = ''] = /^[ \t]*(?:["'](?=\w+["']))?(name|description)["']?[ \t]*:(?:[ \t]+(.*))?$/.exec(line) ?? []
+    // The rest takes any character. If it could fail, the search would start again from each space before it.
+    const [, key = '', rest = ''] = /^[ \t]*(?:["'](?=\w+["']))?(name|description)["']?[ \t]*:(?:[ \t](.*))?$/s.exec(line) ?? []
     if (!key || values.has(key) || indentOf(line) !== keyIndent) {
       return
     }

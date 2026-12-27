@@ -64,6 +64,25 @@ describe('skillHeader', () => {
     expect(skillHeader(text, 'folder')).toEqual({ name: 'folder', description: '' })
   })
 
+  const many = (text: string): string => text.repeat(250_000 / text.length)
+  it.each([
+    ['spaces before a line separator', `description:${many(' ')}\u2028x`, 'x'],
+    ['spaces before a lone carriage return', `description:${many(' ')}\rx`, 'x'],
+    ['spaces before the colon', `description${many(' ')}x`, ''],
+    ['spaces before the key', `${many(' ')}x`, ''],
+    ['spaces after a block sign', `description: |${many(' ')}x`, `|${many(' ')}x`],
+    ['spaces after a closing quote', `description: "a"${many(' ')}x`, `"a"${many(' ')}x`],
+    ['escapes without a closing quote', `description: "${many('\\a')}`, `"${many('\\a')}`],
+    ['quotes without a closing quote', `description: '${many("''")}x`, `'${many("''")}x`],
+    ['spaces after dashes', `---${many(' ')}x`, '']
+  ])('reads a long line quickly with %s', (_name, line, expected) => {
+    const start = performance.now()
+    const found = skillHeader(`---\n${line}\n---\n`, 'folder').description
+    expect(performance.now() - start).toBeLessThan(1000)
+    // The message of a failed comparison would hold the whole line.
+    expect(found === expected).toBe(true)
+  })
+
   it('keeps a name on one line', () => {
     expect(read('name: |', '  Code', '  Review').name).toBe('Code Review')
   })
