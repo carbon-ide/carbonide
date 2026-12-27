@@ -1729,6 +1729,12 @@ describe('createHostRuntime', () => {
         [],
         { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Remove copy (?!.*backups)/) }
       ],
+      [
+        'discard',
+        [{ id: 'run-1', settled: 'accepted', copyLeft: false, refsKept: true, backups: [] }],
+        [],
+        { ok: false, error: expect.stringMatching(/so it was not discarded\. Choose Dismiss (?!.*backups)/) }
+      ],
       ['discard', [], null, { ok: false, error: expect.stringContaining('not known if the discard finished') }],
       [
         'discard',

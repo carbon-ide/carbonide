@@ -918,7 +918,9 @@ export function createHostRuntime(options: {
       if (action === 'discard' && run.settled === 'accepted') {
         const next =
           run.backups.length === 0
-            ? 'Choose Remove copy to remove the isolated copy.'
+            ? run.refsKept && !run.copyLeft
+              ? 'Choose Dismiss to remove it from the list.'
+              : 'Choose Remove copy to remove the isolated copy.'
             : `Choose ${run.copyKept ? 'Remove copy' : 'Dismiss'} to remove it from the list. This keeps the backups.`
         return { ok: false, error: `The edits of this run were already applied, so it was not discarded. ${next}` }
       }
