@@ -315,6 +315,23 @@ describe('attachments', () => {
     expect(message().selectionStart).toBe(caret)
   })
 
+  it.each([
+    ['another place was selected', 'one two', [7, 7], 'new two', 7],
+    ['text was added behind it', 'one two three', [13, 13], 'new two three', 13]
+  ] as const)('pastes with the shortcut where it was pressed when %s', async (_name, value, [start, end], result, caret) => {
+    await setup()
+    let answer: (text: string) => void = () => undefined
+    vi.spyOn(navigator.clipboard, 'readText').mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    fireEvent.change(message(), { target: { value: 'one two' } })
+    message().setSelectionRange(0, 3)
+    fireEvent.keyDown(message(), { key: 'V', ctrlKey: true, shiftKey: true })
+    fireEvent.change(message(), { target: { value } })
+    message().setSelectionRange(start, end)
+    await act(async () => answer('new'))
+    expect(message()).toHaveValue(result)
+    expect(message().selectionStart).toBe(caret)
+  })
+
   it('takes no attachment to another project that opens, also none that is still read', async () => {
     const { api, files, user, openProject } = await setup()
     files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/one/secret.txt')], errors: [] })

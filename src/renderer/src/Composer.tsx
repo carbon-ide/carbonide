@@ -336,10 +336,12 @@ export function Composer({
     }
   }
 
-  const pasteInline = (): void => {
+  const pasteInline = ({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): void => {
+    // The user can select something else while the clipboard is read.
+    const at = { value, start: selectionStart, end: selectionEnd }
     void reads(async () => {
       const text = await navigator.clipboard.readText().catch(() => null)
-      return () => (text === null ? setProblem('The clipboard could not be read.') : insertText(text))
+      return () => (text === null ? setProblem('The clipboard could not be read.') : insertText(text, at))
     })
   }
 
@@ -543,7 +545,7 @@ export function Composer({
     }
     if (mod && shiftKey && key.toLowerCase() === 'v') {
       event.preventDefault()
-      pasteInline()
+      pasteInline(event.currentTarget)
       return
     }
     if (key === 'Enter') {
