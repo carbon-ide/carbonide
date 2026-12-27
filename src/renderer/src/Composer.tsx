@@ -50,7 +50,7 @@ import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
 import { draftPrompt, sideCommand, takeReferences } from './threads/model'
 import { Button, IconButton, Select } from './ui'
-import { FileIcon, FolderIcon, PlusIcon, XCircleIcon } from './ui/icons/Icon'
+import { CloseIcon, FileIcon, FolderIcon, PlusIcon } from './ui/icons/Icon'
 
 /**
  * A single full path. A network path is left out, because only looking at it can send a login to that server. Windows
@@ -99,7 +99,7 @@ function Chip({
         </span>
       )}
       <IconButton label={`Remove ${label}`} onClick={onRemove}>
-        <XCircleIcon size={12} />
+        <CloseIcon size={12} />
       </IconButton>
     </li>
   )

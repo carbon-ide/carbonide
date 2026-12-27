@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactElement, type RefObject
 import type { ChatItem } from './chatState'
 import { findMatches, type FindMatch } from './transcriptText'
 import { Button, IconButton, SearchField } from './ui'
-import { XCircleIcon } from './ui/icons/Icon'
+import { CloseIcon } from './ui/icons/Icon'
 
 const HIGHLIGHT = 'chat-find'
 
@@ -135,7 +135,7 @@ export function ChatFind({
             Next
           </Button>
           <IconButton label="Close find" onClick={onClose}>
-            <XCircleIcon size={12} />
+            <CloseIcon size={12} />
           </IconButton>
         </>
       ) : null}
