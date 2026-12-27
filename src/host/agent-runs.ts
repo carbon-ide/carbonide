@@ -1578,7 +1578,7 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
 
 /** Larger files are listed without their line counts. */
 const MAX_COUNT_BYTES = 1024 * 1024
-/** Comparing files takes time, and the list is sent often, so a change is counted once and only so many are. */
+/** Comparing files takes time, and the list is sent often, so a change is counted once and only so many in a list are. */
 const MAX_COUNTED_CHANGES = 1000
 const countedLines = new WeakMap<RunRecord, Map<string, ChangedLines | null>>()
 
@@ -1620,9 +1620,17 @@ function withLines(
 ): AgentRunChange[] {
   const counted = countedLines.get(record) ?? new Map<string, ChangedLines | null>()
   countedLines.set(record, counted)
+  const keyOf = (path: string): string => JSON.stringify([path, record.snapshot[path], reviewed[path]])
+  // The versions of earlier turns must not use up the limit.
+  const listed = new Set(changes.map(({ path }) => keyOf(path)))
+  for (const key of counted.keys()) {
+    if (!listed.has(key)) {
+      counted.delete(key)
+    }
+  }
   return changes.map((change) => {
     const { path } = change
-    const key = JSON.stringify([path, record.snapshot[path], reviewed[path]])
+    const key = keyOf(path)
     if (!counted.has(key) && counted.size < MAX_COUNTED_CHANGES) {
       // A run saved by an older version has no starting files.
       const start = readVersion(startCopyRoot(runDir), path, record.snapshot[path])

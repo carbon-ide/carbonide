@@ -911,6 +911,19 @@ describe('the review list', () => {
     expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited', lines: { added: 1, removed: 0 } }])
   })
 
+  it('does not count the versions of earlier turns toward the limit', () => {
+    // Two turns together change more than the limit of 1,000.
+    const paths = Array.from({ length: 501 }, (_, index) => `new/${index}.txt`)
+    const run = startRun(newProject({ 'a.txt': START }))
+    for (const turn of [1, 2]) {
+      change(run.cwd, Object.fromEntries(paths.map((path) => [path, 'line\n'.repeat(turn)])))
+      const { changes } = stopRun(run)
+      expect(changes).toHaveLength(paths.length)
+      expect(changes.filter(({ lines }) => lines?.added !== turn)).toEqual([])
+      expect(run.host.resume(run.id).ok).toBe(true)
+    }
+  })
+
   it('counts no file that a link leads to outside the copy', () => {
     if (!canCreateSymlink()) {
       return
