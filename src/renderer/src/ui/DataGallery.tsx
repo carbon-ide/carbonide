@@ -39,7 +39,7 @@ export function DataGallery(): ReactElement {
     <section className="forms-gallery data-gallery" aria-labelledby="data-gallery-title">
       <h1 id="data-gallery-title">A4.F5 — Data display</h1>
       <p className="forms-gallery__lead">
-        Tree · TreeItem — Phosphor caret 12 + folder/file 16 · 16px indent · Switzer · graphite
+        Tree · TreeItem — caret 12 + folder/file 16 · 16px indent
       </p>
 
       <section className="forms-gallery__section">
