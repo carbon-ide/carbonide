@@ -399,6 +399,11 @@ export async function gitRunsUseWorktree(root: string): Promise<boolean> {
   return prefix === '' || (await gitIgnoredPaths(root, ['package.json'])).ignored.length === 0
 }
 
+/** The top folder of the checkout. Null when git could not tell. */
+export async function gitTopFolder(root: string): Promise<string | null> {
+  return firstLine(await runGit(root, ['rev-parse', '--show-toplevel'])) || null
+}
+
 /** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
 export type GitLink = { target: string | null }
 

@@ -10,6 +10,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -643,6 +644,33 @@ describe('why an agent cannot write briefs', () => {
     const root = project()
     symlinkSync(UPDATE, join(root, AGENTS))
     expect((await checkSkills(root)).askRefusal).toContain('Change the link first.')
+  })
+
+  it.skipIf(!LINKS)('is that a link leads to skills outside of what a run copies', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    folders.push(top)
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', '{}')
+    await add(root)
+    renameSync(join(root, '.carbon/skills'), join(top, 'skills'))
+    symlinkSync('../../../skills', join(root, '.carbon/skills'))
+    const refusal = expect.stringContaining(`An agent needs ${INITIALIZE}, ${UPDATE}, ${SCRIPT} to write briefs, but a link`)
+    // Without a repository, a run copies only the project.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    commitAll(top)
+    // A worktree has the other folder too.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+
+    const shared = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shared-')))
+    folders.push(shared)
+    renameSync(join(top, 'skills'), join(shared, 'skills'))
+    unlinkSync(join(root, '.carbon/skills'))
+    symlinkSync(join(shared, 'skills'), join(root, '.carbon/skills'))
+    put(root, '.gitignore', '.claude/\n')
+    git(top, 'rm', '-q', '--cached', 'packages/web/' + RULE_FILE)
+    const state = await checkSkills(root)
+    expect(state.askRefusal).toEqual(refusal)
+    expect(state.notices).toContainEqual(expect.stringContaining(`Git ignores ${RULE_FILE},`))
   })
 })
 

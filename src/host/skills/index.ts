@@ -32,6 +32,7 @@ import {
   gitIgnoredPaths,
   gitLinkAsFile,
   gitRunsUseWorktree,
+  gitTopFolder,
   type GitLink,
   type GitLinkAnswer,
   type IgnoredPaths
@@ -144,9 +145,30 @@ export function checkSkills(root: string, linkInGit: GitLinkAnswer): SkillsState
   return { root, folder, version: SKILLS_VERSION, ...state, notices, ...askRefusal }
 }
 
+/** Whether the file is there but really is in another place than `top`, because of a link. */
+function leadsOutside(top: string, full: string): boolean {
+  try {
+    return containedPath(top, full) === null
+  } catch {
+    // There is no such file.
+    return false
+  }
+}
+
+/** The needed files that an agent's copy lacks, because a run leaves out links that lead out of what it copies. */
+async function neededOutside(folder: string): Promise<string[]> {
+  const outside = (top: string): string[] => NEEDED_SKILL_FILES.filter((path) => leadsOutside(top, join(folder, path)))
+  const found = outside(folder)
+  if (found.length === 0 || !(await gitRunsUseWorktree(folder))) {
+    return found
+  }
+  // A worktree has the whole repository, so a link to another folder of it still works there.
+  return outside((await gitTopFolder(folder)) ?? folder)
+}
+
 /**
- * Completes the state with what git ignores: a notice, and the reason why agents cannot write briefs. Asks git in the
- * folder that was checked, also when the project path leads to another one by now.
+ * Completes the state with what needs git: a notice about ignored files, and the reason why agents cannot write briefs.
+ * Asks git in the folder that was checked, also when the project path leads to another one by now.
  */
 export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState> {
   const { folder, removals, changes, notices } = state
@@ -169,8 +191,16 @@ export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState>
             `Git ignores ${ignoredTexts.join(', ')}, so teammates and isolated agent runs will not get this text.`
           ]
         }
+  if (state.askRefusal) {
+    return result
+  }
+  const outside = await neededOutside(folder)
+  if (outside.length > 0) {
+    const askRefusal = `An agent needs ${outside.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
+    return { ...result, askRefusal }
+  }
   const lost = ignored.filter((path) => needed.includes(path)).map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
-  if (state.askRefusal || lost.length === 0 || !(await gitRunsUseWorktree(folder))) {
+  if (lost.length === 0 || !(await gitRunsUseWorktree(folder))) {
     return result
   }
   const askRefusal = `Git ignores ${lost.join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
