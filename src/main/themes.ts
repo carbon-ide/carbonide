@@ -42,10 +42,18 @@ export function themesFolder(userDataDir: string): string {
   return join(userDataDir, 'themes')
 }
 
-/** Reads the themes folder. What a file said before is kept for as long as the file is there but broken. */
+/** Reads the themes folder. The colors that a file last gave are kept for as long as the file is there but broken. */
 export function createThemeReader(folder: string): () => { themes: Theme[]; problems: string[] } {
-  let files = new Map<string, ThemeFile>()
   let resolved = new Map<string, Theme>()
+
+  /** Puts all the colors that a theme last showed in the place of its file, so a change of its base does not reach it. */
+  const keepLast = (id: string, files: Map<string, ThemeFile>): boolean => {
+    const last = resolved.get(id)
+    if (last) {
+      files.set(id, { name: last.name, type: last.type, extends: defaultTheme(last.type).id, colors: last.colors })
+    }
+    return last !== undefined
+  }
 
   return () => {
     const problems: string[] = []
@@ -63,7 +71,6 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
 
     const nextFiles = new Map<string, ThemeFile>()
     const fileNames = new Map<string, string>()
-    const broken = new Set<string>()
     for (const fileName of names.slice(0, MAX_THEME_FILES)) {
       const id = fileName.slice(0, -'.json'.length)
       if (BUILT_IN_THEMES.some((theme) => theme.id === id.toLowerCase())) {
@@ -101,15 +108,9 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
         console.error(`The theme file ${fileName} could not be read.`, failure)
         error = `${fileName}: the file cannot be read.`
       }
-      broken.add(id)
-      const last = files.get(id)
-      if (last) {
-        nextFiles.set(id, last)
-      }
-      problems.push(last ? `${error} The last working colors stay.` : error)
+      problems.push(keepLast(id, nextFiles) ? `${error} The last working colors stay.` : error)
     }
 
-    const working = new Map(nextFiles)
     const nextResolved = new Map<string, Theme>()
     // A file with a wrong `extends` is replaced by its last working colors, so the themes that extend it still work.
     // Every failure has a culprit, so each round settles at least one file.
@@ -128,21 +129,13 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
         break
       }
       for (const [id, reason] of wrong) {
-        const [lastFile, last] = [files.get(id), resolved.get(id)]
-        if (lastFile && last) {
-          working.set(id, lastFile)
-          nextFiles.set(id, { name: last.name, type: last.type, extends: defaultTheme(last.type).id, colors: last.colors })
-        } else {
-          working.delete(id)
+        const kept = keepLast(id, nextFiles)
+        if (!kept) {
           nextFiles.delete(id)
         }
-        // One problem per file is enough: the text of a broken file is an older one here.
-        if (!broken.has(id)) {
-          problems.push(`${fileNames.get(id)}: ${reason}${last ? ' The last working colors stay.' : ''}`)
-        }
+        problems.push(`${fileNames.get(id)}: ${reason}${kept ? ' The last working colors stay.' : ''}`)
       }
     }
-    files = working
     resolved = nextResolved
     return { themes: [...BUILT_IN_THEMES, ...resolved.values()], problems }
   }

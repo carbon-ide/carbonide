@@ -133,6 +133,35 @@ describe('createThemeReader', () => {
       expect(colors('deep')).toMatchObject({ border: '#222222', text: '#333333' })
     })
 
+    it.each([
+      ['invalid', { ...DEEP, colors: { border: 'red' } }],
+      ['too large', 'x'.repeat(MAX_THEME_BYTES + 1)],
+      ['unreadable', null]
+    ])('keeps the colors it last showed while it is %s, also when its base changes', (_what, broken) => {
+      const { dir, save } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
+      const read = createThemeReader(themesFolder(dir))
+      const deep = (): unknown => read().themes.find(({ id }) => id === 'deep')
+      const working = deep()
+      const path = join(themesFolder(dir), 'deep.json')
+      if (broken === null) {
+        // A folder in the place of the file cannot be read as one.
+        rmSync(path)
+        mkdirSync(path)
+      } else {
+        save('deep.json', broken)
+      }
+      expect(deep()).toEqual(working)
+      for (const text of ['#333333', '#444444']) {
+        save('kelp.json', { ...KELP, colors: { text } })
+        expect(deep()).toEqual(working)
+      }
+      expect(read().problems).toEqual([expect.stringMatching(/^deep\.json: .* The last working colors stay\.$/)])
+
+      rmSync(path, { recursive: true })
+      save('deep.json', DEEP)
+      expect(deep()).toMatchObject({ colors: { border: '#111111', text: '#444444' } })
+    })
+
     it('keeps its last colors when the base is deleted, and names it', () => {
       const { dir } = userFolder({ 'kelp.json': KELP, 'deep.json': DEEP })
       const read = createThemeReader(themesFolder(dir))
