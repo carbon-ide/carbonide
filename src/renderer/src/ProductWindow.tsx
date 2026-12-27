@@ -24,7 +24,8 @@ import type { ChatPreferences } from '../../shared/threads'
 import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { GraphCanvas } from './GraphCanvas'
-import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
+import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
+import type { RunAction, RunControls } from './runRules'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
@@ -731,6 +732,21 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  const latestActions = useRef({ runAction, clearRunError })
+  latestActions.current = { runAction, clearRunError }
+  /** For the map. It stays the same while a reply arrives, or every card would be drawn again for each word. */
+  const review = useMemo<RunControls>(
+    () => ({
+      runs: agentRuns,
+      busyRunIds,
+      errors: runErrors,
+      canAccept: projectRoot !== null,
+      onAction: (run, action) => latestActions.current.runAction(run, action),
+      onHideError: (runId) => latestActions.current.clearRunError(runId)
+    }),
+    [agentRuns, busyRunIds, projectRoot, runErrors]
+  )
+
   /** The errors of runs that are not in the list any more. */
   const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
 
@@ -971,6 +987,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
   /** The start screen has no tab bar until another tab is open. */
   const startAlone = starting && openTabs.length === 0
   /** The start screen says itself what went wrong. */
@@ -1025,6 +1042,9 @@ export function ProductWindow(): ReactElement {
         layout={layout}
         layoutEpoch={layoutEpoch}
         visible={tab === MAP_TAB}
+        changes={changes}
+        review={review}
+        workspace={api?.workspace}
         onLayoutChange={saveLayout}
       />
     ) : (
@@ -1113,7 +1133,6 @@ export function ProductWindow(): ReactElement {
     : error
       ? ({ kind: 'error', text: 'Needs attention' } as const)
       : null
-  const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
   const waitingThreads =
     threads && manager
       ? threads.state.threads.filter((thread) => ['approval', 'input'].includes(statusOf(threads.state, thread))).length
