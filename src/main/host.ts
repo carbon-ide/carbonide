@@ -156,9 +156,11 @@ const HOST_RESTART_TRIES = 3
 /** How long a restart waits before it looks again for processes that are left. */
 const RESTART_PAUSE_MS = 1000
 const RESTART_WAITS =
-  'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying.'
+  'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying. If this takes long, end the process of that agent yourself, or restart Carbonide.'
+/** The pauses between the looks for old agents after a restart. Later, only an action looks for them. */
+const WRITER_LOOK_PAUSES_MS = [1000, 5000, 15_000, 30_000, 60_000]
 const OLD_AGENT_WRITES =
-  'An agent from before the background process restarted can still be writing in the folder of its run, so nothing was changed. Try again in a moment. If this message stays, end the process of that agent yourself.'
+  'An agent from before the background process restarted can still be writing in the folder of its run, so nothing was changed. Try again in a moment. If this message stays, end the process of that agent yourself. The number of its process can also belong to another program by now. Restarting Carbonide releases this hold.'
 const RESTART_UNSURE =
   'The background process was restarted, but Carbonide could not list the running processes. An agent from before can still be working in the folder of its run.'
 
@@ -183,23 +185,6 @@ function isProcessRoot(value: unknown): value is ProcessRoot {
     typeof root.startedAt === 'number' &&
     (root.started === undefined || typeof root.started === 'string')
   )
-}
-
-/** Whether a process has this number. After a reuse that is another one, so only a `false` is certain. */
-function numberInUse(pid: number): boolean {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    // Any other failure, such as a missing permission, does not show that it ended.
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH'
-  }
-}
-
-/** Without a process list, the end of the processes that are known by number has to do. */
-function canStillWrite({ agents, tree }: HostProcesses, result: EndResult): boolean {
-  const known = [...agents.filter(({ ended }) => !ended), ...(tree?.left() ?? [])]
-  return result === 'running' || (result === 'unknown' && known.some(({ pid }) => numberInUse(pid)))
 }
 
 export function createHostRuntime(options: {
@@ -227,6 +212,8 @@ export function createHostRuntime(options: {
    */
   const oldWriters = new Map<HostProcesses, number>()
   let checkingWriters: Promise<void> | null = null
+  /** Counts the restarts, so that only the last one looks for old agents in the background. */
+  let writerWatch = 0
   let openRoot: string | null = null
   /** Where each opened path led at that time, by path. */
   const openedFolders = new Map<string, string>()
@@ -387,34 +374,59 @@ export function createHostRuntime(options: {
     return { roots: [...roots, ...agents], tags: [`${HOST_TAG}=${tag}`] }
   }
 
-  /** An agent runs on when its host is gone, so it is ended here. */
-  async function endLeftovers({ tree }: HostProcesses, timeoutMs: number): Promise<EndResult> {
+  /**
+   * An agent runs on when its host is gone, so it is ended here. After the first try, other programs can have the
+   * numbers of its processes, so each `later` one only ends what is surely an agent.
+   */
+  async function endLeftovers({ tree }: HostProcesses, timeoutMs: number, later = false): Promise<EndResult> {
     if (!tree) {
       return 'gone'
     }
-    const result = await tree.end(timeoutMs).catch((): EndResult => 'unknown')
+    const result = await tree.end(timeoutMs, { later }).catch((): EndResult => 'unknown')
     if (result !== 'gone') {
       console.error('Carbonide could not confirm that every agent of the last host has ended.')
     }
     return result
   }
 
-  function noteWriters(left: HostProcesses, result: EndResult, timeoutMs: number): void {
-    if (canStillWrite(left, result)) {
-      oldWriters.set(left, timeoutMs)
-    } else {
+  function noteWriters(left: HostProcesses, gone: boolean, timeoutMs: number): void {
+    if (gone) {
       oldWriters.delete(left)
+    } else {
+      oldWriters.set(left, timeoutMs)
     }
   }
 
   /** Tries again to end the agents of earlier hosts. Each try has more time, for a computer that lists slowly. */
-  async function endOldWriters(): Promise<void> {
-    await Promise.all(
+  function endOldWriters(): Promise<void> {
+    checkingWriters ??= Promise.all(
       [...oldWriters].map(async ([left, lastMs]) => {
         const timeoutMs = Math.min(lastMs * 2, LONGEST_LIST_MS)
-        noteWriters(left, await endLeftovers(left, timeoutMs), timeoutMs)
+        const result = await endLeftovers(left, timeoutMs, true)
+        // Without a process list, the end of the processes that are known by number has to do.
+        const gone = result === 'gone' || (result === 'unknown' && left.tree?.left().length === 0)
+        noteWriters(left, gone, timeoutMs)
       })
-    )
+    ).then(() => {
+      checkingWriters = null
+    })
+    return checkingWriters
+  }
+
+  /** Finds out that old agents are gone while no other program has their numbers yet. */
+  async function watchOldWriters(): Promise<void> {
+    writerWatch += 1
+    const watch = writerWatch
+    for (const pause of WRITER_LOOK_PAUSES_MS) {
+      if (oldWriters.size === 0) {
+        return
+      }
+      await new Promise((resolve) => setTimeout(resolve, pause))
+      if (stopped || watch !== writerWatch) {
+        return
+      }
+      await endOldWriters()
+    }
   }
 
   /** Resolves with false while an agent of an earlier host can still write in the folder of its run. */
@@ -422,10 +434,7 @@ export function createHostRuntime(options: {
     do {
       // After a crash it is only known who can still write once the processes were looked for.
       await restarting
-      checkingWriters ??= endOldWriters().finally(() => {
-        checkingWriters = null
-      })
-      await checkingWriters
+      await endOldWriters()
     } while (restarting)
     return oldWriters.size === 0
   }
@@ -469,12 +478,12 @@ export function createHostRuntime(options: {
         // Each round has more time, for a computer that is slow to list its processes.
         for (let round = CRASH_END_MS; !canStart() && !stopped; round = Math.min(round * 2, LONGEST_LIST_MS)) {
           await new Promise((resolve) => setTimeout(resolve, RESTART_PAUSE_MS))
-          result = await endLeftovers(left, round)
+          result = await endLeftovers(left, round, true)
         }
         if (result === 'unknown' && !stopped) {
           notice(RESTART_UNSURE)
         }
-        noteWriters(left, result, CRASH_END_MS)
+        noteWriters(left, result === 'gone', CRASH_END_MS)
         startNext()
       })
     }
@@ -487,6 +496,7 @@ export function createHostRuntime(options: {
       return
     }
     spawn()
+    void watchOldWriters()
     const root = openRoot
     if (root) {
       void openProject(root).catch(() => {
@@ -538,7 +548,7 @@ export function createHostRuntime(options: {
         // The next host lets the user accept and discard these runs, so no agent may still write in them. When that is
         // not certain, both are refused until it is. An app that closes now also waits for the crash file.
         restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(([result]) => {
-          noteWriters(started, result, CRASH_END_MS)
+          noteWriters(started, result === 'gone', CRASH_END_MS)
           startNext()
         })
       } else {
