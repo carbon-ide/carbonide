@@ -29,7 +29,8 @@ function Source({
 }): ReactElement {
   const lines = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n'), [text])
   const [range, setRange] = useState(() => windowAround(wanted, lines.length))
-  const [commenting, setCommenting] = useState<number | null>(null)
+  /** The comment that the user is writing, with the line as it was when they chose it. */
+  const [commenting, setCommenting] = useState<{ number: number; code: string; text: string } | null>(null)
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     body.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'center' })
@@ -38,8 +39,22 @@ function Source({
   const from = Math.min(range.from, windowAround(lines.length, lines.length).from)
   const shown = lines.slice(from, range.to)
   const after = lines.length - from - shown.length
+  // The agent can change or move the line while the user writes. The comment is still about the line that they chose.
+  const isUnderLine = commenting !== null && shown[commenting.number - 1 - from] === commenting.code
+  const form =
+    onComment && commenting ? (
+      <CommentForm
+        place={`line ${commenting.number} of ${path}`}
+        code={isUnderLine ? undefined : commenting.code}
+        text={commenting.text}
+        onText={(next) => setCommenting({ ...commenting, text: next })}
+        onAdd={(added) => onComment({ path, line: commenting.number, side: 'new', code: commenting.code, text: added })}
+        onClose={() => setCommenting(null)}
+      />
+    ) : null
   return (
     <div className="diff__body" ref={body}>
+      {isUnderLine ? null : form}
       {from > 0 ? (
         <Button size="small" kind="secondary" onClick={() => setRange({ ...range, from: Math.max(0, from - MAX_LINES) })}>
           {`Show ${Math.min(from, MAX_LINES)} earlier lines`}
@@ -55,7 +70,11 @@ function Source({
                   type="button"
                   className="diff__number"
                   aria-label={`Comment on line ${number} of ${path}`}
-                  onClick={() => setCommenting(number)}
+                  onClick={() => {
+                    if (!isUnderLine || commenting?.number !== number) {
+                      setCommenting({ number, code, text: '' })
+                    }
+                  }}
                 >
                   {number}
                 </button>
@@ -64,13 +83,7 @@ function Source({
               )}
               <code className="diff__text">{code}</code>
             </div>
-            {onComment && commenting === number ? (
-              <CommentForm
-                place={`line ${number} of ${path}`}
-                onAdd={(comment) => onComment({ path, line: number, side: 'new', code, text: comment })}
-                onClose={() => setCommenting(null)}
-              />
-            ) : null}
+            {isUnderLine && commenting?.number === number ? form : null}
           </div>
         )
       })}
@@ -105,7 +118,8 @@ export function FileView({
   onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const [source, setSource] = useState(line !== null)
-  const [commenting, setCommenting] = useState(false)
+  /** The comment on the whole file that the user is writing. */
+  const [commenting, setCommenting] = useState<string | null>(null)
   const { value: result } = useLoaded(() => workspace.read({ runId, path }), JSON.stringify([runId, path]), version)
   const file = result?.ok ? result.file : null
 
@@ -130,16 +144,18 @@ export function FileView({
           </Button>
         ) : null}
         {file && onComment ? (
-          <Button size="small" kind="ghost" onClick={() => setCommenting(true)}>
+          <Button size="small" kind="ghost" onClick={() => setCommenting(commenting ?? '')}>
             Comment on file
           </Button>
         ) : null}
       </div>
-      {onComment && commenting ? (
+      {onComment && commenting !== null ? (
         <CommentForm
           place={path}
+          text={commenting}
+          onText={setCommenting}
           onAdd={(text) => onComment({ path, line: null, side: 'new', code: '', text })}
-          onClose={() => setCommenting(false)}
+          onClose={() => setCommenting(null)}
         />
       ) : null}
       {file?.note ? <p className="chat-rail__weak">{file.note}</p> : null}

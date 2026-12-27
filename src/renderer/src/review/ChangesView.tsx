@@ -14,8 +14,8 @@ const MAX_ROWS = 1000
 /** A message of the thread whose changes can be shown. */
 export type ReviewTurn = { checkpointId: string; label: string }
 
-/** Null as the line is the whole file. */
-type Place = { path: string; line: DiffLine | null }
+/** A comment that the user is writing. The line is as it was when they chose it, and null is the whole file. */
+type Draft = { path: string; line: DiffLine | null; text: string }
 
 const SIGNS: Record<DiffLine['kind'], string> = { added: '+', removed: '-', context: ' ' }
 
@@ -27,14 +27,11 @@ function numberOf(line: DiffLine): number | null {
   return line.kind === 'removed' ? line.old : line.new
 }
 
-function samePlace(place: Place | null, path: string, line: DiffLine | null): boolean {
-  return (
-    place?.path === path &&
-    (line === null || place.line === null
-      ? line === place.line
-      : // After a refresh, the same line is another object.
-        line.kind === place.line.kind && numberOf(line) === numberOf(place.line))
-  )
+/** After a refresh, the same line is another object, and another line can have its number. */
+function sameLine(left: DiffLine | null, right: DiffLine | null): boolean {
+  return left === null || right === null
+    ? left === right
+    : left.kind === right.kind && numberOf(left) === numberOf(right) && left.text === right.text
 }
 
 function placeName(path: string, line: DiffLine | null): string {
@@ -110,10 +107,11 @@ function FileDiff({
   query: string
   /** The line that the search is at, when it is in this file. */
   current: DiffLine | null
-  commenting: Place | null
+  /** The comment that the user is writing, when it is about this file. */
+  commenting: Draft | null
   onToggle: () => void
   onOpenFile: () => void
-  onCommenting: (place: Place | null) => void
+  onCommenting: (draft: Draft | null) => void
   onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
   const [full, setFull] = useState(false)
@@ -131,28 +129,40 @@ function FileDiff({
     [hunks, layout, open]
   )
   const shown = full || current ? rows : rows.slice(0, MAX_ROWS)
-  const state: LineState = {
-    query,
-    current,
-    path,
-    onComment: onComment && ((line) => onCommenting({ path, line }))
+  const startComment = (line: DiffLine | null): void => {
+    if (!commenting || !sameLine(commenting.line, line)) {
+      onCommenting({ path, line, text: '' })
+    }
   }
-  const form = (line: DiffLine | null): ReactElement | null =>
-    onComment && samePlace(commenting, path, line) ? (
+  const state: LineState = { query, current, path, onComment: onComment && startComment }
+  const isCommented = (line: DiffLine | null): boolean =>
+    line !== null && commenting !== null && sameLine(commenting.line, line)
+  // The agent can change or move the line while the user writes. The comment is still about the line that they chose.
+  const isUnderLine = shown.some((row) => typeof row !== 'string' && (isCommented(row.left) || isCommented(row.right)))
+  const form = (): ReactElement | null => {
+    if (!onComment || !commenting) {
+      return null
+    }
+    const { line, text } = commenting
+    return (
       <CommentForm
         place={placeName(path, line)}
-        onAdd={(text) =>
+        code={isUnderLine ? undefined : line?.text}
+        text={text}
+        onText={(next) => onCommenting({ path, line, text: next })}
+        onAdd={(added) =>
           onComment({
             path,
             line: line && numberOf(line),
             side: line ? sideOf(line) : 'new',
             code: line?.text ?? '',
-            text
+            text: added
           })
         }
         onClose={() => onCommenting(null)}
       />
-    ) : null
+    )
+  }
 
   return (
     <section className="diff__file" aria-label={`Changes in ${path}`}>
@@ -165,7 +175,7 @@ function FileDiff({
           <span className="diff__removed">-{file.removed}</span>
         </button>
         {onComment ? (
-          <Button size="small" kind="ghost" aria-label={`Comment on ${path}`} onClick={() => onCommenting({ path, line: null })}>
+          <Button size="small" kind="ghost" aria-label={`Comment on ${path}`} onClick={() => startComment(null)}>
             Comment
           </Button>
         ) : null}
@@ -175,7 +185,7 @@ function FileDiff({
           </Button>
         )}
       </div>
-      {form(null)}
+      {isUnderLine ? null : form()}
       {open && file.note ? <p className="chat-rail__weak">{file.note}</p> : null}
       {open && rows.length > 0 ? (
         <div className={`diff__body diff__body--${layout}`}>
@@ -200,7 +210,7 @@ function FileDiff({
                 ) : (
                   <Cell line={right} shownNumber={right && numberOf(right)} state={state} />
                 )}
-                {lines.map((line, side) => (line ? <div key={side}>{form(line)}</div> : null))}
+                {lines.map((line, side) => (isCommented(line) ? <div key={side}>{form()}</div> : null))}
               </div>
             )
           })}
@@ -258,7 +268,7 @@ export function ChangesView({
   const [chosen, setChosen] = useState<string | null>(startAt && `turn:${startAt}`)
   const [chosenBase, setChosenBase] = useState<string | null>(null)
   const [toggled, setToggled] = useState<Record<string, boolean>>({})
-  const [commenting, setCommenting] = useState<Place | null>(null)
+  const [commenting, setCommenting] = useState<Draft | null>(null)
   const [text, setText] = useState('')
   const [position, setPosition] = useState(0)
   const body = useRef<HTMLDivElement>(null)
@@ -385,7 +395,7 @@ export function ChangesView({
           open={isOpen(file.path)}
           query={query}
           current={current?.path === file.path ? current.line : null}
-          commenting={commenting}
+          commenting={commenting?.path === file.path ? commenting : null}
           onToggle={() => setToggled((known) => ({ ...known, [file.path]: !isOpen(file.path) }))}
           onOpenFile={() => onOpenFile(file.path)}
           onCommenting={setCommenting}

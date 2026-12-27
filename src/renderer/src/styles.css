@@ -3165,6 +3165,11 @@ video.chat-media {
   background: var(--color-panel-background);
 }
 
+.review__code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .review__input {
   box-sizing: border-box;
   width: 100%;

@@ -202,6 +202,34 @@ describe('review comments', () => {
       'Please fix\n\nReview comments:\n\n`app/page.tsx`, line 1:\n> one\nSay more'
     )
   })
+
+  it.each(['the changes', 'a file'])('stay about the line that the user chose while the agent edits %s', async (view) => {
+    const { api, user, workspace, id, emit, send, click, pane } = await setup()
+    const show = (...rows: string[]) => {
+      const patch = `@@ -0,0 +1,${rows.length} @@\n${rows.map((row) => `+${row}\n`).join('')}`
+      workspace.diff.mockResolvedValue({ ok: true, files: [{ ...PAGE, status: 'added', patch }] })
+      workspace.read.mockResolvedValue({ ok: true, file: textFile(rows.map((row) => `${row}\n`).join('')) })
+    }
+    await send('Go on')
+    show('const a = 1', 'const total = 2')
+    await click(view === 'a file' ? '`app/page.tsx:2`' : 'Open changes')
+    await click('Comment on line 2 of app/page.tsx', pane())
+    const input = () => pane().getByRole('textbox', { name: 'Comment on line 2 of app/page.tsx' })
+    await user.type(input(), 'Use ')
+
+    show('import x', 'const a = 1', 'const total = 2')
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    // The tab that is not open has the line too.
+    await pane().findAllByText('import x')
+    expect(input()).toHaveValue('Use ')
+    expect(input().closest('form')).toHaveTextContent('const total = 2')
+    await user.keyboard('reduce')
+    await click('Add comment')
+    await click('Send')
+    expect(api.send.mock.lastCall?.[0].prompt).toBe(
+      'Review comments:\n\n`app/page.tsx`, line 2:\n> const total = 2\nUse reduce'
+    )
+  })
 })
 
 describe('the files of a run', () => {
