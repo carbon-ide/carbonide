@@ -1990,15 +1990,26 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   /**
    * Repairs the link of the isolated copy when the project was moved, or is back at its first path after the link was
    * repaired for the other one. The look at the link runs no git. Accept still asks before it writes to a new path.
+   * When no project is open, the project can still be at the path that the run knows.
    */
   function repairLink(record: RunRecord, openRoot: string | null | undefined): void {
-    if (!openRoot) {
+    const root = openRoot || (existsSync(record.canonicalRoot) ? record.canonicalRoot : null)
+    if (!root) {
       return
     }
-    const relation = relationTo(record, openRoot)
+    const relation = relationTo(record, root)
     const isBroken = relation === 'own' && record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
     if (relation === 'moved' || isBroken) {
-      repairWorktree(record, canonicalPath(openRoot))
+      const before = record.gitRoot
+      repairWorktree(record, canonicalPath(root))
+      if (record.gitRoot !== before) {
+        try {
+          // The link is right after a restart, so nothing would correct an old path in the saved record.
+          persist(record)
+        } catch {
+          // This host still uses the right path.
+        }
+      }
     }
   }
 

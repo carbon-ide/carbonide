@@ -855,20 +855,36 @@ describe('agent runs in unusual projects', () => {
     expect(git(moved, ['worktree', 'list', '--porcelain'])).not.toContain(id)
   })
 
-  it.each(['discard', 'accept'] as const)(
-    'leaves no checkpoint in a repository that was moved, looked at and moved back before %s',
-    (action) => {
+  it.each([
+    { action: 'discard', restarts: false, opened: true },
+    { action: 'accept', restarts: false, opened: true },
+    { action: 'discard', restarts: true, opened: true },
+    { action: 'accept', restarts: true, opened: true },
+    { action: 'discard', restarts: true, opened: false }
+  ])(
+    'leaves no checkpoint in a repository that was moved, used and moved back before $action, restarts: $restarts, opened: $opened',
+    ({ action, restarts, opened }) => {
       const project = initGitProject(`moved-back-${action}`)
-      const { host, id, workspace, checkpoints } = openCheckpoints(project)
+      const { host: first, runsDir, id, workspace, checkpoints } = openCheckpoints(project)
+      let host = first
       expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
-      expect(host.stop(id).ok).toBe(true)
       const moved = `${project}-moved`
       renameSync(project, moved)
       expect(host.workspace(id, moved)).not.toBeNull()
+      // This saves the record with the other path.
+      expect(host.stop(id, moved).ok).toBe(true)
       renameSync(moved, project)
+      if (restarts) {
+        if (opened) {
+          // The look repairs the link, so the next host sees nothing wrong with it.
+          expect(host.workspace(id, project)).not.toBeNull()
+        }
+        host = createAgentRunHost({ runsDir })
+      }
       const refs = (): string => git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
       expect(refs()).toContain(id)
-      const result = action === 'discard' ? host.discard(id, false, undefined, project) : host.accept(id, project)
+      const result =
+        action === 'discard' ? host.discard(id, false, undefined, opened ? project : null) : host.accept(id, project)
       expect(result).toMatchObject({ ok: true, run: null })
       expect(refs()).toBe('')
       expect(git(project, ['worktree', 'list', '--porcelain'])).not.toContain(id)
