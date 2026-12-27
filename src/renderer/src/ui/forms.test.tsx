@@ -308,15 +308,15 @@ describe('Select', () => {
     const PANEL = 100
     const many = Array.from({ length: 6 }, (_, index) => ({ value: `${index}`, label: `Option ${index}` }))
 
-    // jsdom has no layout. The list shows two options at a time and starts 80px down a panel that shows 100px.
-    function layOut(): void {
+    // jsdom has no layout. The list shows two options at a time and starts 80px down the panel.
+    function layOut(panel = PANEL): void {
       vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) {
-        return this.matches('.ui-select__list') ? LIST : PANEL
+        return this.matches('.ui-select__list') ? LIST : panel
       })
       vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
         const list = this.closest('.ui-select__list')
         if (!list) {
-          return { top: 0, bottom: PANEL } as DOMRect
+          return { top: 0, bottom: panel } as DOMRect
         }
         const start = 80 - screen.getByTestId('panel').scrollTop
         if (this === list) {
@@ -365,6 +365,39 @@ describe('Select', () => {
       // The list ends 140px down, and the body shows 100px.
       expect(screen.getByTestId('panel').scrollTop).toBe(40)
       expect(screen.getByRole('listbox').scrollTop).toBe(0)
+    })
+
+    it('keeps the active option in view in a dialog body that is shorter than the list', async () => {
+      const user = userEvent.setup()
+      layOut(40)
+      render(
+        <div data-testid="panel" className="ui-dialog__body">
+          <Select label="Theme" options={many} value="0" />
+        </div>
+      )
+      const body = screen.getByTestId('panel')
+      await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+      expect(body.scrollTop).toBe(80)
+      // Option 1 ends 140px down, and the body shows 40px.
+      await user.keyboard('{ArrowDown}')
+      expect(body.scrollTop).toBe(100)
+      await user.keyboard('{ArrowUp}')
+      expect(body.scrollTop).toBe(80)
+    })
+
+    it('brings the active option back when the dialog body was scrolled after the list opened', async () => {
+      const user = userEvent.setup()
+      layOut()
+      render(
+        <div data-testid="panel" className="ui-dialog__body">
+          <Select label="Theme" options={many} value="0" />
+        </div>
+      )
+      const body = screen.getByTestId('panel')
+      await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+      body.scrollTop = 0
+      await user.keyboard('{ArrowDown}')
+      expect(body.scrollTop).toBe(40)
     })
   })
 
