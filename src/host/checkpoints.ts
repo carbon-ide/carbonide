@@ -85,13 +85,17 @@ export function repositoryArgs(run: RunWorkspace): string[] {
   return run.isolation === 'worktree' ? [] : [`--git-dir=${privateRepository(run)}`]
 }
 
+function definesHook(folder: string): boolean {
+  return localGitFilters(folder).some((entry) => /^\w+\thook\./.test(entry))
+}
+
 /**
  * Throws when the project's own git config names a hook, because git would run its command in the host. A run starts only
  * without one, but it can be added later, and `core.hooksPath` turns off only the hooks in a folder.
  */
 export function refuseHooks(run: RunWorkspace): void {
   // The repository of a plain copy is Carbonide's own.
-  if (run.isolation === 'worktree' && localGitFilters(run.folder).some((entry) => /^\w+\thook\./.test(entry))) {
+  if (run.isolation === 'worktree' && definesHook(run.folder)) {
     throw new Error("The project's own git config now defines a hook. Remove its hook entries, then try again.")
   }
 }
@@ -101,10 +105,20 @@ function privateRepository(run: RunWorkspace): string {
   return join(run.runDir, 'checkpoints.git')
 }
 
-/** Deletes the checkpoints of a run from the user's repository. */
+/** Deletes the checkpoints of a run from the user's repository. They stay when git would run a hook for that. */
 export function removeCheckpointRefs(repository: string, runId: string): void {
   const listed = git(repository, ['for-each-ref', '--format=%(refname)', `${REFS}/${runId}`])
   if (!listed.ok || !listed.stdout) {
+    return
+  }
+  let hooked = true
+  try {
+    hooked = definesHook(repository)
+  } catch {
+    // It is not known whether there is a hook. The run must still end.
+  }
+  if (hooked) {
+    console.error(`The refs under ${REFS}/${runId} were kept, because the project's own git config can define a hook.`)
     return
   }
   const commands = listed.stdout.split('\n').map((ref) => `delete ${ref}\n`)
