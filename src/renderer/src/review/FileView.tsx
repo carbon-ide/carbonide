@@ -3,42 +3,13 @@ import type { ReviewComment } from '../../../shared/threads'
 import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
 import { Button } from '../ui'
 import { CommentForm } from './CommentForm'
-import { ConflictPanel } from './ConflictPanel'
+import { ConflictPanel, PendingNote } from './ConflictPanel'
+import { useFileDrafts, type FileDraft, type FileDrafts } from './drafts'
 import { fromEditor, hasCrlf, toEditor } from './lineEnds'
 import { preview } from './previews'
 import { useLoaded } from './useLoaded'
 
 const MAX_LINES = 2000
-
-/** A text that the user did not save yet. */
-export type FileDraft = {
-  text: string
-  /** The text that the user started from. */
-  before: string
-  /** The hash of that text. */
-  base: string
-  /** The hash that a save of the user replaced. The view can still have the file from before that save. */
-  replaced?: string
-  crlf: boolean
-}
-
-function draftKey(runId: string | null, path: string): string {
-  return JSON.stringify([runId, path])
-}
-
-/** The files of a run whose text in the editor is not saved yet. */
-export function unsavedFiles(drafts: Map<string, FileDraft>, runId: string): string[] {
-  return [...drafts].flatMap(([key, { text, before }]) => {
-    const [draftRun, path] = JSON.parse(key) as [string | null, string]
-    return draftRun === runId && text !== before ? [path] : []
-  })
-}
-
-/** A copy of the drafts without those of some files of a run. */
-export function withoutDrafts(drafts: Map<string, FileDraft>, runId: string, paths: string[]): Map<string, FileDraft> {
-  const dropped = new Set(paths.map((path) => draftKey(runId, path)))
-  return new Map([...drafts].filter(([key]) => !dropped.has(key)))
-}
 
 function Source({
   path,
@@ -106,7 +77,6 @@ export function FileView({
   drafts,
   locked,
   onRename,
-  onSaved,
   onComment
 }: {
   workspace: WorkspaceApi
@@ -116,34 +86,31 @@ export function FileView({
   line: number | null
   /** Changes when the file can have changed. */
   version: unknown
-  /** Keeps the texts that are not saved while another file or thread is open. A new map resets the open editor. */
-  drafts: Map<string, FileDraft>
+  /** Keeps the texts that are not saved while another file or thread is open. */
+  drafts: FileDrafts
   /** The run is being accepted, so a text that is typed now could not be saved any more. */
   locked: boolean
   /** The same file has another, shorter path. */
   onRename: (path: string) => void
-  onSaved: () => void
   onComment: (comment: ReviewComment) => void
 }): ReactElement {
-  const key = draftKey(runId, path)
-  // Always the one in the map, because a save that an earlier view of this file sent can change it.
-  const draft = drafts.get(key) ?? null
-  const [, redraw] = useState({})
+  const draft = useFileDrafts(drafts, (all) => all.get(runId, path))
+  /** An earlier view of this file can also have sent the request. */
+  const isPending = useFileDrafts(drafts, (all) => all.isPending(runId, path))
+  const readOnly = isPending || locked
   const [source, setSource] = useState(line !== null)
   const [commenting, setCommenting] = useState(false)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const { value: result, reload } = useLoaded(() => workspace.read({ runId, path }), key, version)
+  const { value: result } = useLoaded(() => workspace.read({ runId, path }), JSON.stringify([runId, path]), version)
   const file = result?.ok ? result.file : null
   const isMissing = result?.ok === false && result.missing === true
 
   const changeDraft = (next: FileDraft | null): void => {
     if (next) {
-      drafts.set(key, next)
+      drafts.set(runId, path, next)
     } else {
-      drafts.delete(key)
+      drafts.drop(runId, [path])
     }
-    redraw({})
   }
 
   useEffect(() => {
@@ -155,12 +122,13 @@ export function FileView({
   const current = file?.text === undefined ? null : toEditor(file.text)
   const isChanged = draft !== null && draft.text !== draft.before
   // Also without a text, because the agent can write content that is not text.
-  const isStale = draft !== null && file !== null && file.hash !== draft.base && file.hash !== draft.replaced
+  const isStale = draft !== null && file !== null && file.hash !== draft.base
   /** Nothing of the user would be lost, so the new text can take the place of the old one. */
   const canFollow = isStale && (!isChanged || current === draft.text)
   // Before the browser paints, so the old editor is never on screen together with the new file.
   useLayoutEffect(() => {
-    if (canFollow && file) {
+    // Not during a request, because the draft must still be the same when that fails.
+    if (canFollow && file && !isPending) {
       // The new content can be one that is only to be read, for example with mixed line ends, or not text at all.
       changeDraft(
         file.editable && file.text !== undefined && current !== null
@@ -175,56 +143,11 @@ export function FileView({
       ? { path, mine: fromEditor(draft.text, draft.crlf), agent: file?.text ?? null, hash: file?.hash ?? null }
       : null
 
-  /**
-   * Runs one change. A file that changed in the meantime is read again, which then shows both texts. `text` is the one
-   * that was sent, as the editor has it, and `replaced` is the hash of the file that it replaces.
-   */
-  const change = (
-    work: Promise<{ ok: true; hash?: string } | { ok: false; error?: string }>,
-    text: string,
-    replaced: string | undefined
-  ): void => {
-    const sent = draft
-    setBusy(true)
-    setError(null)
-    work
-      .then(
-        (done) => {
-          if (done.ok) {
-            // The file can have been closed and opened again, and the user can have typed more there since then.
-            const latest = drafts.get(key)
-            // A later text started from the one that is saved now, also when it is the original text again. But the choice
-            // between two texts can send another text than the draft. The old base then stays, so the user is asked again.
-            // The draft from then is the text before, so that going back to the original text also counts as an edit.
-            const later =
-              latest && sent && done.hash !== undefined && latest.base === sent.base
-                ? text === sent.text
-                  ? { ...latest, before: text, base: done.hash, replaced }
-                  : { ...latest, before: sent.text }
-                : latest
-            changeDraft(!later || latest === sent || later.text === later.before ? null : later)
-            onSaved()
-          } else if (done.error) {
-            setError(done.error)
-          } else {
-            // The agent changed the file, and that can also be back to the text from before an earlier save.
-            const latest = drafts.get(key)
-            if (latest?.replaced !== undefined) {
-              changeDraft({ ...latest, replaced: undefined })
-            }
-          }
-        },
-        () => setError('The host did not answer.')
-      )
-      .finally(() => {
-        setBusy(false)
-        reload()
-      })
-  }
   const save = (): void => {
-    if (draft && runId !== null && isChanged && !busy && !locked) {
+    if (draft && runId !== null && isChanged && !readOnly) {
       const text = fromEditor(draft.text, draft.crlf)
-      change(workspace.save({ runId, path, text, base: draft.base }), draft.text, draft.base)
+      setError(null)
+      void drafts.send(runId, path, true, () => workspace.save({ runId, path, text, base: draft.base })).then(setError)
     }
   }
 
@@ -249,10 +172,10 @@ export function FileView({
         ) : null}
         {draft ? (
           <>
-            <Button size="small" disabled={busy || locked || !isChanged || conflict !== null} onClick={save}>
+            <Button size="small" disabled={readOnly || !isChanged || conflict !== null} onClick={save}>
               Save
             </Button>
-            <Button size="small" kind="secondary" disabled={busy} onClick={() => changeDraft(null)}>
+            <Button size="small" kind="secondary" disabled={isPending} onClick={() => changeDraft(null)}>
               {isChanged ? 'Discard my edits' : 'Stop editing'}
             </Button>
           </>
@@ -260,7 +183,7 @@ export function FileView({
           <Button
             size="small"
             kind="secondary"
-            disabled={locked}
+            disabled={readOnly}
             onClick={() =>
               changeDraft({ text: current, before: current, base: file.hash, crlf: hasCrlf(file.text ?? '') })
             }
@@ -281,6 +204,7 @@ export function FileView({
           {error}
         </p>
       ) : null}
+      {isPending && !conflict ? <PendingNote /> : null}
       {file?.note ? <p className="chat-rail__weak">{file.note}</p> : null}
       {!result ? <p className="chat-rail__weak">Loading the file.</p> : null}
       {result?.ok === false && !conflict ? (
@@ -291,23 +215,23 @@ export function FileView({
       {conflict && runId !== null ? (
         <ConflictPanel
           conflict={conflict}
-          busy={busy || locked}
-          onKeep={(keep, text) =>
-            change(
-              workspace.resolve({ runId, path, keep, text, hash: conflict.hash }),
-              toEditor(text),
-              conflict.hash ?? undefined
-            )
-          }
+          isPending={isPending}
+          locked={locked}
+          onKeep={(keep, text) => {
+            setError(null)
+            void drafts
+              .send(runId, path, true, () => workspace.resolve({ runId, path, keep, text, hash: conflict.hash }))
+              .then(setError)
+          }}
         />
       ) : draft ? (
         <textarea
           className="review__input review__input--code review__editor"
           aria-label={`Text of ${path}`}
           spellCheck={false}
-          readOnly={busy || locked}
+          readOnly={readOnly}
           value={draft.text}
-          onChange={(event) => changeDraft({ ...(drafts.get(key) ?? draft), text: event.target.value })}
+          onChange={(event) => changeDraft({ ...draft, text: event.target.value })}
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
               event.preventDefault()

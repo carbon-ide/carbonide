@@ -11,7 +11,7 @@ import { ChatAnnouncer, SubagentPane, ThreadPane, useEscapeToStop } from '../Cha
 import { EMPTY_CHAT } from '../chatState'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { ModelPicker } from '../ModelPicker'
-import { unsavedFiles, withoutDrafts, type FileDraft } from '../review/FileView'
+import { createFileDrafts } from '../review/drafts'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { RunErrorText, RunReview, type RunAction, type RunMessage } from '../RunReview'
 import { Button, IconButton } from '../ui'
@@ -148,8 +148,8 @@ export function ThreadRail({
   }
 
   const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
-  /** The texts that the user did not save yet, by run and file. The editor writes into the map. A new map resets it. */
-  const [drafts, setDrafts] = useState(() => new Map<string, FileDraft>())
+  /** Here and not in the pane, so that they stay while another file or thread is open. */
+  const [drafts] = useState(createFileDrafts)
   /** The files whose text was not saved at the last Accept, which was then not sent to the host. */
   const [refused, setRefused] = useState<{ runId: string; files: string[] } | null>(null)
   useEffect(() => {
@@ -190,7 +190,7 @@ export function ThreadRail({
               text: `The editor has text that is not saved in ${refused.files.join(', ')}. Save it in the editor or discard it, then accept again.`,
               onDiscard: () => {
                 // Only the files that the message names, because the user can have typed in another one since then.
-                setDrafts(withoutDrafts(drafts, run.id, refused.files))
+                drafts.drop(run.id, refused.files)
                 setRefused(null)
               }
             }
@@ -200,7 +200,7 @@ export function ThreadRail({
       onHideError={() => onHideRunError(run.id)}
       onAction={(action, copyQuestionShown) => {
         // Accept ends the run, and with it the only place where this text could be saved.
-        const files = action === 'accept' ? unsavedFiles(drafts, run.id) : []
+        const files = action === 'accept' ? drafts.unsaved(run.id) : []
         if (files.length > 0) {
           setRefused({ runId: run.id, files })
           return
@@ -239,6 +239,7 @@ export function ThreadRail({
     pathOf,
     onCopy,
     runs,
+    onFilesPutBack: drafts.filesPutBack,
     ...(canReview ? { onReview: openReview } : {})
   }
   const listToggle = manager ? (

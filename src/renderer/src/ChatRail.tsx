@@ -259,7 +259,8 @@ function ChatTranscript({
   display,
   onDisplayChange,
   runs,
-  onReview
+  onReview,
+  onFilesPutBack
 }: {
   thread: Thread | null
   chat: ChatState
@@ -269,6 +270,7 @@ function ChatTranscript({
   onDisplayChange: (display: ToolDisplay) => void
   runs: AgentRunSnapshot[]
   onReview: ((target: ReviewTarget) => void) | undefined
+  onFilesPutBack: ((runId: string) => void) | undefined
 }): ReactElement {
   const { items, asks, answering, status } = chat
   /** The index of the message that the user wants to go back to. */
@@ -485,7 +487,14 @@ function ChatTranscript({
           canRevert={hasCheckpoint(rewindItem)}
           mustRevert={checkpointRun(rewindItem)?.restoreUnfinished === true}
           plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
-          onRewind={(revertFiles) => withThread((to, id) => void to.rewind(id, rewindIndex, revertFiles))}
+          onRewind={(revertFiles) =>
+            withThread(async (to, id) => {
+              const run = checkpointRun(rewindItem)
+              if ((await to.rewind(id, rewindIndex, revertFiles)) && revertFiles && run) {
+                onFilesPutBack?.(run.id)
+              }
+            })
+          }
           onClose={() => setRewindIndex(null)}
         />
       ) : null}
@@ -994,6 +1003,8 @@ export type ThreadPaneProps = {
   runs: AgentRunSnapshot[]
   /** Opens changes or a file of the thread. Absent when the thread can only be read. */
   onReview?: (threadId: string, target: ReviewTarget) => void
+  /** Going back to a message also put the files of its run back. */
+  onFilesPutBack?: (runId: string) => void
   /** Shown before the title, for the button that shows or hides the list. */
   lead?: ReactNode
   /** The side chat takes the place of its parent. */
@@ -1016,6 +1027,7 @@ export function ThreadPane({
   onCopy,
   runs,
   onReview,
+  onFilesPutBack,
   lead,
   wide = false,
   children
@@ -1107,6 +1119,7 @@ export function ThreadPane({
           onDisplayChange={onDisplayChange}
           runs={runs}
           onReview={openReview}
+          onFilesPutBack={onFilesPutBack}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
         {lost ? <LostNotice lost={lost} /> : null}

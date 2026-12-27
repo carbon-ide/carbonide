@@ -3,16 +3,30 @@ import type { EditConflict } from '../../../shared/workspace'
 import { Button } from '../ui'
 import { fromEditor, hasCrlf } from './lineEnds'
 
+/** Why the text of a file cannot be changed right now. */
+export function PendingNote(): ReactElement {
+  return (
+    <p className="chat-rail__weak" role="status">
+      The answer is on its way. Until then, the text can only be read.
+    </p>
+  )
+}
+
 /** Shows both texts of a file that the user and the agent changed, and asks which one to keep. */
 export function ConflictPanel({
   conflict,
-  busy,
+  isPending,
+  locked,
   onKeep
 }: {
   conflict: EditConflict
-  busy: boolean
+  /** The host did not answer the last request for this file yet. */
+  isPending: boolean
+  /** The run is being accepted. */
+  locked: boolean
   onKeep: (keep: 'mine' | 'agent', text: string) => void
 }): ReactElement {
+  const busy = isPending || locked
   const { path, mine, agent, hash } = conflict
   const isDeleted = agent === null && hash === null
   const [edited, setEdited] = useState<string | null>(null)
@@ -26,6 +40,7 @@ export function ConflictPanel({
             ? `You and the agent both changed ${path}. The new content of the agent is not text, so it cannot be shown. Choose what to keep.`
             : `You and the agent both changed ${path}. Choose which text to keep. You can edit yours first.`}
       </p>
+      {isPending ? <PendingNote /> : null}
       <div className="review__versions">
         <label className="review__version">
           <span className="ui-field__label">Your text</span>

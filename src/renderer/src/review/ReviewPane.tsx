@@ -1,13 +1,14 @@
 import { useCallback, useMemo, useState, type ReactElement } from 'react'
 import type { DiffViewPreferences } from '../../../shared/ipc'
 import type { ReviewComment } from '../../../shared/threads'
-import type { WorkspaceApi } from '../../../shared/workspace'
+import type { EditConflict, WorkspaceApi } from '../../../shared/workspace'
 import { Button, IconButton, SearchField, Tabs } from '../ui'
 import { XCircleIcon } from '../ui/icons/Icon'
 import { ChangesView, type ReviewTurn } from './ChangesView'
 import { ConflictPanel } from './ConflictPanel'
+import { useFileDrafts, type FileDrafts } from './drafts'
 import type { FilePlace } from './fileLinks'
-import { FileView, type FileDraft } from './FileView'
+import { FileView } from './FileView'
 import { useLoaded } from './useLoaded'
 
 const MAX_LISTED = 200
@@ -61,6 +62,38 @@ function FilePicker({
   )
 }
 
+/** An edit that the user saved during a turn, and that the agent wrote over. */
+function LostEdit({
+  workspace,
+  runId,
+  conflict,
+  drafts,
+  locked,
+  onError
+}: {
+  workspace: WorkspaceApi
+  runId: string
+  conflict: EditConflict
+  drafts: FileDrafts
+  locked: boolean
+  onError: (error: string | null) => void
+}): ReactElement {
+  const { path, hash } = conflict
+  const isPending = useFileDrafts(drafts, (all) => all.isPending(runId, path))
+  return (
+    <ConflictPanel
+      conflict={conflict}
+      isPending={isPending}
+      locked={locked}
+      onKeep={(keep, text) => {
+        onError(null)
+        // This is about the saved text. A newer one in the editor stays, and the user is asked about it on its own.
+        void drafts.send(runId, path, false, () => workspace.resolve({ runId, path, keep, text, hash })).then(onError)
+      }}
+    />
+  )
+}
+
 /** The changes and the files of a run, next to its thread. */
 export function ReviewPane({
   workspace,
@@ -84,7 +117,7 @@ export function ReviewPane({
   /** Changes when the files can have changed. */
   version: unknown
   view: DiffViewPreferences
-  drafts: Map<string, FileDraft>
+  drafts: FileDrafts
   /** Nothing can be edited, because the run is being accepted. */
   locked: boolean
   onViewChange: (change: Partial<DiffViewPreferences>) => void
@@ -93,12 +126,10 @@ export function ReviewPane({
 }): ReactElement {
   const [tab, setTab] = useState(target.file || runId === null ? 'files' : 'changes')
   const [file, setFile] = useState<FilePlace | null>(target.file ?? null)
-  const [resolving, setResolving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** Also counts what the user saved here. */
-  const [saved, setSaved] = useState(0)
+  /** Also counts what the user saved, here or in an earlier pane. */
+  const saved = useFileDrafts(drafts, (all) => all.version())
   const seen = useMemo(() => ({ version, saved }), [version, saved])
-  const onSaved = useCallback(() => setSaved((count) => count + 1), [])
   const onRename = useCallback((path: string) => setFile((current) => current && { ...current, path }), [])
   const { value: lost } = useLoaded(
     () => (runId === null ? Promise.resolve(null) : workspace.conflicts({ runId })),
@@ -134,25 +165,15 @@ export function ReviewPane({
         ) : null}
         {lost?.ok && runId !== null
           ? lost.conflicts.map((conflict) => (
-              <ConflictPanel
+              <LostEdit
                 // Without the hash, so a text that the user typed stays when the agent changes the file again.
                 key={JSON.stringify([runId, conflict.path])}
+                workspace={workspace}
+                runId={runId}
                 conflict={conflict}
-                busy={resolving || locked}
-                onKeep={(keep, text) => {
-                  setResolving(true)
-                  setError(null)
-                  workspace
-                    .resolve({ runId, path: conflict.path, keep, text, hash: conflict.hash })
-                    .then(
-                      (result) => setError(!result.ok && 'error' in result ? result.error : null),
-                      () => setError('The host did not answer.')
-                    )
-                    .finally(() => {
-                      setResolving(false)
-                      onSaved()
-                    })
-                }}
+                drafts={drafts}
+                locked={locked}
+                onError={setError}
               />
             ))
           : null}
@@ -188,7 +209,6 @@ export function ReviewPane({
               drafts={drafts}
               locked={locked}
               onRename={onRename}
-              onSaved={onSaved}
               onComment={onComment}
             />
           </>

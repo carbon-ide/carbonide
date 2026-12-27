@@ -65,13 +65,10 @@ type Calls = {
   }
   /** The files that the user saved during a turn and that lost those edits to the agent. */
   conflicts: { request: { runId: string }; result: { ok: true; conflicts: EditConflict[] } | WorkspaceFailure }
-  /**
-   * `hash` is the one of the conflict, so a text that the user did not see is never replaced. The answer has the hash of
-   * the text that was written, which is only there for `mine`.
-   */
+  /** `hash` is the one of the conflict, so a text that the user did not see is never replaced. */
   resolve: {
     request: { runId: string; path: string; keep: 'mine' | 'agent'; text: string; hash: string | null }
-    result: { ok: true; hash?: string } | { ok: false; conflict: EditConflict } | WorkspaceFailure
+    result: { ok: true } | { ok: false; conflict: EditConflict } | WorkspaceFailure
   }
 }
 

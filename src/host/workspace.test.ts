@@ -164,7 +164,7 @@ describe('a file that the user and the agent both changed', () => {
       chmodSync(join(cwd, 'app'), 0o755)
     }
     expect(workspace.conflicts(runId)).toMatchObject([{ path: PAGE, mine: 'user\n', agent: 'agent\n' }])
-    expect(call('resolve', answer)).toEqual({ ok: true, hash: hashOfText('user\n') })
+    expect(call('resolve', answer)).toEqual({ ok: true })
     expect(workspace.conflicts(runId)).toEqual([])
     expect(readFileSync(join(cwd, PAGE), 'utf8')).toBe('user\n')
   })
@@ -176,9 +176,7 @@ describe('a file that the user and the agent both changed', () => {
     const read = call('read', { runId, path: PAGE })
     expect(read).toMatchObject({ ok: true, file: { kind: 'binary', editable: false } })
     const hash = read.ok ? read.file.hash : null
-    expect(call('resolve', { runId, path: PAGE, keep, text: 'user\n', hash })).toEqual(
-      keep === 'mine' ? { ok: true, hash: hashOfText('user\n') } : { ok: true }
-    )
+    expect(call('resolve', { runId, path: PAGE, keep, text: 'user\n', hash })).toEqual({ ok: true })
     expect(readFileSync(join(cwd, PAGE))).toEqual(keep === 'mine' ? Buffer.from('user\n') : content)
   })
 

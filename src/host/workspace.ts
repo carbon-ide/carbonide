@@ -458,7 +458,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       // Only now, because the text of the user is nowhere else when the write fails.
       edits.get(runId)?.delete(path)
       finishSave(run, path, current?.text ?? '', text)
-      return { ok: true, hash: hashOf(text) }
+      return { ok: true }
     } catch (error) {
       return failed(error, 'The file could not be saved.')
     }

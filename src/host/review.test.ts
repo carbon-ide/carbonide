@@ -607,10 +607,8 @@ describe('the files of a run', () => {
     const hash = !refused.ok && 'conflict' in refused ? refused.conflict.hash : null
     const mine = { runId, path: PAGE, keep: 'mine', text: page('user') } as const
     await expect(call('resolve', { ...mine, hash: base })).resolves.toMatchObject({ ok: false, conflict: { hash } })
-    const kept = await call('resolve', { ...mine, hash })
+    await expect(call('resolve', { ...mine, hash })).resolves.toEqual({ ok: true })
     expect(readFileSync(join(await cwd(), PAGE), 'utf8')).toBe(page('user'))
-    const after = await call('read', { runId, path: PAGE })
-    expect(kept).toEqual({ ok: true, hash: after.ok ? after.file.hash : null })
   })
 
   it('asks when the agent writes over a text that the user saved during the turn', async () => {

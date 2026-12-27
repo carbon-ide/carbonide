@@ -1291,13 +1291,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
     /**
      * Takes the thread back to before one message of the user, and puts that message in the draft again. The files of
-     * the run go back too when the user wants that. Nothing changes when the host refuses.
+     * the run go back too when the user wants that. Nothing changes when the host refuses, and the answer is then false.
      */
-    rewind: async (id: string, itemIndex: number, revertFiles: boolean): Promise<void> => {
+    rewind: async (id: string, itemIndex: number, revertFiles: boolean): Promise<boolean> => {
       const thread = find(id)
       const message = thread?.items[itemIndex]
       if (!thread || thread.running || rewinding.has(id) || !message || !isPrompt(message)) {
-        return
+        return false
       }
       const kept = thread.items.slice(0, itemIndex)
       const { checkpoint } = message
@@ -1315,11 +1315,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
         .catch(() => ({ ok: false as const, error: 'The host did not answer.' }))
       rewinding.delete(id)
       if (disposed || !find(id)) {
-        return
+        return result.ok
       }
       if (!result.ok) {
         updateChat(id, (current) => withItem(current, { kind: 'error', text: result.error }))
-        return
+        return false
       }
       turns.delete(id)
       resumedAtReset.delete(id)
@@ -1340,6 +1340,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }))
       setLive(id, { ...NOT_LIVE, hostAgent: state.live[id]?.hostAgent ?? null })
       findAgent(id)
+      return true
     },
 
     /** Lets the user choose files for the answer to a question. */

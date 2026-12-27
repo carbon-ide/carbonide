@@ -8,7 +8,7 @@ export function useLoaded<Value>(
   load: () => Promise<Value>,
   key: string,
   version: unknown
-): { value: Value | null; reload: () => void } {
+): { value: Value | null } {
   const [loaded, setLoaded] = useState<{ key: string; value: Value } | null>(null)
   const latest = useRef({ load, key })
   latest.current = { load, key }
@@ -49,5 +49,5 @@ export function useLoaded<Value>(
   }, [])
   useEffect(reload, [reload, key, version])
 
-  return { value: loaded?.key === key ? loaded.value : null, reload }
+  return { value: loaded?.key === key ? loaded.value : null }
 }
