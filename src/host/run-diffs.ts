@@ -5,13 +5,14 @@ import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
-import { git, gitUntrimmed } from './run-git'
+import { git, gitBytes, gitUntrimmed } from './run-git'
 
 const TIMEOUT_MS = 60_000
 const MAX_COMMITS = 50
 /** A longer patch of one file is not read by anyone, and it would make the window slow. */
 const MAX_FILE_PATCH = 1_000_000
 const MAX_PATCH = 20_000_000
+const NEWLINE_NOTE = 'Only the newline at the end of the file changed.'
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
 
 type RawChange = {
@@ -19,6 +20,8 @@ type RawChange = {
   status: DiffFile['status']
   /** The object of the file before the change. */
   oid: string
+  /** The object of an edited file after the change. Null when a link took the place of a file, or the other way around. */
+  editedOid: string | null
   modeChanged: boolean
   /** Set for a downloaded git-lfs file, because its patch would compare the pointer with the real file. */
   sameContent?: boolean
@@ -45,7 +48,7 @@ function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
   const changes: RawChange[] = []
   const submodules: string[] = []
   for (let index = 0; index + 1 < parts.length; index += 2) {
-    const [before = '', after = '', oid = '', , status] = parts[index]!.split(' ')
+    const [before = '', after = '', oid = '', newOid = '', status] = parts[index]!.split(' ')
     const path = parts[index + 1]!
     if (before === ':160000' || after === '160000') {
       submodules.push(path)
@@ -53,6 +56,7 @@ function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
       changes.push({
         path,
         oid,
+        editedOid: status === 'M' ? newOid : null,
         status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited',
         modeChanged: before !== `:${after}`
       })
@@ -138,6 +142,48 @@ function countLines(patch: string): { added: number; removed: number } {
   return { added, removed }
 }
 
+const BINARY_LINE = /^Binary files .*\n?/m
+
+function isBinarySection(section: string): boolean {
+  return !/^@@ /m.test(section) && BINARY_LINE.test(section)
+}
+
+/**
+ * Whether each file is the same on both sides once CRLF is LF. Git says nothing about a newline at the end of a file when
+ * it ignores line endings, and does not ignore them in a file that it takes as binary. Large files are left out.
+ */
+function compareWithoutCr(run: RunWorkspace, changes: RawChange[]): Map<string, boolean> {
+  const failure = 'The changes could not be read.'
+  const pairs = changes.flatMap(({ path, oid, editedOid }) => (editedOid ? [{ path, oids: [oid, editedOid] }] : []))
+  if (pairs.length === 0) {
+    return new Map()
+  }
+  const names = `${pairs.flatMap(({ oids }) => oids).join('\n')}\n`
+  const checked = git(run.folder, ['cat-file', '--batch-check=%(objectsize)'], TIMEOUT_MS, names)
+  if (!checked.ok) {
+    throw new Error(checked.stderr || failure)
+  }
+  // An object that is missing has no number, so its file is left out too.
+  const sizes = checked.stdout.split('\n').map(Number)
+  const isSmall = (index: number): boolean => sizes[index]! <= MAX_FILE_PATCH
+  const small = pairs.filter((_, index) => isSmall(index * 2) && isSmall(index * 2 + 1))
+  if (small.length === 0) {
+    return new Map()
+  }
+  const output = gitBytes(run.folder, ['cat-file', '--batch'], `${small.flatMap(({ oids }) => oids).join('\n')}\n`)
+  if (!output) {
+    throw new Error(failure)
+  }
+  let offset = 0
+  const next = (): string => {
+    const start = output.indexOf('\n', offset) + 1
+    const end = start + Number(output.toString('latin1', offset, start).trim().split(' ')[2])
+    offset = end + 1
+    return output.toString('latin1', start, end).replaceAll('\r\n', '\n')
+  }
+  return new Map(small.map(({ path }) => [path, next() === next()]))
+}
+
 /** Null when only something changed that the comparison ignores. Git then prints no section for the file. */
 function describeFile(
   change: RawChange,
@@ -201,11 +247,21 @@ function diffTrees(
     ...(hideWhitespace ? ['--ignore-all-space'] : [])
   ]
   const sections = patchSections(read(run, [...args, from, to], 'The changes could not be read.', gitUntrimmed))
+  const isUnsure = ({ path, sameContent }: RawChange): boolean => {
+    const section = sections.get(headerOf(path))
+    return !sameContent && (section === undefined ? !hideWhitespace : isBinarySection(section))
+  }
+  const equal = againstCommit ? compareWithoutCr(run, changes.filter(isUnsure)) : new Map<string, boolean>()
   let total = 0
   return changes.flatMap((change) => {
     const shown = shownPath(run.prefix, change.path)
-    const section = sections.get(headerOf(change.path))
-    const file = describeFile(change, shown, section, hideWhitespace || againstCommit)
+    const printed = sections.get(headerOf(change.path))
+    // The permissions of a file with the same content can still differ.
+    const section = equal.get(change.path) ? printed?.replace(BINARY_LINE, '') : printed
+    const file: DiffFile | null =
+      section === undefined && equal.get(change.path) === false
+        ? { path: shown, status: change.status, added: 0, removed: 0, patch: null, note: NEWLINE_NOTE }
+        : describeFile(change, shown, section, hideWhitespace || againstCommit)
     if (!file) {
       return []
     }
