@@ -419,18 +419,18 @@ describe('a file that the user and the agent both changed', () => {
     expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
   })
 
-  it.each([
-    ['more text', ' second', 'one\nmine second'],
-    ['the original text again', '{Backspace>4/}', 'one\n']
-  ])('keeps what the user typed after opening the file again while the choice is on its way: %s', async (_name, keys, text) => {
-    const { user, workspace, id, emit, send, click, editor, pane } = await setupEditor()
+  /** Types in the choice, keeps that text, and types in the file, which is opened again before the answer arrives. */
+  async function typeDuringChoice(inChoice: string, inEditor: string) {
+    const rail = await setupEditor()
+    const { user, workspace, id, emit, send, click, editor, pane } = rail
     await user.type(editor(), 'mine')
     await send('Go on')
     workspace.read.mockResolvedValue({ ok: true, file: textFile('agent\n', 'h2') })
     emit(id, { type: 'session.ended', reason: 'completed' })
     await waitFor(() => expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine'))
-    // The panel can send another text than the draft.
-    await user.type(versions().getByRole('textbox', { name: 'Your text' }), '!')
+    if (inChoice) {
+      await user.type(versions().getByRole('textbox', { name: 'Your text' }), inChoice)
+    }
     let finish: (result: WorkspaceResult<'resolve'>) => void = () => undefined
     workspace.resolve.mockImplementation(
       () =>
@@ -440,19 +440,44 @@ describe('a file that the user and the agent both changed', () => {
     )
     workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
     // The new view has not read the file yet, so it shows the editor.
-    workspace.read.mockImplementation(() => new Promise(() => undefined))
+    let finishRead: (result: WorkspaceResult<'read'>) => void = () => undefined
+    workspace.read.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishRead = resolve
+        })
+    )
     await click('Keep my text', versions())
     await click('All files')
     await click('app/page.tsx', pane())
-    await user.type(editor(), keys)
+    await user.type(editor(), inEditor)
 
-    workspace.read.mockResolvedValue({ ok: true, file: textFile('one\nmine!', 'h3') })
+    const kept = `one\nmine${inChoice}`
+    const saved = { ok: true, file: textFile(kept, 'h3') } as const
+    workspace.read.mockResolvedValue(saved)
     await act(async () => finish({ ok: true, hash: 'h3' }))
-    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'one\nmine!', hash: 'h2' })
+    await act(async () => finishRead(saved))
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: kept, hash: 'h2' })
+    return rail
+  }
+
+  it.each([
+    ['more text', ' second', 'one\nmine second'],
+    ['the original text again', '{Backspace>4/}', 'one\n']
+  ])('keeps what the user typed after opening the file again while the choice is on its way: %s', async (_name, keys, text) => {
+    const { workspace, click, editor } = await typeDuringChoice('', keys)
     expect(editor()).toHaveValue(text)
     expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument()
     await click('Save')
     expect(workspace.save).toHaveBeenLastCalledWith({ runId: 'run', path: 'app/page.tsx', text, base: 'h3' })
+  })
+
+  it('shows both texts again when the later one did not start from the text that was kept', async () => {
+    const { workspace } = await typeDuringChoice('!', ' second')
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('one\nmine second')
+    expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('one\nmine!')
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(workspace.save).not.toHaveBeenCalled()
   })
 
   it('shows both texts when a save is refused, also when the agent deleted the file', async () => {
