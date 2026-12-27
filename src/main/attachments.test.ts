@@ -1,11 +1,49 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_IMAGE_BYTES } from '../shared/chat'
-import { describeFiles, removeOldAttachments, safeFileName, saveAttachment } from './attachments'
+import { EMPTY_DRAFT, type Thread } from '../shared/threads'
+import { describeFiles, describePicked, removeOldAttachments, safeFileName, saveAttachment } from './attachments'
+import { threadFilePath, threadsFolder, threadsIndexPath, writeProjectThreads } from './threads'
 
 const tempDir = (): string => mkdtempSync(join(tmpdir(), 'carbonide-attach-'))
+
+const THREAD: Thread = {
+  id: 'thread-1',
+  title: '',
+  titleFixed: false,
+  provider: null,
+  model: null,
+  branch: null,
+  runId: null,
+  items: [],
+  context: [],
+  undelivered: [],
+  draft: EMPTY_DRAFT,
+  createdAt: 1,
+  activeAt: 1,
+  running: false,
+  unread: false,
+  pinned: null,
+  settledAt: null,
+  neverSettle: false,
+  snoozedUntil: null,
+  archivedAt: null,
+  limit: null,
+  parentId: null
+}
 
 describe('describeFiles', () => {
   it('tells images, videos, other files, and folders apart', async () => {
@@ -54,6 +92,58 @@ describe('describeFiles', () => {
       )
     )
   })
+
+  // Linux takes two slashes for one, so each of these would be described here without the check.
+  describe.skipIf(process.platform === 'win32')('a network path', () => {
+    const { platform } = process
+    const refusal = (name: string): string =>
+      `${name} was not attached, because its path leads to another computer or cannot be followed.`
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform })
+    })
+
+    it('is refused, also behind a link, another link or a folder', async () => {
+      const [dir, outside] = [tempDir(), tempDir()]
+      writeFileSync(join(outside, 'shot.png'), 'x')
+      symlinkSync(`/${join(outside, 'shot.png')}`, join(dir, 'direct.png'))
+      symlinkSync('direct.png', join(dir, 'chained.png'))
+      symlinkSync(`/${outside}`, join(dir, 'folder'))
+      const paths = [`/${join(outside, 'shot.png')}`, ...['direct.png', 'chained.png', 'folder'].map((name) => join(dir, name))]
+      await expect(describeFiles(paths)).resolves.toEqual({
+        files: [],
+        errors: ['shot.png', 'direct.png', 'chained.png', 'folder'].map(refusal)
+      })
+      symlinkSync(join(outside, 'shot.png'), join(dir, 'local.png'))
+      await expect(describeFiles([join(dir, 'local.png')])).resolves.toMatchObject({ files: [{ size: 1 }], errors: [] })
+    })
+
+    it('is described in a folder that the user opened or picked from', async () => {
+      const [share, other] = [tempDir(), tempDir()]
+      writeFileSync(join(share, 'a.md'), 'x')
+      writeFileSync(join(other, 'b.md'), 'x')
+      symlinkSync(`/${join(other, 'b.md')}`, join(share, 'link.md'))
+      const paths = ['a.md', 'link.md'].map((name) => `/${join(share, name)}`)
+      const described = { files: [{ name: 'a.md' }], errors: [refusal('link.md')] }
+      await expect(describeFiles(paths, [`/${share}`])).resolves.toMatchObject(described)
+      await expect(describePicked(paths)).resolves.toMatchObject(described)
+    })
+
+    it.each([String.raw`\\evil\share\shot.png`, String.raw`\Device\Mup\evil\share\shot.png`])(
+      'is refused on Windows for a link to %s',
+      async (target) => {
+        const dir = tempDir()
+        // Here a backslash is part of a name, so the target is a real file.
+        writeFileSync(join(dir, target), 'x')
+        symlinkSync(target, join(dir, 'shot.png'))
+        Object.defineProperty(process, 'platform', { value: 'win32' })
+        await expect(describeFiles([join(dir, 'shot.png')])).resolves.toEqual({
+          files: [],
+          errors: [refusal('shot.png')]
+        })
+      }
+    )
+  })
 })
 
 describe('saveAttachment', () => {
@@ -94,9 +184,93 @@ describe('saveAttachment', () => {
     const recent = (await saveAttachment(dir, 'new.txt', new Uint8Array([1]))).files[0]?.path ?? ''
     const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
     utimesSync(join(old, '..'), longAgo, longAgo)
-    await removeOldAttachments(dir)
+    await removeOldAttachments(dir, [])
     expect(existsSync(old)).toBe(false)
     expect(existsSync(recent)).toBe(true)
     expect(readdirSync(join(dir, 'chat-attachments'))).toHaveLength(1)
+  })
+})
+
+describe('removeOldAttachments', () => {
+  /** An old saved file that nothing names. */
+  async function oldFile(dir: string): Promise<string> {
+    const path = (await saveAttachment(dir, 'shot.png', new Uint8Array([1]))).files[0]?.path ?? ''
+    const longAgo = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000)
+    utimesSync(join(path, '..'), longAgo, longAgo)
+    return path
+  }
+
+  function saveThread(dir: string, thread: Thread, key = 'project'): string {
+    writeProjectThreads(dir, key, {
+      index: { version: 1, openThreadId: null, threads: [thread.id] },
+      changed: [thread]
+    })
+    return threadsFolder(dir, key)
+  }
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it.each<[string, (path: string) => Partial<Thread>]>([
+    ['a sent message', (path) => ({ items: [{ kind: 'user', text: 'Look', files: [path] }] })],
+    // The messages that wait in the queue are saved with the draft too.
+    ['a draft', (path) => ({ draft: { ...EMPTY_DRAFT, files: [path] } })],
+    ['the conversation of a fork', (path) => ({ context: [{ from: 'user', text: `Look\nAttached file: ${path}` }] })]
+  ])('keeps a file that is named in %s, and removes the others', async (_name, fields) => {
+    const dir = tempDir()
+    const [named, unnamed] = [await oldFile(dir), await oldFile(dir)]
+    saveThread(dir, THREAD, 'other-project')
+    saveThread(dir, { ...THREAD, ...fields(named) })
+    await removeOldAttachments(dir, [])
+    expect([named, unnamed].map((path) => existsSync(path))).toEqual([true, false])
+  })
+
+  it('keeps a file that is named in a stash', async () => {
+    const dir = tempDir()
+    const [named, unnamed] = [await oldFile(dir), await oldFile(dir)]
+    await removeOldAttachments(dir, [JSON.stringify([{ id: 'a', draft: { text: '', files: [{ path: named }], chips: [] } }])])
+    expect([named, unnamed].map((path) => existsSync(path))).toEqual([true, false])
+  })
+
+  it.each<[string, (folder: string) => void]>([
+    ['a saved thread is damaged', (folder) => writeFileSync(threadFilePath(folder, THREAD.id), '{"id":')],
+    ['a saved thread is missing', (folder) => rmSync(threadFilePath(folder, THREAD.id))],
+    ['a damaged thread was set aside', (folder) => writeFileSync(join(folder, 'thread-2.json.damaged'), '{"id":')],
+    ['the list of threads is damaged', (folder) => writeFileSync(threadsIndexPath(folder), '')],
+    [
+      'the place of a thread cannot be read as a file',
+      (folder) => {
+        rmSync(threadFilePath(folder, THREAD.id))
+        mkdirSync(threadFilePath(folder, THREAD.id))
+      }
+    ]
+  ])('removes nothing when %s', async (_name, damage) => {
+    const dir = tempDir()
+    const path = await oldFile(dir)
+    damage(saveThread(dir, THREAD))
+    await removeOldAttachments(dir, [])
+    expect(existsSync(path)).toBe(true)
+  })
+
+  it('removes nothing when a stash could not be read', async () => {
+    const dir = tempDir()
+    const path = await oldFile(dir)
+    await removeOldAttachments(dir, null)
+    expect(existsSync(path)).toBe(true)
+  })
+
+  it('goes on when only a cut off write or a hidden file is damaged', async () => {
+    const dir = tempDir()
+    const path = await oldFile(dir)
+    const folder = saveThread(dir, THREAD)
+    writeFileSync(join(folder, 'thread-1.json.7.abc.tmp'), '{"id":')
+    writeFileSync(join(folder, '.DS_Store'), 'x')
+    await removeOldAttachments(dir, [])
+    expect(existsSync(path)).toBe(false)
   })
 })

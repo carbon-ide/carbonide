@@ -359,6 +359,11 @@ export type FilesApi = {
   save: (name: string, data: Uint8Array) => Promise<FilesResult>
   pick: (what: 'files' | 'folder') => Promise<FilesResult>
   preview: (request: PreviewRequest) => Promise<PreviewResult>
+  /**
+   * Removes old saved files that nothing names any more. `stashed` is the text of every stash, which only the window can
+   * read. Null when one could not be read, and then nothing is removed.
+   */
+  removeOld: (stashed: string[] | null) => Promise<void>
 }
 
 export function maxBytes(kind: AttachmentKind): number {

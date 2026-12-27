@@ -37,7 +37,7 @@ import {
   type SkillsResult
 } from '../shared/skills'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
-import { describeFiles, removeOldAttachments, saveAttachment } from './attachments'
+import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
@@ -395,7 +395,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
-    return describeFiles(valid)
+    return describeFiles(valid, [...runFolders, ...readSettings(context.userDataDir).recentProjects])
   })
 
   ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
@@ -412,7 +412,7 @@ export function registerIpc(context: IpcContext): void {
         ? { title: 'Attach a folder', properties: ['openDirectory'] }
         : { title: 'Attach files', properties: ['openFile', 'multiSelections'] }
     const result = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options)
-    return describeFiles(result.canceled ? [] : result.filePaths)
+    return describePicked(result.canceled ? [] : result.filePaths)
   })
 
   /** The folders of the runs. The host sends the list before the agent of a new run starts. */
@@ -443,7 +443,11 @@ export function registerIpc(context: IpcContext): void {
       : { ok: false, error: 'That file could not be opened.' }
   })
 
-  void removeOldAttachments(context.userDataDir)
+  // Only the window can read the stashes, so it asks for this when it starts.
+  ipcMain.handle(IPC_CHANNELS.filesRemoveOld, async (_event, stashed: unknown): Promise<void> => {
+    const isKnown = Array.isArray(stashed) && stashed.every((text) => typeof text === 'string')
+    await removeOldAttachments(context.userDataDir, isKnown ? stashed : null)
+  })
 
   /** The folders that were read and may be written. The window can name no other one. */
   const threadKeys = new Set<string>()
