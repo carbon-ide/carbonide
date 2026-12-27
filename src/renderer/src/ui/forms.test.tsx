@@ -324,6 +324,20 @@ describe('Select', () => {
       expect(list.scrollTop).toBe(60)
       expect(screen.getByTestId('panel').scrollTop).toBe(0)
     })
+
+    it('scrolls the body of a dialog to show the whole list', async () => {
+      const user = userEvent.setup()
+      layOut()
+      render(
+        <div data-testid="panel" className="ui-dialog__body">
+          <Select label="Theme" options={many} value="0" />
+        </div>
+      )
+      await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+      // The list ends 140px down, and the body shows 100px.
+      expect(screen.getByTestId('panel').scrollTop).toBe(40)
+      expect(screen.getByRole('listbox').scrollTop).toBe(0)
+    })
   })
 
   it('does not point at a missing option when none are enabled', async () => {

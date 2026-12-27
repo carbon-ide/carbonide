@@ -69,6 +69,7 @@ export function Select({
   // The list opens at the chosen option. Pointing at an option does not scroll, or the list would move under the mouse.
   useEffect(() => {
     if (open) {
+      revealInDialog(rootRef.current?.querySelector('.ui-select__list'))
       showOption(rootRef.current?.querySelector('.ui-select__option--active'))
     }
   }, [open])
@@ -221,6 +222,16 @@ function showOption(option: Element | null | undefined): void {
   const list = option?.closest('.ui-select__list')
   if (option && list) {
     scrollInside(list, option)
+    // The list can be taller than the dialog, or the dialog can have been scrolled since the list opened.
+    revealInDialog(option)
+  }
+}
+
+/** A dialog body that scrolls cuts off the lists inside it, so it scrolls to show them. */
+function revealInDialog(target: Element | null | undefined): void {
+  const body = target?.closest('.ui-dialog__body')
+  if (target && body) {
+    scrollInside(body, target)
   }
 }
 
