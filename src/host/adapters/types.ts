@@ -35,6 +35,8 @@ export type AdapterSessionContext = {
   /** Aborts when the session is cancelled, including while it is still starting. */
   signal?: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the session has ended, until what worked in it is gone. */
+  hold?: (gone: Promise<void>) => void
 }
 
 export type AdapterControlContext = {
@@ -82,6 +84,8 @@ export type AdapterProbe = {
 
 export type AgentAdapter = {
   provider: AdapterProvider
+  /** The agent works inside this process, so when a session does not end, only the end of this process is sure to. */
+  runsInHost?: boolean
   /** What the adapter supports without asking the vendor. */
   capabilities: () => AdapterCapabilities
   /**

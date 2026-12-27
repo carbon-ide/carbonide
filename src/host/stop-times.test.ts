@@ -11,6 +11,7 @@ import {
   HARNESS_KILL_GRACE_MS,
   HOST_STOP_TIMEOUT_MS,
   LEFTOVER_END_MS,
+  LEFT_REPORT_MS,
   SESSION_END_TIMEOUT_MS,
   SHUTDOWN_CANCEL_MS,
   SHUTDOWN_END_MS,
@@ -19,7 +20,7 @@ import {
 
 describe('the times for stopping an agent', () => {
   it('lets the host kill its agents before the main process gives up on it', () => {
-    expect(SHUTDOWN_CANCEL_MS + SHUTDOWN_END_MS).toBeLessThan(HOST_STOP_TIMEOUT_MS)
+    expect(SHUTDOWN_CANCEL_MS + SHUTDOWN_END_MS + LEFT_REPORT_MS).toBeLessThan(HOST_STOP_TIMEOUT_MS)
     expect(TERM_GRACE_MS).toBeLessThan(SHUTDOWN_END_MS)
   })
 

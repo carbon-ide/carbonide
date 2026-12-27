@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { AGENT_TAG, LONGEST_LIST_MS, processTree, type ProcessRoot } from '../process-tree'
+import { AGENT_TAG, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot } from '../process-tree'
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
@@ -24,6 +24,8 @@ export type StartProcess = (command: string, args: string[], options: SpawnOptio
 
 /** The agent processes that are not known to be gone, with their roots. */
 const running = new Map<AgentProcess, ProcessRoot>()
+/** What is left of each of them, as its own process tree last saw it. */
+const leftOf = new Map<AgentProcess, () => ProcessRoot[]>()
 const listeners = new Set<(roots: ProcessRoot[]) => void>()
 
 function changed(): void {
@@ -33,7 +35,10 @@ function changed(): void {
   }
 }
 
-/** Reports the agent processes each time one starts or is gone. The main process needs them if this host crashes. */
+/**
+ * Reports the agent processes each time one starts, ends or is gone, or its start is read from the process list. The
+ * main process needs them if this host crashes.
+ */
 export function onAgentProcesses(listener: (roots: ProcessRoot[]) => void): void {
   listeners.add(listener)
 }
@@ -65,6 +70,9 @@ export function startAgentProcess(
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => {
       root.ended = true
+      root.oursUntil = Date.now()
+      // Another process can get the number from now on, also while something below the root still runs.
+      changed()
       resolve()
     })
   })
@@ -79,6 +87,7 @@ export function startAgentProcess(
       round = Math.min(round * 2, LONGEST_LIST_MS)
     }
     running.delete(agent)
+    leftOf.delete(agent)
     changed()
   }
 
@@ -115,8 +124,21 @@ export function startAgentProcess(
     }
   }
   running.set(agent, root)
+  leftOf.set(agent, tree.left)
   changed()
+  void startOf(root.pid).then((started) => {
+    // Until the exit is reported, no other process can have the number.
+    if (started !== undefined && !root.ended) {
+      root.started = started
+      changed()
+    }
+  })
   return agent
+}
+
+/** What the agents left behind, also where nothing but their own process trees can still connect it to them. */
+export function agentLeftovers(): ProcessRoot[] {
+  return [...leftOf.values()].flatMap((left) => left())
 }
 
 /** Kills every agent process that is left. Returns false if one still runs when the time is over. */
