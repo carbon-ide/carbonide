@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { ChatRewindRequest } from '../shared/chat'
 import { createAgentRunHost } from './agent-runs'
-import { commitAll, git, initGitProject } from './agent-runs.fixtures'
+import { commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { CHAT, openChat, say, scripted } from './chat.fixtures'
 import { openCheckpoints } from './checkpoints.fixtures'
 
@@ -114,6 +115,29 @@ function refuseMoves(cwd: string): void {
 
 const REFUSAL = 'Accept and new messages are refused until you go back to a message again'
 const refused = { ok: false, error: expect.stringContaining(REFUSAL) }
+
+it('keeps the opened folder of a monorepo when a restore or its undo leaves it empty', () => {
+  const repo = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+  writeNextFiles(join(repo, 'apps/web'), 'one')
+  commitAll(repo)
+  const { cwd, workspace, checkpoints } = openCheckpoints(join(repo, 'apps/web'))
+  const empty = (): void => readdirSync(cwd).forEach((name) => rmSync(join(cwd, name), { recursive: true }))
+  expect(checkpoints.save(workspace(), 'full')).toEqual({ ok: true })
+  empty()
+  expect(checkpoints.save(workspace(), 'empty')).toEqual({ ok: true })
+  mkdirSync(join(cwd, 'new/deep'), { recursive: true })
+  mkdirSync(join(cwd, '../other'))
+  writeFileSync(join(cwd, 'new/deep/a.txt'), 'x\n')
+  writeFileSync(join(cwd, '../other/b.txt'), 'x\n')
+  expect(checkpoints.restore(workspace(), 'empty')).toEqual({ ok: true })
+  expect(readdirSync(cwd)).toEqual([])
+  expect(readdirSync(join(cwd, '..'))).toEqual(['web'])
+
+  // The first file is written, and the restore fails at the second one.
+  disk.refuses = (to) => to === join(cwd, 'package.json')
+  expect(checkpoints.restore(workspace(), 'full')).toMatchObject({ ok: false })
+  expect(readdirSync(cwd)).toEqual([])
+})
 
 it('says where each file is kept when a failed restore cannot be undone, and refuses Accept', () => {
   const { project, error, keptAt, accept } = failRestore(refuseMoves)

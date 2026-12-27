@@ -221,6 +221,17 @@ function depthOf(path: string): number {
   return path.split('/').length - 1
 }
 
+/** Removes the folders that a file left empty, but never the opened folder or one above it. */
+function removeEmptyFolders(run: RunWorkspace, path: string): void {
+  const opened = run.prefix.split('/')
+  const parts = path.split('/')
+  let shared = 0
+  while (shared < parts.length - 1 && parts[shared] === opened[shared]) {
+    shared += 1
+  }
+  removeEmptyParents(join(run.folder, ...parts.slice(0, shared)), parts.slice(shared).join('/'))
+}
+
 export function createCheckpoints(): Checkpoints {
   /** The object of each file that git already has, by the hash of the file. */
   const known = new Map<string, Map<string, string>>()
@@ -513,7 +524,7 @@ export function createCheckpoints(): Checkpoints {
       for (const path of known) {
         if (part(path) && !target.has(path)) {
           changes.take(path)
-          removeEmptyParents(run.folder, path)
+          removeEmptyFolders(run, path)
         }
       }
       for (const [path, { mode, oid, access }] of written) {
@@ -739,7 +750,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
         try {
           if (kept === null) {
             removeFileOrLink(absolute)
-            removeEmptyParents(run.folder, path)
+            removeEmptyFolders(run, path)
           } else {
             ensureParent(absolute)
             renameSync(kept, absolute)
