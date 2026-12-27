@@ -2902,6 +2902,8 @@ body,
   right: 8px;
   box-sizing: border-box;
   width: 210px;
+  /* The list of colors clips what sticks out on the left, and cannot scroll there. */
+  max-width: calc(100% - 8px);
   padding: 9px;
   border: 1px solid var(--color-border);
   border-radius: 10px;
@@ -2958,6 +2960,7 @@ body,
 
 .color-picker__foot {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   justify-content: space-between;
