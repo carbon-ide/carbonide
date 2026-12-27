@@ -399,6 +399,24 @@ describe('ProductWindow', () => {
       expect(leaves()).toBe(true)
       expect(theme.setUnsaved).toHaveBeenLastCalledWith(false)
       expect(worn()).toBe(CARBONIDE_DARK.colors.text)
+
+      // The question goes away, and the tab closes, when a save that was under way is done.
+      let saved: () => void = () => undefined
+      const next = text.replace('Kelp', 'Kelp two')
+      theme.save = vi.fn(
+        () =>
+          new Promise<{ ok: true; text: string; path: string }>((resolve) => {
+            saved = () => resolve({ ok: true, text: next, path: '/data/themes/kelp.json' })
+          })
+      )
+      await openSettings(user)
+      await user.click(screen.getByRole('button', { name: 'New theme' }))
+      fireEvent.change(await screen.findByLabelText('Text of kelp.json'), { target: { value: next } })
+      await user.click(screen.getByRole('button', { name: 'Close kelp.json' }))
+      expect(screen.getByRole('dialog', { name: 'Close without saving?' })).toBeInTheDocument()
+      await act(async () => saved())
+      expect(screen.queryByRole('dialog', { name: 'Close without saving?' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('tab', { name: 'kelp.json' })).not.toBeInTheDocument()
     } finally {
       stop()
       document.documentElement.removeAttribute('style')

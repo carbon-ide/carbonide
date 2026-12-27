@@ -236,6 +236,26 @@ describe('ThemeEditor', () => {
     expect(onUnsaved).toHaveBeenLastCalledWith(false)
   })
 
+  it('counts a text as unsaved until its own save is done', async () => {
+    const { onUnsaved } = openEditor()
+    const text = await field()
+    const saves: Array<() => void> = []
+    theme.api.save = vi.fn(
+      (_id: string, next: string) =>
+        new Promise<{ ok: true; text: string; path: string }>((resolve) => {
+          saves.push(() => resolve({ ok: true, text: next, path: '/data/themes/kelp.json' }))
+        })
+    )
+    onUnsaved.mockClear()
+    fireEvent.change(text, { target: { value: FILE.replace('Kelp', 'One') } })
+    fireEvent.change(text, { target: { value: FILE.replace('Kelp', 'Two') } })
+    expect(onUnsaved.mock.calls).toEqual([[true]])
+    await act(async () => saves[0]?.())
+    expect(onUnsaved.mock.calls).toEqual([[true]])
+    await act(async () => saves[1]?.())
+    expect(onUnsaved.mock.calls).toEqual([[true], [false]])
+  })
+
   it('asks which text counts when both sides changed the file', async () => {
     const { disk, write, user } = openEditor()
     const text = await field()

@@ -953,9 +953,14 @@ export function ProductWindow(): ReactElement {
           themes={themes}
           inUse={themes.active.id === theme}
           onUse={chooseTheme}
-          onUnsaved={(unsaved) =>
+          onUnsaved={(unsaved) => {
             setUnsavedThemes((current) => [...current.filter((entry) => entry !== theme), ...(unsaved ? [theme] : [])])
-          }
+            if (!unsaved && closing === theme) {
+              // The save that was under way is done, so there is nothing to ask any more.
+              setClosing(null)
+              closeTab(id)
+            }
+          }}
         />
       ) : null
     }

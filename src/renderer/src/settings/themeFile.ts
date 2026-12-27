@@ -43,7 +43,7 @@ export function createEditedThemeFile(api: Pick<ThemeApi, 'read' | 'save'>, id: 
     path: file?.path ?? '',
     problem,
     conflict: theirs !== null,
-    unsaved: draft !== null && !saving
+    unsaved: draft !== null
   })
   let state = now()
   const tell = (): void => {
