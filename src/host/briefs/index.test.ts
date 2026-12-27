@@ -465,6 +465,31 @@ describe('marking briefs', () => {
     ])
   })
 
+  it('names ignored files, and groups that have one, only when agent runs leave them out', async () => {
+    const page = 'import { load } from "../../lib/client"\nexport default function Page() { return load() }\n'
+    const root = makeProject({
+      '.gitignore': 'next-env.d.ts\nlib/client.ts\n',
+      'next-env.d.ts': 'declare const env: string\n',
+      'lib/client.ts': 'export function load() { return 1 }\n',
+      'app/one/page.tsx': page,
+      'app/two/page.tsx': page
+    })
+    git(root, 'init', '-q', '-b', 'main')
+    const index = await open(root)
+    const ignored = (): string[] =>
+      Object.entries(index.snapshot()?.briefs ?? {}).flatMap(([id, brief]) => (brief.ignored ? [id] : []))
+    // Without commits, a run copies the whole folder.
+    expect(ignored()).toEqual([])
+
+    commitAll(root)
+    await index.reload()
+    expect(ignored()).toEqual(
+      expect.arrayContaining(['cap:shared', 'file:next-env.d.ts', 'file:lib/client.ts', 'fn:lib/client.ts::load:0'])
+    )
+    expect(ignored()).not.toContain(FILE)
+    expect(ignored()).not.toContain('cap:pages')
+  })
+
   it('never lists .carbon files in the inventory', () => {
     const root = makeProject({ 'packages/web/.carbon/briefs/files/a.ts.json': '{}' })
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)

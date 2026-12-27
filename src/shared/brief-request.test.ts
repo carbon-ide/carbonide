@@ -59,6 +59,11 @@ describe('briefRequest', () => {
     expect(briefRequest(GREET, {}, [FILE])).toBeNull()
   })
 
+  it('leaves out what git ignores', () => {
+    const briefs = { [FILE]: { ...MISSING, ignored: true as const }, [HI]: MISSING }
+    expect(lines(briefRequest(GREET, briefs, [FILE, HI])?.prompt)).toEqual(['- File "lib/greet.ts": the symbol "greet"'])
+  })
+
   it('never asks for files that the skills do not describe', () => {
     const graph = graphOf([fileNode('logo.png'), fileNode('data.json'), fileNode('site.css')])
     const ids = graph.nodes.map((node) => node.id)

@@ -308,6 +308,19 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
 }
 
+/**
+ * Whether an agent run gets a git worktree, which leaves out what git ignores. Without commits, or when git ignores the
+ * project folder itself, a run copies the whole folder instead. `agent-runs.ts` decides that by the same rules.
+ */
+export async function gitRunsUseWorktree(root: string): Promise<boolean> {
+  // Fails when there are no commits.
+  const prefix = firstLine(await runGit(root, ['rev-parse', '--show-prefix', 'HEAD']))?.split(/\r?\n/)[0]
+  if (prefix === undefined) {
+    return false
+  }
+  return prefix === '' || (await gitIgnoredPaths(root, ['package.json'])).length === 0
+}
+
 /** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */
 export type GitLink = { target: string | null }
 

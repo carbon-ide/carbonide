@@ -12,6 +12,8 @@ export type NodeBrief = {
   edited?: true
   /** The brief or its code cannot be read now, so nobody knows whether it needs an agent. */
   blocked?: true
+  /** Git ignores the file, or a member of the group, so the copy that an agent works in does not have it. */
+  ignored?: true
 }
 
 export type BriefConfirmResult = { ok: true } | { ok: false; error: string }
@@ -50,7 +52,7 @@ function isNodeBrief(value: unknown): value is NodeBrief {
   return (
     (BRIEF_STATUSES as readonly unknown[]).includes(brief.status) &&
     (brief.status === 'missing' ? brief.line === null : briefLineProblem(brief.line) === null) &&
-    [brief.edited, brief.blocked].every((flag) => flag === undefined || flag === true)
+    [brief.edited, brief.blocked, brief.ignored].every((flag) => flag === undefined || flag === true)
   )
 }
 

@@ -59,7 +59,8 @@ function intro(): string {
 
 /**
  * The request to an agent for the briefs of these cards, in this order, or null when none of them needs one. It has only
- * paths and names, and never code. A line that a person wrote is left out, because agents do not change it.
+ * paths and names, and never code. A line that a person wrote is left out, because agents do not change it. So is what
+ * git ignores, because the copy that an agent works in does not have it.
  */
 export function briefRequest(
   graph: Graph,
@@ -73,7 +74,7 @@ export function briefRequest(
   const targets = new Map<string, Target>()
   for (const id of ids) {
     const brief = briefs[id]
-    if (!brief || brief.status === 'current' || brief.edited || brief.blocked) {
+    if (!brief || brief.status === 'current' || brief.edited || brief.blocked || brief.ignored) {
       continue
     }
     const node = nodes.get(id)

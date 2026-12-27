@@ -34,7 +34,9 @@ import {
   findGitDir,
   gitHead,
   gitHeadStamp,
+  gitIgnoredPaths,
   gitIgnoresBriefs,
+  gitRunsUseWorktree,
   gitSignature,
   waitForIndexLock,
   type FileVersion
@@ -292,6 +294,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     }
     const ignored = gitDir !== null && (await gitIgnoresBriefs(root))
     const graph = indexGraph(shown.graph, shown.unreadable)
+    const leftOut = gitDir ? await leftOutOfRuns([...graph.files.keys()]) : new Set<string>()
     const readSource = sourceReader(root)
     let stored = readAllBriefs(root)
     const old = await loadOldVersions(stored, readSource)
@@ -351,7 +354,7 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       return
     }
 
-    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old)
+    const { briefs, places } = readStatuses(shown.graph, stored, graph, readSource, old, leftOut)
     for (const [path, problem] of stored.problems) {
       notices.push(`${path ? `${BRIEFS_DIR}/${path}` : BRIEFS_DIR} ${problem}. It was left alone.`)
     }
@@ -400,6 +403,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     latest = { ...next, revision }
     latestText = text
     options.publish(latest)
+  }
+
+  /** The files that an agent's copy of the project does not have, because git ignores them. */
+  async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
+    const ignored = await gitIgnoredPaths(root, paths)
+    return new Set(ignored.length > 0 && (await gitRunsUseWorktree(root)) ? ignored : [])
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */
@@ -463,10 +472,12 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     stored: StoredBriefs,
     index: GraphIndex,
     readSource: ReadSource,
-    old: OldVersions
+    old: OldVersions,
+    leftOut: ReadonlySet<string>
   ): { briefs: Record<string, NodeBrief>; places: Map<string, MarkPlace> } {
     const briefs: Array<[string, NodeBrief]> = []
     const places = new Map<string, MarkPlace>()
+    const members = groupMembers(graph)
     for (const node of graph.nodes) {
       const path = node.file
       if (!path) {
@@ -492,7 +503,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       if (source.status === 'unreadable') {
         markStatus = 'unreadable'
       }
-      briefs.push([node.id, nodeBrief(brief, status, markStatus === 'unknown' || markStatus === 'unreadable')])
+      const blocked = markStatus === 'unknown' || markStatus === 'unreadable'
+      briefs.push([node.id, nodeBrief(brief, status, blocked, leftOut.has(path))])
       places.set(node.id, {
         key: placeKey(path, node.symbol),
         status: markStatus,
@@ -505,7 +517,9 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
       const brief = getBrief(storedDoc(stored, target), null)
       const status = briefStatus(brief, inputHash)
       const blocked = !brief && isBlocked(stored, target)
-      briefs.push([id, nodeBrief(brief, status, blocked)])
+      // The script refuses a group when one of its members is not there.
+      const ignored = (members.get(id) ?? []).some((path) => leftOut.has(path))
+      briefs.push([id, nodeBrief(brief, status, blocked, ignored)])
       places.set(id, {
         key: id,
         // Code that cannot be read can make this mark wrong for a while. That is accepted, it is only a hint.
@@ -949,12 +963,13 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   }
 }
 
-function nodeBrief(brief: Brief | null, status: NodeBrief['status'], blocked: boolean): NodeBrief {
+function nodeBrief(brief: Brief | null, status: NodeBrief['status'], blocked: boolean, ignored: boolean): NodeBrief {
   return {
     status,
     line: brief?.line ?? null,
     ...(brief && isHumanBrief(brief) ? { edited: true as const } : {}),
-    ...(blocked ? { blocked: true as const } : {})
+    ...(blocked ? { blocked: true as const } : {}),
+    ...(ignored ? { ignored: true as const } : {})
   }
 }
 
