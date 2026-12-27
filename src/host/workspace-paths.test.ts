@@ -7,8 +7,11 @@ import { placeInside } from './run-files'
 import { createWorkspaceHost } from './workspace'
 
 const touched = vi.hoisted((): string[] => [])
+/** The text of each link on the disk, by its path. */
+const links = vi.hoisted(() => new Map<string, string>())
 
-// The host then handles paths as it does on Windows, and every look at the disk is noted and finds nothing.
+// The host then handles paths as it does on Windows, and every look at the disk is noted. It finds the links and all
+// folders, which are the paths without a dot, but no files.
 vi.mock('node:path', async (original) => {
   const { win32: paths } = await original<typeof import('node:path')>()
   return { ...paths, default: paths }
@@ -20,6 +23,13 @@ vi.mock('node:fs', async (original) => {
     typeof value === 'function' && /^[a-z]/.test(name)
       ? (path: unknown) => {
           touched.push(String(path))
+          const link = links.get(String(path))
+          if (name === 'readlinkSync' && link !== undefined) {
+            return link
+          }
+          if (name === 'lstatSync' && (link !== undefined || !String(path).includes('.'))) {
+            return { isSymbolicLink: () => link !== undefined, isFile: () => false }
+          }
           throw Object.assign(new Error('Not found'), { code: 'ENOENT' })
         }
       : value
@@ -58,6 +68,7 @@ function open(root: string, openedRoot = root, copy = { cwd: root, folder: root 
 
 beforeEach(() => {
   touched.length = 0
+  links.clear()
 })
 
 describe('a path on Windows', () => {
@@ -83,14 +94,64 @@ describe('a path on Windows', () => {
     ['\\\\server\\share\\project', '//server/share/project/app/page.tsx']
   ])('is read in a project at %s: %s', (root, path) => {
     expect(open(root)({ method: 'read', request: { runId: null, path } })).toMatchObject({ missing: true })
-    expect(touched).toEqual([`${root}\\app\\page.tsx`])
+    expect(touched).toEqual([root, `${root}\\app`, `${root}\\app\\page.tsx`])
   })
 
   it('can also start with the path that the user opened, when that leads to a network path', () => {
     const handle = open('\\\\server\\share\\project', 'Z:\\project')
     const request = { runId: null, path: 'Z:\\project\\app\\page.tsx' }
     expect(handle({ method: 'read', request })).toMatchObject({ missing: true })
-    expect(touched).toEqual(['\\\\server\\share\\project\\app\\page.tsx'])
+    expect(touched.at(-1)).toBe('\\\\server\\share\\project\\app\\page.tsx')
+    expect(touched.filter((path) => path.startsWith('Z:'))).toEqual([])
+  })
+
+  describe('that is a link or behind one', () => {
+    const RUN = 'C:\\runs\\run\\tree'
+    const PROJECT = 'C:\\work\\project'
+    const calls = (path: string): WorkspaceCall[] => {
+      const request = { runId: 'run', path, text: 'x' }
+      return [
+        { method: 'read', request: { runId: 'run', path } },
+        { method: 'save', request: { ...request, base: 'x' } },
+        { method: 'resolve', request: { ...request, keep: 'mine', hash: null } }
+      ]
+    }
+
+    it.each([
+      ['a file', `${RUN}\\app\\page.tsx`, '\\\\host\\share\\page.tsx'],
+      ['a folder', `${RUN}\\app`, '\\\\host\\share'],
+      ['a folder, by a device path', `${RUN}\\app`, '\\\\?\\UNC\\host\\share'],
+      ['the whole copy', RUN, '//host/share'],
+      ['a folder on another drive', `${RUN}\\app`, 'D:\\host'],
+      ['a folder next to the copy', `${RUN}\\app`, '..\\..\\host'],
+      ['a folder that has the copy in it', `${RUN}\\app`, '..\\..']
+    ])('is refused without a look at the target: %s', (_name, link, target) => {
+      links.set(link, target)
+      const handle = open(PROJECT, PROJECT, { cwd: RUN, folder: RUN })
+      for (const call of calls('app/page.tsx')) {
+        expect(handle(call)).toMatchObject({ ok: false, error: expect.stringContaining('link') })
+      }
+      // Discarding the user's own text does not need the file, and also must not look for it.
+      const request = { runId: 'run', path: 'app/page.tsx', keep: 'agent', text: 'x', hash: null } as const
+      expect(handle({ method: 'resolve', request })).toEqual({ ok: true })
+      expect(touched).not.toEqual([])
+      expect(touched.filter((path) => /host|^D:/i.test(path) || path === `${link}\\page.tsx`)).toEqual([])
+    })
+
+    it('is refused in the open project too', () => {
+      links.set(`${PROJECT}\\app`, '\\\\host\\share')
+      const read = open(PROJECT)({ method: 'read', request: { runId: null, path: 'app/page.tsx' } })
+      expect(read).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
+      expect(touched.filter((path) => path.includes('host'))).toEqual([])
+    })
+
+    it('is refused when a link inside leads on to the network', () => {
+      links.set(`${RUN}\\app`, 'lib')
+      links.set(`${RUN}\\lib`, '\\\\host\\share')
+      const [read] = calls('app/page.tsx').map(open(PROJECT, PROJECT, { cwd: RUN, folder: RUN }))
+      expect(read).toMatchObject({ ok: false, error: expect.stringContaining('outside the workspace') })
+      expect(touched.filter((path) => path.includes('host'))).toEqual([])
+    })
   })
 
   describe('from a run in a subfolder of its copy', () => {
@@ -106,7 +167,7 @@ describe('a path on Windows', () => {
       ['C:/work/project/page.tsx', 'C:\\work\\project\\page.tsx']
     ])('is read in the copy or in the open project: %s', (path, absolute) => {
       expect(read(path)).toMatchObject({ missing: true })
-      expect(touched).toEqual([absolute])
+      expect(touched.at(-1)).toBe(absolute)
     })
 
     it.each([...OUTSIDE.filter((path) => !path.includes('..')), '../../../page.tsx', 'C:\\runs\\run-two\\page.tsx'])(

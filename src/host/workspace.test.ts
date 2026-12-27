@@ -1,12 +1,15 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
-import { initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { canCreateSymlink, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { ignoresFolderPermissions, openCheckpoints } from './checkpoints.fixtures'
 import { createWorkspaceHost } from './workspace'
 
 const PAGE = 'app/page.tsx'
+
+const hashOfText = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 function openWorkspace(project: string) {
   const { host, id: runId, cwd, checkpoints } = openCheckpoints(project)
@@ -74,6 +77,44 @@ describe('a file outside the folder of a run', () => {
     for (const path of ['../README.md', page]) {
       expect(call('save', { runId, path, text: 'x', base: 'x' })).toMatchObject({ ok: false })
     }
+  })
+})
+
+describe.skipIf(!canCreateSymlink())('a link in the copy of a run', () => {
+  it('that stays in the copy or leads into the open project is read, but not edited', () => {
+    const project = initGitProject('one')
+    const { runId, cwd, call } = openWorkspace(project)
+    writeFileSync(join(cwd, PAGE), 'copy\n')
+    symlinkSync('app', join(cwd, 'relative'))
+    symlinkSync(join(cwd, 'relative'), join(cwd, 'absolute'))
+    symlinkSync('app/page.tsx', join(cwd, 'file.tsx'))
+    symlinkSync(join(project, 'package.json'), join(cwd, 'project.json'))
+    for (const [path, text] of [
+      ['relative/page.tsx', 'copy\n'],
+      ['absolute/page.tsx', 'copy\n'],
+      ['file.tsx', 'copy\n'],
+      ['project.json', readFileSync(join(project, 'package.json'), 'utf8')]
+    ] as const) {
+      expect(call('read', { runId, path })).toMatchObject({ ok: true, file: { path, text, editable: false } })
+      expect(call('save', { runId, path, text: 'x', base: hashOfText(text) })).toMatchObject({ ok: false })
+    }
+    expect(readFileSync(join(cwd, PAGE), 'utf8')).toBe('copy\n')
+  })
+
+  it('that leads to itself is refused, and one to a missing file says so', () => {
+    const { runId, cwd, call } = openWorkspace(initGitProject('one'))
+    symlinkSync('b', join(cwd, 'a'))
+    symlinkSync('a', join(cwd, 'b'))
+    symlinkSync('gone.txt', join(cwd, 'c'))
+    expect(call('read', { runId, path: 'a' })).toMatchObject({ error: expect.stringContaining('too many links') })
+    expect(call('read', { runId, path: 'c' })).toMatchObject({ ok: false, missing: true })
+  })
+
+  it('in place of a folder hides the tracked files of that folder from the list', () => {
+    const { runId, cwd, call } = openWorkspace(initGitProject('one'))
+    renameSync(join(cwd, 'app'), join(cwd, 'moved'))
+    symlinkSync('moved', join(cwd, 'app'))
+    expect(call('files', { runId })).toEqual({ ok: true, paths: ['moved/page.tsx', 'package.json'] })
   })
 })
 

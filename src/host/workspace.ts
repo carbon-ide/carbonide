@@ -9,12 +9,11 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   renameSync,
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, extname, join, relative, resolve, sep } from 'node:path'
+import { dirname, extname, join, posix, relative, resolve, sep } from 'node:path'
 import type {
   EditConflict,
   FileKind,
@@ -27,7 +26,7 @@ import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agen
 import type { Checkpoints } from './checkpoints'
 import { canMergeLines, mergeLines } from './merge'
 import { readDiff, readHistory } from './run-diffs'
-import { canonicalPath, ensureParent, isInside, placeInside, RUN_SKIP_DIRS } from './run-files'
+import { canonicalPath, ensureParent, followInside, placeInside, RUN_SKIP_DIRS, type LinkRoot } from './run-files'
 import { git } from './run-git'
 import { MAX_ZIP_ENTRIES, readZipEntries } from './zip'
 
@@ -87,9 +86,12 @@ function isMissing(error: unknown): boolean {
   return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException | null)?.code ?? '')
 }
 
-/** Reads a file but no device or pipe, which could block forever. Null when it is too large. */
+/**
+ * Reads a file but no device or pipe, which could block forever. Null when it is too large. The path must have no links
+ * any more, so one that was put there since then is not followed.
+ */
 function readBytes(path: string, limit: number): Buffer | null {
-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0))
+  const fd = openSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0) | (constants.O_NOFOLLOW ?? 0))
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile()) {
@@ -168,8 +170,19 @@ function isIgnoredFolder(root: string): boolean {
 function listFiles(root: string): string[] {
   const listed = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], LIST_TIMEOUT_MS)
   if (listed.ok && !isIgnoredFolder(root)) {
+    // Git also lists the tracked files of a folder that is a link by now. A look at them would follow that link.
+    const folders = new Map([['.', true]])
+    const isFolder = (path: string): boolean => {
+      const known =
+        folders.get(path) ??
+        (isFolder(posix.dirname(path)) &&
+          lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory() === true)
+      folders.set(path, known)
+      return known
+    }
     return [...new Set(listed.stdout.split('\0').filter(Boolean))]
       .filter((path) => !path.split('/').some((part) => RUN_SKIP_DIRS.has(part)))
+      .filter((path) => isFolder(posix.dirname(path)))
       .filter((path) => lstatSync(join(root, path), { throwIfNoEntry: false })?.isFile())
       .sort()
       .slice(0, MAX_LISTED)
@@ -215,20 +228,19 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     }
     const place = placeInside([run.cwd], named)
     const absolute = join(run.cwd, place ?? '')
-    if (!place || !isInside(run.cwd, dirname(absolute))) {
+    if (!place) {
       return { ok: false, error: 'This file is outside the workspace, so it can only be read.' }
     }
     const inside = toSlashes(place)
     if (inside.split('/').some((part) => RUN_SKIP_DIRS.has(part) || part.toLowerCase() === '.git')) {
       return { ok: false, error: 'This file belongs to a tool folder, so it can only be read.' }
     }
-    // A folder on the way can be a link to another place in the copy. The real path is then the one to check.
-    if (canonicalPath(dirname(absolute)) !== join(canonicalPath(run.cwd), dirname(place))) {
-      return { ok: false, error: 'This file is behind a link, so it can only be read.' }
+    const found = followInside([{ folder: run.folder }], absolute)
+    if (!found.ok || found.path !== absolute) {
+      return { ok: false, error: 'This path is a link or behind one, so it can only be read.' }
     }
-    const stat = lstatSync(absolute, { throwIfNoEntry: false })
-    if (stat && !stat.isFile()) {
-      return { ok: false, error: 'This path is a link or a folder, so it can only be read.' }
+    if (!found.missing && !lstatSync(absolute).isFile()) {
+      return { ok: false, error: 'This path is not a file, so it can only be read.' }
     }
     return { ok: true, absolute, path: inside }
   }
@@ -261,6 +273,12 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     return { absolute, path: toSlashes(run ? absolute : place), inProject: true }
   }
 
+  /** The open project as a place that links may lead into, also by the path that the user opened. */
+  function projectLinks(project: string): LinkRoot {
+    const opened = openedRoot()
+    return { folder: project, names: opened === null ? [] : [opened] }
+  }
+
   function readFile({ runId, path }: WorkspaceRequest<'read'>): WorkspaceResult<'read'> {
     const run = runId === null ? null : runFor(runId)
     const project = projectRoot()
@@ -271,21 +289,27 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     if (place === null) {
       return failed(`${path} is outside the workspace, so it cannot be opened here.`, '')
     }
-    let { absolute } = place
+    const gone = { ok: false, error: `${path} does not exist.`, missing: true } as const
+    let absolute: string
     let content: Buffer | null
     try {
-      absolute = realpathSync(absolute)
+      const inProject = projectLinks(project)
+      const found = followInside(run && !place.inProject ? [{ folder: run.folder }, inProject] : [inProject], place.absolute)
+      if (!found.ok) {
+        const reason = found.reason === 'loop' ? 'leads through too many links' : 'is behind a link to a place outside the workspace'
+        return failed(`${path} ${reason}, so it cannot be opened here.`, '')
+      }
+      if (found.missing) {
+        return gone
+      }
+      absolute = found.path
       content = readBytes(absolute, MAX_FILE_BYTES)
     } catch (error) {
-      return isMissing(error)
-        ? { ok: false, error: `${path} does not exist.`, missing: true }
-        : failed(error, `${path} could not be read.`)
+      return isMissing(error) ? gone : failed(error, `${path} could not be read.`)
     }
     if (!content) {
       return failed(`${path} is larger than ${MAX_FILE_BYTES / 1024 / 1024} MB, so it cannot be shown.`, '')
     }
-    // A link can lead out of the folder.
-    const inside = isInside(project, absolute)
     const known = KINDS[extname(absolute).toLowerCase()] ?? 'text'
     const base = { path: place.path, hash: hashOf(content), editable: false, note: null }
     if (known === 'pdf') {
@@ -309,9 +333,7 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
       return { ok: true, file: { ...file, kind: 'text', text, note: 'Only the first 2 MB of this file are shown.' } }
     }
     if (!run || place.inProject) {
-      const note = inside
-        ? 'This is the open project, so the file can only be read. Files of a run can be edited.'
-        : 'This file is outside the workspace, so it can only be read.'
+      const note = 'This is the open project, so the file can only be read. Files of a run can be edited.'
       return { ok: true, file: { ...file, note } }
     }
     const editable = editablePath(run, path)
@@ -368,10 +390,14 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
     }
   }
 
-  /** What is at the path of an edit now. Null when the file is gone, also when the agent put a folder there. */
+  /**
+   * What is at the path of an edit now. Null when the file is gone, also when the agent put a folder or a link out of the
+   * copy there.
+   */
   function readAgentText(run: RunWorkspace, path: string): DiskText | null {
     try {
-      return readDisk(join(run.cwd, path))
+      const found = followInside([{ folder: run.folder }], join(run.cwd, path))
+      return found.ok && !found.missing ? readDisk(found.path) : null
     } catch {
       return null
     }

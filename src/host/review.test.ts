@@ -736,7 +736,7 @@ describe('the files of a run', () => {
     await expect(call('files', { runId })).resolves.toEqual({ ok: true, paths: [PAGE, 'package.json'] })
   })
 
-  it.skipIf(!canCreateSymlink())('never writes through a link that leads out of the copy', async () => {
+  it.skipIf(!canCreateSymlink())('neither reads nor writes through a link that leads out of the copy', async () => {
     const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
     writeFileSync(join(outside, 'secret.txt'), 'x\n')
     const agent = steps(({ cwd }) => {
@@ -746,11 +746,12 @@ describe('the files of a run', () => {
     const { turn, call } = await openReview(agent)
     const { runId } = await turn('Work')
     for (const path of ['folder/secret.txt', 'file.txt']) {
-      const read = await call('read', { runId, path })
-      // The view asks for the file again by this path, so it must not be the one outside.
-      expect(read).toMatchObject({ ok: true, file: { path, editable: false } })
-      const saved = await call('save', { runId, path, text: 'changed', base: read.ok ? read.file.hash : '' })
-      expect(saved).toMatchObject({ ok: false })
+      await expect(call('read', { runId, path })).resolves.toEqual({
+        ok: false,
+        error: expect.stringContaining('outside the workspace')
+      })
+      const saved = await call('save', { runId, path, text: 'changed', base: 'x' })
+      expect(saved).toMatchObject({ ok: false, error: expect.stringContaining('link') })
     }
     expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('x\n')
   })
