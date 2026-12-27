@@ -767,13 +767,18 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
   }
 
+  /** A run of another project says nothing about itself here, because its messages name folders and files. */
+  function belongsTo(root: string, runId: string): boolean {
+    const relation = agentRuns.relation(runId, root)
+    return relation === 'own' || relation === 'moved'
+  }
+
   /** Puts the files of a run back to a checkpoint. Runs in the project queue. */
   function revertFiles({ chatId, root, runId, checkpointId }: ChatRewindRequest): ChatResult {
     if (!runId || !checkpointId) {
       return failed('The files were not saved before this message, so they cannot be reverted.')
     }
-    const relation = agentRuns.relation(runId, root)
-    const run = relation === 'own' || relation === 'moved' ? agentRuns.workspace(runId) : null
+    const run = belongsTo(root, runId) ? agentRuns.workspace(runId) : null
     if (!run) {
       return failed('The edits of this message were already accepted or discarded, so its files cannot be reverted.')
     }
@@ -835,7 +840,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       } else {
         // The thread can lose its last checkpoint here, and only a checkpoint can end an unfinished restore.
         const unfinished = [request.runId, request.threadRunId, chat?.session?.runId]
-          .map((runId) => (runId ? agentRuns.unfinishedRestore(runId) : null))
+          .map((runId) => (runId && belongsTo(request.root, runId) ? agentRuns.unfinishedRestore(runId) : null))
           .find((error) => error !== null)
         if (unfinished) {
           return failed(unfinished)

@@ -245,6 +245,15 @@ it('refuses a new message like Accept until a restore works, and saves no checkp
   expect(await rewind(noCheckpoint)).toEqual({ ok: false, error })
   expect(await rewind({ ...noCheckpoint, chatId: randomUUID(), threadRunId: runId })).toEqual({ ok: false, error })
 
+  // The error names folders and files, so a window with another project does not get it.
+  const other = initGitProject('other')
+  await request({ type: 'project.open', path: other })
+  for (const named of [{ runId }, { runId: undefined, threadRunId: runId }]) {
+    const fromOther = { ...withoutFiles, ...named, chatId: randomUUID(), root: other }
+    expect(await rewind(fromOther)).toEqual({ ok: true, note: null })
+  }
+  await request({ type: 'project.open', path: project })
+
   expect(await rewind()).toMatchObject({ ok: true })
   expect((await runs())[0]).not.toHaveProperty('restoreUnfinished')
   expect(await send('Second', { runId })).toEqual({ ok: true })
