@@ -239,7 +239,7 @@ describe('the files of a run', () => {
   })
 
   it('draws only the lines around the wanted one of a long file, and more when asked', async () => {
-    const { workspace, id, emit, send, click, pane } = await setup()
+    const { user, workspace, id, emit, send, click, pane } = await setup()
     await send('Where?')
     emit(id, { type: 'text', text: 'See `app/long.txt:5000`.' })
     const text = Array.from({ length: 9000 }, (_, index) => `row ${index + 1}\n`).join('')
@@ -250,10 +250,11 @@ describe('the files of a run', () => {
     const ends = () => [rows()[0], rows().at(-1), rows().length]
     expect(pane().getByText('row 5000').closest('.is-current')).not.toBeNull()
     expect(ends()).toEqual(['row 4001', 'row 6000', 2000])
-    await click('Show 2000 more lines')
+    // By text, because a search by role takes many seconds among thousands of line buttons.
+    await user.click(pane().getByText('Show 2000 more lines'))
     expect(ends()).toEqual(['row 4001', 'row 8000', 4000])
-    expect(pane().getByRole('button', { name: 'Show 1000 more lines' })).toBeInTheDocument()
-    await click('Show 2000 earlier lines')
+    expect(pane().getByText('Show 1000 more lines')).toBeInTheDocument()
+    await user.click(pane().getByText('Show 2000 earlier lines'))
     expect(ends()).toEqual(['row 2001', 'row 8000', 6000])
   })
 
