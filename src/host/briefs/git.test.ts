@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, resolveGit } from './git'
+import { createAgentRunHost } from '../agent-runs'
+import { createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, gitRunsUseWorktree, resolveGit } from './git'
 import { GREET, commitAll, git, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
@@ -37,6 +38,52 @@ describe('finding the git directory', () => {
     symlinkSync(join(root, 'link/target'), join(root, '.git'))
     // Git refuses this folder too, so the link is followed here.
     expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+  })
+})
+
+describe('whether agent runs use a worktree', () => {
+  /** Every answer has to be what a real run does. */
+  async function usesWorktree(root: string): Promise<boolean> {
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.discard(started.run.id)
+    const answer = await gitRunsUseWorktree(root)
+    expect(answer).toBe(started.run.isolation === 'worktree')
+    return answer
+  }
+
+  function subfolder(path: string, ignore: string): { top: string; root: string } {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    put(top, '.gitignore', ignore)
+    put(top, `${path}/package.json`, JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(top, `${path}/app/page.tsx`, 'export default function Page() { return null }\n')
+    commitAll(top)
+    return { top, root: join(top, path) }
+  }
+
+  it('is so for a normal folder of the repository, also when git ignores files in it', async () => {
+    const { root } = subfolder('packages/web', 'next-env.d.ts\n')
+    put(root, 'next-env.d.ts', 'declare const env: string\n')
+    expect(await usesWorktree(root)).toBe(true)
+  })
+
+  it('is not so for a project in an ignored folder, until git tracks its package.json', async () => {
+    const { top, root } = subfolder('sandbox/app', 'sandbox/\n')
+    expect(await usesWorktree(root)).toBe(false)
+    git(top, 'add', '-f', 'sandbox/app/app/page.tsx')
+    commitAll(top)
+    expect(await usesWorktree(root)).toBe(false)
+    git(top, 'add', '-f', 'sandbox/app/package.json')
+    commitAll(top)
+    expect(await usesWorktree(root)).toBe(true)
+  })
+
+  it('is not so when git ignores only what is in the folder', async () => {
+    const { root } = subfolder('sandbox/app', 'sandbox/app/*\n')
+    expect(await usesWorktree(root)).toBe(false)
   })
 })
 

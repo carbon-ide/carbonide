@@ -506,6 +506,22 @@ describe('marking briefs', () => {
     expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/gen.ts', 'file:next-env.d.ts'])
   })
 
+  it('names ignored files in a folder of the repository, but not when git ignores the whole project', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    put(top, '.gitignore', 'next-env.d.ts\nsandbox/\n')
+    for (const path of ['packages/web', 'sandbox/app']) {
+      put(top, `${path}/package.json`, JSON.stringify({ dependencies: { next: '15.0.0' } }))
+      put(top, `${path}/app/page.tsx`, 'export default function Page() { return null }\n')
+      put(top, `${path}/next-env.d.ts`, 'declare const env: string\n')
+    }
+    commitAll(top)
+    const files = async (path: string): Promise<string[]> =>
+      ignoredIds(await open(join(top, path))).filter((id) => id.startsWith('file:'))
+    expect(await files('packages/web')).toEqual(['file:next-env.d.ts'])
+    // A run copies the whole folder there.
+    expect(await files('sandbox/app')).toEqual([])
+  })
+
   it('asks again later when git could not tell which files it ignores', async () => {
     const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
     commitAll(root)
