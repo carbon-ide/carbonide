@@ -132,7 +132,8 @@ export function ReviewPane({
         {lost?.ok && runId !== null
           ? lost.conflicts.map((conflict) => (
               <ConflictPanel
-                key={`${conflict.path}:${conflict.hash}`}
+                // Without the hash, so a text that the user typed stays when the agent changes the file again.
+                key={JSON.stringify([runId, conflict.path])}
                 conflict={conflict}
                 busy={resolving}
                 onKeep={(keep, text) => {

@@ -469,6 +469,21 @@ describe('a file that the user and the agent both changed', () => {
     expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\nboth', hash: 'h2' })
     await waitFor(() => expect(screen.queryByRole('region', { name: /^Two versions/ })).not.toBeInTheDocument())
   })
+
+  it('keeps what the user typed in the choice when the agent changes the file again', async () => {
+    const { workspace, user, click, id, emit, send } = await setup()
+    const conflict = { path: 'app/page.tsx', mine: 'mine\n', agent: 'agent\n', hash: 'h2' }
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [conflict] })
+    await click('Open changes')
+    await user.type(versions().getByRole('textbox', { name: 'Your text' }), 'both')
+    await send('Go on')
+    workspace.conflicts.mockResolvedValue({ ok: true, conflicts: [{ ...conflict, agent: 'newer\n', hash: 'h3' }] })
+    emit(id, { type: 'session.ended', reason: 'completed' })
+    await waitFor(() => expect(versions().getByRole('textbox', { name: 'Text of the agent' })).toHaveValue('newer\n'))
+    expect(versions().getByRole('textbox', { name: 'Your text' })).toHaveValue('mine\nboth')
+    await click('Keep my text', versions())
+    expect(workspace.resolve.mock.lastCall?.[0]).toMatchObject({ keep: 'mine', text: 'mine\nboth', hash: 'h3' })
+  })
 })
 
 describe('Edit from here', () => {
