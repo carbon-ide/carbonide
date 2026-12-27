@@ -24,7 +24,7 @@ import {
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, gitToFile, type GitResult } from './run-git'
+import { git, gitBytes, gitToFile, localGitFilters, type GitResult } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
@@ -33,6 +33,8 @@ const RESTORE_BATCH = 100
 /** How much of them is in memory at once. Git writes a larger file straight to the disk. */
 const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
 const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
+/** What decides how git converts a file, apart from the settings in its config. */
+const CONVERSION_ATTRIBUTES = ['text', 'crlf', 'eol', 'ident', 'filter', 'working-tree-encoding']
 /** Only the runs that were used last keep their list of known files. */
 const MAX_CACHED = 8
 /** Git needs a name for every commit, and the user's own name does not belong on these. */
@@ -241,15 +243,42 @@ export function createCheckpoints(): Checkpoints {
     return listed
   }
 
+  /** The rules by which git converts each file. They can change while the file itself stays the same. */
+  function conversionRules(run: RunWorkspace, paths: string[]): Map<string, string> {
+    const config = runGit(run, ['config', '-z', '--get-regexp', '^core\\.(autocrlf|eol)$'])
+    // Git exits with 1 when none of them is set.
+    const settings = config.status === 1 ? '' : check(config, 'The rules for line endings could not be read.')
+    // `hash-object` does not use the rules in the index, so this gets the name of an index that does not exist.
+    const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
+    const names = paths.map((path) => `${path}\0`).join('')
+    const fields = check(
+      runGit(run, ['check-attr', '-z', '--stdin', ...CONVERSION_ATTRIBUTES], names, env),
+      'The rules for line endings could not be read.'
+    ).split('\0')
+    const rules = new Map<string, string>()
+    // Three fields for each attribute: the path, the name of the attribute and the value.
+    for (let index = 0; index + 2 < fields.length; index += 3) {
+      const path = fields[index]!
+      rules.set(path, `${rules.get(path) ?? settings}\0${fields[index + 2]}`)
+    }
+    return rules
+  }
+
   /** Reads the files, and stores the ones that git does not have yet. */
   function readFiles(run: RunWorkspace, converted: boolean, since: string | null): Map<string, FileEntry> {
     prepareRepository(run)
     const objects = knownObjects(run, converted)
+    // A run starts only without filters, but one can be added later, and the conversion would run its command.
+    if (converted && localGitFilters(run.folder).some((entry) => /^\w+\tfilter\./.test(entry))) {
+      throw new Error(
+        'This repository now defines a git filter in its own config, so these changes cannot be shown until that config is removed.'
+      )
+    }
     const walked = listFiles(run, since)
+    const rules = converted ? conversionRules(run, walked.files) : null
     const keyOf = (path: string): string | null => {
       const hash = hashFile(join(run.folder, path))
-      // The rules for line endings depend on the name of the file.
-      return hash !== null && converted ? `${hash}:${path}` : hash
+      return hash !== null && rules ? `${hash}:${path}:${rules.get(path)}` : hash
     }
     const files = walked.files
       .filter((path) => !isGitName(path))

@@ -65,7 +65,7 @@ import {
   writeJson,
   type FolderIdentity
 } from './run-files'
-import { git } from './run-git'
+import { git, localGitFilters } from './run-git'
 
 /** Tools can write thousands of files here, so warnings name only the folder. */
 const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
@@ -389,25 +389,6 @@ function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
     const path = withoutSlash(entry)
     return relativePath === path || relativePath.startsWith(`${path}/`)
   })
-}
-
-function localGitFilters(gitRoot: string): string[] {
-  const listed = git(gitRoot, ['config', '--show-scope', '--name-only', '--get-regexp', '^(filter|hook|includeif)\\.'])
-  // git config exits 1 when no key matches. Any other failure must not be treated as a clean repo.
-  if (listed.status === 1) {
-    return []
-  }
-  if (!listed.ok) {
-    throw new Error(listed.stderr || 'The repository git config could not be checked for filters, hooks, or includes.')
-  }
-  return listed.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
-    // `git` in run-git.ts turns these four off, and `git lfs install --local` writes them.
-    // The match stays case-sensitive: filter.LFS is a different driver.
-    // A driver name can contain whitespace, so only these four exact keys are exempt.
-    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
 }
 
 /** Runs use a plain copy of such a folder. */

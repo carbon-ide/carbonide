@@ -101,6 +101,26 @@ export function gitToFile(repoCwd: string, args: string[], file: string): boolea
   }
 }
 
+/** The filters, hooks and conditional includes in the project's own git config, each as its scope, a tab and its key. */
+export function localGitFilters(gitRoot: string): string[] {
+  const listed = git(gitRoot, ['config', '--show-scope', '--name-only', '--get-regexp', '^(filter|hook|includeif)\\.'])
+  // git config exits 1 when no key matches. Any other failure must not be treated as a clean repo.
+  if (listed.status === 1) {
+    return []
+  }
+  if (!listed.ok) {
+    throw new Error(listed.stderr || 'The repository git config could not be checked for filters, hooks, or includes.')
+  }
+  return listed.stdout
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
+    // `git` turns these four off, and `git lfs install --local` writes them.
+    // The match stays case-sensitive: filter.LFS is a different driver.
+    // A driver name can contain whitespace, so only these four exact keys are exempt.
+    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
+}
+
 // macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.
 function gitIsMacosStub(stderr: string): boolean {
   return /^xcode-select: .*no developer tools were found|^xcrun: error: invalid active developer path/im.test(stderr)

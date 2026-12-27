@@ -129,6 +129,42 @@ describe('the changes since a commit', () => {
     })
   })
 
+  it('follow a rule for line endings that changes while the file stays the same', () => {
+    const project = initGitProject('one')
+    git(project, ['config', 'core.autocrlf', 'false'])
+    commitFiles(project, { 'data.csv': 'a\nb\n' })
+    const opened = openCheckpoints(project)
+    const changed = (): string[] => changesIn(opened, { type: 'uncommitted' })
+    writeFileSync(join(opened.cwd, 'data.csv'), 'a\r\nb\r\n')
+    expect(changed()).toEqual(['edited data.csv'])
+    writeFileSync(join(opened.cwd, '.gitattributes'), '*.csv text\n')
+    expect(changed()).toEqual(['added .gitattributes'])
+    // Rules that are only in the index do not count.
+    git(opened.cwd, ['add', '.gitattributes'])
+    rmSync(join(opened.cwd, '.gitattributes'))
+    expect(changed()).toEqual(['edited data.csv'])
+    git(project, ['config', 'core.autocrlf', 'input'])
+    expect(changed()).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('are not read with a filter that the project got after the start', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    const opened = openCheckpoints(project)
+    const ran = join(mkdtempSync(join(tmpdir(), 'carbonide-filter-')), 'ran')
+    git(opened.cwd, ['config', 'filter.fmt.clean', `echo run >> '${ran}'; cat`])
+    writeFileSync(join(opened.cwd, '.gitattributes'), '* filter=fmt\n')
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      expect(changesIn(opened, scope)).toEqual([expect.stringContaining('now defines a git filter')])
+    }
+    // A checkpoint keeps the bytes as they are, so it needs no filter.
+    expect(opened.checkpoints.save(opened.workspace(), 'first')).toEqual({ ok: true })
+    expect(existsSync(ran)).toBe(false)
+    // Git does run the filter for a plain command, so the test proves something.
+    git(opened.cwd, ['hash-object', 'app/page.tsx'])
+    expect(existsSync(ran)).toBe(true)
+  })
+
   it('have a downloaded git-lfs file only when its content or its permissions changed', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
