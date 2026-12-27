@@ -102,6 +102,7 @@ describe('skills IPC', () => {
       host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
       getWindow: () => null,
       mcp: testStore(person),
+      terminals: { root: () => null, running: async () => [], closeAll: async () => undefined },
       themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
     })
   })

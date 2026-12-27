@@ -5,6 +5,7 @@ import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
+  APP_NAME,
   isAllowedRendererUrl,
   launchTokenMatches,
   rendererLaunchProbeUrl,
@@ -20,6 +21,8 @@ import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
+import { mayCloseTerminals, registerTerminalIpc } from './terminal-ipc'
+import { createTerminals } from './terminals'
 import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions } from './window'
 
@@ -83,6 +86,30 @@ const host = createHostRuntime({
       [HOST_TAG]: tag
     })
 })
+
+/** The terminals of the person. The host and its agents know nothing of them. */
+const terminals = createTerminals({
+  onEvent: (event) => broadcastToWindows(IPC_CHANNELS.terminalEvent, event),
+  onNotice: (text) => broadcastToWindows(IPC_CHANNELS.hostNotice, text),
+  titleKey: () => readSettings(app.getPath('userData')).chat.titles.keyVariable
+})
+
+let asking: Promise<boolean> | null = null
+
+/** Asks about running programs, and closes the terminals after a yes. One question answers all who ask meanwhile. */
+function closeTerminals(): Promise<boolean> {
+  asking ??= mayCloseTerminals(terminals, mainWindow, APP_NAME)
+    .then(async (allowed) => {
+      if (allowed) {
+        await terminals.closeAll()
+      }
+      return allowed
+    })
+    .finally(() => {
+      asking = null
+    })
+  return asking
+}
 
 const cipher: SecretCipher = {
   // Without a keychain, Electron on Linux uses a password that everybody knows.
@@ -171,7 +198,17 @@ function createWindow(): void {
   mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
   mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
 
-  mainWindow.on('close', () => {
+  const window = mainWindow
+  mainWindow.on('close', (event) => {
+    if (terminals.count() > 0) {
+      event.preventDefault()
+      void closeTerminals().then((closed) => {
+        if (closed && !window.isDestroyed()) {
+          window.close()
+        }
+      })
+      return
+    }
     if (mainWindow) {
       persistBounds(mainWindow)
     }
@@ -179,12 +216,17 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null
-    host.stopAllChats()
+    pageGone()
   })
 
+  const pageGone = (): void => {
+    host.stopAllChats()
+    // Their output was only in the page, so nobody could reach the terminals any more.
+    void terminals.closeAll()
+  }
   // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
-  mainWindow.webContents.on('did-navigate', () => host.stopAllChats())
-  mainWindow.webContents.on('render-process-gone', () => host.stopAllChats())
+  mainWindow.webContents.on('did-navigate', pageGone)
+  mainWindow.webContents.on('render-process-gone', pageGone)
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }
@@ -250,10 +292,17 @@ app.whenReady().then(() => {
     userDataDir,
     host,
     themes: themes(),
+    terminals,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }
   registerIpc(context)
+  registerTerminalIpc({
+    terminals,
+    getWindow: () => mainWindow,
+    getProject: () => host.getProject(),
+    openExternal: (url) => shell.openExternal(url)
+  })
 
   createWindow()
   void restoreLastProject(context)
@@ -274,6 +323,16 @@ app.on('window-all-closed', () => {
 let hostStopped = false
 
 app.on('before-quit', (event) => {
+  if (terminals.count() > 0) {
+    // This comes before anything is stopped, because the answer can be no.
+    event.preventDefault()
+    void closeTerminals().then((closed) => {
+      if (closed) {
+        app.quit()
+      }
+    })
+    return
+  }
   quitting = true
   if (hostStopped) {
     return

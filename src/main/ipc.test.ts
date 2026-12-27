@@ -55,6 +55,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
+    terminals: { root: () => null, running: async () => [], closeAll: async () => undefined },
     themes: {
       state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
       settingsChanged: vi.fn()
@@ -149,6 +150,30 @@ describe('openProjectPath', () => {
     finishLate?.('/tmp/slow-next')
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next')
     expect(readSettings(dir).recentProjects).toEqual(['/tmp/slow-next', '/tmp/previous-next'])
+  })
+
+  it('asks before another project ends a program in the terminal, and closes nothing for a refused folder', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    const openProject = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    const context = contextFor(dir, openProject)
+    const closeAll = vi.fn(async () => undefined)
+    context.terminals = { root: () => '/tmp/mini-next', running: async () => ['npm run dev'], closeAll }
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    await expect(openProjectPath(context, '/tmp/other')).resolves.toEqual({ ok: false, canceled: true })
+    expect(openProject).not.toHaveBeenCalled()
+
+    vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false })
+    openProject.mockResolvedValueOnce({ ok: false, error: 'This folder is not a Next.js app.' })
+    await openProjectPath(context, '/tmp/other')
+    expect(closeAll).not.toHaveBeenCalled()
+    await openProjectPath(context, '/tmp/other')
+    expect(closeAll).toHaveBeenCalledExactlyOnceWith('/tmp/other')
+
+    // The same project again keeps its terminals, so there is nothing to ask.
+    vi.mocked(dialog.showMessageBox).mockClear()
+    await openProjectPath(context, '/tmp/mini-next')
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    vi.mocked(dialog.showMessageBox).mockReset()
   })
 
   it('still reports a successful open when settings cannot be saved', async () => {

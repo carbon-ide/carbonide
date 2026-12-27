@@ -1,0 +1,233 @@
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MAX_TERMINALS, type TerminalEvent } from '../shared/terminal'
+import { createTerminals, type Spawn, type Terminals } from './terminals'
+
+const SIZE = { cols: 80, rows: 24 }
+const WAIT = { timeout: 15_000, interval: 50 }
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+let folder: string
+let events: TerminalEvent[]
+let terminals: Terminals
+
+beforeEach(() => {
+  folder = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-terminal-')))
+  events = []
+})
+
+afterEach(async () => {
+  await terminals.closeAll()
+  rmSync(folder, { recursive: true, force: true })
+})
+
+function create(options: Partial<Parameters<typeof createTerminals>[0]> = {}): void {
+  terminals = createTerminals({
+    onEvent: (event) => {
+      events.push(event)
+      if (event.type === 'output') {
+        terminals.shown(event.id, event.text.length)
+      }
+    },
+    titleKey: () => '',
+    // A shell without the files of the person, so that the prompt is the same everywhere.
+    env: () => ({ PATH: process.env.PATH, HOME: folder, SHELL: '/bin/sh', PS1: '$ ', CURSOR_API_KEY: 'secret-key' }),
+    ...options
+  })
+}
+
+function outputOf(id: string): string {
+  return events.flatMap((event) => (event.type === 'output' && event.id === id ? [event.text] : [])).join('')
+}
+
+async function open(): Promise<string> {
+  const started = await terminals.open(folder, SIZE)
+  if (!started.ok) {
+    throw new Error(started.error)
+  }
+  return started.id
+}
+
+/** Types a command and gives the first match of its output. The match must not fit the typed command itself. */
+async function run(id: string, command: string, expected: RegExp): Promise<string> {
+  terminals.write(id, `${command}\r`)
+  return vi.waitFor(() => {
+    const match = expected.exec(outputOf(id))
+    if (!match) {
+      throw new Error(`Not in the output: ${outputOf(id)}`)
+    }
+    return match[1] ?? match[0]
+  }, WAIT)
+}
+
+describe.skipIf(process.platform === 'win32')('terminals with a real shell', () => {
+  it('starts the shell in the project folder, in a real terminal and without the keys of the agents', async () => {
+    create()
+    const id = await open()
+    expect(await run(id, 'echo "at:$(pwd)"', /at:(\/\S+)/)).toBe(folder)
+    expect(await run(id, 'test -t 0 && test -t 1 && echo "is a $((1 + 1)) way tty"', /is a 2 way tty/)).toBeTruthy()
+    expect(await run(id, 'echo "[$TERM|$CURSOR_API_KEY]"', /\[(xterm[^\]$]*)\]/)).toBe('xterm-256color|')
+  })
+
+  it('tells the program about a new size', async () => {
+    create()
+    const id = await open()
+    expect(await run(id, 'echo "size:$(stty size)"', /size:(\d+ \d+)/)).toBe('24 80')
+    expect(terminals.resize(id, { cols: 101, rows: 33 })).toBe(true)
+    expect(await run(id, 'echo "then:$(stty size)"', /then:(\d+ \d+)/)).toBe('33 101')
+  })
+
+  it('stops the program in front with Ctrl C, and keeps the shell', async () => {
+    create()
+    const id = await open()
+    terminals.write(id, 'sleep 300\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'program', id, program: 'sleep' }), WAIT)
+    terminals.write(id, '\x03')
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'program', id, program: null }), WAIT)
+    expect(await run(id, 'echo "still $((40 + 2))"', /still 42/)).toBeTruthy()
+  })
+
+  it('keeps several terminals apart', async () => {
+    create()
+    const [one, two] = [await open(), await open()]
+    await run(one, 'echo "one $((1 + 10))"', /one 11/)
+    await run(two, 'echo "two $((2 + 20))"', /two 22/)
+    expect(outputOf(one)).not.toContain('two')
+    expect(outputOf(two)).not.toContain('one')
+    await terminals.close(one, true)
+    expect(terminals.count()).toBe(1)
+    expect(terminals.write(one, 'x')).toBe(false)
+    expect(await run(two, 'echo "two $((3 + 30))"', /two 33/)).toBeTruthy()
+  })
+
+  it('asks before it closes a terminal with a running program, and then ends everything that was started', async () => {
+    create()
+    const id = await open()
+    const background = Number(await run(id, 'sleep 301 & echo "bg:$!:"', /bg:(\d+):/))
+    // It ignores the hangup and its parent is gone, so only the terminal still says where it belongs.
+    const orphan = Number(await run(id, "sh -c \"trap '' HUP; sleep 302 & echo orphan:\\$!:\"", /orphan:(\d+):/))
+    const nested = Number(await run(id, "sh -c 'sleep 303 & echo nested:$!:; wait'", /nested:(\d+):/))
+    expect([background, orphan, nested].every(alive)).toBe(true)
+
+    const refused = await terminals.close(id, false)
+    expect(refused).toMatchObject({ closed: false, programs: expect.arrayContaining(['sleep']) })
+    expect(await terminals.running()).toContain('sleep')
+    expect(alive(nested)).toBe(true)
+
+    expect(await terminals.close(id, true)).toEqual({ closed: true, left: [] })
+    await vi.waitFor(() => expect([background, orphan, nested].filter(alive)).toEqual([]), WAIT)
+    expect(terminals.count()).toBe(0)
+    expect(await terminals.running()).toEqual([])
+  })
+
+  it('closes a shell that only waits without a question', async () => {
+    create()
+    const id = await open()
+    await run(id, 'echo "ready $((1 + 1))"', /ready 2/)
+    expect(await terminals.close(id, false)).toEqual({ closed: true, left: [] })
+  })
+
+  it('says when the shell has ended, and closes the terminals of other projects only', async () => {
+    create()
+    const id = await open()
+    terminals.write(id, 'exit 3\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id, code: 3 }), WAIT)
+    expect(terminals.count()).toBe(0)
+
+    await open()
+    expect(terminals.root()).toBe(folder)
+    await terminals.closeAll(folder)
+    expect(terminals.count()).toBe(1)
+    await terminals.closeAll('/another')
+    expect(terminals.count()).toBe(0)
+  })
+
+  it('holds a program back while the window is behind, and loses nothing', async () => {
+    const seen = { characters: 0 }
+    let id = ''
+    create({
+      onEvent: (event) => {
+        if (event.type === 'output') {
+          seen.characters += event.text.length
+        }
+      }
+    })
+    id = await open()
+    terminals.write(id, 'yes | head -c 6000000\r')
+    await vi.waitFor(() => expect(seen.characters).toBeGreaterThan(500_000), WAIT)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    const held = seen.characters
+    expect(held).toBeLessThan(2_000_000)
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(seen.characters).toBe(held)
+
+    let shown = 0
+    await vi.waitFor(() => {
+      terminals.shown(id, seen.characters - shown)
+      shown = seen.characters
+      // Each line feed comes with a carriage return.
+      expect(seen.characters).toBeGreaterThan(9_000_000)
+    }, WAIT)
+  })
+})
+
+describe('a terminal that cannot start', () => {
+  const noShell = (): NodeJS.ProcessEnv => ({ SHELL: '/nowhere/fish', PATH: '', SystemRoot: 'C:\\Nowhere' })
+
+  it('names a missing shell in plain words', async () => {
+    create({ env: noShell })
+    const started = await terminals.open(folder, SIZE)
+    expect(started).toEqual({
+      ok: false,
+      error:
+        process.platform === 'win32'
+          ? 'Neither PowerShell nor the command prompt was found on this computer.'
+          : 'Your shell /nowhere/fish was not found, or it cannot be started.'
+    })
+    expect(terminals.count()).toBe(0)
+  })
+
+  it('names a missing project folder', async () => {
+    create()
+    const missing = join(folder, 'gone')
+    expect(await terminals.open(missing, SIZE)).toEqual({
+      ok: false,
+      error: `The project folder ${missing} was not found.`
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')('names a missing part of Carbonide, and why the system refused', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    create({ load: () => Promise.reject(new Error('Cannot find module')) })
+    expect(await terminals.open(folder, SIZE)).toMatchObject({ ok: false, error: expect.stringMatching(/is missing/) })
+    log.mockRestore()
+    create({
+      load: async () => () => {
+        throw new Error('No more terminals.')
+      }
+    })
+    expect(await terminals.open(folder, SIZE)).toEqual({
+      ok: false,
+      error: 'The shell /bin/sh could not be started. No more terminals.'
+    })
+  })
+
+  it.skipIf(process.platform === 'win32')('refuses more terminals than the limit', async () => {
+    const spawn: Spawn = () =>
+      ({ pid: 2 ** 30, onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() }) as unknown as ReturnType<Spawn>
+    create({ load: async () => spawn, list: async () => [] })
+    const started = await Promise.all(Array.from({ length: MAX_TERMINALS + 1 }, () => terminals.open(folder, SIZE)))
+    expect(started.filter(({ ok }) => ok)).toHaveLength(MAX_TERMINALS)
+    expect(started.find(({ ok }) => !ok)).toMatchObject({ error: expect.stringMatching(/Close one first/) })
+  })
+})

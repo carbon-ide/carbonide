@@ -14,6 +14,7 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { TerminalEvent } from '../shared/terminal'
 import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 
@@ -130,6 +131,15 @@ export function createCarbonideApi(): CarbonideApi {
       // The page is gone before an answer to `invoke` would arrive.
       flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
       title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
+    },
+    terminal: {
+      open: (root, size) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, root, size),
+      write: (id, text) => ipcRenderer.invoke(IPC_CHANNELS.terminalWrite, id, text),
+      resize: (id, size) => ipcRenderer.invoke(IPC_CHANNELS.terminalResize, id, size),
+      shown: (id, characters) => ipcRenderer.invoke(IPC_CHANNELS.terminalShown, id, characters),
+      close: (id, force) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, id, force),
+      openLink: (url) => ipcRenderer.invoke(IPC_CHANNELS.terminalLink, url),
+      onEvent: (listener) => subscribe<TerminalEvent>(IPC_CHANNELS.terminalEvent, listener)
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

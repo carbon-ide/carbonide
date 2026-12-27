@@ -66,6 +66,7 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import type { TerminalApi } from './terminal'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
@@ -178,7 +179,14 @@ export const IPC_CHANNELS = {
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
   threadsFlush: 'carbonide:threads:flush',
-  threadsTitle: 'carbonide:threads:title'
+  threadsTitle: 'carbonide:threads:title',
+  terminalOpen: 'carbonide:terminal:open',
+  terminalWrite: 'carbonide:terminal:write',
+  terminalResize: 'carbonide:terminal:resize',
+  terminalShown: 'carbonide:terminal:shown',
+  terminalClose: 'carbonide:terminal:close',
+  terminalLink: 'carbonide:terminal:link',
+  terminalEvent: 'carbonide:terminal:event'
 } as const
 
 export type HeartbeatPayload = {
@@ -379,6 +387,7 @@ export type CarbonideApi = {
   chat: ChatApi
   threads: ThreadsApi
   files: FilesApi
+  terminal: TerminalApi
   app: {
     about: () => Promise<void>
   }

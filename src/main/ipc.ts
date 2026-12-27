@@ -57,6 +57,8 @@ import type { McpStore } from './mcp-servers'
 import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { mayCloseTerminals } from './terminal-ipc'
+import type { Terminals } from './terminals'
 import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
 import { readProjectThreads, writeProjectThreads } from './threads'
@@ -67,6 +69,8 @@ export type IpcContext = {
   themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
   mcp: McpStore
+  /** They belong to the open project, so they close with it. */
+  terminals: Pick<Terminals, 'root' | 'running' | 'closeAll'>
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
@@ -100,12 +104,25 @@ export async function openProjectPath(
     return fail('Choose a folder on disk.')
   }
 
+  const { terminals } = context
+  const terminalRoot = terminals.root()
+  if (terminalRoot !== null && terminalRoot !== path) {
+    if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
+      return { ok: false, canceled: true }
+    }
+  }
+
   try {
-    const result = await context.host.openProject(path, (root) => rememberProject(context, root))
+    const result = await context.host.openProject(path, (root) => {
+      rememberProject(context, root)
+      void terminals.closeAll(root)
+    })
     if (!result.ok) {
       return fail(result.error)
     }
     rememberProject(context, result.root)
+    // Not before the project is open, because a folder that is refused leaves the earlier project open.
+    await terminals.closeAll(result.root)
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
