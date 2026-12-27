@@ -9,10 +9,10 @@ import { HOST_MESSAGE } from '../shared/ipc'
 import { createHostRuntime } from './host'
 import { crashLine, MAX_CRASH_FILES, MAX_HOST_OUTPUT, readHostOutput, writeCrashFile } from './host-crash'
 
-const cleanUp: Array<() => void> = []
+const cleanUp: Array<() => Promise<void>> = []
 
-afterEach(() => {
-  cleanUp.splice(0).forEach((end) => end())
+afterEach(async () => {
+  await Promise.all(cleanUp.splice(0).map((end) => end()))
 })
 
 function tempDir(): string {
@@ -63,7 +63,11 @@ function startHost(logsDir: string) {
     }
   })
   runtime.onNotice((text) => notices.push(text))
-  cleanUp.push(() => hosts.forEach((host) => host.kill('SIGKILL')))
+  cleanUp.push(async () => {
+    // A host that is killed before the stop counts as crashed, and the runtime would start another one.
+    await runtime.stop()
+    hosts.forEach((host) => host.kill('SIGKILL'))
+  })
   runtime.start()
   return { runtime, hosts, notices }
 }
