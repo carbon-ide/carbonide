@@ -137,4 +137,17 @@ describe('composer text', () => {
     const unknown =' [x](carbonide://thread/nobody) '
     expect(takeReferences(unknown, find)).toEqual({ text: unknown, threads: [] })
   })
+
+  it.each([
+    ['REF\n    a = 1\n    b = 2\n', '    a = 1\n    b = 2'],
+    ['REF \r\n \r\n  - a\r\n  - b', '  - a\r\n  - b'],
+    ['REF  this', 'this'],
+    ['REF REF this', 'this'],
+    ['See REF this', 'See this'],
+    ['- a\n  REF b', '- a\n  b'],
+    [' REF \n ', '']
+  ])('keeps the indentation of the text around a reference in %j', (pasted, text) => {
+    const thread = newThread({ now: NOW, title: 'Alpha' })
+    expect(takeReferences(pasted.replaceAll('REF', threadReference(thread)), () => thread).text).toBe(text)
+  })
 })

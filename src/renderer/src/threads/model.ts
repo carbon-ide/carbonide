@@ -366,7 +366,8 @@ export function takeReferences(
   find: (id: string) => Thread | undefined
 ): { text: string; threads: ThreadLink[] } {
   const threads: ThreadLink[] = []
-  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)/g, (reference, id: string) => {
+  // The spaces after a reference go with it. Those before it can be the indentation of the line, or keep two words apart.
+  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)[^\S\r\n]*/g, (reference, id: string) => {
     const thread = find(id)
     if (!thread) {
       return reference
@@ -376,7 +377,8 @@ export function takeReferences(
     }
     return ''
   })
-  return { text: threads.length > 0 ? rest.trim() : text, threads }
+  // Spaces at the start of a line can be Markdown or code, so only empty lines go there.
+  return { text: threads.length > 0 ? rest.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text, threads }
 }
 
 /** The question of a `/side` or `/btw` message, which can be empty. Null for every other message. */
