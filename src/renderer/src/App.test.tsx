@@ -11,7 +11,8 @@ function stubApi(): void {
     host: {
       heartbeat: vi.fn().mockResolvedValue({ at: 1, count: 1 }),
       onHeartbeat: vi.fn().mockReturnValue(() => undefined),
-      onNotice: vi.fn().mockReturnValue(() => undefined)
+      onNotice: vi.fn().mockReturnValue(() => undefined),
+      restart: vi.fn()
     },
     project: {
       open: vi.fn(),

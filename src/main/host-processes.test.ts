@@ -155,6 +155,18 @@ describe('the agents of a real host process', () => {
     expect(hosts[1]?.exitCode).toBe(0)
   })
 
+  it('are gone before the next host starts when the user asks for a restart', async () => {
+    const { runtime, hosts, runningAtFork } = await startAgent()
+    const notice = vi.fn()
+    runtime.onNotice(notice)
+    await runtime.restart()
+    expect(hosts).toHaveLength(2)
+    expect(runningAtFork[1]).toEqual([])
+    await runtime.heartbeat()
+    expect(notice).not.toHaveBeenCalled()
+    await runtime.stop()
+  })
+
   // Windows cannot suspend a process with a signal.
   it.skipIf(process.platform === 'win32')('are gone after the app closes when the host hangs', async () => {
     const { runtime, hosts, pids } = await startAgent()

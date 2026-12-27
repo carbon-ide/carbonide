@@ -93,6 +93,8 @@ export function registerIpc(context: IpcContext): void {
     return context.host.heartbeat()
   })
 
+  ipcMain.handle(IPC_CHANNELS.hostRestart, () => context.host.restart())
+
   ipcMain.handle(IPC_CHANNELS.projectOpen, async () => {
     const window = context.getWindow()
     const options: OpenDialogOptions = {

@@ -8,6 +8,7 @@ import { HOST_MESSAGE, type HostRequest, type HostResponse } from '../shared/ipc
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter, type ClaudeSdk } from './adapters/claude'
 import { createCodexAdapter } from './adapters/codex'
+import { createCursorAdapter } from './adapters/cursor'
 import type { AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { createHostRuntime } from './runtime'
@@ -98,7 +99,8 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   const { id: runId, cwd } = started.run
   const work = (provider: AdapterProvider, prompt: string) =>
     respond({ id: 'work', type: 'adapter.start', provider, cwd, prompt, permissionMode: 'supervised' })
-  return { host, root, runsDir, runId, cwd, respond, work, ended: () => ended }
+  const answer = (id: string): HostResponse | undefined => answers.find((entry) => entry.id === id)
+  return { host, root, runsDir, runId, cwd, respond, answer, work, ended: () => ended }
 }
 
 describe('closing the host', () => {
@@ -143,6 +145,8 @@ describe('an agent process that outlives every wait', () => {
         type: 'agent-run.rejected',
         error: expect.stringContaining('did not stop in time')
       })
+      // A process of its own is ended without a restart as soon as that is possible.
+      expect(run.answer(`${attempt}-${type}`)).not.toHaveProperty('asksToRestart')
     }
     expect(run.ended()).toBe(0)
   }
@@ -156,6 +160,40 @@ describe('an agent process that outlives every wait', () => {
       type: 'agent-run.accepted'
     })
   }
+
+  it('asks to restart the host for a Cursor session that never closes, and keeps its run until then', async () => {
+    const never = new Promise<never>(() => undefined)
+    const adapter = createCursorAdapter({
+      env: { CURSOR_API_KEY: 'unused' },
+      load: async () => ({
+        createAgent: async () => ({
+          agentId: 'agent',
+          send: async () => {
+            throw new Error('The run failed.')
+          },
+          [Symbol.asyncDispose]: () => never
+        }),
+        resumeAgent: () => never,
+        listModels: async () => [{ id: 'default', displayName: 'Auto' }],
+        isLoggedIn: async () => true
+      })
+    })
+    const run = await openRun(adapter, 100)
+    writeFileSync(join(run.cwd, 'edit.txt'), 'edit\n')
+    await run.work('cursor', 'Work')
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      expect(await run.respond({ id: type, type, runId: run.runId })).toMatchObject({
+        type: 'agent-run.rejected',
+        asksToRestart: true
+      })
+    }
+    expect(run.ended()).toBe(0)
+
+    // The host still stops, and the next one has the run with its edits.
+    await run.host.stop()
+    const next = createAgentRunHost({ runsDir: run.runsDir })
+    expect(next.accept(run.runId, run.root)).toMatchObject({ ok: true, changed: ['edit.txt'] })
+  })
 
   it('keeps the run of a Codex that left a process Carbonide cannot kill, until it is gone', async () => {
     const home = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shutdown-codex-')))

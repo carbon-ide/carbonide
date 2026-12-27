@@ -65,6 +65,11 @@ export type HostRuntime = {
   start: () => void
   /** Asks the host to end its agents and exit, and kills it and them if it does not. Resolves after that. */
   stop: () => Promise<void>
+  /**
+   * Stops the host with all of its agents and starts a new one. Unlike after a crash, the new one only starts once every
+   * process is known to be gone, because the user asks for this to unblock a run. Resolves after that.
+   */
+  restart: () => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
   /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
   openProject: (
@@ -122,6 +127,10 @@ const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
 const HOST_RESTART_TRIES = 3
+/** How long a restart waits before it looks again for processes that are left. */
+const RESTART_PAUSE_MS = 1000
+const RESTART_WAITS =
+  'The background process has not started again yet, because Carbonide could not confirm that every agent has ended. It keeps trying.'
 
 /** What a host started, as it last reported it. */
 type HostProcesses = {
@@ -310,10 +319,10 @@ export function createHostRuntime(options: {
     }
   }
 
-  /** An agent runs on when its host is gone, so it is ended here. */
-  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<void> {
+  /** An agent runs on when its host is gone, so it is ended here. Returns whether all are known to be gone. */
+  async function endLeftovers(left: HostProcesses, timeoutMs: number): Promise<boolean> {
     if (!options.endProcesses) {
-      return
+      return true
     }
     // The host is a child of this process, which holds it until its exit is reported. That can happen during the call.
     const host = left.host
@@ -334,6 +343,7 @@ export function createHostRuntime(options: {
     if (result !== 'gone') {
       console.error('Carbonide could not confirm that every agent of the last host has ended.')
     }
+    return result === 'gone'
   }
 
   function notice(text: string): void {
@@ -350,7 +360,35 @@ export function createHostRuntime(options: {
     return crashLine(code, output.lastError(), path)
   }
 
-  function restart(): void {
+  /** Lets go of a host that is gone or has to go. The window gets no more answers from it. */
+  function release(): void {
+    child = null
+    port = null
+    rejectPending(new Error(HOST_EXITED))
+    endChatTurns()
+    noteForgottenChats()
+  }
+
+  function restart(): Promise<void> {
+    if (child && !stopped) {
+      const [ending, left] = [child, processes]
+      release()
+      restarting = stopHost(ending, left).then(async (gone) => {
+        for (let ended = gone, told = false; !ended && !stopped; told = true) {
+          if (!told) {
+            notice(RESTART_WAITS)
+          }
+          await new Promise((resolve) => setTimeout(resolve, RESTART_PAUSE_MS))
+          ended = await endLeftovers(left, CRASH_END_MS)
+        }
+        startNext()
+      })
+    }
+    return restarting ?? Promise.resolve()
+  }
+
+  function startNext(): void {
+    restarting = null
     if (stopped) {
       return
     }
@@ -391,20 +429,13 @@ export function createHostRuntime(options: {
         return
       }
       const reported = reportCrash(code, output)
-      child = null
-      port = null
-      rejectPending(new Error(HOST_EXITED))
-      endChatTurns()
-      noteForgottenChats()
+      release()
       if (options.endProcesses) {
         // The next host lets the user accept and discard these runs, so no agent may still write in them. An app that
         // closes now also waits for the crash file.
-        restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(() => {
-          restarting = null
-          restart()
-        })
+        restarting = Promise.all([endLeftovers(started, CRASH_END_MS), reported]).then(startNext)
       } else {
-        restart()
+        startNext()
       }
       void Promise.all([reported, restarting]).then(([line]) => {
         if (!stopped) {
@@ -414,7 +445,8 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function stopHost(ending: HostChild, left: HostProcesses): Promise<void> {
+  /** Returns whether the host and everything that it started are known to be gone. */
+  async function stopHost(ending: HostChild, left: HostProcesses): Promise<boolean> {
     const code = await new Promise<number | null>((resolve) => {
       const timer = setTimeout(() => resolve(null), HOST_STOP_TIMEOUT_MS)
       ending.on('exit', (exitCode) => {
@@ -424,12 +456,11 @@ export function createHostRuntime(options: {
       ending.postMessage({ type: HOST_MESSAGE.shutdown })
     })
     // A host exits with 0 only when it saw that all of its processes are gone.
-    if (code !== 0) {
-      await endLeftovers(left, LEFTOVER_END_MS)
-    }
+    const gone = code === 0 || (await endLeftovers(left, LEFTOVER_END_MS))
     if (code === null) {
       ending.kill()
     }
+    return gone
   }
 
   function timeoutFor(type: HostRequest['type']): number | null {
@@ -522,11 +553,12 @@ export function createHostRuntime(options: {
         return { ok: true, run: null }
       }
       if (response.type === 'agent-run.rejected') {
-        const { error, asksAboutCopy, discardToken } = response
+        const { error, asksAboutCopy, asksToRestart, discardToken } = response
         return {
           ok: false,
           error,
           ...(asksAboutCopy ? { asksAboutCopy: true } : {}),
+          ...(asksToRestart ? { asksToRestart: true } : {}),
           ...(discardToken ? { discardToken } : {})
         }
       }
@@ -657,12 +689,13 @@ export function createHostRuntime(options: {
       port = null
       rejectPending(new Error('Host process stopped'))
       if (ending) {
-        stopping = stopHost(ending, processes)
+        stopping = stopHost(ending, processes).then(() => undefined)
       } else if (restarting) {
         stopping = restarting
       }
       return stopping
     },
+    restart,
     heartbeat: async () => {
       const response = await request({ id: randomUUID(), type: 'heartbeat' })
       if (response.type !== 'heartbeat') {
@@ -721,7 +754,8 @@ export function createHostRuntime(options: {
         return { ok: true, run: response.run }
       }
       if (response.type === 'agent-run.rejected') {
-        return { ok: false, error: response.error }
+        const { error, asksToRestart } = response
+        return { ok: false, error, ...(asksToRestart ? { asksToRestart } : {}) }
       }
       return { ok: false, error: 'The host could not stop the agent run.' }
     },

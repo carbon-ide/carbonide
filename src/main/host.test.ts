@@ -349,6 +349,59 @@ describe('createHostRuntime', () => {
       expect(children[0]?.killed).toBe(false)
     })
 
+    it('starts the next host after a restart only once every process is known to be gone', async () => {
+      vi.useFakeTimers()
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      try {
+        const { runtime, children, endProcesses, finish } = setup()
+        const notices: string[] = []
+        runtime.onNotice((text) => notices.push(text))
+        const restarted = vi.fn()
+        void runtime.restart().then(restarted)
+        expect(children[0]?.posted.at(-1)?.message).toEqual({ type: HOST_MESSAGE.shutdown })
+        children[0]?.emit('exit', 1)
+        for (const round of [1, 2, 3]) {
+          await vi.advanceTimersByTimeAsync(1000)
+          expect(endProcesses).toHaveBeenCalledTimes(round)
+          expect(children).toHaveLength(1)
+          finish(round === 3 ? 'gone' : 'running')
+          await vi.advanceTimersByTimeAsync(0)
+        }
+        expect(children).toHaveLength(2)
+        expect(restarted).toHaveBeenCalledOnce()
+        // It is not a crash, so the only line says why the restart takes long.
+        expect(notices).toEqual([expect.stringContaining('It keeps trying')])
+      } finally {
+        report.mockRestore()
+        vi.useRealTimers()
+      }
+    })
+
+    it('gives up a restart when the app closes', async () => {
+      const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+      const { runtime, children, finish } = setup()
+      void runtime.restart()
+      children[0]?.emit('exit', 1)
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      const stopping = runtime.stop()
+      finish('running')
+      await stopping
+      expect(children).toHaveLength(1)
+      report.mockRestore()
+    })
+
+    it('passes on that only a restart ends the agent of a run', async () => {
+      const { runtime, ports } = setup()
+      const answer = { ok: false, error: 'It did not stop.', asksToRestart: true }
+      for (const act of ['stopAgentRun', 'acceptAgentRun', 'discardAgentRun'] as const) {
+        const acted = runtime[act]('run-1')
+        const { request } = ports[0]?.sent.at(-1) as { request: { id: string } }
+        const { ok: _ok, ...rejected } = answer
+        ports[0]?.emit('message', { data: { id: request.id, type: 'agent-run.rejected', ...rejected } })
+        await expect(acted).resolves.toEqual(answer)
+      }
+    })
+
     it('ends them together with a host that does not stop in time', async () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)

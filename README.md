@@ -90,6 +90,8 @@ The host can run Codex through `codex app-server` over stdio. Install Codex and 
 
 The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in with the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package that `npm install` adds, and must ship next to the app outside the JS bundle. On WSL, `npm install` adds only the Linux package, so choose the WSL Linux launch target to use Cursor. It does not start in the native Windows target.
 
+The SDK works inside the background process. If it does not finish closing a session, **Stop**, **Accept** and **Discard** on that run wait a while and then ask if Carbonide may restart the background process. That ends every agent that is working, and keeps the edits in their runs. The new process starts only once all processes of the old one are gone.
+
 ### Component galleries
 
 The Stage 0 component galleries stay available in development at `?gallery=1`.

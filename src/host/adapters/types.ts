@@ -69,6 +69,8 @@ export type AdapterProbe = {
 
 export type AgentAdapter = {
   provider: AdapterProvider
+  /** The agent works inside this process, so when a session does not end, only the end of this process is sure to. */
+  runsInHost?: boolean
   /** What the adapter supports without asking the vendor. */
   capabilities: () => AdapterCapabilities
   /**

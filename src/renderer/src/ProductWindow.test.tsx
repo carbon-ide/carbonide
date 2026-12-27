@@ -153,7 +153,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         heartbeatListener = listener
         return () => undefined
       }),
-      onNotice: vi.fn().mockReturnValue(() => undefined)
+      onNotice: vi.fn().mockReturnValue(() => undefined),
+      restart: vi.fn().mockResolvedValue(undefined)
     },
     project: {
       open: vi.fn().mockImplementation(async () => {
@@ -2350,6 +2351,39 @@ describe('ProductWindow', () => {
       publish([run])
       expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
       expect(screen.queryByText(error)).not.toBeInTheDocument()
+    })
+
+    it('asks before it restarts the background process for an agent that does not stop', async () => {
+      const publish = await showRuns([{ ...run, status: 'running', changed: [], changes: [] }])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+      window.carbonide.agentRun.stop = vi.fn().mockResolvedValue({ ok: false, error, asksToRestart: true })
+      const { restart } = window.carbonide.host
+      const stop = (): HTMLElement => within(review).getByRole('button', { name: 'Stop' })
+      const question = { name: 'Restart the background process?' }
+
+      await userEvent.click(stop())
+      await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Not now' }))
+      expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      expect(restart).not.toHaveBeenCalled()
+
+      let finish = (): void => undefined
+      vi.mocked(restart).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      await userEvent.click(stop())
+      await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Restart' }))
+      expect(restart).toHaveBeenCalledOnce()
+      expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
+      expect(stop()).toBeDisabled()
+      await act(async () => finish())
+      expect(stop()).toBeEnabled()
+      expect(screen.queryByText(error)).not.toBeInTheDocument()
+
+      // The question goes away when the agent ends by itself.
+      await userEvent.click(stop())
+      await screen.findByRole('dialog', question)
+      publish([run])
+      expect(screen.queryByRole('dialog', question)).not.toBeInTheDocument()
     })
 
     it('drops an error about a copy once the host removed that copy', async () => {

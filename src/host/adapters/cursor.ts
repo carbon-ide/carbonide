@@ -601,6 +601,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
 
   return {
     provider: 'cursor',
+    runsInHost: true,
     capabilities: () => ({
       permissionModes: features.autoReview ? ['supervised', 'auto', 'full-access'] : ['supervised', 'full-access'],
       models: models.map(describeModel),

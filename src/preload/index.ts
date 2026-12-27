@@ -34,7 +34,8 @@ export function createCarbonideApi(): CarbonideApi {
     host: {
       heartbeat: () => ipcRenderer.invoke(IPC_CHANNELS.hostHeartbeat) as Promise<HeartbeatPayload>,
       onHeartbeat: (listener) => subscribe(IPC_CHANNELS.hostHeartbeatEvent, listener),
-      onNotice: (listener) => subscribe(IPC_CHANNELS.hostNotice, listener)
+      onNotice: (listener) => subscribe(IPC_CHANNELS.hostNotice, listener),
+      restart: () => ipcRenderer.invoke(IPC_CHANNELS.hostRestart)
     },
     project: {
       open: () => ipcRenderer.invoke(IPC_CHANNELS.projectOpen),

@@ -94,6 +94,8 @@ export type SessionHost = {
   stopSessionsIn: (roots: string[], options: { timeoutMs: number; startedBefore?: number }) => Promise<boolean>
   /** A session, or a rewind, still works in the folder. A cancelled session counts until it has ended. */
   worksIn: (root: string) => boolean
+  /** A session in the folder works inside this process, so nothing but the end of this process is sure to end it. */
+  needsRestart: (root: string) => boolean
   nextRunId: () => number
   stopSessionsStartedIn: (marker: number, attemptedRoot: string, keptRoot: string | null) => void
 }
@@ -773,6 +775,10 @@ export function createSessionHost(
         timeoutMs
       ),
     worksIn: (root) => activeWork().some((work) => cwdBelongsTo(root, work.canonicalCwd)),
+    needsRestart: (root) =>
+      [...sessions.values()].some(
+        ({ provider, canonicalCwd }) => adapters.get(provider)?.runsInHost && cwdBelongsTo(root, canonicalCwd)
+      ),
     nextRunId: () => nextRunId,
     stopSessionsStartedIn: (marker, attemptedRoot, keptRoot) => {
       stopLiveSessions(sessions, (live) => {

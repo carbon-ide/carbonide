@@ -231,12 +231,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   /** An agent that is still writing would change the files that Stop, Accept or Discard work with. */
-  async function endRunSessions(runId: string): Promise<string | null> {
+  async function endRunSessions(runId: string): Promise<{ error: string; asksToRestart?: true } | null> {
     const folder = agentRuns.folder(runId)
     if (!folder || (await sessions.stopSessionsIn([folder], { timeoutMs: sessionEndTimeoutMs }))) {
       return null
     }
-    return 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    return {
+      error: 'The agent did not stop in time, so nothing was changed. Try again in a moment.',
+      ...(sessions.needsRestart(folder) ? { asksToRestart: true } : {})
+    }
   }
 
   /**
@@ -674,7 +677,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const stopped = agentRuns.stop(request.runId, currentRoot)
@@ -700,7 +703,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const busy =
           currentRoot && !runBelongsToOtherProject(request.runId) ? await endRunSessions(request.runId) : null
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const accepted = agentRuns.accept(request.runId, currentRoot)
@@ -734,7 +737,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          send({ id: request.id, type: 'agent-run.rejected', ...busy })
           return
         }
         const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
