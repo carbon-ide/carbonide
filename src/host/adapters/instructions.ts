@@ -69,11 +69,18 @@ export function readSkillHeader(root: string, path: string): SkillHeader | null 
   return file && skillHeader(file.text, basename(dirname(path)))
 }
 
-/** Says when to use a skill and where it is. The agent reads the full text only when it needs it. */
-function loadSkillPointer(root: string, path: string): InstructionFile | null {
+/**
+ * Says when to use a skill and where it is. The agent reads the full text only when it needs it. A hidden skill is named
+ * as turned off, because `AGENTS.md` and the rule file that Carbonide adds to a project still send every agent to it.
+ */
+function loadSkillPointer(root: string, path: string, hiddenSkills: HiddenSkill[]): InstructionFile | null {
   const header = readSkillHeader(root, path)
   if (!header) {
     return null
+  }
+  if (isHidden(join(root, path), hiddenSkills)) {
+    const text = `The user turned the skill "${header.name}" off. Do not read or follow ${path}, also when another instruction file tells you to.`
+    return { path, text }
   }
   const title = `Skill "${header.name}"${header.description ? `: ${header.description}` : '.'}`
   return { path, text: `${title}\nRead ${path} before you use this skill.` }
@@ -91,12 +98,12 @@ function isHidden(file: string, hidden: HiddenSkill[]): boolean {
     const real = realpathSync(file)
     return hidden.some(({ path }) => path === real)
   } catch {
-    // The file is gone, so there is nothing to point to.
+    // The file is gone, so the session must not be sent there.
     return true
   }
 }
 
-/** The session is not told about the `hiddenSkills`. */
+/** The session is told not to use those of Carbonide's skills that are in `hiddenSkills`. */
 export function loadProjectInstructions(cwd: string, hiddenSkills: HiddenSkill[] = []): InstructionFile[] {
   const files: InstructionFile[] = []
   for (const name of ROOT_FILES) {
@@ -109,8 +116,8 @@ export function loadProjectInstructions(cwd: string, hiddenSkills: HiddenSkill[]
     }
   }
   for (const path of SKILL_FILES) {
-    const skill = loadSkillPointer(cwd, path)
-    if (skill && !isHidden(join(cwd, path), hiddenSkills)) {
+    const skill = loadSkillPointer(cwd, path, hiddenSkills)
+    if (skill) {
       files.push(skill)
     }
   }

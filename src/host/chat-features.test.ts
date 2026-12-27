@@ -426,7 +426,7 @@ describe('the MCP servers and hidden skills from the settings', () => {
     expect(contexts[2]?.reloaded).toBe(false)
   })
 
-  it('hide also the skills of Carbonide, which every session is told about', async () => {
+  it('turn off also the skills of Carbonide, which its own text in the project points to', async () => {
     const { adapter, contexts } = agent()
     const { root, send, ended } = await open(adapter)
     for (const name of ['initialize', 'update']) {
@@ -434,13 +434,18 @@ describe('the MCP servers and hidden skills from the settings', () => {
       writeFileSync(join(root, '.carbon/skills', name, 'SKILL.md'), `---\nname: ${name}\ndescription: Briefs\n---\n`)
     }
     const told = (index: number) =>
-      contexts[index]?.instructions.map(({ path }) => path).filter((path) => path.startsWith('.carbon/'))
+      contexts[index]?.instructions.filter(({ path }) => path.startsWith('.carbon/')).map(({ text }) => text)
+    const use = (name: string) => expect.stringContaining(`Read .carbon/skills/${name}/SKILL.md before`)
     await send('One', { hiddenSkills: [] })
     await ended(1)
-    expect(told(0)).toEqual(['.carbon/skills/initialize/SKILL.md', '.carbon/skills/update/SKILL.md'])
+    expect(told(0)).toEqual([use('initialize'), use('update')])
     await send('Two', { hiddenSkills: ['update'] })
     await ended(2)
-    expect(told(1)).toEqual(['.carbon/skills/initialize/SKILL.md'])
+    const off = expect.stringContaining('Do not read or follow .carbon/skills/update/SKILL.md')
+    expect(told(1)).toEqual([use('initialize'), off])
+    await send('Three', { hiddenSkills: [] })
+    await ended(3)
+    expect(told(2)).toEqual([use('initialize'), use('update')])
   })
 
   it('restart no agent when only a login was renewed', async () => {
