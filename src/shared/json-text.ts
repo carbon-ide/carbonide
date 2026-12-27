@@ -146,7 +146,10 @@ function addEntry(text: string, object: JsonNode & { type: 'object' }, key: stri
       : JSON.stringify(value)
   const entry = `${JSON.stringify(key)}: ${written}`
   if (!last) {
-    return `${text.slice(0, object.start)}{${newline}${indent}${entry}${newline}${outer}}${text.slice(object.end)}`
+    // Comments stay behind the entry, so one that goes to the end of its line cannot hide it.
+    const inside = text.slice(object.start + 1, object.end - 1)
+    const rest = inside.trim() ? inside : `${newline}${outer}`
+    return `${text.slice(0, object.start)}{${newline}${indent}${entry}${rest}}${text.slice(object.end)}`
   }
   return `${text.slice(0, last.end)},${several ? `${newline}${indent}` : ' '}${entry}${text.slice(last.end)}`
 }

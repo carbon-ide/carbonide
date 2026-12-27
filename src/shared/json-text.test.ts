@@ -69,6 +69,11 @@ describe('setJsonText', () => {
     expect(read(setJsonText('{}', ['colors', 'c'], 'd'))).toEqual({ colors: { c: 'd' } })
   })
 
+  it('keeps the comments of an object without entries', () => {
+    expect(setJsonText('{"colors":{/* keep */}}', ['colors', 'c'], 'd')).toBe('{"colors":{\n  "c": "d"/* keep */}}')
+    expect(setJsonText('{\n  // keep\n}', ['c'], 'd')).toBe('{\n  "c": "d"\n  // keep\n}')
+  })
+
   it('changes the value that counts when a key is there twice', () => {
     expect(setJsonText('{"a": 1, "a": 2}', ['a'], 3)).toBe('{"a": 1, "a": 3}')
   })
