@@ -110,8 +110,11 @@ export function ProductWindow(): ReactElement {
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
-  /** The host said once which project is open, or that it does not know. */
-  const [projectAsked, setProjectAsked] = useState(false)
+  /**
+   * The host said once which project is open, or that none is. It can be slow to answer while it opens the last project,
+   * and a start screen would then go away with what the user typed or started there.
+   */
+  const [projectKnown, setProjectKnown] = useState<'asking' | 'slow' | 'known'>('asking')
   /** A project was open in this window. When it is lost, its threads stay on screen, so the start screen does not come. */
   const [hadProject, setHadProject] = useState(false)
   /** The message that a new project starts with, until its threads can take it. */
@@ -339,7 +342,7 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(snapshot.folder ?? null)
       setBranch(snapshot.branch ?? null)
     }
-    setProjectAsked(true)
+    setProjectKnown((current) => (snapshot.unknown && current !== 'known' ? 'slow' : 'known'))
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
     if (snapshot.unknown) {
@@ -522,7 +525,7 @@ export function ProductWindow(): ReactElement {
   )
 
   const starting = projectRoot === null && !hadProject
-  const agentList = useAgentList(api?.chat, starting && projectAsked)
+  const agentList = useAgentList(api?.chat, starting && projectKnown === 'known')
 
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
@@ -958,7 +961,7 @@ export function ProductWindow(): ReactElement {
         <div className="product-shell__middle">
           {starting ? (
             <section className="shell-panel product-shell__center" aria-label="Start">
-              {projectAsked ? (
+              {projectKnown === 'known' ? (
                 <StartScreen
                   api={api}
                   error={error}
@@ -972,6 +975,11 @@ export function ProductWindow(): ReactElement {
                   onOpened={showCreated}
                   onRecents={setRecents}
                 />
+              ) : projectKnown === 'slow' ? (
+                <>
+                  <EmptyState title="Still loading" description="The last project can take a while to open." />
+                  {error ? <p className="product-shell__error">{error}</p> : null}
+                </>
               ) : null}
             </section>
           ) : (

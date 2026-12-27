@@ -843,6 +843,31 @@ describe('ProductWindow', () => {
     expect(conversation.getByText('Explain the Pages node')).toBeInTheDocument()
   })
 
+  it.each([
+    ['the last project', '/tmp/mini-next'],
+    ['the start screen', null]
+  ])('waits for the host to say what is open, and then shows %s', async (_name, root) => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: null, unknown: true }) })
+    render(<ProductWindow />)
+    expect(await screen.findByText('Still loading')).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3))
+    const heading = { name: 'What do you want to build?' }
+    expect(screen.queryByRole('heading', heading)).not.toBeInTheDocument()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root, folder: root && FOLDER })
+    await act(async () => emitHeartbeat(4))
+    expect(screen.queryByText('Still loading')).not.toBeInTheDocument()
+    if (root) {
+      expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+      return
+    }
+    expect(screen.getByRole('heading', heading)).toBeInTheDocument()
+    // A start screen that is in use stays when the host is slow later.
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null, unknown: true })
+    await act(async () => emitHeartbeat(5))
+    expect(screen.getByRole('heading', heading)).toBeInTheDocument()
+  })
+
   it('lists the recent projects while the host cannot say what is open', async () => {
     stubApi({
       get: vi.fn().mockResolvedValue({ root: null, unknown: true }),
