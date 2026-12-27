@@ -44,6 +44,12 @@ describe('briefRequest', () => {
     expect(request?.prompt).not.toContain('Old words')
   })
 
+  it('has the agent say when its copy of the project is older than the request', () => {
+    const prompt = briefRequest(GREET, { [FILE]: STALE }, [FILE])?.prompt
+    expect(prompt).toContain('missing in your folder, or the briefs listed for it are already current there')
+    expect(prompt).toContain('asking again in a new chat')
+  })
+
   it('names a feature and a capability with their member files', () => {
     const graph = graphOf([fileNode('b.ts'), fileNode('a.ts'), symbolNode('a.ts', 'one')])
     const request = briefRequest(graph, { 'feat:pages:blog': MISSING, 'cap:pages': STALE }, ['feat:pages:blog', 'cap:pages'])

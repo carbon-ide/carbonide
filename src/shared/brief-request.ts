@@ -53,7 +53,8 @@ function intro(): string {
   return [
     `Follow the skill in ${SKILL_PATHS.initialize} and write the missing and out of date Carbonide briefs listed below.`,
     'Write no other briefs, and skip the ones that are current by now.',
-    'If that skill is not in your folder, change nothing. Say that this conversation works in a copy of the project from before the skills were added, and that its edits have to be accepted or discarded first.'
+    'If that skill is not in your folder, change nothing. Say that this conversation works in a copy of the project from before the skills were added, and that its edits have to be accepted or discarded first.',
+    'If a listed file is missing in your folder, or the briefs listed for it are already current there, name it in your reply. Say that this conversation can be working in an earlier copy of the project, and that asking again in a new chat uses the newest code.'
   ].join(' ')
 }
 
