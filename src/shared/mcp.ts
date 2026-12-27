@@ -1,4 +1,4 @@
-import { isLoopbackUrl } from './adapters'
+import { isLoopbackUrl, isMcpUrl } from './adapters'
 
 /** The name that the agents know the tools of Carbonide by. No other server can have it. */
 export const OWN_MCP_SERVER = 'carbonide'
@@ -89,15 +89,11 @@ export function mcpProblem(input: McpServerInput): string | null {
   if (input.type === 'stdio') {
     return null
   }
-  let url: URL
-  try {
-    url = new URL(input.url)
-  } catch {
-    return 'Enter a full URL, such as https://example.com/mcp.'
+  const text = input.url.trim()
+  if (!isMcpUrl(text)) {
+    return 'Enter a full URL that starts with https:// or http://, such as https://example.com/mcp.'
   }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-    return 'The URL must start with https:// or http://.'
-  }
+  const url = new URL(text)
   if (url.username || url.password) {
     return 'The settings file would show the password in this URL. Use a header instead.'
   }

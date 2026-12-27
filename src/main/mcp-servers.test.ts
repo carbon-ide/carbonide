@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { isAdapterMcpServers } from '../shared/adapters'
 import type { McpServerInput } from '../shared/mcp'
 import { createMcpSignIn, type McpLogin } from './mcp-login'
 import { secretsPath } from './mcp-servers'
@@ -78,7 +79,9 @@ describe('the MCP servers of the user', () => {
     ['a password in the URL', site({ url: 'https://me:pass@example.com/mcp' })],
     ['headers without https', site({ url: 'http://example.com/mcp', secrets: ['X-Key'], values: { 'X-Key': SECRET } })],
     ['a value with a line break', program({ values: { DOCS_TOKEN: 'a\nb' } })],
-    ['another protocol', site({ url: 'file:///etc/passwd' })]
+    ['another protocol', site({ url: 'file:///etc/passwd' })],
+    ['a URL without a slash', site({ url: 'https:/example.com/mcp' })],
+    ['a URL without both slashes', site({ url: 'https:example.com/mcp' })]
   ])('refuses %s', (_what, input) => {
     const dir = newDir()
     expect(testStore(dir).save(input)).toMatchObject({ ok: false })
@@ -102,6 +105,19 @@ describe('the MCP servers of the user', () => {
       servers: {},
       problems: [expect.stringContaining('"docs" was left out')]
     })
+  })
+
+  it('leaves out a server with a URL that the host would refuse, so the other ones still work', async () => {
+    const dir = newDir()
+    const store = testStore(dir)
+    store.save(program())
+    store.save(site())
+    const settings = readFileSync(settingsPath(dir), 'utf8')
+    writeFileSync(settingsPath(dir), settings.replace('https://example.com', 'example.com'))
+    const { servers, problems } = await store.resolve()
+    expect(Object.keys(servers)).toEqual(['docs'])
+    expect(isAdapterMcpServers(servers)).toBe(true)
+    expect(problems).toEqual([expect.stringContaining('"web" was left out, because its URL')])
   })
 
   it('drops a value that was written into the settings file', () => {

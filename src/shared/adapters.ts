@@ -446,6 +446,11 @@ export function isLoopbackUrl(value: string): boolean {
   }
 }
 
+/** The host refuses a whole message for one server that fails this. `new URL` also takes `https:/example.com`. */
+export function isMcpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value) && URL.canParse(value)
+}
+
 /** Headers often carry credentials, so they may only leave this computer over https. */
 export function mcpHeadersStayPrivate(server: AdapterMcpServer): boolean {
   if (server.type === 'stdio' || Object.keys(server.headers ?? {}).length === 0) {
@@ -470,7 +475,7 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
     server.trusted === undefined &&
-    /^https?:\/\//i.test(server.url) &&
+    isMcpUrl(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
   )
 }

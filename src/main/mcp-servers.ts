@@ -1,6 +1,6 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { mcpHeadersStayPrivate, type AdapterMcpServers } from '../shared/adapters'
+import { isMcpUrl, mcpHeadersStayPrivate, type AdapterMcpServers } from '../shared/adapters'
 import { mcpProblem, type McpResult, type McpServerInput, type SavedMcpServer } from '../shared/mcp'
 import type { McpLogin } from './mcp-login'
 import { readSettings, updateSettings } from './persist'
@@ -251,6 +251,13 @@ export function createMcpStore(
         }
         if (server.type === 'stdio') {
           servers[name] = { type: 'stdio', command: server.command, args: server.args, env: secrets.values }
+          continue
+        }
+        if (!isMcpUrl(server.url)) {
+          // Only an edited settings file, or one of an earlier version, has such a server.
+          problems.push(
+            `The MCP server "${name}" was left out, because its URL does not start with https:// or http://. Change it in Settings.`
+          )
           continue
         }
         const { login } = secrets
