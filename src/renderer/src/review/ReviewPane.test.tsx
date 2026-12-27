@@ -276,6 +276,28 @@ describe('the files of a run', () => {
     expect(screen.queryByRole('textbox', { name: 'Text of app/page.tsx' })).not.toBeInTheDocument()
   })
 
+  it('keeps what the user typed after opening the file again while a save is on its way', async () => {
+    const { user, workspace, click, editor, pane, runAction } = await setupEditor()
+    let finish = (): void => undefined
+    workspace.save.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve({ ok: true, hash: 'h2' })
+        })
+    )
+    workspace.files.mockResolvedValue({ ok: true, paths: ['app/page.tsx'] })
+    await user.type(editor(), 'first')
+    await click('Save')
+    await click('All files')
+    await click('app/page.tsx', pane())
+    await user.type(editor(), ' second')
+    await act(async () => finish())
+    expect(editor()).toHaveValue('one\nfirst second')
+    await click('Accept')
+    expect(screen.getByText(/not saved in app\/page\.tsx/)).toBeInTheDocument()
+    expect(runAction).not.toHaveBeenCalled()
+  })
+
   it('keeps a text that is not saved while another thread is open', async () => {
     const { user, click, editor } = await setupEditor()
     await user.type(editor(), 'mine')

@@ -172,13 +172,18 @@ export function FileView({
 
   /** Runs one change. A file that changed in the meantime is read again, which then shows both texts. */
   const change = (work: Promise<{ ok: true } | { ok: false; error?: string }>): void => {
+    const sent = draft
     setBusy(true)
     setError(null)
     work
       .then(
         (done) => {
           if (done.ok) {
-            changeDraft(null)
+            // The file can have been closed and opened again, and the user can have typed more there since then.
+            const latest = drafts.get(key)
+            if (!latest || latest === sent || latest.text === latest.before) {
+              changeDraft(null)
+            }
             onSaved()
           } else if (done.error) {
             setError(done.error)
