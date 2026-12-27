@@ -697,7 +697,8 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const askForBriefs = async (ids: string[]): Promise<void> => {
+  /** `startNew` is the yes to a new chat. The skills are checked again then, because the question can wait for long. */
+  const askForBriefs = async (ids: string[], startNew = false): Promise<void> => {
     const manager = currentManager.current
     if (!manager || checkingBriefAsk.current === manager) {
       return
@@ -709,8 +710,8 @@ export function ProductWindow(): ReactElement {
       if (!ready || currentManager.current !== manager || currentProject.current !== manager.root) {
         return
       }
-      if (manager.hasSession()) {
-        sendBriefAsk(manager, ids, false)
+      if (startNew || manager.hasSession()) {
+        sendBriefAsk(manager, ids, startNew)
       } else {
         setBriefStart({ manager, ids })
       }
@@ -1401,6 +1402,8 @@ export function ProductWindow(): ReactElement {
           briefStart !== null &&
           briefStart.manager === threads?.manager &&
           tab === MAP_TAB &&
+          skills.asking === null &&
+          stuck === undefined &&
           !paletteOpen &&
           !addingVsCode &&
           closing === null
@@ -1411,7 +1414,7 @@ export function ProductWindow(): ReactElement {
         confirmKind="primary"
         onConfirm={() => {
           if (briefStart) {
-            sendBriefAsk(briefStart.manager, briefStart.ids, true)
+            void askForBriefs(briefStart.ids, true)
           }
         }}
         onOpenChange={() => setBriefStart(null)}

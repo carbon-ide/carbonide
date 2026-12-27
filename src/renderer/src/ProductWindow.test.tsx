@@ -1400,6 +1400,29 @@ describe('ProductWindow', () => {
       expect(chat.send).not.toHaveBeenCalled()
     })
 
+    it('offers the skills and sends nothing when they were removed before the yes to a new chat', async () => {
+      const { user, chat } = await openWithAgent()
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })
+
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /^Remove brief skills/ }))
+      const remove = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+      // Only one question is on screen at a time.
+      expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
+      const changes = [{ path: SKILL, action: 'create' as const, hash: null, older: false, text: 'Text' }]
+      window.carbonide.skills.remove = vi.fn().mockResolvedValue({ ok: true, changed: [SKILL] })
+      window.carbonide.skills.check = vi
+        .fn()
+        .mockResolvedValue({ ...SKILLS_THERE, offer: 'add', changes, removals: [] })
+      await user.click(within(remove).getByRole('button', { name: 'Remove files' }))
+      await screen.findByText(`Removed ${SKILL}`)
+
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
     it('can ask when only the update skill is off', async () => {
       const { user, chat } = await openWithAgent({ hiddenSkills: ['update'] })
       await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
