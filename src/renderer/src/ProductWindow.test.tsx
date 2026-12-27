@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { useState } from 'react'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -287,6 +290,26 @@ describe('ProductWindow', () => {
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { dark: 'kelp' } })
     // Once in the settings, and once in the console.
     expect(screen.getAllByText(problem)).toHaveLength(2)
+  })
+
+  it('keeps the settings inside the window and scrolls their body', async () => {
+    const styles = join(dirname(fileURLToPath(import.meta.url)), 'styles.css')
+    const style = document.createElement('style')
+    style.textContent = readFileSync(styles, 'utf8').replace(/@import[^;]*;/, '')
+    document.head.append(style)
+    try {
+      stubApi()
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(screen.getByRole('button', { name: 'Settings' }))
+      const dialog = screen.getByRole('dialog', { name: 'Settings' })
+      expect(getComputedStyle(dialog).maxHeight).toBe('100%')
+      const body = getComputedStyle(dialog.querySelector('.ui-dialog__body')!)
+      expect(body.overflowY).toBe('auto')
+      expect(body.minHeight).toMatch(/^0(px)?$/)
+    } finally {
+      style.remove()
+    }
   })
 
   it('sends a chat turn for the open project from the rail', async () => {
