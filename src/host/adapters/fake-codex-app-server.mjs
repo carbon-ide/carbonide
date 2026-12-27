@@ -8,12 +8,13 @@
 //   'before' or 'after': exits before or after it applies the rollback.
 //   'late': keeps running, and applies the rollback shortly after its input closes.
 //   'stubborn': keeps running and ignores SIGTERM. It never applies the rollback.
-//   'orphan': leaves a child that holds the output open until the file FAKE_CODEX_LOG.release exists.
+//   'orphan': leaves a process that holds the output open until the file FAKE_CODEX_LOG.release exists.
+//             Carbonide cannot find and kill it. The turn 'orphan' leaves one too.
 // FAKE_CODEX_EXIT decides what happens once the input closes. The process
 //   'slow': exits a moment later.
 //   'never': keeps running, and ignores SIGTERM too.
 // FAKE_CODEX_ASK_ON_INTERRUPT asks for an approval after an interrupt, and ends the turn once it has a reply.
-import { spawn } from 'node:child_process'
+import { spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -73,6 +74,18 @@ const HOLD_OUTPUT = `
     if (require('node:fs').existsSync(release) || Date.now() - started > 30000) process.exit(0)
   }, 20)`
 
+/** Leaves a process that holds the output. Nothing connects it to Codex: no parent, group or environment. */
+function holdOutput() {
+  const start = `
+    const [release, code] = process.argv.slice(1)
+    const options = { stdio: ['ignore', 'inherit', 'ignore'], env: {}, detached: true, windowsHide: true }
+    require('node:child_process').spawn(process.execPath, ['-e', code, release], options).unref()`
+  spawnSync(process.execPath, ['-e', start, `${FAKE_CODEX_LOG}.release`, HOLD_OUTPUT], {
+    stdio: ['ignore', 'inherit', 'ignore'],
+    env: {}
+  })
+}
+
 function rollback({ numTurns }) {
   const lose = existsSync(LOST) ? undefined : FAKE_CODEX_LOSE_ROLLBACK
   const apply = () => saveHistory(history().slice(0, -numTurns))
@@ -92,7 +105,7 @@ function rollback({ numTurns }) {
     return NO_REPLY
   }
   if (lose === 'orphan') {
-    spawn(process.execPath, ['-e', HOLD_OUTPUT, `${FAKE_CODEX_LOG}.release`], { stdio: ['ignore', 'inherit', 'ignore'] })
+    holdOutput()
     return NO_REPLY
   }
   apply()
@@ -124,6 +137,7 @@ async function runTurn(text) {
     threadId: thread,
     item: { type: 'agentMessage', id: `m-${thread}`, text: 'Hello café' }
   })
+  if (text.includes('orphan')) holdOutput()
   if (text.includes('hold')) return
   if (text.includes('crash')) process.exit(3)
   if (text.includes('limit')) {

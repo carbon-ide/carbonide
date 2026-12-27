@@ -1,0 +1,168 @@
+import { fork, type ChildProcess } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { build } from 'vite'
+import { endProcesses, HOST_TAG } from '../host/process-tree'
+import { CLOSE_LIMIT_MS } from '../host/stop-times'
+import { isRunning, writeStubborn } from '../host/stubborn.fixtures'
+import { HOST_MESSAGE } from '../shared/ipc'
+import { createHostRuntime } from './host'
+
+const root = resolve(__dirname, '../..')
+
+/** Stands in for the parts of Electron's utility process that the host uses. */
+const UTILITY_PROCESS = `
+  const listeners = []
+  process.parentPort = {
+    on: (_event, listener) => process.on('message', ({ data, port }) => {
+      const hostPort = {
+        on: (_message, receive) => listeners.push(receive),
+        start: () => {},
+        postMessage: (message) => process.send({ port: true, message })
+      }
+      if (data) listener({ data, ports: port ? [hostPort] : [] })
+    }),
+    postMessage: (message) => process.send({ message })
+  }
+  process.on('message', ({ request }) => request && listeners.forEach((receive) => receive({ data: request })))`
+
+describe('the agents of a real host process', () => {
+  let outDir = ''
+  const cleanUp: Array<() => unknown> = []
+
+  beforeAll(async () => {
+    // Below node_modules, so that the host finds its packages.
+    const cache = join(root, 'node_modules/.cache')
+    mkdirSync(cache, { recursive: true })
+    outDir = mkdtempSync(join(cache, 'carbonide-host-'))
+    await build({
+      root,
+      configFile: false,
+      logLevel: 'silent',
+      build: {
+        ssr: resolve(root, 'src/host/index.ts'),
+        outDir,
+        minify: false,
+        rollupOptions: { output: { format: 'es', entryFileNames: 'host.mjs' } }
+      }
+    })
+    writeFileSync(join(outDir, 'utility-process.cjs'), UTILITY_PROCESS)
+  }, 60_000)
+
+  afterAll(() => {
+    if (outDir) {
+      rmSync(outDir, { recursive: true, force: true })
+    }
+  })
+
+  afterEach(async () => {
+    for (const end of cleanUp.splice(0).reverse()) {
+      await end()
+    }
+  })
+
+  /** Starts the main process side with a real host, and an agent in it that ignores the cancel and SIGTERM. */
+  async function startAgent() {
+    const stubborn = writeStubborn()
+    const hosts: ChildProcess[] = []
+    const ports: Array<EventEmitter & { postMessage: (message: unknown) => void }> = []
+    /** What still ran at the moment that each host was started. */
+    const runningAtFork: number[][] = []
+    let pids: number[] = []
+    const runtime = createHostRuntime({
+      endProcesses,
+      createChannel: () => {
+        const port = Object.assign(new EventEmitter(), {
+          start: () => undefined,
+          postMessage: (request: unknown) => void hosts.at(-1)?.send({ request })
+        })
+        ports.push(port)
+        return { port1: {} as never, port2: port as never }
+      },
+      fork: (tag) => {
+        runningAtFork.push(pids.filter(isRunning))
+        const host = fork(join(outDir, 'host.mjs'), [], {
+          execArgv: ['--require', join(outDir, 'utility-process.cjs')],
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+          env: {
+            ...process.env,
+            CARBONIDE_AGENT_RUNS_DIR: mkdtempSync(join(tmpdir(), 'carbonide-host-process-runs-')),
+            CARBONIDE_HARNESS_CHILD: stubborn.script,
+            [HOST_TAG]: tag
+          }
+        })
+        hosts.push(host)
+        const child = new EventEmitter()
+        host.on('exit', (code) => child.emit('exit', code ?? 1))
+        host.on('message', ({ port, message }: { port?: boolean; message: unknown }) => {
+          if (port) {
+            ports.at(-1)?.emit('message', { data: message })
+          } else {
+            child.emit('message', message)
+          }
+        })
+        return Object.assign(child, {
+          kill: () => host.kill(),
+          postMessage: (data: unknown, transfer?: unknown[]) => {
+            host.send({ data, port: Boolean(transfer?.length) })
+          }
+        })
+      }
+    })
+    cleanUp.push(stubborn.cleanUp, () => hosts.forEach((host) => host.kill('SIGKILL')))
+    runtime.start()
+    await runtime.heartbeat()
+    ports[0]?.postMessage({
+      type: HOST_MESSAGE.request,
+      request: {
+        id: 'work',
+        type: 'adapter.start',
+        provider: 'fake',
+        cwd: mkdtempSync(join(tmpdir(), 'carbonide-host-process-')),
+        prompt: 'Work',
+        permissionMode: 'auto'
+      }
+    })
+    pids = await stubborn.started()
+    expect(pids.filter(isRunning)).toHaveLength(2)
+    return { runtime, hosts, pids, runningAtFork }
+  }
+
+  it('are gone before the host exits when the app closes', async () => {
+    const { runtime, hosts, pids } = await startAgent()
+    let left: number[] | null = null
+    hosts[0]?.once('exit', () => {
+      left = pids.filter(isRunning)
+    })
+    const closing = Date.now()
+    await runtime.stop()
+    expect(Date.now() - closing).toBeLessThan(CLOSE_LIMIT_MS)
+    expect(left).toEqual([])
+    // The host itself saw that they are gone, so the main process had nothing to end.
+    expect(hosts[0]?.exitCode).toBe(0)
+  })
+
+  it('are gone before the next host starts when the host crashes', async () => {
+    const { runtime, hosts, runningAtFork } = await startAgent()
+    hosts[0]?.kill('SIGKILL')
+    await vi.waitFor(() => expect(hosts).toHaveLength(2), { timeout: 10_000 })
+    expect(runningAtFork[1]).toEqual([])
+    await runtime.heartbeat()
+    await runtime.stop()
+    expect(hosts[1]?.exitCode).toBe(0)
+  })
+
+  // Windows cannot suspend a process with a signal.
+  it.skipIf(process.platform === 'win32')('are gone after the app closes when the host hangs', async () => {
+    const { runtime, hosts, pids } = await startAgent()
+    hosts[0]?.kill('SIGSTOP')
+    const closing = Date.now()
+    await runtime.stop()
+    expect(Date.now() - closing).toBeLessThan(CLOSE_LIMIT_MS + 500)
+    expect(pids.filter(isRunning)).toEqual([])
+    await vi.waitFor(() => expect(hosts[0]?.signalCode).toBe('SIGKILL'))
+  })
+})

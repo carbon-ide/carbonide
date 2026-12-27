@@ -27,6 +27,7 @@ import {
 } from '../../shared/adapters'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
+import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
@@ -136,7 +137,6 @@ const PROBE_TIMEOUT_MS = 20000
 const VERSION_TIMEOUT_MS = 4000
 /** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
 const MCP_SERVERS_SINCE = [2, 1, 326] as const
-const CANCEL_GRACE_MS = 3000
 const SUGGESTION_WAIT_MS = 2500
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
@@ -271,7 +271,7 @@ export function createClaudeAdapter(
   const env = options.env ?? process.env
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
-  const cancelGraceMs = options.cancelGraceMs ?? CANCEL_GRACE_MS
+  const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
   const suggestionWaitMs = options.suggestionWaitMs ?? SUGGESTION_WAIT_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
@@ -714,8 +714,10 @@ export function createClaudeAdapter(
       clearTimeout(cancelTimer)
       clearTimeout(suggestionTimer)
       dropPending()
-      input.end()
-      query.close()
+      const close = (): void => {
+        input.end()
+        query.close()
+      }
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
       }
@@ -729,7 +731,7 @@ export function createClaudeAdapter(
         })
       }
       // Claude can still write files until its process is gone.
-      void claude.waitForExit().then(() => {
+      void claude.closeAndWait(close).then(() => {
         if (cancelled) {
           emit({ type: 'session.ended', sessionId, reason: 'cancelled' })
         } else if (error !== null) {
@@ -980,10 +982,10 @@ export function createClaudeAdapter(
     async function consume(): Promise<void> {
       try {
         for await (const message of query) {
-          if (ended) {
-            break
+          // The SDK ends Claude's input as soon as this loop stops, so it goes on until `finish` closes the query.
+          if (!ended) {
+            onMessage(message)
           }
-          onMessage(message)
         }
         finish(failure ?? 'Claude stopped before the turn finished.')
       } catch (error) {
@@ -1097,9 +1099,10 @@ export function createClaudeAdapter(
       }
       return restored
     } finally {
-      input.end()
-      query.close()
-      await claude.waitForExit()
+      await claude.closeAndWait(() => {
+        input.end()
+        query.close()
+      })
     }
   }
 

@@ -11,6 +11,7 @@ import {
   resolveDevRendererUrl,
   shouldQuitOnAllWindowsClosed
 } from '../shared/shell'
+import { endProcesses, HOST_TAG } from '../host/process-tree'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject } from './ipc'
 import { readSettings, updateSettings } from './persist'
@@ -47,10 +48,12 @@ app.on('second-instance', () => {
 })
 
 const host = createHostRuntime({
-  fork: () =>
+  endProcesses,
+  fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
-      CARBONIDE_HARNESS_CHILD: harnessChildPath
+      CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      [HOST_TAG]: tag
     })
 })
 
