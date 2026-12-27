@@ -3,6 +3,8 @@ import { useEffect, type RefObject } from 'react'
 
 export const MIN_ZOOM = 0.2
 export const MAX_ZOOM = 2
+/** The pixels that stay free around the whole map. */
+export const FIT_SPACE = 32
 
 type Size = { width: number; height: number }
 /** A part of the map, in the units of the map. */

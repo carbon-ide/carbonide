@@ -31,7 +31,7 @@ import { projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
-import { MAX_ZOOM, MIN_ZOOM, useKeepView } from './mapView'
+import { FIT_SPACE, MAX_ZOOM, MIN_ZOOM, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
 import { Breadcrumbs, Button, EmptyState } from './ui'
@@ -51,7 +51,8 @@ const NO_REVIEW: RunControls = {
   onAction: () => undefined,
   onHideError: () => undefined
 }
-const FIT = { padding: 0.06, maxZoom: 1 }
+/** The padding is in pixels, the same at all sides. */
+const FIT = { padding: FIT_SPACE, maxZoom: 1 }
 
 const DIRECTIONS: Record<string, Direction> = {
   ArrowLeft: 'left',
