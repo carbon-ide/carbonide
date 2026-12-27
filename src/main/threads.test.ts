@@ -9,7 +9,7 @@ import {
   type Thread,
   type ThreadsChange
 } from '../shared/threads'
-import { projectLayoutHash } from './layout'
+import { folderHash } from './layout'
 import { readProjectThreads, threadFilePath, threadsFolder, threadsIndexPath, writeProjectThreads } from './threads'
 
 const THREAD: Thread = {
@@ -152,7 +152,7 @@ describe('project threads', () => {
   it('leaves a newer format alone and says that nothing is saved', () => {
     const dir = temporary()
     const root = temporary()
-    const folder = threadsFolder(dir, projectLayoutHash(root))
+    const folder = threadsFolder(dir, folderHash(root))
     mkdirSync(folder, { recursive: true })
     writeFileSync(threadsIndexPath(folder), '{"version":99}')
     expect(readProjectThreads(dir, root)).toMatchObject({ writable: false, store: EMPTY_THREAD_STORE })

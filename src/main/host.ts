@@ -24,6 +24,7 @@ import {
   type ChatLimitsRequest,
   type ChatResult,
   type ChatSendRequest,
+  type ChatSendResult,
   type ChatSteerRequest,
   type GraphFailedEvent,
   type GraphSnapshot,
@@ -66,6 +67,8 @@ export type HostRuntime = {
     onLateOpen?: (root: string) => void
   ) => Promise<HostOpenResult>
   getProject: () => Promise<ProjectSnapshot>
+  /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
+  openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
@@ -92,7 +95,7 @@ export type HostRuntime = {
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
-  sendChat: (request: ChatSendRequest) => Promise<ChatResult>
+  sendChat: (request: ChatSendRequest) => Promise<ChatSendResult>
   steerChat: (request: ChatSteerRequest) => Promise<ChatResult>
   controlChat: (request: ChatControlRequest) => Promise<ChatResult>
   getChatCatalog: (root: string) => Promise<ChatCatalog>
@@ -127,6 +130,8 @@ export function createHostRuntime(options: {
   let stopped = false
   let stopping: Promise<void> = Promise.resolve()
   let openRoot: string | null = null
+  /** Where each opened path led at that time, by path. */
+  const openedFolders = new Map<string, string>()
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
   const lateOpens = new Map<string, (root: string) => void>()
@@ -251,6 +256,9 @@ export function createHostRuntime(options: {
 
     if (typeof envelope.id === 'string') {
       const answer = envelope as HostResponse
+      if ((answer.type === 'project.opened' || answer.type === 'project.state') && answer.root && answer.canonicalRoot) {
+        openedFolders.set(answer.root, answer.canonicalRoot)
+      }
       if (answer.type === 'agent-run.state') {
         lastRuns = answer.runs
       }
@@ -352,7 +360,7 @@ export function createHostRuntime(options: {
     return response.type === 'project.state' ? { root: response.root, folder: response.folder } : { root: null }
   }
 
-  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatResult> {
+  async function requestChat(payload: Extract<HostRequest, { type: `chat.${string}` }>): Promise<ChatSendResult> {
     const response = await request(payload)
     return response.type === 'chat.done' ? response.result : { ok: false, error: 'The host could not answer the chat.' }
   }
@@ -569,6 +577,7 @@ export function createHostRuntime(options: {
     },
     openProject,
     getProject: readProject,
+    openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
       heartbeatListeners.add(listener)
     },
@@ -645,7 +654,7 @@ export function createHostRuntime(options: {
     },
     sendChat: (chat) => whileStarting(chat.chatId, { ...chat, id: randomUUID(), type: 'chat.send' }),
     steerChat: (chat) =>
-      requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }).catch((error: unknown) => {
+      requestChat({ ...chat, id: randomUUID(), type: 'chat.steer' }).catch((error: unknown): ChatResult => {
         if (error instanceof Error && error.message === HOST_EXITED) {
           // The agent could have the message by then.
           return { ok: false, error: HOST_EXITED, unknown: true }

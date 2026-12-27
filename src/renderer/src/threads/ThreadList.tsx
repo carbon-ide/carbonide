@@ -13,6 +13,7 @@ import {
 } from './manager'
 import {
   STATUS_LABELS,
+  canResumeAtReset,
   matchThread,
   sideName,
   snoozePresets,
@@ -36,11 +37,30 @@ export function formatTime(time: number): string {
   return new Date(time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 }
 
-function SnoozeChoices({ onSnooze }: { onSnooze: (until: number) => void }): ReactElement {
+function SnoozeChoices({
+  resumesAt,
+  onKeepStopped,
+  onSnooze
+}: {
+  /** When the thread goes on by itself, also while it is snoozed. Null when it does not. */
+  resumesAt: number | null
+  onKeepStopped: () => void
+  onSnooze: (until: number) => void
+}): ReactElement {
   const [custom, setCustom] = useState('')
   const until = custom ? new Date(custom).getTime() : Number.NaN
   return (
     <div className="thread-list__choices" role="group" aria-label="Snooze">
+      {resumesAt !== null ? (
+        <>
+          <p className="thread-list__hint">
+            {`A snoozed thread still resumes when its usage limit resets on ${formatTime(resumesAt)}.`}
+          </p>
+          <Button size="small" kind="secondary" onClick={onKeepStopped}>
+            Do not resume at reset
+          </Button>
+        </>
+      ) : null}
       {snoozePresets(Date.now()).map((preset) => (
         <Button key={preset.label} size="small" kind="secondary" onClick={() => onSnooze(preset.until)}>
           {preset.label}
@@ -127,6 +147,8 @@ function ThreadActions({
       {action('Copy reference', () => onCopy(manager.reference(id)))}
       {panel === 'snooze' ? (
         <SnoozeChoices
+          resumesAt={thread.limit?.resume && canResumeAtReset(thread) ? thread.limit.resetsAt : null}
+          onKeepStopped={() => manager.setResumeAtReset(id, false)}
           onSnooze={(until) => {
             manager.snooze(id, until)
             onDone()

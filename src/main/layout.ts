@@ -20,7 +20,12 @@ import {
 const EMPTY_LAYOUT: LayoutFile = { version: LAYOUT_VERSION, canvases: {} }
 
 export function projectLayoutHash(projectRoot: string): string {
-  return createHash('sha256').update(realProjectPath(projectRoot)).digest('hex')
+  return folderHash(realProjectPath(projectRoot))
+}
+
+/** For a path that is already resolved. */
+export function folderHash(folder: string): string {
+  return createHash('sha256').update(folder).digest('hex')
 }
 
 export function layoutFilePath(userDataDir: string, projectRoot: string): string {

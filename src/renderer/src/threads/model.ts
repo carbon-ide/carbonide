@@ -1,4 +1,10 @@
-import { LINKED_THREAD_INTRO, PROVIDER_LABELS, type ChatMessage, type ModelChoice } from '../../../shared/chat'
+import {
+  LINKED_SPEAKERS,
+  PROVIDER_LABELS,
+  linkedThreadIntro,
+  type ChatMessage,
+  type ModelChoice
+} from '../../../shared/chat'
 import {
   EMPTY_DRAFT,
   isDraft,
@@ -113,6 +119,24 @@ export function withoutAttempts(items: ThreadItem[], prompt: string): ThreadItem
   return last && isPrompt(last) && last.text === prompt && !hasWork(items.slice(at))
     ? withoutAttempts(items.slice(0, at), prompt)
     : items
+}
+
+/**
+ * Once the agent began to work in the turn, `sentRest` is done. When the turn ends before that, it is offered as before
+ * the message again, in place of the parts of it that did not fit. What did not go with the message stays. The items
+ * alone do not show `began`, because a question or a step of a plan adds none.
+ */
+export function settleRest(thread: Thread, began: boolean): Thread {
+  const { sentRest, leftOut, running } = thread
+  if (!sentRest || (running && !began)) {
+    return thread
+  }
+  const settled = { ...thread, sentRest: undefined }
+  if (began) {
+    return settled
+  }
+  const others = (leftOut ?? []).filter(({ id }) => !sentRest.some((entry) => entry.id === id))
+  return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
@@ -344,7 +368,7 @@ export function goesOnFrom(
  * The threads that it refers to do not.
  */
 export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
-  const speakers = { user: 'The user wrote in that thread:\n', agent: 'The agent wrote in that thread:\n', context: '' }
+  const speakers = { ...LINKED_SPEAKERS, context: '' }
   const read = reader ? historyOf(reader) : []
   const known = new Set(read.flatMap(({ id }) => id ?? []))
   // A context that was saved before messages had ids can only be compared by its text. It can also come from a thread
@@ -353,7 +377,7 @@ export function linkedThread(thread: Thread, reader: Thread | null = null): Chat
     ({ id, from, text }) => id !== undefined || !read.some((message) => message.from === from && message.text === text)
   )
   return [
-    { from: 'context', text: `${LINKED_THREAD_INTRO}${threadTitle(thread)}". Its messages follow.` },
+    { from: 'context', text: linkedThreadIntro(threadTitle(thread)), sourceId: thread.id },
     ...historyOf({ ...thread, context })
       .filter(({ id, linked }) => !linked && (id === undefined || !known.has(id)))
       .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))

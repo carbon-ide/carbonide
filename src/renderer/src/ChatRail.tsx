@@ -1,8 +1,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { TOO_MANY_FILES, type FilesApi } from '../../shared/chat'
+import { TOO_MANY_FILES, describeLeftOut, leftOutName, type FilesApi } from '../../shared/chat'
 import { TOOL_DISPLAYS, type ChatSettings, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
 import { APP_NAME } from '../../shared/shell'
-import type { Thread } from '../../shared/threads'
+import type { Thread, ThreadLeftOut } from '../../shared/threads'
 import type { Chat, ChatReply } from './chat'
 import { ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
 import { ChatFind } from './ChatFind'
@@ -654,6 +654,51 @@ function ChatRecovery({
   )
 }
 
+/** Added context that the agent did not get, which the user can send with the next message. */
+function LeftOutNotice({
+  id,
+  leftOut,
+  waiting,
+  manager
+}: {
+  id: string
+  leftOut: ThreadLeftOut[]
+  waiting: boolean
+  manager: ThreadManager
+}): ReactElement {
+  return (
+    <section className="chat-rail__ask" aria-label="Context that did not fit">
+      <p className="chat-rail__item">{describeLeftOut(leftOut)}</p>
+      {leftOut.map((entry) => (
+        <div key={entry.id}>
+          <Checkbox
+            checked={entry.send}
+            disabled={waiting}
+            onChange={(event) => manager.setSendLeftOut(id, entry.id, event.target.checked)}
+          >
+            {`Send the missing part of ${leftOutName(entry)} with the next message`}
+          </Checkbox>
+          <details className="chat-rail__more">
+            <summary>Show the missing text</summary>
+            <pre className="chat-rail__detail" tabIndex={0}>
+              {/* The first message of a thread only names it. */}
+              {entry.messages
+                .slice(entry.thread === null ? 0 : 1)
+                .map(({ text }) => text)
+                .join('\n\n')}
+            </pre>
+          </details>
+        </div>
+      ))}
+      <div className="chat-rail__actions">
+        <Button size="small" kind="ghost" disabled={waiting} onClick={() => manager.dismissLeftOut(id)}>
+          Dismiss
+        </Button>
+      </div>
+    </section>
+  )
+}
+
 const TEXT_INPUT =
   'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
 
@@ -880,6 +925,14 @@ export function ThreadPane({
           onPreview={preview}
         />
         {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}
+        {thread?.leftOut && state && manager ? (
+          <LeftOutNotice
+            id={thread.id}
+            leftOut={thread.leftOut}
+            waiting={state.waiting.includes(thread.id)}
+            manager={manager}
+          />
+        ) : null}
         {lost ? <LostNotice lost={lost} /> : null}
         {children}
       </div>

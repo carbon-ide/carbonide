@@ -53,16 +53,23 @@ afterEach(async () => {
   hosts.length = 0
 })
 
+/** Git can take many seconds on a busy computer. This stays below the time limit of a test. */
+const WAIT_MS = 15_000
+
 async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
   const started = Date.now()
-  while (Date.now() - started < 5000) {
+  for (;;) {
+    // The host runs git synchronously, so the time can be over when its answer is already here. Look before giving up.
+    const expired = Date.now() - started >= WAIT_MS
     const match = find()
     if (match) {
       return match
     }
+    if (expired) {
+      throw new Error('Timed out.')
+    }
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  throw new Error('Timed out.')
 }
 
 /** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */
@@ -566,12 +573,18 @@ describe('a chat turn', () => {
     await request({ type: 'project.open', path: link })
     expect(released()).toEqual([])
 
+    const canonicalRoot = realpathSync(link)
     unlinkSync(link)
     symlinkSync(initGitProject('two'), link)
+    // The window chooses the saved threads by the folder that was opened.
+    await expect(request({ type: 'project.get' })).resolves.toMatchObject({ root: link, canonicalRoot })
     await expect(send('Work')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('another folder') })
     expect(agent.turns).toHaveLength(1)
 
-    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({ type: 'project.opened' })
+    await expect(request({ type: 'project.open', path: link })).resolves.toMatchObject({
+      type: 'project.opened',
+      canonicalRoot: realpathSync(link)
+    })
     expect(released()).toEqual([{ chatId: CHAT, event: { type: 'chat.released' } }])
     await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
@@ -886,6 +899,56 @@ describe('several threads', () => {
       expect(names(prompt).slice(0, 2)).toEqual(['Side', 'The user refers'])
       expect(names(prompt).at(-1)).toBe('B9')
       expect(prompt.includes(NOTE)).toBe(true)
+    })
+
+    it('reports what did not fit, and passes that on with the next message', async () => {
+      const answering = (provider: VendorProvider) => vendor(provider, 'ready', (context) => say(context, 'Hi'))
+      const [claude, codex] = [answering('claude'), answering('codex')]
+      const { send, waitFor, events } = await openChat([claude, codex])
+      await expect(send('Fits', { provider: 'claude', added: thread.slice(0, 3) })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended')
+      expect(events('warning')).toEqual([])
+
+      const result = await send('Go on', { provider: 'claude', added: thread })
+      await waitFor('session.ended', 1)
+      const leftOut = (result.ok && result.leftOut) || []
+      expect(leftOut).toMatchObject([{ thread: 'Plan B', whole: false }])
+      expect(events('warning').map(({ message }) => message)).toEqual([
+        'Not all of the added context fit in the message to the agent. Shortened: the thread "Plan B".'
+      ])
+      const messages = leftOut.flatMap((entry) => entry.messages)
+      expect(messages.map(({ text }) => text.split(' ')[0])).toEqual(['The', 'B0', '(The'])
+
+      await expect(send('The rest', { provider: 'claude', added: messages })).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', 2)
+      const prompt = claude.turns[2]?.context.prompt ?? ''
+      expect(messages.every(({ text }) => prompt.includes(text))).toBe(true)
+
+      // A later handoff has the thread once, because the rest was in the history already.
+      await send('Switch', { provider: 'codex' })
+      await waitFor('session.ended', 3)
+      expect(codex.turns[0]?.context.prompt.includes('was sent before')).toBe(false)
+    })
+
+    it('names the missing part of an earlier message by the same id when it does not fit again', async () => {
+      const agent = scripted((context) => say(context, 'Hi'))
+      const { send, waitFor } = await openChat([agent])
+      const withId = ([title, ...messages]: ChatMessage[], sourceId: string) => [{ ...title!, sourceId }, ...messages]
+      const first = await send('Go on', { added: withId(thread, 'plan-b') })
+      await waitFor('session.ended')
+      const lost = (first.ok && first.leftOut) || []
+      expect(lost).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
+
+      const fresh = [
+        linked('The user refers to the thread "Plan C". Its messages follow.'),
+        ...Array.from({ length: 8 }, (_, index) => linked(`C${index} ${'x'.repeat(24_000)}`))
+      ]
+      const rest = lost.flatMap(({ messages }) => messages)
+      const second = await send('And this', { added: [...rest, ...withId(fresh, 'plan-c')] })
+      await waitFor('session.ended', 1)
+      const prompt = agent.turns[1]?.context.prompt ?? ''
+      expect(fresh.every(({ text }) => prompt.includes(text))).toBe(true)
+      expect(second.ok && second.leftOut).toMatchObject([{ thread: 'Plan B', id: 'plan-b' }])
     })
 
     it('keeps the request that refers to it in a handoff', async () => {
@@ -2554,7 +2617,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(1)
 
     endFirst()
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
     await expect(send('Second', { runId })).resolves.toEqual({ ok: true })
     expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
@@ -2584,7 +2647,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(2)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
     await chat({ type: 'chat.stop', chatId: CHAT })
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'))
+    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
   })
 })
 

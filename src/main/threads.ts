@@ -10,7 +10,7 @@ import {
   type ThreadsChange,
   type ThreadsLoad
 } from '../shared/threads'
-import { pathExists, projectLayoutHash, setAside, writeJsonFile } from './layout'
+import { folderHash, pathExists, setAside, writeJsonFile } from './layout'
 
 const UNREADABLE = 'Saved threads could not be read.'
 
@@ -27,8 +27,9 @@ export function threadFilePath(folder: string, id: string): string {
   return join(folder, `thread-${id}.json`)
 }
 
-export function readProjectThreads(userDataDir: string, projectRoot: string): ThreadsLoad {
-  const key = projectLayoutHash(projectRoot)
+/** `projectFolder` is the resolved path of the project. It is not resolved again. */
+export function readProjectThreads(userDataDir: string, projectFolder: string): ThreadsLoad {
+  const key = folderHash(projectFolder)
   const folder = threadsFolder(userDataDir, key)
   const indexPath = threadsIndexPath(folder)
   const notices: string[] = []

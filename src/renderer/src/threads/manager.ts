@@ -5,6 +5,10 @@ import {
   type PermissionMode
 } from '../../../shared/adapters'
 import {
+  END_SENT,
+  LINKED_SPEAKERS,
+  LINKED_THREAD_INTRO,
+  START_SENT,
   answerText,
   pathProblem,
   type ChatAgent,
@@ -15,9 +19,10 @@ import {
   type ChatEvent,
   type ChatMessage,
   type ChatPrompt,
-  type ChatResult,
+  type ChatSendResult,
   type ChatStartedEvent,
   type FilesResult,
+  type LeftOutContext,
   type LeftOutSkill,
   type ModelChoice
 } from '../../../shared/chat'
@@ -32,6 +37,7 @@ import {
   type Thread,
   type ThreadDraft,
   type ThreadItem,
+  type ThreadLeftOut,
   type ThreadLink,
   type ThreadStore,
   type ThreadsApi,
@@ -124,6 +130,7 @@ import {
   linkedThread,
   newThread,
   renewDraft,
+  settleRest,
   sideCommand,
   sideResult,
   sweepThread,
@@ -185,6 +192,8 @@ export type ThreadsState = {
   ready: boolean
   threads: Thread[]
   live: Record<string, Live>
+  /** The threads whose message the host has neither accepted nor refused yet. */
+  waiting: string[]
   openId: string | null
   /** The side chat that is open next to its parent. */
   sideId: string | null
@@ -232,6 +241,7 @@ const EMPTY_STATE: ThreadsState = {
   ready: false,
   threads: [],
   live: {},
+  waiting: [],
   openId: null,
   sideId: null,
   subagent: null,
@@ -281,10 +291,10 @@ export function chatState(state: ThreadsState, thread: Thread): ChatState {
 type Turn = {
   /** The provider that runs it. */
   provider: AdapterProvider | null
-  /** It reached a usage limit itself. */
-  limited: boolean
   /** The user stopped it, so its message must not be sent again by itself. */
   stopped: boolean
+  /** The user turned the resume off while this turn waited for its answer. */
+  staysOff?: boolean
 }
 
 /** What to send to go on with a thread from an earlier launch whose last turn ended early. Reads it from the transcript. */
@@ -332,6 +342,46 @@ function savedItem<Item extends ThreadItem>(item: Item): Item {
     output: output.length > MAX_SAVED_DETAIL ? `…${output.slice(-MAX_SAVED_DETAIL)}` : output,
     diff: diff && diff.length > MAX_SAVED_DETAIL ? `${diff.slice(0, MAX_SAVED_DETAIL)}…` : diff
   }
+}
+
+/** Exactly the same text of the same source is missing. */
+function isSamePiece(a: LeftOutContext, b: LeftOutContext): boolean {
+  return (
+    a.id === b.id &&
+    a.messages.length === b.messages.length &&
+    a.messages.every(({ text }, index) => text === b.messages[index]?.text)
+  )
+}
+
+/** A text without the notes of the host about the parts that were sent before. */
+function withoutCutNotes(text: string): string {
+  const start = text.startsWith(START_SENT) ? START_SENT.length : 0
+  return text.slice(start, text.endsWith(END_SENT) ? -END_SENT.length : undefined)
+}
+
+/** Whether `shown` has all of the text of `message`. Both can be only the part that was not sent before. */
+function hasAllOf(shown: string, message: string): boolean {
+  const speaker = Object.values(LINKED_SPEAKERS).find((entry) => message.startsWith(entry)) ?? ''
+  const textOf = (entry: string): string => withoutCutNotes(entry.slice(speaker.length))
+  return shown.startsWith(speaker) && textOf(shown).includes(textOf(message))
+}
+
+/** Whether `shown` has all of the missing text of `piece`, in the same order. It can have more. */
+function containsPiece(shown: LeftOutContext, piece: LeftOutContext): boolean {
+  // The first message of a thread only names it. The title can change, and it is not missing text.
+  const textsOf = ({ thread, messages }: LeftOutContext): string[] =>
+    messages
+      .map(({ text }) => text)
+      .filter((text, index) => thread === null || index > 0 || !text.startsWith(LINKED_THREAD_INTRO))
+  const wanted = textsOf(piece)
+  let found = 0
+  for (const text of textsOf(shown)) {
+    const next = wanted[found]
+    if (next !== undefined && hasAllOf(text, next)) {
+      found += 1
+    }
+  }
+  return shown.id === piece.id && found === wanted.length
 }
 
 export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
@@ -403,11 +453,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const listeners = new Set<() => void>()
   /** The threads whose current turn is a resume at the reset. */
   const resumedAtReset = new Set<string>()
-  /**
-   * The last turn of each thread, with the provider that runs it. An answer of the host about an earlier one must not
-   * change it.
-   */
+  /** The last turn of each thread. */
   const turns = new Map<string, Turn>()
+  /**
+   * The end of a turn, and what came after it, while the host has not answered the send of that turn. The thread stays
+   * busy until then, so an answer always belongs to the current turn.
+   */
+  const held = new Map<string, ChatEvent[]>()
   /** The last title request of each thread. */
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
@@ -597,7 +649,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const next = change(chatState(state, thread))
     set({
       threads: state.threads.map((entry) =>
-        entry.id === id ? { ...entry, items: next.items, running: next.status !== 'idle', ...fields } : entry
+        entry.id === id
+          ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields }, next.began)
+          : entry
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
@@ -699,8 +753,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Text for the next message that a running turn cannot get. The start of a turn that has it is still under way. */
-  function hasUndelivered({ id, undelivered }: Thread): boolean {
-    return undelivered.length > 0 && !state.live[id]?.starting
+  function hasUndelivered({ id, undelivered, leftOut = [] }: Thread): boolean {
+    return (undelivered.length > 0 || leftOut.some(({ send }) => send)) && !state.live[id]?.starting
+  }
+
+  /**
+   * The message of this turn does not wait for the host any more. Returns false when Stop already ended that wait, and
+   * another turn may run by now.
+   */
+  function endWait(id: string, turn: Turn | undefined): boolean {
+    if (turns.get(id) !== turn || !state.waiting.includes(id)) {
+      return false
+    }
+    set({ waiting: state.waiting.filter((entry) => entry !== id) })
+    return true
+  }
+
+  /** Takes the end of a turn that came before the answer of the host, and what came after it. */
+  function releaseHeld(id: string): void {
+    const events = held.get(id) ?? []
+    held.delete(id)
+    events.forEach(take)
   }
 
   /**
@@ -709,16 +782,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
    */
   function request(
     id: string,
-    work: Promise<ChatResult>,
+    work: Promise<ChatSendResult>,
     refused: (error: string, unknown: boolean) => void,
-    accepted: () => void = () => undefined
+    accepted: (leftOut: LeftOutContext[]) => void = () => undefined
   ): void {
-    const settle = (result: ChatResult): void => {
+    const settle = (result: ChatSendResult): void => {
       if (disposed) {
         return
       }
       if (result.ok) {
-        accepted()
+        accepted(result.leftOut ?? [])
       } else {
         refused(result.error, result.unknown === true)
       }
@@ -753,9 +826,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
     id: string,
     draft: Draft,
     item: ChatItem,
-    send: (message: ChatPrompt) => Promise<ChatResult>
-  ): Promise<ChatResult> {
-    const sendWith = async (catalog: ChatCatalog): Promise<ChatResult> => {
+    send: (message: ChatPrompt) => Promise<ChatSendResult>
+  ): Promise<ChatSendResult> {
+    const sendWith = async (catalog: ChatCatalog): Promise<ChatSendResult> => {
       const result = await send(toMessage(draft, catalog.skills))
       const notes = leftOutNotes(draft.text, catalog)
       // A message that was refused gets its notes with its next try.
@@ -777,7 +850,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Like `deliver`, for a steered message. It waits for the ones before it, which can still wait for the skills. */
-  async function deliverInOrder(...[id, draft, item, send]: Parameters<typeof deliver>): Promise<ChatResult> {
+  async function deliverInOrder(...[id, draft, item, send]: Parameters<typeof deliver>): Promise<ChatSendResult> {
     const before = steers.get(id)
     let settle: () => void = () => undefined
     const handed = new Promise<void>((resolve) => {
@@ -842,24 +915,31 @@ export function createThreadManager(options: ThreadManagerOptions) {
     resumedAtReset.delete(id)
     const chosen = choice ?? choiceOf(thread)
     const { prompt } = toMessage(draft)
-    const turn: Turn = { provider: chosen?.provider ?? null, limited: false, stopped: false }
+    const turn: Turn = { provider: chosen?.provider ?? null, stopped: false }
     turns.set(id, turn)
-    /** Changes the limit from before this turn. One that the turn itself reached stays. */
-    const changeLimit = (change: (limit: NonNullable<Thread['limit']>) => Thread['limit']): void => {
-      if (find(id)?.limit && turns.get(id) === turn && !turn.limited) {
-        update(id, (current) => ({ ...current, limit: current.limit && change(current.limit) }))
-      }
-    }
     const { undelivered } = thread
-    const linked = (draft.threads ?? [])
-      .flatMap((link) => find(link.id) ?? [])
-      .flatMap((other) => linkedThread(other, goesOnFrom(other, id, find) ? thread : null))
+    const linkedThreads = (draft.threads ?? []).flatMap((link) => find(link.id) ?? [])
+    /** These go with the message as a whole, so what was left out of them before is covered. */
+    const isCovered = (sourceId: string): boolean => linkedThreads.some((entry) => entry.id === sourceId)
+    /** What did not fit before and goes with this message. */
+    const rest = (thread.leftOut ?? []).filter((entry) => entry.send && !isCovered(entry.id))
+    /** Names all of the added context that goes with this message. */
+    const sentIds = [
+      ...[...rest, ...linkedThreads].map((entry) => entry.id),
+      ...undelivered.flatMap(({ sourceId }) => sourceId ?? [])
+    ]
+    const linked = linkedThreads.flatMap((other) => linkedThread(other, goesOnFrom(other, id, find) ? thread : null))
     // What is sent as new must not be in the history as well.
     const before = historyOf(again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread)
       .filter((message) => !undelivered.some(({ text }) => text === message.text))
       // Only the threads use the ids.
       .map(({ id: _id, ...message }): ChatMessage => message)
-    const added = [...undelivered, ...linked.map((message): ChatMessage => ({ ...message, linked: true }))]
+    // The host gives the rest only the room that everything else leaves, so it does not push out what is new.
+    const added = [
+      ...rest.flatMap(({ messages }) => messages),
+      ...undelivered,
+      ...linked.map((message): ChatMessage => ({ ...message, linked: true }))
+    ]
     const first = isDraft(thread)
     const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, chosen?.provider ?? null)
     const wanted = wantedMode(thread)
@@ -910,6 +990,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...(chosen ? { sent: { ...thread.sent, [chosen.provider]: chosen } } : {})
       }
     )
+    set({ waiting: [...state.waiting, id] })
     unsent.set(id, item)
     request(
       id,
@@ -945,7 +1026,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
         })
       }),
       (error) => {
-        // The end of the turn can arrive as an event first. It already said why, and the user can have gone on since.
+        if (endWait(id, turn)) {
+          if (atReset) {
+            // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
+            update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
+          }
+          // The end of the turn can arrive as an event first. It says why itself, and it can bring another limit.
+          releaseHeld(id)
+        }
         const ends = find(id)?.running && turns.get(id) === turn
         const stopped = state.live[id]?.stopping === true
         reshapeChat(
@@ -953,22 +1041,37 @@ export function createThreadManager(options: ThreadManagerOptions) {
           (current) => refuseTurn(current, item, error, queuedId),
           ends ? { unread: !stopped && !isSeen(id), ...(stopped ? {} : { snoozedUntil: null }) } : {}
         )
-        if (atReset) {
-          // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
-          changeLimit((limit) => ({ ...limit, resume: false }))
-        }
         findAgent(id)
       },
-      () => {
-        changeLimit(() => null)
+      (leftOut) => {
+        endWait(id, turn)
         updateChat(id, (current) => taken(current, item))
-        update(id, (current) => ({
-          ...current,
-          undelivered: current.undelivered.filter((message) => !undelivered.includes(message))
-        }))
+        update(id, (current) => {
+          const known = current.leftOut ?? []
+          const items = [
+            ...known.filter((entry) => !sentIds.includes(entry.id)),
+            // The whole of a thread can lack the same part again. The user still waits for that part, so it goes with
+            // the next message that does not refer to the thread. The user did not choose that for other text.
+            ...leftOut.map((entry) => ({
+              ...entry,
+              send: isCovered(entry.id) && known.some((before) => before.send && isSamePiece(before, entry))
+            }))
+          ]
+          const sentItems = known.filter((entry) => sentIds.includes(entry.id))
+          const accepted = {
+            ...current,
+            limit: null,
+            undelivered: current.undelivered.filter((message) => !undelivered.includes(message)),
+            leftOut: items.length > 0 ? items : undefined,
+            ...(sentItems.length > 0 ? { sentRest: sentItems } : {})
+          }
+          // The agent can begin before this answer.
+          return settleRest(accepted, state.live[id]?.began ?? false)
+        })
         if (!taker) {
           findAgent(id)
         }
+        releaseHeld(id)
       }
     )
     if (first && !thread.titleFixed) {
@@ -1104,6 +1207,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     markStopped(id)
     if (waiting) {
       unsent.delete(id)
+      endWait(id, turn)
+      held.delete(id)
       reshapeChat(
         id,
         (current) =>
@@ -1132,7 +1237,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   /** Work that the user asks for without a message. */
   function startOther(id: string, change: (current: ChatState) => ChatState): void {
-    turns.set(id, { provider: find(id)?.provider ?? null, limited: false, stopped: false })
+    turns.set(id, { provider: find(id)?.provider ?? null, stopped: false })
     updateChat(id, change, { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null })
   }
 
@@ -1267,7 +1372,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return true
   }
 
-  function take({ chatId, event }: ChatEvent): void {
+  function take(message: ChatEvent): void {
+    const { chatId, event } = message
     const thread = find(chatId)
     if (!thread) {
       return
@@ -1277,6 +1383,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         released = true
         options.onReleased()
       }
+    } else if (held.has(chatId) || (event.type === 'session.ended' && state.waiting.includes(chatId))) {
+      held.set(chatId, [...(held.get(chatId) ?? []), message])
     } else if (event.type === 'chat.started') {
       const { provider, runId, branch }: ChatStartedEvent = event
       const turn = turns.get(chatId)
@@ -1349,7 +1457,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       mode: { value: permissionMode, folder: options.folder() },
       sent: { [provider]: choice }
     })
-    turns.set(id, { provider, limited: false, stopped: false })
+    turns.set(id, { provider, stopped: false })
     set({ threads: [...state.threads, withChoice(thread, choice)] })
     const draft = { ...EMPTY_MESSAGE, text: prompt }
     const item = sentItem(draft, null)
@@ -1398,13 +1506,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const stillHolds = resumedAtReset.has(thread.id) && reported !== null && reported <= now()
     const wanted = !waits ? 'ask' : stillHolds ? 'resume' : options.onLimit()
     const turn = turns.get(thread.id)
-    if (turn) {
-      turn.limited = true
-    }
     const provider = turn?.provider ?? null
+    // Only the user turns the resume for a limit on again. A limit that the turn reaches after it did some work is
+    // another one, unless it holds since the last reset.
+    const staysOff = turn?.staysOff === true && (stillHolds || !state.live[thread.id]?.began)
     // The user can pick another provider for the next message while the turn runs. That one has not reached a limit. A
     // turn that the user stopped can still reach one before it ends.
-    const action = wanted === 'resume' && (provider !== thread.provider || turn?.stopped) ? 'ask' : wanted
+    const action =
+      wanted === 'resume' && (provider !== thread.provider || turn?.stopped || staysOff) ? 'ask' : wanted
     const resetsAt =
       action !== 'ask' && reported !== null && reported <= now() ? now() + LIMIT_RETRY_MS : reported
     return {
@@ -1698,10 +1807,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function start(saved: ThreadStore): void {
-    const threads = saved.threads.map(withMessageIds).map((thread) => {
+    const threads = saved.threads.map(withMessageIds).map((entry) => {
+      // An earlier version saved side chat results without an id.
+      const undelivered = entry.undelivered.map((message) => ({ sourceId: crypto.randomUUID(), ...message }))
+      const thread = undelivered.length > 0 ? { ...entry, undelivered } : entry
       if (thread.running) {
         const items: ThreadItem[] = [...stopCalls(thread.items), { kind: 'note', text: CUT_OFF }]
-        return { ...thread, running: false, items }
+        // A thread is saved without what went along once the agent began.
+        return settleRest({ ...thread, running: false, items }, false)
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })
@@ -2265,11 +2378,42 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const id = crypto.randomUUID()
       const item: ThreadItem = { kind: 'side', text: result.text, id, ...(delegated ? { delegated } : {}) }
       updateChat(parent.id, (current) => withItem(current, item), {
-        undelivered: [...parent.undelivered, sideResult(result.text, delegated)],
+        undelivered: [...parent.undelivered, { ...sideResult(result.text, delegated), sourceId: crypto.randomUUID() }],
         activeAt: now(),
         settledAt: null,
         snoozedUntil: null,
         archivedAt: null
+      })
+    },
+
+    /**
+     * Whether this piece of the added context that did not fit goes with the next message. Neither this nor a dismissal
+     * is possible while a message of the thread waits for its answer, because that can change the pieces.
+     */
+    setSendLeftOut: (id: string, sourceId: string, send: boolean): void => {
+      if (state.waiting.includes(id)) {
+        return
+      }
+      update(id, (thread) => {
+        const shown = thread.leftOut?.find((entry) => entry.id === sourceId)
+        if (!shown) {
+          return thread
+        }
+        const choose = (entries?: ThreadLeftOut[]): ThreadLeftOut[] | undefined =>
+          entries?.map((entry) => (isSamePiece(entry, shown) ? { ...entry, send } : entry))
+        // What went with the running turn can come back. The user's latest choice is also about that when it is the same
+        // text. Other text of the same source is not what the user saw, so it keeps its own choice.
+        return { ...thread, leftOut: choose(thread.leftOut), sentRest: choose(thread.sentRest) }
+      })
+    },
+    /** What the notice does not show can still come back when the running turn ends early. */
+    dismissLeftOut: (id: string): void => {
+      if (state.waiting.includes(id)) {
+        return
+      }
+      update(id, ({ leftOut = [], ...thread }) => {
+        const sentRest = thread.sentRest?.filter((entry) => !leftOut.some((dismissed) => containsPiece(dismissed, entry)))
+        return { ...thread, sentRest: sentRest?.length ? sentRest : undefined }
       })
     },
 
@@ -2298,12 +2442,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
 
     resume: (id: string, choice?: ModelChoice | null) => goOn(id, choice),
-    setResumeAtReset: (id: string, resume: boolean) =>
-      update(id, (thread) =>
-        thread.limit && (!resume || canResumeAtReset(thread))
-          ? { ...thread, limit: { ...thread.limit, resume } }
-          : thread
-      ),
+    setResumeAtReset: (id: string, resume: boolean): void => {
+      const thread = find(id)
+      if (!thread?.limit || (resume && !canResumeAtReset(thread))) {
+        return
+      }
+      const turn = turns.get(id)
+      if (turn && thread.running) {
+        turn.staysOff = !resume
+      }
+      update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume } }))
+    },
 
     find,
     reference: (id: string) => {

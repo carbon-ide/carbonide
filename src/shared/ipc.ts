@@ -46,6 +46,7 @@ import type {
   ChatLimitsRequest,
   ChatResult,
   ChatSendRequest,
+  ChatSendResult,
   ChatSteerRequest,
   FilesApi
 } from './chat'
@@ -72,6 +73,7 @@ export type {
   ChatPreferences,
   ChatResult,
   ChatSendRequest,
+  ChatSendResult,
   ChatSteerRequest,
   FilesApi
 }
@@ -372,9 +374,16 @@ export type HostRequest =
 
 export type HostResponse =
   | { id: string; type: 'heartbeat'; payload: HeartbeatPayload }
-  | { id: string; type: 'project.opened'; root: string; folder: FolderIdentity | null }
+  /** `canonicalRoot` is where `root` led when the project was opened. A link can lead elsewhere since then. */
+  | { id: string; type: 'project.opened'; root: string; canonicalRoot: string; folder: FolderIdentity | null }
   | { id: string; type: 'project.rejected'; error: string; code?: string }
-  | { id: string; type: 'project.state'; root: string | null; folder: FolderIdentity | null }
+  | {
+      id: string
+      type: 'project.state'
+      root: string | null
+      canonicalRoot: string | null
+      folder: FolderIdentity | null
+    }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
@@ -392,7 +401,7 @@ export type HostResponse =
   | { id: string; type: 'agent-run.updated'; run: AgentRunSnapshot }
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
-  | { id: string; type: 'chat.done'; result: ChatResult }
+  | { id: string; type: 'chat.done'; result: ChatSendResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   /** The catalog was not read. An empty one would say that there are no files and skills. */
   | { id: string; type: 'chat.catalog-rejected'; error: string }

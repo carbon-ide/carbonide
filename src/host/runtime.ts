@@ -606,7 +606,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.get') {
-      send({ id: request.id, type: 'project.state', root: currentRoot, folder: currentFolder })
+      send({
+        id: request.id,
+        type: 'project.state',
+        root: currentRoot,
+        canonicalRoot: canonicalCurrentRoot,
+        folder: currentFolder
+      })
       return
     }
 
@@ -931,7 +937,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         return
       }
       chat.releaseOthers(canonicalCurrentRoot)
-      send({ id: request.id, type: 'project.opened', root: request.path, folder: attemptedFolder })
+      send({
+        id: request.id,
+        type: 'project.opened',
+        root: request.path,
+        canonicalRoot: attemptedCanonical,
+        folder: attemptedFolder
+      })
     } finally {
       pendingOpenRoot = null
       deferredWatchFault = null
