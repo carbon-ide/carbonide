@@ -138,12 +138,12 @@ function countLines(patch: string): { added: number; removed: number } {
   return { added, removed }
 }
 
-/** Null when only whitespace changed and the user does not want to see that. */
+/** Null when only something changed that the comparison ignores. Git then prints no section for the file. */
 function describeFile(
   change: RawChange,
   shown: string,
   section: string | undefined,
-  hideWhitespace: boolean
+  ignoresSpace: boolean
 ): DiffFile | null {
   const file: DiffFile = { path: shown, status: change.status, added: 0, removed: 0, patch: null, note: null }
   if (change.sameContent) {
@@ -167,7 +167,7 @@ function describeFile(
   if (change.status !== 'edited') {
     return { ...file, note: 'An empty file.' }
   }
-  return hideWhitespace ? null : { ...file, note: 'No line changed.' }
+  return ignoresSpace ? null : { ...file, note: 'No line changed.' }
 }
 
 /** `againstCommit` is set when the files as they are now are compared with a commit of the user. */
@@ -196,13 +196,16 @@ function diffTrees(
     '--no-textconv',
     '--src-prefix=a/',
     '--dst-prefix=b/',
+    // Git can convert line endings for a commit, and the files here are compared as they are on the disk.
+    ...(againstCommit ? ['--ignore-cr-at-eol'] : []),
     ...(hideWhitespace ? ['--ignore-all-space'] : [])
   ]
   const sections = patchSections(read(run, [...args, from, to], 'The changes could not be read.', gitUntrimmed))
   let total = 0
   return changes.flatMap((change) => {
     const shown = shownPath(run.prefix, change.path)
-    const file = describeFile(change, shown, sections.get(headerOf(change.path)), hideWhitespace)
+    const section = sections.get(headerOf(change.path))
+    const file = describeFile(change, shown, section, hideWhitespace || againstCommit)
     if (!file) {
       return []
     }
@@ -255,7 +258,7 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
       throw new Error('The checkpoint of this turn no longer exists.')
     }
     const end = checkpoints.commit(run, endOf(scope.checkpointId))
-    return [from, end ?? checkpoints.tree(run, false, scope.checkpointId)]
+    return [from, end ?? checkpoints.tree(run, scope.checkpointId)]
   }
   if (run.isolation !== 'worktree') {
     throw new Error(NO_GIT)
@@ -266,7 +269,7 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
     return [parent.ok ? parent.stdout : emptyTree(run), commit]
   }
   const from = scope.type === 'branch' ? branchPoint(run, scope.base) : 'HEAD'
-  return [from, checkpoints.tree(run, true)]
+  return [from, checkpoints.tree(run)]
 }
 
 export function readDiff(

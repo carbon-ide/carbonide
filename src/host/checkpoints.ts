@@ -24,7 +24,7 @@ import {
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, gitToFile, localGitFilters, type GitResult } from './run-git'
+import { git, gitBytes, gitToFile, type GitResult } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
@@ -35,8 +35,6 @@ const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
 const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
 /** Git does not say whether the read or the write failed, and a full disk is what the user can do something about. */
 const UNWRITTEN_FILE = 'A large file of the checkpoint could not be copied. Check that the disk has enough free space.'
-/** What decides how git converts a file, apart from the settings in its config. */
-const CONVERSION_ATTRIBUTES = ['text', 'crlf', 'eol', 'ident', 'filter', 'working-tree-encoding']
 /** Only the runs that were used last keep their list of known files. */
 const MAX_CACHED = 8
 /** Git needs a name for every commit, and the user's own name does not belong on these. */
@@ -69,11 +67,10 @@ export type Checkpoints = {
   /** The commit of a checkpoint, or null when it is gone. */
   commit: (run: RunWorkspace, id: string) => string | null
   /**
-   * The files as they are now, as a tree of git. A tree to compare with commits of the user needs `converted`, which
-   * applies the project's rules for line endings as a commit would. `since` names the checkpoint that the tree is
-   * compared with.
+   * The files as they are now, as a tree of git. It has their exact bytes, because git can run a command of the project
+   * to convert them. `since` names the checkpoint that the tree is compared with.
    */
-  tree: (run: RunWorkspace, converted?: boolean, since?: string) => string
+  tree: (run: RunWorkspace, since?: string) => string
 }
 
 const END = '-end'
@@ -196,11 +193,10 @@ export function createCheckpoints(): Checkpoints {
   /** The object of each file that git already has, by the hash of the file. */
   const known = new Map<string, Map<string, string>>()
 
-  function knownObjects(run: RunWorkspace, converted: boolean): Map<string, string> {
-    const key = `${run.id}:${converted}`
-    const objects = known.get(key) ?? new Map<string, string>()
-    known.delete(key)
-    known.set(key, objects)
+  function knownObjects(run: RunWorkspace): Map<string, string> {
+    const objects = known.get(run.id) ?? new Map<string, string>()
+    known.delete(run.id)
+    known.set(run.id, objects)
     while (known.size > MAX_CACHED) {
       known.delete([...known.keys()][0]!)
     }
@@ -245,43 +241,12 @@ export function createCheckpoints(): Checkpoints {
     return listed
   }
 
-  /** The rules by which git converts each file. They can change while the file itself stays the same. */
-  function conversionRules(run: RunWorkspace, paths: string[]): Map<string, string> {
-    const config = runGit(run, ['config', '-z', '--get-regexp', '^core\\.(autocrlf|eol)$'])
-    // Git exits with 1 when none of them is set.
-    const settings = config.status === 1 ? '' : check(config, 'The rules for line endings could not be read.')
-    // `hash-object` does not use the rules in the index, so this gets the name of an index that does not exist.
-    const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
-    const names = paths.map((path) => `${path}\0`).join('')
-    const fields = check(
-      runGit(run, ['check-attr', '-z', '--stdin', ...CONVERSION_ATTRIBUTES], names, env),
-      'The rules for line endings could not be read.'
-    ).split('\0')
-    const rules = new Map<string, string>()
-    // Three fields for each attribute: the path, the name of the attribute and the value.
-    for (let index = 0; index + 2 < fields.length; index += 3) {
-      const path = fields[index]!
-      rules.set(path, `${rules.get(path) ?? settings}\0${fields[index + 2]}`)
-    }
-    return rules
-  }
-
   /** Reads the files, and stores the ones that git does not have yet. */
-  function readFiles(run: RunWorkspace, converted: boolean, since: string | null): Map<string, FileEntry> {
+  function readFiles(run: RunWorkspace, since: string | null): Map<string, FileEntry> {
     prepareRepository(run)
-    const objects = knownObjects(run, converted)
-    // A run starts only without filters, but one can be added later, and the conversion would run its command.
-    if (converted && localGitFilters(run.folder).some((entry) => /^\w+\tfilter\./.test(entry))) {
-      throw new Error(
-        'This repository now defines a git filter in its own config, so these changes cannot be shown until that config is removed.'
-      )
-    }
+    const objects = knownObjects(run)
     const walked = listFiles(run, since)
-    const rules = converted ? conversionRules(run, walked.files) : null
-    const keyOf = (path: string): string | null => {
-      const hash = hashFile(join(run.folder, path))
-      return hash !== null && rules ? `${hash}:${path}:${rules.get(path)}` : hash
-    }
+    const keyOf = (path: string): string | null => hashFile(join(run.folder, path))
     const files = walked.files
       .filter((path) => !isGitName(path))
       .map((path) => {
@@ -294,7 +259,7 @@ export function createCheckpoints(): Checkpoints {
     const missing = files.filter(({ key }) => !objects.has(key))
     const stored = new Map<string, string>()
     if (missing.length > 0) {
-      const args = ['hash-object', '-w', '--stdin-paths', ...(converted ? [] : ['--no-filters'])]
+      const args = ['hash-object', '-w', '--stdin-paths', '--no-filters']
       const names = missing.map(({ path }) => quotedPath(path) ?? path)
       const ids = check(runGit(run, args, `${names.join('\n')}\n`), 'The files could not be saved.').split('\n')
       missing.forEach(({ path, key }, index) => {
@@ -338,18 +303,14 @@ export function createCheckpoints(): Checkpoints {
     }
   }
 
-  function currentTree(
-    run: RunWorkspace,
-    converted: boolean,
-    since: string | null = null
-  ): { tree: string; entries: Map<string, FileEntry> } {
+  function currentTree(run: RunWorkspace, since: string | null = null): { tree: string; entries: Map<string, FileEntry> } {
     for (let attempt = 0; ; attempt += 1) {
-      const entries = readFiles(run, converted, since)
+      const entries = readFiles(run, since)
       try {
         return { tree: writeTree(run, entries), entries }
       } catch (error) {
         // Git can have cleaned up an object that no checkpoint used, so everything is stored again once.
-        known.delete(`${run.id}:${converted}`)
+        known.delete(run.id)
         if (attempt > 0) {
           throw error
         }
@@ -371,7 +332,7 @@ export function createCheckpoints(): Checkpoints {
 
   function saveFiles(run: RunWorkspace, id: string): void {
     const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
-    const { tree, entries } = currentTree(run, false, since)
+    const { tree, entries } = currentTree(run, since)
     const commit = check(
       runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
       'The checkpoint could not be saved.'
@@ -497,7 +458,7 @@ export function createCheckpoints(): Checkpoints {
 
   function applyCheckpoint(run: RunWorkspace, id: string, commit: string, changes: FileChanges): void {
     const target = readCheckpoint(run, id, commit)
-    const { entries: current } = currentTree(run, false)
+    const { entries: current } = currentTree(run)
     const same = (left: FileEntry | undefined, right: FileEntry | undefined): boolean =>
       left?.mode === right?.mode && left?.oid === right?.oid && left?.access === right?.access
     const changed = [...target].filter(([path, entry]) => !same(current.get(path), entry))
@@ -598,8 +559,7 @@ export function createCheckpoints(): Checkpoints {
       }
     },
     commit: commitOf,
-    tree: (run, converted = false, since) =>
-      currentTree(run, converted, since === undefined ? null : commitOf(run, since)).tree
+    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree
   }
 }
 

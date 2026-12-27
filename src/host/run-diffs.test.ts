@@ -119,7 +119,7 @@ describe('the changes since a commit', () => {
 
     const { cwd, workspace, checkpoints } = openCheckpoints(project)
     expect(readFileSync(join(cwd, 'app/page.tsx'), 'utf8')).toContain('\r\n')
-    // A checkpoint keeps the bytes as they are, so the conversion is what makes the two equal.
+    // The tree has the bytes as they are, so only the comparison makes the two equal.
     expect(checkpoints.tree(workspace())).not.toBe(git(project, ['rev-parse', 'HEAD^{tree}']))
     expect(readDiff(workspace(), checkpoints, { type: 'uncommitted' })).toEqual({ ok: true, files: [] })
 
@@ -129,25 +129,30 @@ describe('the changes since a commit', () => {
     })
   })
 
-  it('follow a rule for line endings that changes while the file stays the same', () => {
+  it('do not have a change of only line endings, and the changes of the turn do', () => {
     const project = initGitProject('one')
-    git(project, ['config', 'core.autocrlf', 'false'])
-    commitFiles(project, { 'data.csv': 'a\nb\n' })
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'data.csv': 'a\nb\n', 'tool.csv': 'a\nb\n' })
     const opened = openCheckpoints(project)
-    const changed = (): string[] => changesIn(opened, { type: 'uncommitted' })
-    writeFileSync(join(opened.cwd, 'data.csv'), 'a\r\nb\r\n')
-    expect(changed()).toEqual(['edited data.csv'])
-    writeFileSync(join(opened.cwd, '.gitattributes'), '*.csv text\n')
-    expect(changed()).toEqual(['added .gitattributes'])
-    // Rules that are only in the index do not count.
-    git(opened.cwd, ['add', '.gitattributes'])
-    rmSync(join(opened.cwd, '.gitattributes'))
-    expect(changed()).toEqual(['edited data.csv'])
-    git(project, ['config', 'core.autocrlf', 'input'])
-    expect(changed()).toEqual([])
+    const { cwd, workspace, checkpoints } = opened
+    // With this pair, git refuses to convert a file with the line endings of `new.csv`.
+    git(project, ['config', 'core.autocrlf', 'true'])
+    git(project, ['config', 'core.safecrlf', 'true'])
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, 'data.csv'), 'a\r\nb\r\n')
+    writeFileSync(join(cwd, 'tool.csv'), 'a\r\nb\r\n')
+    chmodSync(join(cwd, 'tool.csv'), 0o755)
+    writeFileSync(join(cwd, 'new.csv'), 'a\n')
+    // Windows does not keep whether a file can be run.
+    const tool = process.platform === 'win32' ? [] : ['edited tool.csv']
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      expect(changesIn(opened, scope)).toEqual(['added new.csv', ...tool])
+    }
+    const turn = { type: 'turn', checkpointId: 'first' } as const
+    expect(changesIn(opened, turn)).toEqual(['edited data.csv', 'added new.csv', 'edited tool.csv'])
   })
 
-  it.skipIf(process.platform === 'win32')('are not read with a filter that the project got after the start', () => {
+  it.skipIf(process.platform === 'win32')('never run a filter that the project got after the start', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
     const opened = openCheckpoints(project)
@@ -155,9 +160,8 @@ describe('the changes since a commit', () => {
     git(opened.cwd, ['config', 'filter.fmt.clean', `echo run >> '${ran}'; cat`])
     writeFileSync(join(opened.cwd, '.gitattributes'), '* filter=fmt\n')
     for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
-      expect(changesIn(opened, scope)).toEqual([expect.stringContaining('now defines a git filter')])
+      expect(changesIn(opened, scope)).toEqual(['added .gitattributes'])
     }
-    // A checkpoint keeps the bytes as they are, so it needs no filter.
     expect(opened.checkpoints.save(opened.workspace(), 'first')).toEqual({ ok: true })
     expect(existsSync(ran)).toBe(false)
     // Git does run the filter for a plain command, so the test proves something.
