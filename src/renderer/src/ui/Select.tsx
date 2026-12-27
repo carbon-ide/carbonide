@@ -221,7 +221,12 @@ export function Select({
               pointAt(index)
             }}
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => choose(index)}
+            // Opening can scroll the list under the pointer, so the second click of a double-click must not choose.
+            onClick={(event) => {
+              if (event.detail <= 1) {
+                choose(index)
+              }
+            }}
           >
             {option.label}
           </li>

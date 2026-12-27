@@ -274,6 +274,19 @@ describe('Select', () => {
     expect(trigger).toHaveAttribute('aria-activedescendant', `${list.id}-1`)
   })
 
+  it('does not choose an option with the second click of a double-click', async () => {
+    const user = userEvent.setup()
+    const onValueChange = vi.fn()
+    render(<Select label="Theme" options={options} value="graphite" onValueChange={onValueChange} />)
+    await user.click(screen.getByRole('combobox', { name: 'Theme' }))
+    const docs = screen.getByRole('option', { name: 'Docs' })
+    fireEvent.click(docs, { detail: 2 })
+    expect(onValueChange).not.toHaveBeenCalled()
+    expect(screen.getByRole('listbox')).toBeInTheDocument()
+    fireEvent.click(docs, { detail: 1 })
+    expect(onValueChange).toHaveBeenCalledWith('docs')
+  })
+
   it('makes the option under a resting pointer active when the wheel scrolls the list, but not when the keys do', async () => {
     const user = userEvent.setup()
     render(<Select label="Theme" options={options} value="graphite" />)
