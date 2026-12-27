@@ -129,7 +129,9 @@ export function ThemeCards({
         aria-orientation="horizontal"
         onKeyDown={onKeyDown}
         onBlur={(event) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) {
+          // When the whole window loses the focus, the card stays the active element and gets the focus back later.
+          const windowLeft = document.activeElement === event.target
+          if (!windowLeft && !event.currentTarget.contains(event.relatedTarget)) {
             show(null)
           }
         }}

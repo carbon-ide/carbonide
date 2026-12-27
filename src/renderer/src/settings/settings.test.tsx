@@ -63,6 +63,18 @@ describe('ThemeCards', () => {
     expect(shownText()).toBe(CARBONIDE_DARK.colors.text)
   })
 
+  it('keeps the preview while another app has the focus, so Enter chooses the focused theme', async () => {
+    const { user, card, onChoose } = show()
+    await user.tab()
+    await user.keyboard('{ArrowLeft}')
+    // The browser reports a blur, but the card stays the active element.
+    fireEvent.blur(card(/Kelp/))
+    expect(card(/Kelp/)).toHaveFocus()
+    expect(shownText()).toBe(KELP.colors.text)
+    await user.keyboard('{Enter}')
+    expect(onChoose).toHaveBeenLastCalledWith('kelp')
+  })
+
   it('chooses with Enter or a click, and shows the theme until the choice is saved', async () => {
     let saved: () => void = () => undefined
     const onChoose = vi.fn(() => new Promise<undefined>((resolve) => (saved = () => resolve(undefined))))
