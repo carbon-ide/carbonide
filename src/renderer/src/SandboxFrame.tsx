@@ -9,6 +9,9 @@ const MIN_HEIGHT = 40
 /** A page that grows with its frame, such as one with 100vh and a margin, ends here. */
 const MAX_HEIGHT = 720
 
+/** Shown for a page whose file could not be read. It is never saved. */
+export const LOST_PAGE = '<p>This page could not be read.</p>'
+
 export type FrameTheme = { dark: boolean; tokens: Record<string, string> }
 
 export function readTheme(): FrameTheme {

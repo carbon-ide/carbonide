@@ -451,6 +451,48 @@ describe('a restart', () => {
     expect(after.store.flush.mock.lastCall?.[1]).not.toHaveProperty('pages')
   })
 
+  it.each(['carbonide-page:constructor', 'constructor'])('keeps a page that consists only of "%s"', async (html) => {
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'visual', title: 'Sales', html, text: 'Sales' })
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    before.manager.flush()
+
+    const after = await setup({ store: memoryStore(before.store.saved) })
+    expect(after.get(id).items.at(-1)).toEqual({ kind: 'visual', title: 'Sales', html, text: 'Sales' })
+    after.manager.setDraft(id, { text: 'Go on' })
+    after.manager.flush()
+    expect(after.store.saved['/project']?.threads.find((thread) => thread.id === id)?.items.at(-1)).toMatchObject({ html })
+  })
+
+  it.each([undefined, 'constructor'])('keeps the reference to a page that is missing, until its file is back', async (named) => {
+    const page = `<p>Cart</p>${'x'.repeat(50_000)}`
+    const before = await setup()
+    const id = await before.talk('Work', null)
+    before.emit(id, { type: 'tool', callId: 'a', name: 'cart', target: null })
+    before.emit(id, { type: 'app', callId: 'a', app: { server: 'shop', tool: 'cart', input: {}, html: page, result: null } })
+    before.emit(id, { type: 'visual', title: 'Sales', html: page, text: 'Sales' })
+    before.emit(id, { type: 'session.ended', reason: 'completed' })
+    before.manager.flush()
+    const written = before.store.saved['/project']!
+    const [made = ''] = Object.keys(written.pages ?? {})
+    const pageId = named ?? made
+    const store: typeof written = JSON.parse(JSON.stringify(written).replaceAll(made, pageId))
+
+    const without = await setup({ store: memoryStore({ '/project': { ...store, pages: {} } }) })
+    const itemsOf = (rail: typeof without) => rail.get(id).items.slice(1, 3)
+    expect(itemsOf(without)).toMatchObject([{ app: { pageId } }, { kind: 'visual', pageId }])
+    without.manager.setDraft(id, { text: 'Go on' })
+    without.manager.flush()
+    const changed = without.store.saved['/project']!
+    expect(without.store.flush.mock.lastCall?.[1].changed).toMatchObject([{ id, draft: { text: 'Go on' } }])
+    expect(JSON.stringify(changed)).not.toContain('could not be read')
+
+    const restored = await setup({ store: memoryStore({ '/project': { ...changed, pages: { [pageId]: page } } }) })
+    expect(restored.get(id).draft.text).toBe('Go on')
+    expect(itemsOf(restored)).toMatchObject([{ app: { html: page } }, { kind: 'visual', html: page }])
+  })
+
   it('goes on with the request of a thread that a limit stopped before the restart', async () => {
     const before = await setup()
     const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]

@@ -71,6 +71,14 @@ export type ThreadText = {
   delegated?: true
 }
 
+/**
+ * The HTML of a page, or the id of the file that has it. A saved thread names a long page by its id. In the window, only
+ * a page whose file could not be read still has one, so the page is there again once its file is.
+ */
+export type ThreadPage = { html: string; pageId?: undefined } | { html?: undefined; pageId: string }
+
+export type ThreadApp = Omit<McpApp, 'html'> & ThreadPage
+
 export type ThreadTool = {
   kind: 'tool'
   callId: string | null
@@ -84,7 +92,7 @@ export type ThreadTool = {
   exitCode: number | null
   diff: string | null
   /** The page that the MCP server has for the call. */
-  app?: McpApp
+  app?: ThreadApp
 }
 
 export type ThreadSubagent = {
@@ -100,30 +108,19 @@ export type ThreadSubagent = {
 export type ThreadMedia = { kind: 'media'; text: string }
 
 /** A page that the agent published. */
-export type ThreadVisual = { kind: 'visual' } & Visual
+export type ThreadVisual = { kind: 'visual' } & Omit<Visual, 'html'> & ThreadPage
 
 export type ThreadItem = ThreadText | ThreadMedia | ThreadVisual | ThreadTool | ThreadSubagent
 
-const PAGE_REFERENCE = 'carbonide-page:'
-
-/** What a saved thread has in place of the HTML of a long page, which is saved once in a file of its own. */
-export function pageReference(id: string): string {
-  return `${PAGE_REFERENCE}${id}`
-}
-
-/** The id of the page that this text stands for. Null when it is the HTML itself. */
-export function referencedPage(html: string): string | null {
-  const id = html.startsWith(PAGE_REFERENCE) ? html.slice(PAGE_REFERENCE.length) : ''
-  return isFileId(id) ? id : null
-}
-
-/** The item with other HTML in its visual or app. */
-export function withPages<Item extends ThreadItem>(item: Item, change: (html: string) => string): Item {
+/** The item with another page in its visual or app. */
+export function withPages<Item extends ThreadItem>(item: Item, change: (page: ThreadPage) => ThreadPage): Item {
+  // The new page can have the other one of the two fields.
+  const none = { html: undefined, pageId: undefined }
   if (item.kind === 'visual') {
-    return { ...item, html: change(item.html) }
+    return { ...item, ...none, ...change(item) }
   }
   if (item.kind === 'tool' && item.app) {
-    return { ...item, app: { ...item.app, html: change(item.app.html) } }
+    return { ...item, app: { ...item.app, ...none, ...change(item.app) } }
   }
   return item.kind === 'subagent' && item.items
     ? { ...item, items: item.items.map((entry) => withPages(entry, change)) }
@@ -382,6 +379,15 @@ function isChips(value: unknown): value is ContextChip[] {
   )
 }
 
+/** Checks a visual or an app that has its HTML or the id of its page, but not both. */
+function hasPage(value: unknown, isWhole: (value: unknown) => boolean): boolean {
+  if (!isRecord(value) || value.pageId === undefined) {
+    return isWhole(value)
+  }
+  const { html, pageId } = value
+  return html === undefined && typeof pageId === 'string' && isFileId(pageId) && isWhole({ ...value, html: '-' })
+}
+
 function isThreadItem(value: unknown): value is ThreadItem {
   if (!isRecord(value)) {
     return false
@@ -390,7 +396,7 @@ function isThreadItem(value: unknown): value is ThreadItem {
     return typeof value.text === 'string'
   }
   if (value.kind === 'visual') {
-    return isVisual(value)
+    return hasPage(value, isVisual)
   }
   if (value.kind === 'tool') {
     return (
@@ -402,7 +408,7 @@ function isThreadItem(value: unknown): value is ThreadItem {
       typeof value.output === 'string' &&
       (value.exitCode === null || typeof value.exitCode === 'number') &&
       isTextOrNull(value.diff) &&
-      (value.app === undefined || isMcpApp(value.app))
+      (value.app === undefined || hasPage(value.app, isMcpApp))
     )
   }
   if (value.kind === 'subagent') {

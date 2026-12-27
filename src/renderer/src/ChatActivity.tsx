@@ -3,7 +3,7 @@ import type { ThreadVisual } from '../../shared/threads'
 import type { ChatSubagent, ChatTool } from './chatState'
 import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
 import { ReplyText } from './ReplyText'
-import { SandboxFrame } from './SandboxFrame'
+import { LOST_PAGE, SandboxFrame } from './SandboxFrame'
 import { Button, Dialog } from './ui'
 import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
@@ -195,7 +195,7 @@ export function ChatVisual({
   return (
     <figure className="chat-visual">
       <figcaption className="chat-visual__title">{visual.title}</figcaption>
-      <SandboxFrame title={visual.title} html={visual.html} />
+      <SandboxFrame title={visual.title} html={visual.html ?? LOST_PAGE} />
       <Disclosure title="Text of the visual" active={false} found={found}>
         <div data-item={index} className="chat-rail__reasoning">
           {visual.text}

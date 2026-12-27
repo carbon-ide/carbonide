@@ -6,7 +6,6 @@ import {
   isEmptyDraft,
   isThread,
   isThreadsIndex,
-  referencedPage,
   withPages,
   type Thread,
   type ThreadsChange,
@@ -37,12 +36,11 @@ export function pageFilePath(folder: string, id: string): string {
 function pagesOf(threads: Thread[]): Set<string> {
   const ids = new Set<string>()
   for (const item of threads.flatMap(({ items }) => items)) {
-    withPages(item, (html) => {
-      const id = referencedPage(html)
-      if (id !== null) {
-        ids.add(id)
+    withPages(item, (page) => {
+      if (page.pageId !== undefined) {
+        ids.add(page.pageId)
       }
-      return html
+      return page
     })
   }
   return ids

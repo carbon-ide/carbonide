@@ -34,8 +34,6 @@ import {
   THREADS_VERSION,
   isDraft,
   isEmptyDraft,
-  pageReference,
-  referencedPage,
   withPages,
   type OnLimit,
   type Thread,
@@ -43,6 +41,7 @@ import {
   type ThreadItem,
   type ThreadLeftOut,
   type ThreadLink,
+  type ThreadPage,
   type ThreadStore,
   type ThreadsApi,
   type ThreadsChange
@@ -167,7 +166,6 @@ const LIMIT_GIVE_UP_MS = 30 * 60_000
  * page is saved once in a file of its own.
  */
 const MAX_SAVED_DETAIL = 10_000
-const LOST_PAGE = '<p>This page could not be read.</p>'
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
 const GOES_ON_FROM = 'This thread goes on from'
@@ -548,23 +546,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     const changed = threads.filter((thread) => savedThreads.get(thread.id) !== thread)
     const pages: Record<string, string> = {}
-    const toReference = (html: string): string => {
-      if (html.length <= MAX_SAVED_DETAIL) {
-        return html
+    const toSaved = (page: ThreadPage): ThreadPage => {
+      const { html } = page
+      if (html === undefined || html.length <= MAX_SAVED_DETAIL) {
+        return page
       }
-      const id = pageIds.get(html) ?? crypto.randomUUID()
-      pageIds.set(html, id)
-      if (!savedPages.has(id)) {
-        pages[id] = html
+      const pageId = pageIds.get(html) ?? crypto.randomUUID()
+      pageIds.set(html, pageId)
+      if (!savedPages.has(pageId)) {
+        pages[pageId] = html
       }
-      return pageReference(id)
+      return { pageId }
     }
     return {
       change: {
         index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
         changed: changed.map((thread) => ({
           ...thread,
-          items: thread.items.map((item) => withPages(savedItem(item), toReference)),
+          items: thread.items.map((item) => withPages(savedItem(item), toSaved)),
           draft: savedDraft(thread.draft, state.live[thread.id])
         })),
         ...(Object.keys(pages).length > 0 ? { pages } : {})
@@ -1952,9 +1951,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
         pageIds.set(html, id)
         savedPages.add(id)
       }
-      const toHtml = (html: string): string => {
-        const id = referencedPage(html)
-        return id === null ? html : (pages[id] ?? LOST_PAGE)
+      const toHtml = (page: ThreadPage): ThreadPage => {
+        const html = page.pageId !== undefined && Object.hasOwn(pages, page.pageId) ? pages[page.pageId] : undefined
+        return html === undefined ? page : { html }
       }
       const threads = loaded.store.threads.map((thread) => ({
         ...thread,

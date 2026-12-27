@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { ChatResult, FilesApi } from '../../shared/chat'
-import { isRecord, type ChatAppResult, type McpApp, type McpAppAction } from '../../shared/mcp-apps'
+import { isRecord, type ChatAppResult, type McpAppAction } from '../../shared/mcp-apps'
 import { colorVariable, type ThemeColor } from '../../shared/themes'
-import { SandboxFrame, readTheme } from './SandboxFrame'
+import type { ThreadApp } from '../../shared/threads'
+import { LOST_PAGE, SandboxFrame, readTheme } from './SandboxFrame'
 
 const PROTOCOL_VERSION = '2026-01-26'
 const VIEW_ONLY = 'The session is not running, so the app can only be viewed.'
@@ -106,7 +107,7 @@ export function McpAppFrame({
   onAction,
   files
 }: {
-  app: McpApp
+  app: ThreadApp
   /** The session of the thread runs, so the page can do something. */
   running: boolean
   onAction: (server: string, action: McpAppAction) => Promise<ChatAppResult>
@@ -209,7 +210,7 @@ export function McpAppFrame({
   return (
     <figure className="chat-visual">
       <figcaption className="chat-visual__title">{running ? title : `${title} (view only)`}</figcaption>
-      <SandboxFrame title={title} html={app.html} onMessage={onMessage} />
+      <SandboxFrame title={title} html={app.html ?? LOST_PAGE} onMessage={onMessage} />
       {problem ? (
         <p className="chat-rail__item chat-rail__item--note" role="status">
           {problem}

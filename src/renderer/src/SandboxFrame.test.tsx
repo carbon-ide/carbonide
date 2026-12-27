@@ -79,6 +79,22 @@ describe('a visual reply', () => {
     await setupRail('/tmp/one', store)
     expect(frameOf('Sales')).toBeInTheDocument()
   })
+
+  it('says so in its frame when its page could not be read', async () => {
+    const { store, send, emit, close } = await setupRail()
+    const chatId = await send('Show me')
+    emit(chatId, { type: 'visual', title: 'Sales', html: 'x'.repeat(50_000), text: 'Sales' })
+    emit(chatId, { type: 'session.ended', reason: 'completed' })
+    close()
+    delete store.saved['/tmp/one']?.pages
+    await setupRail('/tmp/one', store)
+    const { post, say } = connect(frameOf('Sales'))
+    say({ type: 'carbonide.ready' })
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      { type: 'carbonide.show', html: expect.stringContaining('This page could not be read.') },
+      '*'
+    )
+  })
 })
 
 describe('SandboxFrame', () => {
