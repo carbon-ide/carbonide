@@ -12,6 +12,8 @@ import { HOST_MESSAGE } from '../shared/ipc'
 import { createHostRuntime } from './host'
 
 const root = resolve(__dirname, '../..')
+/** Shorter than the limit of a test, so a wait that fails says what it waited for. */
+const HOST_LOAD_MS = 15_000
 
 /** Stands in for the parts of Electron's utility process that the host uses. */
 const UTILITY_PROCESS = `
@@ -73,6 +75,19 @@ describe('the agents of a real host process', () => {
     /** What still ran at the moment that each host was started. */
     const runningAtFork: number[][] = []
     let pids: number[] = []
+    /** The hosts that have reported their processes, which each does as soon as its program is loaded. */
+    const loaded = new Set<ChildProcess>()
+    /** On a busy computer the last host can take longer to load than a request may take. */
+    const hostLoaded = (): Promise<void> =>
+      vi.waitFor(
+        () => {
+          const host = hosts.at(-1)
+          if (!host || !loaded.has(host)) {
+            throw new Error(`Host ${hosts.length} has not loaded.`)
+          }
+        },
+        { timeout: HOST_LOAD_MS, interval: 20 }
+      )
     const runtime = createHostRuntime({
       endProcesses,
       createChannel: () => {
@@ -103,6 +118,7 @@ describe('the agents of a real host process', () => {
           if (port) {
             ports.at(-1)?.emit('message', { data: message })
           } else {
+            loaded.add(host)
             child.emit('message', message)
           }
         })
@@ -116,6 +132,7 @@ describe('the agents of a real host process', () => {
     })
     cleanUp.push(stubborn.cleanUp, () => hosts.forEach((host) => host.kill('SIGKILL')))
     runtime.start()
+    await hostLoaded()
     await runtime.heartbeat()
     ports[0]?.postMessage({
       type: HOST_MESSAGE.request,
@@ -130,7 +147,7 @@ describe('the agents of a real host process', () => {
     })
     pids = await stubborn.started()
     expect(pids.filter(isRunning)).toHaveLength(2)
-    return { runtime, hosts, tags, pids, runningAtFork }
+    return { runtime, hosts, tags, pids, runningAtFork, hostLoaded }
   }
 
   it('are gone before the host exits when the app closes', async () => {
@@ -148,22 +165,24 @@ describe('the agents of a real host process', () => {
   })
 
   it('are gone before the next host starts when the host crashes', async () => {
-    const { runtime, hosts, runningAtFork } = await startAgent()
+    const { runtime, hosts, runningAtFork, hostLoaded } = await startAgent()
     hosts[0]?.kill('SIGKILL')
     await vi.waitFor(() => expect(hosts).toHaveLength(2), { timeout: 10_000 })
     expect(runningAtFork[1]).toEqual([])
+    await hostLoaded()
     await runtime.heartbeat()
     await runtime.stop()
     expect(hosts[1]?.exitCode).toBe(0)
   })
 
   it('are gone before the next host starts when the user asks for a restart', async () => {
-    const { runtime, hosts, tags, runningAtFork } = await startAgent()
+    const { runtime, hosts, tags, runningAtFork, hostLoaded } = await startAgent()
     const notice = vi.fn()
     runtime.onNotice(notice)
     await runtime.restart(tags[0] ?? '')
     expect(hosts).toHaveLength(2)
     expect(runningAtFork[1]).toEqual([])
+    await hostLoaded()
     await runtime.heartbeat()
     expect(notice).not.toHaveBeenCalled()
     await runtime.stop()
