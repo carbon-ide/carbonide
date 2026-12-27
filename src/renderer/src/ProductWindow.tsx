@@ -635,14 +635,9 @@ export function ProductWindow(): ReactElement {
       pushLine(reason)
       return
     }
-    if (manager.askForBriefs(request.prompt, startNew) === 'busy') {
-      const reason = 'The agent is working. Ask for the briefs when it is done, or in a new chat.'
-      setError(reason)
-      pushLine(reason)
-      return
-    }
     // The chat shows the request, or says why it was not sent.
     openPanel('right', true)
+    manager.askForBriefs(request.prompt, startNew)
   }
 
   const askForBriefs = async (ids: string[]): Promise<void> => {

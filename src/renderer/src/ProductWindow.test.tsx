@@ -1080,15 +1080,15 @@ describe('ProductWindow', () => {
       expect(panel).toBeVisible()
     })
 
-    it('says that the agent is working, sends nothing, and leaves a closed chat closed', async () => {
+    it('opens a closed chat that is busy, which says why nothing was sent', async () => {
       const { user, chat } = await openWithAgent()
       await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
       await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
       await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
       await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
-      const reason = 'The agent is working. Ask for the briefs when it is done, or in a new chat.'
-      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
-      expect(document.getElementById('chat-panel')).not.toBeVisible()
+      const panel = document.getElementById('chat-panel')!
+      expect(await within(panel).findByText(/was not sent, because this chat is busy/)).toBeVisible()
+      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
       expect(chat.send).toHaveBeenCalledOnce()
     })
 

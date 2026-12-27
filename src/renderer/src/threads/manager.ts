@@ -1841,11 +1841,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
   /**
    * Sends a request for briefs to the open thread or to a new one. What the user is writing stays where it is. The
-   * request never waits in the queue. `busy` means that a turn runs or other messages wait, so nothing was sent.
+   * request never waits in the queue. Returns false when nothing was sent. When the thread is busy or has no permission
+   * mode, a note in it says so.
    */
-  function askForBriefs(prompt: string, startNew: boolean): 'sent' | 'busy' | 'refused' {
+  function askForBriefs(prompt: string, startNew: boolean): boolean {
     if (disposed || (!startNew && !hasSession())) {
-      return 'refused'
+      return false
     }
     const shown = find(state.openId)
     if (startNew && !(shown && isUnused(state.threads, shown))) {
@@ -1853,23 +1854,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     const thread = find(state.openId)
     if (!thread) {
-      return 'refused'
-    }
-    if (thread.running || chatState(state, thread).queue.length > 0) {
-      return 'busy'
+      return false
     }
     const draft: Draft = { ...EMPTY_MESSAGE, text: prompt }
     open(thread.id)
+    if (thread.running || chatState(state, thread).queue.length > 0) {
+      note(
+        thread.id,
+        'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
+      )
+      return false
+    }
     if (!effectiveMode(wantedMode(thread), recipientOf(senderOf(thread), draft).taker)) {
       note(thread.id, 'The request for briefs was not sent. Choose a permission mode first, then ask again.')
-      return 'refused'
+      return false
     }
     if (isDraft(thread)) {
       // A fixed title is not sent to the title model.
       update(thread.id, (current) => ({ ...current, title: 'Update briefs', titleFixed: true }))
     }
     post(thread.id, draft, modelFor(senderOf(thread), draft))
-    return 'sent'
+    return true
   }
 
   function editMessage(id: string, change: (draft: Draft) => Draft): void {
