@@ -136,7 +136,7 @@ beforeEach(() => {
 describe('the cards of files', () => {
   it('show their code and their file name, and open the file', async () => {
     const onOpenFile = vi.fn()
-    render(<StrictMode>{canvas({ onOpenFile })}</StrictMode>)
+    render(<StrictMode>{canvas({ onOpenFile }, [runOf('run-1', [GREET])])}</StrictMode>)
     expect(article('app/api/hello/route.ts')).toHaveTextContent('GET "/api/hello"route.ts')
     expect(article(GREET)).toHaveTextContent('greet(name)greet.ts')
     for (const label of ['pages', 'api', 'before every request', 'shared']) {
@@ -146,7 +146,11 @@ describe('the cards of files', () => {
     click(GREET)
     act(() => card('app/page.tsx').focus())
     await user.keyboard('{Enter}')
-    expect(onOpenFile.mock.calls).toEqual([[GREET], ['app/page.tsx']])
+    // A changed file opens in the version that its card shows.
+    expect(onOpenFile.mock.calls).toEqual([
+      [GREET, 'run-1'],
+      ['app/page.tsx', undefined]
+    ])
   })
 
   it('shorten a long name on the card and keep it whole for a screen reader and the pointer', () => {

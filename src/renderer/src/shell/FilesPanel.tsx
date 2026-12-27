@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState, type ReactElement } from 'react'
 import { MAX_CATALOG_FILES, type ChatCatalog } from '../../../shared/chat'
 import type { CarbonideApi } from '../../../shared/ipc'
-import { FilePreviewDialog } from '../FilePreview'
 import { Tree, type TreeNode } from '../ui'
 import {
   changeText,
@@ -23,7 +22,7 @@ import {
   type Listing
 } from './folderPages'
 
-type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'files' | 'project' | 'graph'>
+type FilesPanelApi = Pick<CarbonideApi, 'chat' | 'project' | 'graph'>
 
 function listingOf({ files, partial = [], unreadable = [] }: ChatCatalog, before: Listing | null): Listing {
   const kept = (before?.files ?? []).filter((path) =>
@@ -136,25 +135,13 @@ function treeNodes(
   }))
 }
 
-type Preview = { path: string; bases: string[]; note?: string }
-
-/** Only the version that the row stands for, because another one would look the same. */
-function previewOf({ path, change }: FileNode, root: string): Preview {
-  if (!change) {
-    return { path, bases: [root] }
-  }
-  const run = runName(change.runId)
-  return change.deleted
-    ? { path, bases: [root], note: `${run} deleted this file. This is the version in the project.` }
-    : { path, bases: [change.cwd], note: `The version of ${run}.` }
-}
-
 /** The project tree. It belongs to one project, so a window that opens another one needs a new panel. */
 export function FilesPanel({
   api,
   root,
   changes,
-  visible
+  visible,
+  onOpen
 }: {
   api: FilesPanelApi | undefined
   root: string
@@ -162,6 +149,8 @@ export function FilesPanel({
   changes: FileChanges
   /** A list that nobody sees is not read. */
   visible: boolean
+  /** Opens a file, in the version of the run that its row stands for. */
+  onOpen: (path: string, runId?: string) => void
 }): ReactElement {
   const { listing, failed } = useProjectFiles(api, root, visible)
   /** The folders that are too deep or too large for the list are read when they are opened. */
@@ -171,7 +160,6 @@ export function FilesPanel({
   const files = useMemo(() => listing && filesWithPages(listing.files, pages, incomplete), [incomplete, listing, pages])
   /** The folders that the user opened or closed. The others follow the default, also when a change arrives. */
   const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  const [preview, setPreview] = useState<Preview | null>(null)
   const nodes = useMemo(() => fileTree(files ?? [], changes), [changes, files])
   const open = useMemo(() => {
     const paths = new Set(openByDefault(nodes, incomplete))
@@ -232,18 +220,11 @@ export function FilesPanel({
             }
             const file = fileWithId(nodes, id)
             if (file) {
-              setPreview(previewOf(file, root))
+              onOpen(file.path, file.change?.runId)
             }
           }}
         />
       ) : null}
-      <FilePreviewDialog
-        files={api?.files}
-        path={preview?.path ?? null}
-        bases={preview?.bases ?? []}
-        note={preview?.note}
-        onClose={() => setPreview(null)}
-      />
     </div>
   )
 }

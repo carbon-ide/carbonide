@@ -74,7 +74,8 @@ type GraphCanvasProps = {
   workspace?: Pick<WorkspaceApi, 'diff'>
   /** The file to go to. A new object goes there again. */
   target?: { path: string } | null
-  onOpenFile?: (path: string) => void
+  /** Opens a file, in the version of the run that its card shows. */
+  onOpenFile?: (path: string, runId?: string) => void
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
 }
 
@@ -463,10 +464,10 @@ function GraphCanvasInner({
         openScope({ folder, direct })
         focusAfter.current = true
       } else {
-        onOpenFile?.(card.id)
+        onOpenFile?.(card.id, runOf(card.id)?.runId)
       }
     },
-    [onOpenFile, openScope]
+    [onOpenFile, openScope, runOf]
   )
   // The card of an opened folder is gone, so the first one inside it takes the keyboard.
   const focusAfter = useRef(false)
