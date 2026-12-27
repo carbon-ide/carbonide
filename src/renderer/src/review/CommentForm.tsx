@@ -1,14 +1,16 @@
-import { useEffect, useRef, type ReactElement } from 'react'
+import { useLayoutEffect, useRef, type ReactElement } from 'react'
 import { Button } from '../ui'
 
 /**
  * Writes one review comment. It becomes a chip of the next message. The text belongs to the parent, because the form
- * moves when the agent changes the line that it is under.
+ * moves when the agent changes the line that it is under. So does `focus`, which starts as true for a comment that the
+ * user just opened. A form that moves then takes the focus only when it had it before.
  */
 export function CommentForm({
   place,
   code,
   text,
+  focus,
   onText,
   onAdd,
   onClose
@@ -17,16 +19,24 @@ export function CommentForm({
   /** The line as the user saw it, for a form that is not under that line any more. */
   code?: string | undefined
   text: string
+  focus: { current: boolean }
   onText: (text: string) => void
   onAdd: (text: string) => void
   onClose: () => void
 }): ReactElement {
   const input = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => {
-    // After a move, the user goes on writing at the end.
-    const end = input.current?.value.length ?? 0
-    input.current?.setSelectionRange(end, end)
-  }, [])
+  useLayoutEffect(() => {
+    const field = input.current
+    if (field && focus.current) {
+      field.focus()
+      // After a move, the user goes on writing at the end.
+      field.setSelectionRange(field.value.length, field.value.length)
+    }
+    // This runs before the field leaves the page, so it still has the focus then.
+    return () => {
+      focus.current = document.activeElement === field
+    }
+  }, [focus])
   const add = (): void => {
     if (text.trim()) {
       onAdd(text.trim())
@@ -52,7 +62,6 @@ export function CommentForm({
         aria-label={`Comment on ${place}`}
         placeholder="Goes with your next message"
         rows={3}
-        autoFocus
         value={text}
         onChange={(event) => onText(event.target.value)}
         onKeyDown={(event) => {

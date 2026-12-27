@@ -15,7 +15,7 @@ const MAX_ROWS = 1000
 export type ReviewTurn = { checkpointId: string; label: string }
 
 /** A comment that the user is writing. The line is as it was when they chose it, and null is the whole file. */
-type Draft = { path: string; line: DiffLine | null; text: string }
+type Draft = { path: string; line: DiffLine | null; text: string; focus: { current: boolean } }
 
 const SIGNS: Record<DiffLine['kind'], string> = { added: '+', removed: '-', context: ' ' }
 
@@ -131,7 +131,7 @@ function FileDiff({
   const shown = full || current ? rows : rows.slice(0, MAX_ROWS)
   const startComment = (line: DiffLine | null): void => {
     if (!commenting || !sameLine(commenting.line, line)) {
-      onCommenting({ path, line, text: '' })
+      onCommenting({ path, line, text: '', focus: { current: true } })
     }
   }
   const state: LineState = { query, current, path, onComment: onComment && startComment }
@@ -149,7 +149,8 @@ function FileDiff({
         place={placeName(path, line)}
         code={isUnderLine ? undefined : line?.text}
         text={text}
-        onText={(next) => onCommenting({ path, line, text: next })}
+        focus={commenting.focus}
+        onText={(next) => onCommenting({ ...commenting, text: next })}
         onAdd={(added) =>
           onComment({
             path,

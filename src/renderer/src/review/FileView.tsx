@@ -30,7 +30,12 @@ function Source({
   const lines = useMemo(() => text.replace(/\r\n?/g, '\n').replace(/\n$/, '').split('\n'), [text])
   const [range, setRange] = useState(() => windowAround(wanted, lines.length))
   /** The comment that the user is writing, with the line as it was when they chose it. */
-  const [commenting, setCommenting] = useState<{ number: number; code: string; text: string } | null>(null)
+  const [commenting, setCommenting] = useState<{
+    number: number
+    code: string
+    text: string
+    focus: { current: boolean }
+  } | null>(null)
   const body = useRef<HTMLDivElement>(null)
   useEffect(() => {
     body.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'center' })
@@ -47,6 +52,7 @@ function Source({
         place={`line ${commenting.number} of ${path}`}
         code={isUnderLine ? undefined : commenting.code}
         text={commenting.text}
+        focus={commenting.focus}
         onText={(next) => setCommenting({ ...commenting, text: next })}
         onAdd={(added) => onComment({ path, line: commenting.number, side: 'new', code: commenting.code, text: added })}
         onClose={() => setCommenting(null)}
@@ -72,7 +78,7 @@ function Source({
                   aria-label={`Comment on line ${number} of ${path}`}
                   onClick={() => {
                     if (!isUnderLine || commenting?.number !== number) {
-                      setCommenting({ number, code, text: '' })
+                      setCommenting({ number, code, text: '', focus: { current: true } })
                     }
                   }}
                 >
@@ -119,7 +125,7 @@ export function FileView({
 }): ReactElement {
   const [source, setSource] = useState(line !== null)
   /** The comment on the whole file that the user is writing. */
-  const [commenting, setCommenting] = useState<string | null>(null)
+  const [commenting, setCommenting] = useState<{ text: string; focus: { current: boolean } } | null>(null)
   const { value: result } = useLoaded(() => workspace.read({ runId, path }), JSON.stringify([runId, path]), version)
   const file = result?.ok ? result.file : null
 
@@ -144,7 +150,7 @@ export function FileView({
           </Button>
         ) : null}
         {file && onComment ? (
-          <Button size="small" kind="ghost" onClick={() => setCommenting(commenting ?? '')}>
+          <Button size="small" kind="ghost" onClick={() => setCommenting(commenting ?? { text: '', focus: { current: true } })}>
             Comment on file
           </Button>
         ) : null}
@@ -152,8 +158,9 @@ export function FileView({
       {onComment && commenting !== null ? (
         <CommentForm
           place={path}
-          text={commenting}
-          onText={setCommenting}
+          text={commenting.text}
+          focus={commenting.focus}
+          onText={(text) => setCommenting({ ...commenting, text })}
           onAdd={(text) => onComment({ path, line: null, side: 'new', code: '', text })}
           onClose={() => setCommenting(null)}
         />

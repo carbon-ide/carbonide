@@ -232,6 +232,38 @@ describe('review comments', () => {
   })
 })
 
+it.each(['the changes', 'a file'])('a comment on %s takes the focus only when the user opens it', async (view) => {
+  const { user, workspace, id, emit, send, click, pane } = await setup()
+  const show = (...rows: string[]) => {
+    const patch = `@@ -0,0 +1,${rows.length} @@\n${rows.map((row) => `+${row}\n`).join('')}`
+    workspace.diff.mockResolvedValue({ ok: true, files: [{ ...PAGE, status: 'added', patch }] })
+    workspace.read.mockResolvedValue({ ok: true, file: textFile(rows.map((row) => `${row}\n`).join('')) })
+  }
+  await send('Go on')
+  show('one', 'two')
+  await click(view === 'a file' ? '`app/page.tsx:2`' : 'Open changes')
+  await click('Comment on line 1 of app/page.tsx', pane())
+  expect(pane().getByRole('textbox', { name: /^Comment on line 1/ })).toHaveFocus()
+  // Another line, while the first form still has the focus.
+  await click('Comment on line 2 of app/page.tsx', pane())
+  const input = () => pane().getByRole('textbox', { name: /^Comment on line 2/ })
+  expect(input()).toHaveFocus()
+  await user.type(input(), 'Why')
+
+  const message = screen.getByLabelText('Message')
+  await user.click(message)
+  await user.keyboard('Also ')
+  show('new', 'one', 'two')
+  emit(id, { type: 'session.ended', reason: 'completed' })
+  await pane().findAllByText('new')
+  // The form has moved, because line 2 has another text now.
+  expect(input().closest('form')).toHaveTextContent('two')
+  expect(message).toHaveFocus()
+  await user.keyboard('this')
+  expect(message).toHaveValue('Also this')
+  expect(input()).toHaveValue('Why')
+})
+
 describe('the files of a run', () => {
   it('opens from a link of the agent, from the changes and from the file list', async () => {
     const { user, workspace, click, file, pane } = await setup()
@@ -457,7 +489,8 @@ describe('Edit from here', () => {
     await editFrom(await setup(), 0)
     const text = screen.getByText(/Tool folders such as node_modules stay as they are/)
     expect(text).toHaveTextContent('Files that the earlier rules ignore stay as they are.')
-    expect(text).toHaveTextContent('Commits and staged edits stay too')    expect(text).toHaveTextContent(/Carbonide changes only the isolated copy, not the open project\.$/)
+    expect(text).toHaveTextContent('Commits and staged edits stay too')
+    expect(text).toHaveTextContent(/Carbonide changes only the isolated copy, not the open project\.$/)
   })
 
   it('cannot put files back once the run was accepted', async () => {
