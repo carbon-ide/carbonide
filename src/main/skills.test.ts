@@ -9,6 +9,7 @@ import { CARBONIDE_DARK } from '../shared/themes'
 import type { HostRuntime } from './host'
 import { registerIpc } from './ipc'
 import { testStore } from './mcp.fixtures'
+import { createNewProjects } from './new-projects'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
 
 const { handlers } = vi.hoisted(() => ({
@@ -102,6 +103,7 @@ describe('skills IPC', () => {
       host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
       getWindow: () => null,
       mcp: testStore(person),
+      newProjects: createNewProjects({ userDataDir: person, home: person, samplePath: person }),
       themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
     })
   })

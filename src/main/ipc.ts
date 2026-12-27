@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
-import { writeFile } from 'node:fs/promises'
+import { stat, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import {
   IPC_CHANNELS,
@@ -51,6 +51,7 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import type { CloneProgress } from '../shared/start'
 import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { isWorkspaceCall, type WorkspaceResult } from '../shared/workspace'
@@ -58,7 +59,8 @@ import { describeFiles, describePicked, removeOldAttachments, saveAttachment } f
 import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import type { McpStore } from './mcp-servers'
-import { forgetLastProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
+import { recentProjects, type NewFolderResult, type NewProjects } from './new-projects'
+import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
 import type { Themes } from './themes'
@@ -71,6 +73,7 @@ export type IpcContext = {
   themes: Pick<Themes, 'state' | 'settingsChanged'>
   getWindow: () => BrowserWindow | null
   mcp: McpStore
+  newProjects: NewProjects
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
@@ -96,6 +99,13 @@ function rememberProject(context: IpcContext, root: string): void {
   }
 }
 
+/** Each open gets a number when it is requested, so a new folder that took a while does not replace a later choice. */
+let lastRequested = 0
+/** The highest number of an open that succeeded. */
+let lastOpened = 0
+/** The opens that still run. None of them rejects. */
+const runningOpens = new Set<Promise<ProjectOpenResult>>()
+
 export async function openProjectPath(
   context: IpcContext,
   path: unknown
@@ -103,13 +113,26 @@ export async function openProjectPath(
   if (typeof path !== 'string' || path.trim().length === 0 || !isAbsolute(path)) {
     return fail('Choose a folder on disk.')
   }
+  const opening = askHostToOpen(context, path)
+  runningOpens.add(opening)
+  const result = await opening
+  runningOpens.delete(opening)
+  return result
+}
 
+async function askHostToOpen(context: IpcContext, path: string): Promise<ProjectOpenResult> {
+  lastRequested += 1
+  const request = lastRequested
+  const remember = (root: string): void => {
+    lastOpened = Math.max(lastOpened, request)
+    rememberProject(context, root)
+  }
   try {
-    const result = await context.host.openProject(path, (root) => rememberProject(context, root))
+    const result = await context.host.openProject(path, remember)
     if (!result.ok) {
       return fail(result.error)
     }
-    rememberProject(context, result.root)
+    remember(result.root)
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
@@ -150,6 +173,84 @@ export function registerIpc(context: IpcContext): void {
       return fail('Choose a recent project.')
     }
     return openProjectPath(context, path)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.startRecents, () => recentProjects(context.userDataDir))
+
+  ipcMain.handle(IPC_CHANNELS.startForget, (_event, path: unknown) => {
+    if (typeof path === 'string') {
+      forgetRecentProject(context.userDataDir, path)
+    }
+    return recentProjects(context.userDataDir)
+  })
+
+  const { newProjects } = context
+  ipcMain.handle(IPC_CHANNELS.startFolder, () => newProjects.folder())
+
+  ipcMain.handle(IPC_CHANNELS.startPickFolder, async () => {
+    const window = context.getWindow()
+    const options: OpenDialogOptions = {
+      title: 'Choose where new projects go',
+      properties: ['openDirectory', 'createDirectory']
+    }
+    const { canceled, filePaths } = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    if (!canceled && filePaths[0]) {
+      newProjects.setFolder(filePaths[0])
+    }
+    return newProjects.folder()
+  })
+
+  ipcMain.handle(IPC_CHANNELS.startPlan, (_event, name: unknown) => newProjects.plan(name))
+
+  const openCreated = async (make: () => Promise<NewFolderResult>): Promise<ProjectOpenResult> => {
+    const requestedBefore = lastRequested
+    const made = await make()
+    if (!made.ok) {
+      return made
+    }
+    while (runningOpens.size > 0) {
+      await Promise.all(runningOpens)
+    }
+    if (lastOpened > requestedBefore) {
+      // The window clears its notice when a project opens, so the answer of that open has to go out first.
+      await new Promise((resolve) => setImmediate(resolve))
+      return fail(`${made.path} was created, but not opened, because you chose another project in the meantime.`)
+    }
+    const opened = await openProjectPath(context, made.path)
+    return opened.ok || opened.canceled
+      ? opened
+      : fail(`${made.path} was created, but it could not be opened. ${opened.error}`)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.startCreate, (_event, path: unknown) => openCreated(() => newProjects.create(path)))
+
+  ipcMain.handle(IPC_CHANNELS.startClone, (_event, address: unknown, path: unknown) => {
+    const report = (progress: CloneProgress): void =>
+      context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
+    return openCreated(async () => {
+      const made = await newProjects.clone(address, path, report)
+      if (made.ok) {
+        report({ step: 'Opening the project', percent: null, cloned: true })
+      }
+      return made
+    })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.startCancelClone, () => newProjects.cancel())
+
+  ipcMain.handle(IPC_CHANNELS.startSample, () => openCreated(newProjects.sample))
+
+  ipcMain.handle(IPC_CHANNELS.startOpenDropped, async (_event, path: unknown) => {
+    const isFolder =
+      typeof path === 'string' &&
+      isAbsolute(path) &&
+      (await stat(path).then(
+        (found) => found.isDirectory(),
+        () => false
+      ))
+    return isFolder ? openProjectPath(context, path) : fail('Drop a folder to open it as a project.')
   })
 
   ipcMain.handle(IPC_CHANNELS.projectGet, async (): Promise<ProjectSnapshot> => {

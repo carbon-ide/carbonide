@@ -1,13 +1,12 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { AGENT_TAG, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot, type ProcessTree } from '../process-tree'
+import { REMEMBER_WAIT_MS } from '../stop-times'
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
 /** How often a wait for the end of all agents checks whether going on is of any use. */
 const REFUSED_CHECK_MS = 50
-/** Shorter than the wait for SIGKILL of every agent, so SIGTERM still comes first. */
-const REMEMBER_WAIT_MS = 1000
 
 export type AgentProcess = {
   child: ChildProcess

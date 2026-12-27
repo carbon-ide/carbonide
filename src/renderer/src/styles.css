@@ -2127,6 +2127,410 @@ body,
   margin: auto;
 }
 
+.start-screen {
+  flex: 1;
+  box-sizing: border-box;
+  min-height: 0;
+  /* The same place as in a window of 1000px, and closer to the top in a small one. */
+  padding: min(149px, 14.9vh) 24px 40px;
+  overflow-y: auto;
+}
+
+.start-screen--dragged {
+  background: var(--color-raised-background);
+}
+
+.start-screen__column {
+  width: 720px;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.start-screen__title {
+  margin: 0 0 24px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+}
+
+.start-screen__prompt {
+  color: var(--color-function);
+}
+
+.start-composer {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-card-background);
+}
+
+.start-composer:focus-within:has(.start-composer__input:focus) {
+  border-color: var(--color-function);
+}
+
+.start-composer__body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 83px;
+  padding: 14px 15px 6px;
+}
+
+.start-composer__input {
+  flex: 1;
+  field-sizing: content;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  max-height: 240px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.start-composer__input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.start-screen__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__path {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.start-screen__problem {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.start-composer__footer {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 43px;
+  padding: 0 11px 0 15px;
+  border-top: 1px solid var(--color-border);
+}
+
+.start-composer__footer .ui-select {
+  width: auto;
+  min-width: 0;
+}
+
+/* The value says what it is, so the label is only for a screen reader. */
+.start-composer__footer .ui-select__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.start-composer__footer .ui-select__trigger {
+  gap: 5px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  font-size: 12px;
+}
+
+.start-composer__footer .ui-select__trigger:hover:not(:disabled):not(:focus-visible) {
+  background: transparent;
+  color: var(--color-function);
+}
+
+.start-composer__footer .ui-select__trigger:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 3px;
+}
+
+.start-composer__footer .ui-select__value,
+.start-composer__footer .ui-select__placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-composer__footer .ui-select__list {
+  z-index: 10;
+  right: auto;
+  left: -9px;
+  min-width: 160px;
+  max-width: 480px;
+  width: max-content;
+}
+
+.start-composer__send {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: var(--color-button);
+  color: var(--color-button-text);
+  cursor: pointer;
+}
+
+.start-composer__send:hover:not([aria-disabled='true']) {
+  background: var(--button-hover);
+}
+
+.start-composer__send:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.start-composer__send[aria-disabled='true'],
+.start-recent[aria-disabled='true'] {
+  cursor: default;
+}
+
+.start-screen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.start-screen__button.ui-button {
+  min-height: 26px;
+  padding: 0 11px;
+  background: var(--color-card-background);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.start-screen__button.ui-button:hover:not([aria-disabled='true']) {
+  background: var(--color-raised-background);
+}
+
+.start-screen__button.ui-button[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.start-screen__work {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__progress {
+  width: 160px;
+  height: 6px;
+  accent-color: var(--color-function);
+}
+
+.start-screen__lists {
+  display: grid;
+  grid-template-columns: minmax(0, 380px) minmax(0, 290px);
+  gap: 50px;
+  margin-top: 53px;
+}
+
+.start-screen__heading {
+  margin: 0 0 7px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.start-screen__runs {
+  margin-top: 32px;
+  overflow-wrap: anywhere;
+}
+
+.start-screen__runs > summary {
+  cursor: pointer;
+}
+
+.start-screen__runs > .product-shell__run + .product-shell__run {
+  margin-top: 24px;
+}
+
+.start-screen__recents,
+.start-screen__agents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  outline: none;
+  list-style: none;
+}
+
+/* The rows are wider than the text above them, so the names stand below it. */
+.start-screen__recents {
+  margin: 0 -10px;
+}
+
+.start-recent {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.start-recent svg {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.start-recent--missing {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.start-recent__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The first one is marked until the pointer or the keys are at another one. */
+.start-recent:hover,
+.start-recent:focus-visible,
+.start-screen__recents:not(:hover, :focus-within) > li:first-child > .start-recent {
+  background: var(--color-raised-background);
+}
+
+.start-recent:focus-visible {
+  outline: 1px solid var(--color-function);
+}
+
+.start-agent {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  font-size: 12px;
+}
+
+.start-state {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 7px;
+  align-items: center;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.start-state--review,
+.start-state--working {
+  color: var(--color-text);
+}
+
+.start-state--review::before,
+.start-state--working::before,
+.start-state--connected::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  content: '';
+}
+
+.start-state--review::before {
+  background: var(--color-needs-you);
+}
+
+.start-state--working::before {
+  background: var(--color-function);
+}
+
+.start-state--connected::before {
+  background: var(--color-string);
+}
+
+.start-screen__empty,
+.start-screen__note,
+.start-screen__steps {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__empty {
+  padding: 10px 0;
+}
+
+.start-screen__note {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+
+.start-screen__steps {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.start-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.start-clone .ui-field {
+  width: 100%;
+}
+
+.start-clone__folder {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.start-clone .start-screen__hint {
+  min-height: 36px;
+}
+
 /* It fills the gap between two panels. */
 .panel-edge {
   position: relative;

@@ -44,6 +44,7 @@ export const MagnifyingGlassIcon = lineIcon('M12 7A5 5 0 1 1 2 7A5 5 0 1 1 12 7Z
 export const CheckIcon = lineIcon('M2.5 8.5L6 12L13.5 4.5')
 export const CaretDownIcon = lineIcon('M3.5 6L8 10.5L12.5 6')
 export const CaretRightIcon = lineIcon('M6 3.5L10.5 8L6 12.5')
+export const ArrowUpIcon = lineIcon('M8 13V3M3.8 7.2L8 3L12.2 7.2')
 export const CircleIcon = lineIcon(CIRCLE)
 export const CheckCircleIcon = lineIcon(`${CIRCLE}M5.2 8.3L7.2 10.3L10.8 6.2`)
 export const XCircleIcon = lineIcon(`${CIRCLE}M6 6L10 10M10 6L6 10`)

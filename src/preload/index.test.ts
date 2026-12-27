@@ -97,6 +97,14 @@ describe('exposeCarbonideApi', () => {
     )
   })
 
+  it('reads the path of a dropped folder itself, so a page cannot name one', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().start.openDropped({ name: 'shop', path: '/etc' } as unknown as File)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.startOpenDropped, '/tmp/shop')
+  })
+
   it('passes the project root and the folder of the question on skills changes', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

@@ -68,6 +68,7 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import type { StartApi } from './start'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 import type { WorkspaceApi, WorkspaceCall, WorkspaceResult } from './workspace'
@@ -135,6 +136,17 @@ export const IPC_CHANNELS = {
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
+  startRecents: 'carbonide:start:recents',
+  startForget: 'carbonide:start:forget',
+  startFolder: 'carbonide:start:folder',
+  startPickFolder: 'carbonide:start:pick-folder',
+  startPlan: 'carbonide:start:plan',
+  startCreate: 'carbonide:start:create',
+  startClone: 'carbonide:start:clone',
+  startCancelClone: 'carbonide:start:cancel-clone',
+  startCloneProgress: 'carbonide:start:clone-progress',
+  startSample: 'carbonide:start:sample',
+  startOpenDropped: 'carbonide:start:open-dropped',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
   themeCurrent: 'carbonide:theme:current',
@@ -270,6 +282,10 @@ export type CarbonideSettings = {
   composer: ChatSettings
   lastProjectPath: string | null
   recentProjects: string[]
+  /** When each recent project was last opened, in milliseconds, by path. */
+  projectsOpenedAt: Record<string, number>
+  /** Where new project folders go. Null until the user chose a place. */
+  newProjectsFolder: string | null
   windowBounds: WindowBounds | null
   chat: ChatPreferences
   chatView: ChatViewPreferences
@@ -358,6 +374,7 @@ export type CarbonideApi = {
     recents: () => Promise<string[]>
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
   }
+  start: StartApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
@@ -556,6 +573,8 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
+  projectsOpenedAt: {},
+  newProjectsFolder: null,
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
@@ -614,6 +633,11 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
 function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
   const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
   return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
+}
+
+function readTimes(value: unknown): Record<string, number> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(entries.filter((entry): entry is [string, number] => Number.isFinite(entry[1])))
 }
 
 export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
@@ -822,6 +846,9 @@ export function parseSettings(value: unknown): CarbonideSettings {
     recentProjects: Array.isArray(raw.recentProjects)
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
+    projectsOpenedAt: readTimes(raw.projectsOpenedAt),
+    newProjectsFolder:
+      typeof raw.newProjectsFolder === 'string' && raw.newProjectsFolder.length > 0 ? raw.newProjectsFolder : null,
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },

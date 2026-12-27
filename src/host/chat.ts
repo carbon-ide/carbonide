@@ -62,6 +62,7 @@ import {
 } from './handoff'
 import { createMcpApps } from './mcp-apps'
 import { connectMcp, type ConnectMcp } from './mcp-client'
+import { isNewRepository, isNextProject } from './compilers/next/project'
 import { canonicalRoot } from './project-teardown'
 import { isSameFolder, type FolderIdentity } from './run-files'
 import { buildVisual, type VisualInput } from './visuals'
@@ -119,6 +120,8 @@ type Setup = {
   project: ProjectSetup
   /** The MCP servers and the hidden skills from the settings of Carbonide. */
   settings: string
+  /** The agent was told to build a Next.js app. */
+  askedForNext: boolean
 }
 
 type Question = Extract<AdapterEvent, { type: 'question' }>
@@ -273,6 +276,22 @@ function projectNote(changed: string[]): string {
 
 function failed(error: string): { ok: false; error: string } {
   return { ok: false, error }
+}
+
+/** Without this, the agent can choose something that Carbonide refuses to open after the user accepts it. */
+const NEW_PROJECT_NOTE = [
+  '<carbonide_note>',
+  'This project is not a Next.js app yet. Carbonide only opens Next.js apps, so build this as a Next.js app.',
+  'Put its package.json, with next in the dependencies, in the root of the project and not in a subfolder.',
+  '</carbonide_note>'
+].join('\n')
+
+/** A command such as `/review`, and not a message that begins with a path such as `/home/me/spec.md`. */
+const COMMAND = /^\/[^\s/]+(?:\s|$)/
+
+/** The project has no code, and neither the project nor the edits in the copy make it a Next.js app. */
+function lacksNextApp(root: string, copy: string): boolean {
+  return isNewRepository(root) && (isNewRepository(copy) || !isNextProject(copy))
 }
 
 /** The message as the user sees it, for a session that goes on without the earlier one. */
@@ -777,6 +796,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
     }
+    const knowsNext = resuming && previous.setup.askedForNext
+    // Text after a command would become a part of that command, so the next message gets the note instead.
+    const asksForNext = !knowsNext && !COMMAND.test(prompt) && lacksNextApp(chat.root, run.cwd)
+    if (asksForNext) {
+      text = `${text}\n\n${NEW_PROJECT_NOTE}`
+    }
     // After a restart of the host the history can lack the request too, and a later handoff needs it.
     const recorded = chat.history.some(({ role, text }) => role === 'user' && text === original)
     const visible = visibleMessage(
@@ -793,7 +818,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       agent: agentSetup(provider, run.cwd, home, chat.root),
       // A new session in the same copy still lacks what changed in the project, so the next turn has to say so.
       project: handingOff && run.reused && previous ? previous.setup.project : offered,
-      settings: settingsKey(request)
+      settings: settingsKey(request),
+      askedForNext: knowsNext || asksForNext
     }
     const settingsChanged = resuming && previous.setup.settings !== setup.settings
     const reloaded = resuming && (settingsChanged || previous.setup.agent !== setup.agent)
