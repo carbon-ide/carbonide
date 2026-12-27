@@ -141,6 +141,15 @@ Carbonide never deletes or replaces a line that a person wrote. Such a line move
 
 A card shows the brief, or else the first sentence of the doc comment, or else the code snippet. It says "Brief out of date" or "No brief" once the code has been unchanged for 30 seconds. A brief that was missing all along is only marked after its file changes or git moves HEAD, for example with a commit, checkout or pull. Briefs in a brief file that cannot be read are not marked as missing, and a brief whose code cannot be read, or whose old code git failed to give, is not marked as out of date. If the brief was already marked when its code became unreadable, the mark stays. This does not hold for groups: when part of the project cannot be read, the mark of a group can be wrong for a while. Nothing is marked while git is in the middle of an update, and marks never start an agent.
 
+The bar above the canvas has the actions for briefs. They wait while git is in the middle of an update.
+
+- **Ask agent.** One action asks for the brief of the focused card, and another for everything that is missing or out of date on the canvas, with the count. On the app canvas that is the whole project, so this also fills a new one. The request goes to the open chat, and waits there while the agent works. Without a conversation, Carbonide first offers to start one. Without the brief skills, it first offers to add them. When no agent is ready, there is nothing to ask, and the briefs keep their marks.
+- **What is sent.** The request names the skill, the files, and the symbols that need a brief, and for a feature or capability its member files. It has paths and names, and never code. It names at most 20 files, features and capabilities, the focused one first. Asking again covers the next ones. A line that a person wrote is never in a request.
+- **The result.** The agent works in its own copy, so the briefs change and the marks go away only when you accept. A conversation whose edits are not accepted or discarded yet goes on in its earlier copy. If that copy is from before the skills were added, the agent is told to say so and change nothing.
+- **Still correct.** This keeps an out-of-date line as it is and drops its mark. It needs no agent, and it also works for a line that a person wrote.
+
+`src/shared/brief-request.ts` writes the request.
+
 `src/host/briefs/format.ts` holds the file format, the hashes and the rules. It must stay free of Electron and TypeScript parser imports, because the agents' script is built from it.
 
 Two skills tell coding agents how to write briefs. `.carbon/skills/update` is for after an edit, and `.carbon/skills/initialize` fills missing and stale briefs. Both save through `.carbon/skills/update/scripts/briefs.mjs`, which has no dependencies. `briefs.mjs status <files>` lists the version and saved briefs of each file, and `briefs.mjs write <draft.json>` checks a draft and saves it. Carbonide never runs this script. It is built from `src/host/briefs/script.ts`, so run `npm run build:skills` and commit the result after changing the brief code. A test fails when it is out of date.
