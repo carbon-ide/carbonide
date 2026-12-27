@@ -10,6 +10,8 @@ type Listed = (error: Error | null, stdout: string) => void
 /** How long each list takes, in order. The last one counts for all later lists. */
 let listTimes: number[] = []
 let listed = ''
+/** The number of the program that makes the list. */
+let listerPid = 999_999
 /** The arguments of each taskkill. */
 let taskkills: string[][] = []
 /** How long it takes until taskkill turns out to be blocked, or null when it can run. */
@@ -27,7 +29,7 @@ vi.mock('node:child_process', async (original) => ({
           : done(null, listed),
       Math.min(time, timeout)
     )
-    return { pid: 999_999 }
+    return { pid: listerPid }
   }) as unknown as typeof execFile,
   // Stands in for taskkill, which ends nothing here.
   spawn: (_command: string, args: string[]) => {
@@ -52,6 +54,7 @@ const TARGET ={ roots: [{ pid: 501, startedAt: 0 }], tags: [] }
 describe('ending processes where the list is made by a program', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    listerPid = 999_999
     taskkills = []
     taskkillFailsAfter = null
     Object.defineProperty(process, 'platform', { value: 'darwin' })
@@ -262,6 +265,16 @@ describe('ending processes where the list is made by a program', () => {
     const target = { roots: [{ pid: 501, startedAt: 1000 }], tags: [] }
     await expect(result(endProcesses(target, 5000))).resolves.toBe('running')
     expect(taskkills).toEqual([])
+    expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
+  })
+
+  it('still finds the child of a root whose number the list program has, but not the console of that program', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    listerPid = 501
+    listed = ['4 0 500', '501 4 60000', '502 501 2000', '503 501 60000'].join('\n')
+    listTimes = [1000]
+    const target = { roots: [{ pid: 501, startedAt: 1000, ended: true }], tags: [] }
+    await expect(result(endProcesses(target, 5000))).resolves.toBe('running')
     expect(vi.mocked(process.kill).mock.calls).toEqual([[502, 'SIGTERM'], [502, 'SIGKILL']])
   })
 

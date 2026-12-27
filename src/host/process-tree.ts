@@ -177,8 +177,13 @@ function listProcesses(tags: string[], timeoutMs: number): Promise<ProcessEntry[
             return
           }
           const entries = error ? [] : windows ? parseWindowsList(stdout) : parsePs(stdout, tags)
-          // The list also contains the program that made it, and on Windows the console of that program.
-          const others = entries.filter(({ pid, parent }) => pid !== lister.pid && parent !== lister.pid)
+          // The list also contains the program that made it, and on Windows the console of that program. What started
+          // before that program belongs to an earlier one with the same number, which can be a root.
+          const listerStart = entries.find(({ pid }) => pid === lister.pid)?.startedAt
+          const others = entries.filter(({ pid, parent, startedAt }) => {
+            const older = startedAt !== null && listerStart != null && startedAt < listerStart
+            return pid !== lister.pid && (parent !== lister.pid || older)
+          })
           resolve(others.length > 0 ? others : null)
         }
       )
