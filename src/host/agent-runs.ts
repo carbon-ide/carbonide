@@ -177,6 +177,8 @@ type RunRecord = {
   settled: 'accepted' | 'discarded' | null
   /** Why the isolated copy of an accepted run is kept. Only the user removes it then. */
   keptCopy: keyof typeof KEPT_COPY | null
+  /** The name of the checkpoint refs that stayed in the user's repository. The run is listed until the user read that. */
+  keptRefs: string | null
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
@@ -1452,6 +1454,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       starting: raw.starting === true,
       settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
       keptCopy: raw.keptCopy === 'newer' || raw.keptCopy === 'unchecked' ? raw.keptCopy : null,
+      keptRefs: typeof raw.keptRefs === 'string' ? raw.keptRefs : null,
       trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
         ? raw.trackedIgnoredAtStart
         : [],
@@ -1515,21 +1518,25 @@ function removeLeftover(runsDir: string, name: string): void {
   }
 }
 
-/** Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. */
+/**
+ * Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. The checkpoint
+ * refs must be gone before.
+ */
 function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false): void {
   const runDir = runDirFor(runsDir, record)
   if (!isInside(runsDir, runDir)) {
     throw new Error('That agent run record is not valid.')
   }
   if (record.isolation === 'worktree' && record.gitRoot && record.worktreeRoot && isInside(runDir, record.worktreeRoot)) {
-    removeCheckpointRefs(record.gitRoot, record.id)
     removeRegisteredWorktree(record.gitRoot, record.worktreeRoot)
   }
   if (!existsSync(runDir)) {
     return
   }
   for (const name of readdirSync(runDir)) {
-    if (name === META_NAME || (keepRecord && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name))) {
+    // A discarded run has no backups any more, so its Accept has nothing left to say.
+    const isAcceptState = record.settled !== 'discarded' && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name)
+    if (name === META_NAME || (keepRecord && isAcceptState)) {
       continue
     }
     rmSync(join(runDir, name), { recursive: true, force: true })
@@ -1641,10 +1648,13 @@ function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyL
   const backups = record.accept?.backups ?? []
   const keptCopy = keptCopyText(record)
   const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
+  const refsText = record.keptRefs
+    ? ` The checkpoints under ${record.keptRefs} stay in the repository ${record.gitRoot}, because its git config can define a hook. Carbonide does not remove them later.`
+    : ''
   if (record.settled === 'accepted') {
-    warning = `The edits were applied.${copyText}`
+    warning = `The edits were applied.${copyText}${refsText}`
   } else if (record.settled === 'discarded') {
-    warning = `This run was discarded.${copyText}`
+    warning = `This run was discarded.${copyText}${refsText}`
   } else if (record.acceptUnreadable) {
     warning = mergeWarning(warning, ACCEPT_UNREADABLE[record.acceptUnreadable])
   } else if (isAccepting(record)) {
@@ -1685,6 +1695,7 @@ function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyL
     settled: record.settled,
     copyLeft: copyLeft || keptCopy !== null,
     ...(keptCopy ? { copyKept: true } : {}),
+    ...(record.keptRefs ? { refsKept: true } : {}),
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing,
     ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {}),
@@ -1921,7 +1932,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /**
    * Removes the isolated copy, unless it holds edits that were not accepted. An accepted run with such a copy, or with
-   * backups, stays listed until the user dismisses it.
+   * backups, stays listed until the user dismisses it. So does every run whose checkpoint refs could not be removed.
    */
   function removeSettled(record: RunRecord, dismissed = false): void {
     if (!dismissed && keptCopyText(record) !== null) {
@@ -1941,9 +1952,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         rmSync(backups, { recursive: true, force: true })
       }
     }
-    const keep = record.settled === 'accepted' && !dismissed && Boolean(record.accept?.backups.length)
+    // Only a dismissal after the run said that refs stay takes it out of the list.
+    const isRead = dismissed && record.keptRefs !== null
+    if (record.keptRefs === null && record.isolation === 'worktree' && record.gitRoot) {
+      record.keptRefs = removeCheckpointRefs(record.gitRoot, record.id)
+      if (record.keptRefs !== null) {
+        try {
+          persist(record)
+        } catch {
+          // The run still says it until the next launch.
+        }
+      }
+    }
+    const hasBackups = record.settled === 'accepted' && !dismissed && Boolean(record.accept?.backups.length)
+    const keep = hasBackups || (record.keptRefs !== null && !isRead)
     removeWorktree(runsDir, record, keep)
     copiesLeft.delete(record.id)
+    if (record.settled === 'discarded') {
+      record.accept = null
+    }
     if (!keep) {
       runs.delete(record.id)
     }
@@ -2112,6 +2139,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         starting: true,
         settled: null,
         keptCopy: null,
+        keptRefs: null,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,

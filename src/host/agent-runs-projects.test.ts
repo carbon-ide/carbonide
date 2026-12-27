@@ -13,7 +13,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { GIT_MISSING_WARNING } from '../shared/agent-runs'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, folderBytes, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
@@ -875,21 +875,25 @@ describe('agent runs in unusual projects', () => {
     }
   )
 
-  it('discards a run without deleting its checkpoints while the project has a hook in its git config', () => {
-    const project = initGitProject('hooked-discard')
-    const { host, id, cwd, workspace, checkpoints } = openCheckpoints(project)
+  it.each(['discard', 'accept'] as const)('says which checkpoints stay after %s when the git config has a hook', (action) => {
+    const project = initGitProject(`hooked-${action}`)
+    const { host, runsDir, id, cwd, workspace, checkpoints } = openCheckpoints(project)
     expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
     expect(host.stop(id).ok).toBe(true)
     git(project, ['config', 'hook.demo.event', 'reference-transaction'])
     git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
-    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined)
-    try {
-      expect(host.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
-      expect(logged.mock.calls).toEqual([[expect.stringContaining(`refs/carbonide/checkpoints/${id} were kept`)]])
-    } finally {
-      logged.mockRestore()
-    }
+    const result = action === 'discard' ? host.discard(id, false, undefined, project) : host.accept(id, project)
+    expect(result.ok).toBe(true)
     expect(existsSync(cwd)).toBe(false)
+    // A restart keeps the message too.
+    const restarted = createAgentRunHost({ runsDir })
+    for (const [run] of [host.list(), restarted.list()]) {
+      expect(run).toMatchObject({ settled: `${action}ed`, copyLeft: false, refsKept: true, backups: [] })
+      expect(run?.warning).toContain(`refs/carbonide/checkpoints/${id} stay in the repository`)
+    }
+    expect(restarted.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
+    expect(restarted.list()).toEqual([])
+    expect(createAgentRunHost({ runsDir }).list()).toEqual([])
     expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${id}/first`)
   })
 

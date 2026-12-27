@@ -51,6 +51,8 @@ export function RunReview({
   const [commenting, setCommenting] = useState<string | null>(null)
   const copyQuestion = run.copyKept ? question : undefined
   const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
+  /** Only the message about the refs is left of the run. */
+  const keptForRefs = run.settled !== null && run.refsKept === true && !run.copyLeft && !keptForBackups
   return (
     <section className="product-shell__run" aria-label="Agent run review">
       {run.warning ? (
@@ -59,7 +61,7 @@ export function RunReview({
         </p>
       ) : null}
       <p className="product-shell__run-project">{run.projectRoot}</p>
-      {keptForBackups && !run.copyLeft ? null : <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>}
+      {keptForRefs || (keptForBackups && !run.copyLeft) ? null : <p className="product-shell__run-copy">Isolated copy: {run.cwd}</p>}
       <p className="product-shell__run-copy">
         {keptForBackups
           ? run.copyLeft
@@ -68,7 +70,9 @@ export function RunReview({
           : run.settled
             ? run.copyKept
               ? `This run is finished. Its isolated copy stays until you remove it.${run.backups.length > 0 ? ' Removing it keeps the backups.' : ''}`
-              : 'This run is finished. Remove the isolated copy.'
+              : keptForRefs
+                ? 'This run is finished. Dismissing this message keeps the checkpoints.'
+                : 'This run is finished. Remove the isolated copy.'
             : run.status === 'running'
               ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'
               : run.acceptUnreadable
@@ -128,12 +132,12 @@ export function RunReview({
           </Button>
         )}
         <Button
-          kind={keptForBackups ? 'secondary' : 'danger'}
+          kind={keptForBackups || keptForRefs ? 'secondary' : 'danger'}
           size="small"
           disabled={busy}
           onClick={() => onAction('discard', copyQuestion !== undefined)}
         >
-          {keptForBackups ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
+          {keptForBackups || keptForRefs ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
         </Button>
       </div>
     </section>

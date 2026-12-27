@@ -2616,6 +2616,16 @@ describe('ProductWindow', () => {
       expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-1', false, undefined)
     })
 
+    it('says which checkpoints stay until the user dismisses that', async () => {
+      const warning = 'The edits were applied. The checkpoints under refs/carbonide/checkpoints/run-1 stay.'
+      const kept = { ...run, settled: 'accepted' as const, refsKept: true, warning, changed: [], changes: [] }
+      await showRuns([kept])
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(review).toHaveTextContent(warning)
+      expect(review).not.toHaveTextContent('Isolated copy')
+      expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual(['Dismiss'])
+    })
+
     it('says that dismissing also removes an isolated copy that is still there', async () => {
       await showRuns([{ ...run, settled: 'accepted', copyLeft: true, backups: ['a.txt'], changed: [], changes: [] }])
       const review = await screen.findByRole('region', { name: 'Agent run review' })
