@@ -56,7 +56,7 @@ type DiskText = { text: string; hash: string }
 
 export type WorkspaceHost = {
   handle: (call: WorkspaceCall) => WorkspaceResult
-  /** The files of a run where the user has to choose a text. */
+  /** The files of a run where the user has to choose a text. None for a run of another project. */
   conflicts: (runId: string) => EditConflict[]
   /** The agent of a run has stopped, so edits that are still in the files need no check any more. */
   turnEnded: (runId: string) => EditConflict[]
@@ -495,7 +495,8 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
         return failed(error, 'The files of this run could not be read.')
       }
     },
-    conflicts,
+    conflicts: (runId) => (runFor(runId) ? conflicts(runId) : []),
+    // A turn can also end after another project was opened, and the edits of its run have to stay correct.
     turnEnded: (runId) => {
       const open = conflicts(runId)
       const edited = edits.get(runId)

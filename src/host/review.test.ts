@@ -652,6 +652,36 @@ describe('the files of a run', () => {
     expect(readFileSync(join(root, 'list.txt'), 'utf8')).toBe('user\nb\nc\nagent\n')
   })
 
+  it('does not name the files of a conflict while another project is open', async () => {
+    let finish: (() => void) | undefined
+    const agent = scripted(async (context) => {
+      say(context, 'Working')
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      writeFileSync(join(context.cwd, PAGE), page('agent'))
+    })
+    const { root, send, started, call, waitFor, request, runs } = await openReview(agent)
+    await send('Work')
+    const { runId } = started()
+    const read = await call('read', { runId, path: PAGE })
+    await call('save', { runId, path: PAGE, text: page('user'), base: read.ok ? read.file.hash : '' })
+    finish?.()
+    await waitFor('session.ended')
+    await runs()
+
+    await request({ type: 'project.open', path: initGitProject('two') })
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
+      type: 'agent-run.rejected',
+      error: 'Open the project that this run belongs to before accepting.'
+    })
+    await request({ type: 'project.open', path: root })
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({
+      type: 'agent-run.rejected',
+      error: expect.stringContaining(`both changed ${PAGE}`)
+    })
+  })
+
   it.skipIf(!canCreateSymlink()).each([
     ['a link', 'Keep the text of the agent', 'agent\n'],
     ['a folder', 'Leave it deleted', null]
