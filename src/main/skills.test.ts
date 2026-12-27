@@ -99,7 +99,7 @@ describe('skills IPC', () => {
     host.removeSkills.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
     registerIpc({
       userDataDir: person,
-      host: host as unknown as HostRuntime,
+      host: { ...host, provideChatSetup: () => undefined } as unknown as HostRuntime,
       getWindow: () => null,
       mcp: testStore(person),
       themes: { state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }), settingsChanged: vi.fn() }
