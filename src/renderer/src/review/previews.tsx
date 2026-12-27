@@ -37,8 +37,11 @@ function inline(text: string): ReactNode[] {
 const LIST_ITEM = /^\s*(?:[-*+]|(\d+)[.)])\s+(.*)$/
 const BLOCK_START = /^(?:#{1,6}\s|\s*(?:```|~~~)|>|\s*(?:[-*+]|\d+[.)])\s|(?:[-*_]\s*){3,}$)/
 
+/** A small file can have thousands of quotes in each other. Below this depth they show as plain text. */
+const MAX_QUOTE_DEPTH = 20
+
 /** The common parts of Markdown as elements, so nothing in a file can become markup of the app. */
-export function Markdown({ text }: { text: string }): ReactElement {
+export function Markdown({ text, depth = 0 }: { text: string; depth?: number }): ReactElement {
   const lines = text.split(/\r?\n/)
   const blocks: ReactNode[] = []
   let at = 0
@@ -70,10 +73,12 @@ export function Markdown({ text }: { text: string }): ReactElement {
       at += 1
       blocks.push(<hr key={key} />)
     } else if (line.startsWith('>')) {
-      const quote = take((entry) => entry.startsWith('>')).map((entry) => entry.replace(/^>\s?/, ''))
+      const quote = take((entry) => entry.startsWith('>'))
+        .map((entry) => entry.replace(/^>\s?/, ''))
+        .join('\n')
       blocks.push(
         <blockquote key={key}>
-          <Markdown text={quote.join('\n')} />
+          {depth + 1 < MAX_QUOTE_DEPTH ? <Markdown text={quote} depth={depth + 1} /> : quote}
         </blockquote>
       )
     } else if (LIST_ITEM.test(line)) {
