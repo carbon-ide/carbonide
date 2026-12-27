@@ -10,6 +10,22 @@ import { useLoaded } from './useLoaded'
 
 /** A longer file shows the rest only when the user asks, or when the search finds something in it. */
 const MAX_ROWS = 1000
+/** How many rows all files together draw at first. The files after that start closed, and the user can open each one. */
+const MAX_OPEN_ROWS = 5000
+
+/** The first files, for as long as their rows fit into the limit. */
+function filesToOpen(files: Array<{ file: DiffFile; hunks: DiffHunk[] }>): Set<string> {
+  let total = 0
+  const open = new Set<string>()
+  for (const { file, hunks } of files) {
+    total += Math.min(MAX_ROWS, hunks.reduce((sum, { lines }) => sum + lines.length + 1, 0))
+    if (total > MAX_OPEN_ROWS) {
+      break
+    }
+    open.add(file.path)
+  }
+  return open
+}
 
 /** A message of the thread whose changes can be shown. */
 export type ReviewTurn = { checkpointId: string; label: string }
@@ -304,6 +320,7 @@ export function ChangesView({
     () => (result?.ok ? result.files.map((file) => ({ file, hunks: parsePatch(file.patch ?? '') })) : []),
     [result]
   )
+  const startsOpen = useMemo(() => filesToOpen(files), [files])
 
   const query = text.trim().toLowerCase()
   const found = useMemo(
@@ -325,7 +342,8 @@ export function ChangesView({
     }
   }, [current])
 
-  const isOpen = (path: string): boolean => current?.path === path || (toggled[path] ?? !view.collapsed)
+  const isOpen = (path: string): boolean =>
+    current?.path === path || (toggled[path] ?? (!view.collapsed && startsOpen.has(path)))
 
   return (
     <div className="review__view" ref={body}>
@@ -385,6 +403,9 @@ export function ChangesView({
         </p>
       ) : null}
       {result?.ok && files.length === 0 ? <p className="chat-rail__weak">No changes.</p> : null}
+      {!view.collapsed && startsOpen.size < files.length ? (
+        <p className="chat-rail__weak">{`There are many changes, so only the first ${startsOpen.size} files start open.`}</p>
+      ) : null}
       {scope && !result ? <p className="chat-rail__weak">Loading changes.</p> : null}
       {!scope && history ? <p className="chat-rail__weak">There are no changes to show yet.</p> : null}
       {files.map(({ file, hunks }) => (

@@ -132,6 +132,28 @@ describe('the changes of a run', () => {
     expect(file('notes.md').getByText('a new note').closest('.is-current')).not.toBeNull()
   })
 
+  it('starts with the later files closed when there are many changes', async () => {
+    const { workspace, user, click } = await setup()
+    const patch =(name: string): string =>
+      `@@ -0,0 +1,2499 @@\n${Array.from({ length: 2499 }, (_, index) => `+${name} ${index + 1}\n`).join('')}`
+    const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g']
+    // Each file draws 1000 rows at first, so five of them fit.
+    const files = names.map((name) => ({ ...NOTES, path: `${name}.txt`, patch: patch(name) }))
+    workspace.diff.mockResolvedValue({ ok: true, files })
+    await click('Open changes')
+    // By text and by attribute, because a search by role takes many seconds among thousands of line buttons.
+    const heads = () => [...document.querySelectorAll('.diff__file-head [aria-expanded]')]
+    expect(heads().map((head) => head.getAttribute('aria-expanded'))).toEqual([
+      ...Array.from({ length: 5 }, () => 'true'),
+      'false',
+      'false'
+    ])
+    expect(document.querySelectorAll('.diff__cell')).toHaveLength(5 * 999)
+    expect(screen.getByText(/only the first 5 files start open/)).toBeInTheDocument()
+    await user.click(screen.getByText('g.txt'))
+    expect(heads().at(-1)).toHaveAttribute('aria-expanded', 'true')
+  })
+
   it('says why the changes cannot be shown', async () => {
     const { workspace, click } = await setup()
     workspace.diff.mockResolvedValue({ ok: false, error: 'That checkpoint no longer exists.' })
