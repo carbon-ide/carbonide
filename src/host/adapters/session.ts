@@ -28,12 +28,13 @@ import { SHUTDOWN_CANCEL_MS } from '../stop-times'
 import { createFakeAdapter } from './fake'
 import { loadProjectInstructions } from './instructions'
 import { detectVendorLogin } from './login'
-import type {
-  AdapterSessionContext,
-  AdapterSessionHandle,
-  AgentAdapter,
-  CommandRunner,
-  SteerResult
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type CommandRunner,
+  type SteerResult
 } from './types'
 
 export type SessionHost = {
@@ -78,7 +79,12 @@ export type SessionHost = {
     requestId: string,
     answer: string
   ) => { ok: true } | { ok: false; error: string }
-  steer: (sessionId: string, text: string, attachments?: AdapterAttachment[]) => Promise<SteerResult>
+  steer: (
+    sessionId: string,
+    text: string,
+    attachments?: AdapterAttachment[],
+    messageId?: string
+  ) => Promise<SteerResult>
   onEvent: (listener: (event: AdapterEvent) => void) => void
   noteProjectChanged: (paths: string[]) => void
   startedSessionCount: () => number
@@ -113,6 +119,7 @@ type SessionRecord = {
 type Turn = Pick<AdapterTurnOptions, 'attachments' | 'plan' | 'goal'> & {
   prompt: string
   compact?: boolean
+  reloaded?: boolean
 }
 
 type LiveSession = SessionRecord & {
@@ -474,6 +481,7 @@ export function createSessionHost(
       attachments: turn.attachments,
       plan: turn.plan,
       goal: turn.goal,
+      reloaded: turn.reloaded,
       mcpServers: record.mcpServers,
       trustProject: record.trustProject,
       signal: live.controller.signal,
@@ -507,7 +515,8 @@ export function createSessionHost(
         return { ok: true, sessionId }
       }
       release(sessionId)
-      publish({ type: 'session.ended', sessionId, reason: 'error', error: message })
+      const pause = error instanceof UsageLimitError ? { usagePause: error.usagePause } : {}
+      publish({ type: 'session.ended', sessionId, reason: 'error', error: message, ...pause })
       return { ok: false, error: message }
     }
   }
@@ -550,7 +559,7 @@ export function createSessionHost(
         return { ok: false, error: 'Wait for the current turn to finish first.' }
       }
       try {
-        await running.handle.setGoal(control.objective)
+        await running.handle.setGoal(control.objective, control.paused)
         return { ok: true }
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The goal could not be changed.') }
@@ -733,7 +742,7 @@ export function createSessionHost(
       live.handle.answerQuestion(requestId, answer)
       return { ok: true }
     },
-    steer: async (sessionId, text, attachments = []) => {
+    steer: async (sessionId, text, attachments = [], messageId) => {
       const live = sessions.get(sessionId)
       if (!live || live.cancelRequested) {
         return { ok: false, error: 'That session is not running.' }
@@ -752,7 +761,7 @@ export function createSessionHost(
         return { ok: false, error: 'That session cannot be steered yet.' }
       }
       try {
-        return await live.handle.steer(text, attachments)
+        return await live.handle.steer(text, attachments, messageId)
       } catch (error) {
         return { ok: false, error: errorMessage(error, 'The adapter could not be steered.') }
       }

@@ -1,18 +1,29 @@
-import { isWiderMode, type AdapterEvent, type AdapterProvider, type PermissionMode } from '../../../shared/adapters'
+import {
+  isWiderMode,
+  type AdapterDescriptor,
+  type AdapterProvider,
+  type PermissionMode
+} from '../../../shared/adapters'
 import {
   END_SENT,
   LINKED_SPEAKERS,
   LINKED_THREAD_INTRO,
   START_SENT,
   answerText,
-  type ChatDelegatedEvent,
+  pathProblem,
   type ChatAgent,
   type ChatApi,
+  type ChatCatalog,
+  type ChatControl,
+  type ChatDelegatedEvent,
   type ChatEvent,
   type ChatMessage,
+  type ChatPrompt,
   type ChatSendResult,
   type ChatStartedEvent,
+  type FilesResult,
   type LeftOutContext,
+  type LeftOutSkill,
   type ModelChoice
 } from '../../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../../shared/folder'
@@ -32,31 +43,87 @@ import {
   type ThreadsApi,
   type ThreadsChange
 } from '../../../shared/threads'
-import { NO_TARGET, agentFor, effectiveMode, namedModels, quoted, type ChatReply, type ChatTarget } from '../chat'
+import {
+  EMPTY_CATALOG,
+  NO_TARGET,
+  agentFor,
+  cannotJoin,
+  draftOfItem,
+  effectiveMode,
+  missing,
+  modeCaution,
+  modelFor,
+  namedModels,
+  newGoalProblem,
+  recipientOf,
+  sentItem,
+  takesSteer,
+  withoutModel,
+  type ChatReply,
+  type ChatTarget,
+  type FollowUp,
+  type PickChoice,
+  type SendMode,
+  type Sender
+} from '../chat'
 import {
   CONTINUE_PROMPT,
   EMPTY_CHAT,
   addFiles,
   applyChatEvent,
+  awaitsSteer,
   endTurn,
   finishAsk,
+  giveBack,
+  markSending,
+  markUnknown,
+  markUrgent,
+  queueRefused,
   refuseTurn,
+  refuseWork,
   removeFile,
+  saveEdit,
+  sendsUrgent,
   startTurn,
+  startWork,
+  staysPaused,
   stopCalls,
+  taken,
+  wholeText,
   withItem,
+  withNotesAfter,
   type ChatAsk,
+  type ChatItem,
+  type ChatRecovery,
   type ChatState,
-  type ChatSubagent
+  type ChatSubagent,
+  type ChatText,
+  type QueuedMessage
 } from '../chatState'
+import {
+  EMPTY_DRAFT as EMPTY_MESSAGE,
+  acceptFiles,
+  draftOf,
+  isEmptyDraft as isEmptyMessage,
+  leftOutNotes,
+  namesUnknownSkill,
+  quoted,
+  threadDraftOf,
+  toMessage,
+  toReply,
+  withChip,
+  type ContextChip,
+  type Draft
+} from '../draft'
 import { readyAgents } from '../modelChoice'
 import {
   SECTIONS,
-  attachmentOf,
   canResumeAtReset,
+  choiceFields,
   choiceOf,
   compareThreads,
   draftPrompt,
+  goesOnFrom,
   hasWork,
   historyOf,
   isPrompt,
@@ -74,6 +141,7 @@ import {
   threadTitle,
   titleFrom,
   withChoice,
+  withMessageIds,
   withoutAttempts,
   type ThreadSection,
   type ThreadStatus
@@ -91,7 +159,21 @@ const LIMIT_GIVE_UP_MS = 30 * 60_000
 const MAX_SAVED_DETAIL = 10_000
 
 const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far are kept in the isolated copy.'
+const GOES_ON_FROM = 'This thread goes on from'
+const CHAT_CLOSED = 'The chat was closed.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
+const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
+
+/** These say something about the agent of a thread, and nothing about a turn that may be over. */
+const WITHOUT_TURN: ReadonlyArray<ChatEvent['event']['type']> = [
+  'warning',
+  'chat.agent',
+  'context-usage',
+  'goal',
+  'instructions',
+  'suggestion',
+  'usage-limits'
+]
 
 /** What only matters while the app runs. */
 type Live = Omit<ChatState, 'items' | 'status'> & {
@@ -120,14 +202,17 @@ export type ThreadsState = {
   subagent: { threadId: string; id: string } | null
   /** The side chat or the subagent takes the place of the open thread. */
   wide: boolean
+  /** How many reads of files are under way for the message of each thread. A message sent now would leave them out. */
+  reading: Record<string, number>
   /** The last action that can still be undone. */
   undo: string | null
   /** What the model picker shows for the open thread. */
   target: ChatTarget
+  /** The files and skills of the project as they were last read. */
+  catalog: ChatCatalog
+  /** The vendors with their models. Null until they answered. */
+  agents: AdapterDescriptor[] | null
 }
-
-/** Where the user goes after a send: nowhere, to a fresh draft, or to the next thread in the list. */
-export type SendMode = 'stay' | 'background' | 'next'
 
 export type ThreadManagerOptions = {
   root: string
@@ -144,6 +229,8 @@ export type ThreadManagerOptions = {
   onLimit: () => OnLimit
   hasTitleModel: () => boolean
   notice: (text: string) => void
+  /** Gets the skills that the host left out, each time the catalog of the project is read. */
+  onLeftOut?: (root: string, skills: LeftOutSkill[]) => void
   /** The host forgot the chats, because another folder was opened. It can be behind the same path. */
   onReleased: () => void
   now?: () => number
@@ -160,8 +247,11 @@ const EMPTY_STATE: ThreadsState = {
   sideId: null,
   subagent: null,
   wide: false,
+  reading: {},
   undo: null,
-  target: NO_TARGET
+  target: NO_TARGET,
+  catalog: EMPTY_CATALOG,
+  agents: null
 }
 
 /** What the rail shows. A thread that is not in `main` or `side` is hidden, also when its id is `openId` or `sideId`. */
@@ -208,11 +298,8 @@ type Turn = {
   staysOff?: boolean
 }
 
-/** What to send to go on with a thread whose last turn ended early. */
-type Recovery = Pick<NonNullable<ChatState['recovery']>, 'prompt' | 'earlier'>
-
-/** Reads it from the transcript, for a thread from an earlier launch. */
-function savedRecovery({ items }: Thread): Recovery | null {
+/** What to send to go on with a thread from an earlier launch whose last turn ended early. Reads it from the transcript. */
+function savedRecovery({ items }: Thread): Omit<ChatRecovery, 'pause'> | null {
   const at = items.findLastIndex(isPrompt)
   const last = items[at]
   if (!last || !isPrompt(last)) {
@@ -221,8 +308,26 @@ function savedRecovery({ items }: Thread): Recovery | null {
   const request = items.filter(isPrompt).findLast(({ text }) => text !== CONTINUE_PROMPT)
   const earlier = request?.earlier ?? []
   return hasWork(items.slice(at)) || last.text === CONTINUE_PROMPT
-    ? { prompt: CONTINUE_PROMPT, earlier: request ? [...earlier, request.text] : [] }
-    : { prompt: last.text, earlier }
+    ? { draft: { ...EMPTY_MESSAGE, text: CONTINUE_PROMPT }, earlier: request ? [...earlier, request.text] : [] }
+    : { draft: draftOfItem(last), earlier }
+}
+
+/** The messages that wait in the queue go back to the message that the user is writing when the thread is read again. */
+function savedDraft(draft: ThreadDraft, live: Live | undefined): ThreadDraft {
+  const waiting = live?.queue.filter(({ id }) => !live.sending.some((sent) => sent.id === id)) ?? []
+  if (waiting.length === 0) {
+    return draft
+  }
+  const all = [...waiting.map((entry) => entry.draft), draftOf(draft)]
+  const threads = all.flatMap((entry) => entry.threads ?? [])
+  const files = all.flatMap((entry) => entry.files)
+  const merged = {
+    text: all.map(({ text }) => text).filter((text) => text.trim()).join('\n\n'),
+    files: [...new Map(files.map((file) => [file.path, file])).values()],
+    chips: all.reduce((sum, { chips }) => chips.reduce(withChip, sum), EMPTY_MESSAGE).chips,
+    threads: [...new Map(threads.map((link) => [link.id, link])).values()]
+  }
+  return { ...draft, ...threadDraftOf(merged) }
 }
 
 function savedItem<Item extends ThreadItem>(item: Item): Item {
@@ -360,6 +465,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const titleRequests = new Map<string, symbol>()
   /** Where the answers that the host has not confirmed yet go in their transcripts, in the order they were given. */
   let answerPlaces: Array<{ id: string; at: number }> = []
+  /**
+   * The message of each thread that starts a turn but still waits for the skills. The host does not know that turn, so
+   * it cannot stop it.
+   */
+  const unsent = new Map<string, ChatItem>()
+  /** Settles when the host was given the last steered message of a thread. */
+  const steers = new Map<string, Promise<void>>()
+  /** The model picker puts its rules here, because queued messages are sent without it. */
+  const pick: { current: PickChoice } = { current: (thread, wanted) => wanted ?? thread.choice }
+  /** What the user sent from the composer, oldest first. */
+  let history: Draft[] = []
+  /** The threads whose text field gets the focus when it is next on screen. */
+  const wantsFocus = new Set<string>()
+  /** Counts the reads of the catalog, so a slow one does not replace a newer one. */
+  let catalogRead = 0
+  let loadingAgents = false
   let state = EMPTY_STATE
   let key: string | null = null
   let disposed = false
@@ -410,7 +531,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return {
       change: {
         index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
-        changed: changed.map((thread) => ({ ...thread, items: thread.items.map(savedItem) }))
+        changed: changed.map((thread) => ({
+          ...thread,
+          items: thread.items.map(savedItem),
+          draft: savedDraft(thread.draft, state.live[thread.id])
+        }))
       },
       confirm: () => {
         saveFailed = false
@@ -513,6 +638,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
     )
   }
 
+  /** What brings a thread back when the user goes on in it. Its parent stays where it is. */
+  function broughtBack(): Pick<Thread, 'activeAt' | 'settledAt' | 'snoozedUntil' | 'archivedAt'> {
+    return { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null }
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
     set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
   }
@@ -531,6 +661,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
       ),
       live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
     })
+  }
+
+  /** Like `updateChat`, for a change that adds or removes items before the end. Answers on their way keep their place. */
+  function reshapeChat(id: string, change: (chat: ChatState) => ChatState, fields: Partial<Thread> = {}): void {
+    const before = find(id)?.items ?? []
+    updateChat(id, change, fields)
+    const after = find(id)?.items ?? []
+    for (const place of answerPlaces.filter((entry) => entry.id === id)) {
+      const last = before.slice(0, place.at).findLast((item) => after.includes(item))
+      place.at = last ? after.indexOf(last) + 1 : 0
+    }
+  }
+
+  function note(id: string, text: string): void {
+    updateChat(id, (current) => withItem(current, { kind: 'note', text }))
   }
 
   /** The user stopped the turn of the thread, so its message must not be sent again by itself. */
@@ -596,31 +741,187 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return thread.delegated ? { value: wantedMode(thread), folder: options.folder() } : thread.mode
   }
 
-  /** Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. */
-  function request(
-    work: Promise<ChatSendResult>,
-    refused: (error: string) => void,
-    accepted: (leftOut: LeftOutContext[]) => void = () => undefined
-  ): Promise<unknown> {
-    return work.then(
-      (result) => !disposed && (result.ok ? accepted(result.leftOut ?? []) : refused(result.error)),
-      () => !disposed && refused('The host did not answer.')
-    )
+  /**
+   * What decides where a message of the thread goes. `picked` is the model that the picker shows. Without it, the rules of
+   * the picker decide, except for a side chat, which keeps the model that it started with.
+   */
+  function senderOf(thread: Thread, picked: ModelChoice | null = null): Sender {
+    const own = choiceOf(thread)
+    const known = { state: thread, choice: own }
+    return {
+      state: chatState(state, thread),
+      own,
+      picked: picked ?? (thread.parentId === null ? pick.current(known) : own),
+      pick: (wanted) => pick.current(known, wanted),
+      hostAgent: state.live[thread.id]?.hostAgent ?? null,
+      target: state.target
+    }
   }
 
+  /** Text for the next message that a running turn cannot get. The start of a turn that has it is still under way. */
+  function hasUndelivered({ id, undelivered, leftOut = [] }: Thread): boolean {
+    return (undelivered.length > 0 || leftOut.some(({ send }) => send)) && !state.live[id]?.starting
+  }
+
+  /**
+   * The message of this turn does not wait for the host any more. Returns false when Stop already ended that wait, and
+   * another turn may run by now.
+   */
+  function endWait(id: string, turn: Turn | undefined): boolean {
+    if (turns.get(id) !== turn || !state.waiting.includes(id)) {
+      return false
+    }
+    set({ waiting: state.waiting.filter((entry) => entry !== id) })
+    return true
+  }
+
+  /** Takes the end of a turn that came before the answer of the host, and what came after it. */
+  function releaseHeld(id: string): void {
+    const events = held.get(id) ?? []
+    held.delete(id)
+    events.forEach(take)
+  }
+
+  /**
+   * Runs one request and gives its result to `refused` or `accepted`, unless the project was left by then. After that, the
+   * queue of the thread can go on.
+   */
+  function request(
+    id: string,
+    work: Promise<ChatSendResult>,
+    refused: (error: string, unknown: boolean) => void,
+    accepted: (leftOut: LeftOutContext[]) => void = () => undefined
+  ): void {
+    const settle = (result: ChatSendResult): void => {
+      if (disposed) {
+        return
+      }
+      if (result.ok) {
+        accepted(result.leftOut ?? [])
+      } else {
+        refused(result.error, result.unknown === true)
+      }
+      advance(id)
+    }
+    work.then(settle, () => settle({ ok: false, error: 'The host did not answer.', unknown: true }))
+  }
+
+  /**
+   * Skills are only loaded with the composer's picker, so a text that names another one waits until they are read. Null
+   * when the text names none that is unknown.
+   */
+  function readSkillsFor(text: string): Promise<ChatCatalog> | null {
+    const known = state.catalog
+    if (!namesUnknownSkill(text, known.skills)) {
+      return null
+    }
+    // No skills is an answer too. Only a read that failed leaves the ones from before.
+    return chat
+      .catalog(root)
+      .catch(() => known)
+      .then((found) => {
+        if (!disposed) {
+          options.onLeftOut?.(root, found.leftOut ?? [])
+        }
+        return found
+      })
+  }
+
+  /** Sends a message with the skills that it names. */
+  async function deliver(
+    id: string,
+    draft: Draft,
+    item: ChatItem,
+    send: (message: ChatPrompt) => Promise<ChatSendResult>
+  ): Promise<ChatSendResult> {
+    const sendWith = async (catalog: ChatCatalog): Promise<ChatSendResult> => {
+      const result = await send(toMessage(draft, catalog.skills))
+      const notes = leftOutNotes(draft.text, catalog)
+      // A message that was refused gets its notes with its next try.
+      if ((result.ok || result.unknown) && notes.length > 0) {
+        reshapeChat(id, (current) => withNotesAfter(current, item, notes))
+      }
+      return result
+    }
+    const reading = readSkillsFor(draft.text)
+    if (!reading) {
+      return sendWith(state.catalog)
+    }
+    const found = await reading
+    if (disposed) {
+      // Nobody could stop a turn that starts now.
+      return { ok: false, error: CHAT_CLOSED }
+    }
+    return sendWith(found)
+  }
+
+  /** Like `deliver`, for a steered message. It waits for the ones before it, which can still wait for the skills. */
+  async function deliverInOrder(...[id, draft, item, send]: Parameters<typeof deliver>): Promise<ChatSendResult> {
+    const before = steers.get(id)
+    let settle: () => void = () => undefined
+    const handed = new Promise<void>((resolve) => {
+      settle = resolve
+    })
+    steers.set(id, handed)
+    const done = (): void => {
+      settle()
+      if (steers.get(id) === handed) {
+        steers.delete(id)
+      }
+    }
+    try {
+      return await deliver(id, draft, item, async (message) => {
+        if (before) {
+          await before
+          if (disposed) {
+            return { ok: false, error: CHAT_CLOSED }
+          }
+        }
+        const result = send(message)
+        // The next one does not wait for the answer.
+        done()
+        return result
+      })
+    } finally {
+      done()
+    }
+  }
+
+  /** Only a thread of the list gets the tool for child threads, so a child cannot start children of its own. */
+  function canDelegate(thread: Thread): boolean {
+    return thread.parentId === null && !thread.delegated
+  }
+
+  /** The models that the texts name for child threads, each one once. */
+  function modelsIn(texts: string[]): ModelChoice[] {
+    return texts
+      .flatMap((text) => namedModels(text, state.target.models ?? []))
+      .filter(
+        ({ provider, model }, index, named) =>
+          named.findIndex((entry) => entry.provider === provider && entry.model === model) === index
+      )
+  }
+
+  /** Starts a turn with a message. Without a choice, it goes to the model that the thread has. */
   function post(
     id: string,
-    prompt: string,
+    draft: Draft,
     {
-      files = [],
-      links = [],
+      choice = null,
+      refused = null,
+      goal,
+      queuedId,
       earlier = [],
       again = false,
       atReset = false
     }: {
-      files?: string[]
-      links?: ThreadLink[]
-      /** What the prompt goes on with, oldest first: the request, then each reply that was sent again. */
+      choice?: ModelChoice | null
+      /** Why the model that the message names is not used. */
+      refused?: string | null
+      goal?: string
+      /** The queued message that the draft comes from. It leaves the queue only when the host took it. */
+      queuedId?: string
+      /** What the message goes on with, oldest first: the request, then each reply that was sent again. */
       earlier?: string[]
       /** The agent did not get the last message, and this is the same one. */
       again?: boolean
@@ -629,13 +930,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } = {}
   ): boolean {
     const thread = find(id)
-    if (!thread || thread.running || !prompt.trim()) {
+    if (!thread || thread.running) {
       return false
     }
     resumedAtReset.delete(id)
-    turns.set(id, { provider: thread.provider, stopped: false })
+    const chosen = choice ?? choiceOf(thread)
+    const { prompt } = toMessage(draft)
+    const turn: Turn = { provider: chosen?.provider ?? null, stopped: false }
+    turns.set(id, turn)
     const { undelivered } = thread
-    const linkedThreads = links.flatMap((link) => find(link.id) ?? [])
+    const linkedThreads = (draft.threads ?? []).flatMap((link) => find(link.id) ?? [])
     /** These go with the message as a whole, so what was left out of them before is covered. */
     const isCovered = (sourceId: string): boolean => linkedThreads.some((entry) => entry.id === sourceId)
     /** What did not fit before and goes with this message. */
@@ -645,11 +949,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
       ...[...rest, ...linkedThreads].map((entry) => entry.id),
       ...undelivered.flatMap(({ sourceId }) => sourceId ?? [])
     ]
-    const linked = linkedThreads.flatMap(linkedThread)
+    const linked = linkedThreads.flatMap((other) => linkedThread(other, goesOnFrom(other, id, find) ? thread : null))
     // What is sent as new must not be in the history as well.
-    const history = historyOf(
-      again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread
-    ).filter((message) => !undelivered.some(({ text }) => text === message.text))
+    const before = historyOf(again ? { ...thread, items: withoutAttempts(thread.items, prompt) } : thread)
+      .filter((message) => !undelivered.some(({ text }) => text === message.text))
+      // Only the threads use the ids.
+      .map(({ id: _id, ...message }): ChatMessage => message)
     // The host gives the rest only the room that everything else leaves, so it does not push out what is new.
     const added = [
       ...rest.flatMap(({ messages }) => messages),
@@ -657,89 +962,103 @@ export function createThreadManager(options: ThreadManagerOptions) {
       ...linked.map((message): ChatMessage => ({ ...message, linked: true }))
     ]
     const first = isDraft(thread)
-    const choice = choiceOf(thread)
-    const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, thread.provider)
+    const taker = agentFor(state.live[id]?.hostAgent ?? null, state.target.agents, chosen?.provider ?? null)
     const wanted = wantedMode(thread)
     // Nobody is there to choose a mode when a thread goes on by itself, so the host decides about the thread's own.
-    const taken = atReset && !taker ? wanted : effectiveMode(wanted, taker)
+    const mode = atReset && !taker ? wanted : effectiveMode(wanted, taker)
     const folder = options.folder()
     const maxMode = modeLimit(thread)
-    // Only a thread of the list gets the tool, so a child cannot start children of its own.
-    const delegates = thread.parentId === null && !thread.delegated
+    const delegates = canDelegate(thread)
     // The host prefers the first one, so the newest text goes first.
-    const delegateTo = (delegates ? [prompt, ...earlier.toReversed()] : [])
-      .flatMap((text) => namedModels(text, state.target.models ?? []))
-      .filter(
-        ({ provider, model }, index, named) =>
-          named.findIndex((entry) => entry.provider === provider && entry.model === model) === index
-      )
+    const delegateTo = delegates ? modelsIn([prompt, ...earlier.toReversed()]) : []
+    const item: ChatText = {
+      ...sentItem(draft, refused),
+      ...(linked.length > 0 ? { linked } : {}),
+      // After a restart, only the transcript can tell that this is not a request of its own.
+      ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {})
+    }
+    /** A message that waited in the queue is not one that the user writes now. */
+    const byItself = atReset || queuedId !== undefined
     updateChat(
       id,
       (current) => ({
-        ...startTurn(current, prompt, earlier),
-        items: [
-          ...current.items,
-          {
-            kind: 'user',
-            text: prompt,
-            ...(files.length > 0 ? { files } : {}),
-            ...(links.length > 0 ? { threads: links } : {}),
-            ...(linked.length > 0 ? { linked } : {}),
-            // After a restart, only the transcript can tell that this is not a request of its own.
-            ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {})
-          }
-        ]
+        ...startTurn(
+          refused ? withItem(current, { kind: 'note', text: refused }) : current,
+          item,
+          { draft, earlier, goal },
+          queuedId
+        ),
+        turnChoice: chosen
       }),
       {
+        ...(chosen ? choiceFields(chosen) : {}),
         title: thread.title || titleFrom(prompt),
-        activeAt: now(),
-        unread: false,
-        settledAt: null,
-        // Only a message from the user brings a snoozed thread back.
-        snoozedUntil: atReset ? thread.snoozedUntil : null,
-        archivedAt: null,
+        ...broughtBack(),
+        unread: byItself && thread.unread,
+        // Only a message from the user brings a snoozed thread back. A queued one did that when it was written.
+        ...(byItself ? { snoozedUntil: thread.snoozedUntil } : {}),
         // A later change of the project's default is for new threads. While no agent is known, Supervised is only for
         // this message, so the thread keeps the mode that the user wants.
-        mode: { value: taker && taken ? taken : wanted, folder },
-        ...(choice ? { sent: { ...thread.sent, [choice.provider]: choice } } : {})
+        mode: { value: taker && mode ? mode : wanted, folder },
+        ...(chosen ? { sent: { ...thread.sent, [chosen.provider]: chosen } } : {})
       }
     )
     set({ waiting: [...state.waiting, id] })
-    void request(
-      chat.send({
-        chatId: id,
-        root,
-        folder,
-        prompt,
-        ...(earlier.length > 0 ? { original: earlier.join('\n\n') } : {}),
-        // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
-        permissionMode: taken ?? 'supervised',
-        // The user chose from the modes of this agent, so the turn must not go to another one.
-        ...(choice ?? (taker ? { provider: taker.provider } : {})),
-        ...(thread.runId ? { runId: thread.runId } : {}),
-        ...(files.length > 0 ? { attachments: files.map(attachmentOf) } : {}),
-        ...(history.length > 0 ? { history } : {}),
-        ...(added.length > 0 ? { added } : {}),
-        ...(maxMode ? { maxMode } : {}),
-        ...(delegates ? { delegates } : {}),
-        ...(delegateTo.length > 0 ? { delegateTo } : {})
-      }).finally(() => set({ waiting: state.waiting.filter((entry) => entry !== id) })),
+    unsent.set(id, item)
+    request(
+      id,
+      deliver(id, draft, item, async (message) => {
+        if (unsent.get(id) !== item) {
+          // Stop already ended this turn here, and another one may run by now.
+          return { ok: false, error: 'The turn was stopped.' }
+        }
+        unsent.delete(id)
+        const text = wholeText(message)
+        const { starting, request: sent } = state.live[id] ?? NOT_LIVE
+        if (starting === item && sent && sent.text !== text) {
+          // The skills are in the text only now, and the host compares it when the user goes on with this request.
+          setLive(id, { request: { ...sent, text } })
+        }
+        return chat.send({
+          chatId: id,
+          root,
+          folder,
+          ...message,
+          ...(earlier.length > 0 ? { original: earlier.join('\n\n') } : {}),
+          ...(goal === undefined ? {} : { goal }),
+          // The host refuses this for an agent without Supervised, and the thread then says to choose a mode.
+          permissionMode: mode ?? 'supervised',
+          // The user chose from the modes of this agent, so the turn must not go to another one.
+          ...(chosen ?? (taker ? { provider: taker.provider } : {})),
+          ...(thread.runId ? { runId: thread.runId } : {}),
+          ...(before.length > 0 ? { history: before } : {}),
+          ...(added.length > 0 ? { added } : {}),
+          ...(maxMode ? { maxMode } : {}),
+          ...(delegates ? { delegates } : {}),
+          ...(delegateTo.length > 0 ? { delegateTo } : {})
+        })
+      }),
       (error) => {
-        // The end of the turn can arrive as an event first. It says why itself.
-        if (!held.has(id)) {
-          const stopped = state.live[id]?.stopping === true
-          updateChat(id, (current) => refuseTurn(current, error), {
-            unread: !stopped && !isSeen(id),
-            ...(stopped ? {} : { snoozedUntil: null })
-          })
+        if (endWait(id, turn)) {
+          if (atReset) {
+            // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
+            update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
+          }
+          // The end of the turn can arrive as an event first. It says why itself, and it can bring another limit.
+          releaseHeld(id)
         }
-        if (atReset) {
-          // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
-          update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
-        }
+        const ends = find(id)?.running && turns.get(id) === turn
+        const stopped = state.live[id]?.stopping === true
+        reshapeChat(
+          id,
+          (current) => refuseTurn(current, item, error, queuedId),
+          ends ? { unread: !stopped && !isSeen(id), ...(stopped ? {} : { snoozedUntil: null }) } : {}
+        )
         findAgent(id)
       },
       (leftOut) => {
+        endWait(id, turn)
+        updateChat(id, (current) => taken(current, item))
         update(id, (current) => {
           const known = current.leftOut ?? []
           const items = [
@@ -765,16 +1084,272 @@ export function createThreadManager(options: ThreadManagerOptions) {
         if (!taker) {
           findAgent(id)
         }
+        releaseHeld(id)
       }
-    ).then(() => {
-      const events = held.get(id) ?? []
-      held.delete(id)
-      events.forEach(take)
-    })
+    )
     if (first && !thread.titleFixed) {
       void writeTitle(id, prompt)
     }
     return true
+  }
+
+  /** Gives a message to the running turn, one from the queue or one that the user just sent. */
+  function steer(id: string, entry: QueuedMessage): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const sender = senderOf(thread)
+    const { turnId, queue } = sender.state
+    if (turnId === null) {
+      return
+    }
+    const { draft } = entry
+    const { refused } = modelFor(sender, draft)
+    // Each try has an id of its own, because an agent can ignore an id that it had before.
+    const messageId = crypto.randomUUID()
+    const item: ChatText = { ...sentItem(draft, refused), messageId }
+    const unused: ChatItem | null = refused ? { kind: 'note', text: refused } : null
+    const queued = queue.includes(entry)
+    const delegateTo = canDelegate(thread) ? modelsIn([toMessage(draft).prompt]) : []
+    updateChat(
+      id,
+      (current) => ({
+        ...(queued ? markSending(current, entry.id, item) : { ...current, steered: [...current.steered, entry.id] }),
+        items: [...current.items, ...(unused ? [unused] : []), item],
+        split: true
+      }),
+      broughtBack()
+    )
+    request(
+      id,
+      // The agent can go on to another turn while the skills are read, and only the host knows for sure which one runs.
+      deliverInOrder(id, draft, item, (message) =>
+        chat.steer({ chatId: id, turnId, messageId, ...message, ...(delegateTo.length > 0 ? { delegateTo } : {}) })
+      ),
+      (error, unknown) =>
+        reshapeChat(id, (latest) => {
+          if (unknown) {
+            // The agent may have it, so only the user can send it again.
+            const left = taken(latest, item, entry.id)
+            return markUnknown(left, messageId) ?? left
+          }
+          // The message did not join, so the note about its model comes with its next try.
+          const current = { ...latest, items: latest.items.filter((other) => other !== unused) }
+          const refusedBy = { ...current.refusedBy, [entry.id]: turnId }
+          if (queued) {
+            const next = current.urgent.includes(entry.id) ? 'is sent next' : 'stays in the queue'
+            return withItem(
+              { ...giveBack(current, item), refusedBy },
+              { kind: 'note', text: `${error} The message ${next}.` }
+            )
+          }
+          // The agent did not get it, and the turn may have just ended.
+          const kept = { ...current, items: current.items.filter((other) => other !== item), refusedBy }
+          return queueRefused(withItem(kept, { kind: 'note', text: `${error} The message was queued.` }), entry)
+        }),
+      () => updateChat(id, (current) => taken(current, item, entry.id))
+    )
+  }
+
+  /** Starts a turn, or gives the message to the one that runs. What that one cannot take waits in the queue. */
+  function dispatch(id: string, draft: Draft, followUp: FollowUp, picked: ModelChoice | null = null): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const entry = { id: crypto.randomUUID(), draft }
+    if (!thread.running) {
+      post(id, draft, modelFor(senderOf(thread, picked), draft))
+    } else if (followUp === 'steer' && !hasUndelivered(thread) && takesSteer(senderOf(thread), draft)) {
+      steer(id, entry)
+    } else {
+      updateChat(
+        id,
+        (current) => {
+          const startedId = current.sending.find(({ item }) => item === current.starting)?.id
+          return {
+            ...current,
+            queue: [...current.queue, entry],
+            // A pause that holds nothing back any more must not hold back this message. After Stop, it must.
+            paused: current.status === 'stopping' ? current.paused : staysPaused(current, startedId)
+          }
+        },
+        broughtBack()
+      )
+    }
+  }
+
+  /** Sends the next message of the queue if it is due. Each event and each answer of the host can make it due. */
+  function advance(id: string): void {
+    const thread = find(id)
+    if (!thread || disposed) {
+      return
+    }
+    const current = chatState(state, thread)
+    const { queue, sending, status, paused, urgent, editing, changingGoal, turnId, refusedBy } = current
+    if (queue.length === 0) {
+      return
+    }
+    if (status === 'idle') {
+      const [next] = queue
+      // One that is still on its way can come back to its place, so the ones after it wait.
+      const isDue = next && (urgent.includes(next.id) || (!paused && !awaitsSteer(current)))
+      if (next && isDue && editing !== next.id && sending.length === 0) {
+        post(id, next.draft, { ...modelFor(senderOf(thread), next.draft), queuedId: next.id })
+      }
+    } else if (status === 'running' && turnId !== null && !changingGoal && !sendsUrgent(current)) {
+      const sender = senderOf(thread)
+      // A message that this turn cannot take waits for its end, and the ones after it can still join.
+      const next = queue.find(
+        (entry) =>
+          urgent.includes(entry.id) &&
+          editing !== entry.id &&
+          refusedBy[entry.id] !== turnId &&
+          !hasUndelivered(thread) &&
+          !cannotJoin(sender, entry.draft)
+      )
+      if (next) {
+        steer(id, next)
+      }
+    }
+  }
+
+  /** `urgent` is a stop for a message that the user sent now, which starts the next turn. */
+  function stopTurn(id: string, by: 'user' | 'urgent'): void {
+    const thread = find(id)
+    if (!thread?.running) {
+      return
+    }
+    // After a Stop from the user, the messages that were sent now wait for Resume like the rest of the queue.
+    const stopped = (current: ChatState): ChatState => ({
+      ...current,
+      status: 'stopping',
+      ...(by === 'user' ? { urgent: [], paused: true } : {})
+    })
+    const { paused } = state.live[id] ?? NOT_LIVE
+    const turn = turns.get(id)
+    const waiting = unsent.get(id)
+    markStopped(id)
+    if (waiting) {
+      unsent.delete(id)
+      endWait(id, turn)
+      held.delete(id)
+      reshapeChat(
+        id,
+        (current) =>
+          applyChatEvent(stopped(giveBack(current, waiting)), {
+            type: 'session.ended',
+            sessionId: '',
+            reason: 'cancelled'
+          }),
+        { activeAt: now() }
+      )
+      return
+    }
+    updateChat(id, stopped)
+    request(id, chat.stop(id), (error) => {
+      // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
+      if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {
+        updateChat(id, (current) => ({
+          ...withItem(current, { kind: 'error', text: error }),
+          status: 'running',
+          // Only the pause of this Stop is undone, not one from before.
+          paused: current.paused && (by === 'urgent' || paused)
+        }))
+      }
+    })
+  }
+
+  /** Work that the user asks for without a message. */
+  function startOther(id: string, change: (current: ChatState) => ChatState): void {
+    turns.set(id, { provider: find(id)?.provider ?? null, stopped: false })
+    updateChat(id, change, { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null })
+  }
+
+  function control(
+    id: string,
+    change: ChatControl,
+    refused: (current: ChatState) => ChatState,
+    accepted: (current: ChatState) => ChatState = (current) => current
+  ): void {
+    request(
+      id,
+      chat.control({ chatId: id, control: change }),
+      (error) => updateChat(id, (current) => refused(withItem(current, { kind: 'error', text: error }))),
+      () => updateChat(id, accepted)
+    )
+  }
+
+  function compact(id: string): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const problem = missing(chatState(state, thread), 'compact', 'compacting') ?? (thread.running ? BUSY_TURN : null)
+    if (problem) {
+      note(id, problem)
+      return
+    }
+    // The end arrives as `session.ended`, like the end of a turn.
+    startOther(id, (current) => startWork(current))
+    control(id, { type: 'compact' }, refuseWork)
+  }
+
+  function setGoal(id: string, objective: string | null, paused?: boolean, draft: Draft = EMPTY_MESSAGE): boolean {
+    if (objective && paused === undefined) {
+      // The composer is emptied now, so a goal that is refused can be recalled with its files and chips.
+      history = [...history, draft]
+    }
+    const thread = find(id)
+    if (!thread) {
+      return false
+    }
+    const sender = senderOf(thread)
+    const holds = !thread.running
+    // A turn that starts for the goal goes to the picked agent. Any other change is for the conversation that has it.
+    const problem = objective && !paused ? newGoalProblem(sender, draft) : missing(sender.state, 'goals', 'goals')
+    if (problem) {
+      note(id, problem)
+      return false
+    }
+    if (objective && !paused && holds) {
+      if (!modeOf(id)) {
+        note(id, 'Choose a permission mode first.')
+        return false
+      }
+      // Only a turn makes the agent work, so a goal without one would just sit there.
+      const lead = paused === false ? 'Continue with this goal' : 'Work on this goal'
+      const message = { ...draft, text: `${lead}: ${objective}` }
+      post(id, message, { ...modelFor(sender, message), goal: objective })
+      return true
+    }
+    if (holds) {
+      // This is not the message of a turn, so its end must not offer the last message again.
+      startOther(id, (current) => ({
+        ...current,
+        status: 'running',
+        changingGoal: true,
+        request: null,
+        paused: staysPaused(current)
+      }))
+    }
+    // The end of the session can arrive as an event first, and a queued message may have started by then.
+    const settled = (current: ChatState): ChatState =>
+      holds && current.changingGoal ? { ...current, status: 'idle', changingGoal: false } : current
+    const before = sender.state.goal
+    const requested = objective ? { objective, status: paused ? 'paused' : 'active' } : null
+    control(id, { type: 'goal', objective, paused }, settled, (current) =>
+      withItem(
+        // What the agent reported in the meantime is newer than this request.
+        { ...settled(current), goal: current.goal === before ? requested : current.goal },
+        {
+          kind: 'note',
+          text: !objective ? 'The goal was cleared.' : paused ? 'The goal is paused.' : `Goal: ${objective}`
+        }
+      )
+    )
+    return false
   }
 
   /**
@@ -787,19 +1362,18 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (!thread || thread.running || !recovery) {
       return false
     }
-    if (choice) {
-      update(id, (current) => withChoice(current, choice))
-    }
-    const { prompt, earlier } = recovery
+    const { earlier, goal } = recovery
+    // The picker shows the model that the message named, unless the user picked another one since then.
+    const draft = withoutModel(recovery.draft)
     const at = thread.items.findLastIndex(isPrompt)
     const last = thread.items[at]
-    // The agent did not get this message, so its files and threads go with it again.
-    const again = last !== undefined && isPrompt(last) && last.text === prompt && !hasWork(thread.items.slice(at))
-    return post(id, prompt, {
-      earlier,
-      atReset,
-      ...(again ? { files: last.files, links: last.threads, again } : {})
-    })
+    // The agent did not get this message, so it is not a part of what was said before.
+    const again =
+      last !== undefined &&
+      isPrompt(last) &&
+      last.text === toMessage(draft).prompt &&
+      !hasWork(thread.items.slice(at))
+    return post(id, draft, { choice, earlier, goal, atReset, again })
   }
 
   /**
@@ -843,11 +1417,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (turn) {
         turn.provider = provider
       }
-      // The user can pick another provider for the next message while the turn starts.
-      update(chatId, (current) => ({ ...current, provider: current.provider ?? provider, runId, branch }))
+      nameProvider(thread, provider)
+      update(chatId, (current) => ({ ...current, runId, branch }))
     } else if (event.type === 'chat.delegated') {
       addChild(chatId, event.child)
-    } else if (thread.running || event.type === 'warning') {
+    } else if (thread.running || WITHOUT_TURN.includes(event.type)) {
+      if (event.type === 'session.started') {
+        nameProvider(thread, event.provider)
+      }
       // A turn that was stopped when the project was left can still send events after the user came back. A warning is
       // always shown, because a host that restarts sends one to the threads whose turn is over.
       const apply = (): void => {
@@ -857,18 +1434,30 @@ export function createThreadManager(options: ThreadManagerOptions) {
           // The list shows a child only through its parent.
           update(thread.parentId, (parent) => ({ ...parent, snoozedUntil: null }))
         }
+        advance(chatId)
       }
       if (event.type !== 'permission' || !event.delegate || !options.delegatesAllowed()) {
         apply()
         return
       }
       const turn = turns.get(chatId)
-      void request(chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }), () => {
+      request(chatId, chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }), () => {
         // The user can still answer it, unless its turn is over.
         if (find(chatId)?.running && turns.get(chatId) === turn) {
           apply()
         }
       })
+    }
+  }
+
+  /** The host picked the provider of a turn for which nobody chose one. */
+  function nameProvider({ id, provider: known }: Thread, provider: AdapterProvider): void {
+    // The user can pick another provider for the next message while the turn starts.
+    if (!known) {
+      update(id, (current) => ({ ...current, provider }))
+    }
+    if (!state.live[id]?.turnChoice) {
+      setLive(id, { turnChoice: { provider } })
     }
   }
 
@@ -896,32 +1485,32 @@ export function createThreadManager(options: ThreadManagerOptions) {
     })
     turns.set(id, { provider, stopped: false })
     set({ threads: [...state.threads, withChoice(thread, choice)] })
-    updateChat(id, (current) => startTurn(current, prompt))
+    const draft = { ...EMPTY_MESSAGE, text: prompt }
+    const item = sentItem(draft, null)
+    updateChat(id, (current) => ({
+      // The host already took the message, so nothing can give it back.
+      ...taken(startTurn(current, item, { draft, earlier: [] }), item),
+      turnChoice: choice
+    }))
     updateChat(parentId, (current) =>
       withItem(current, { kind: 'note', text: 'The agent started a child thread.', threads: [{ id, title }] })
     )
     findAgent(id)
   }
 
-  /** Stops the turn of one thread. */
-  function stopTurn(id: string): void {
-    setLive(id, { stopping: true })
-    const turn = turns.get(id)
-    markStopped(id)
-    void request(chat.stop(id),(error) => {
-      // A refused Stop can be tried again. The turn may also have ended by itself in the meantime.
-      if (find(id)?.running && state.live[id]?.stopping && turns.get(id) === turn) {
-        updateChat(id, (current) => ({ ...withItem(current, { kind: 'error', text: error }), status: 'running' }))
-      }
-    })
-  }
-
   function childrenOf(id: string): Thread[] {
     return state.threads.filter((thread) => thread.delegated && thread.parentId === id)
   }
 
+  /** Stops the turn of a thread and the child threads that it started, also after that turn is over. */
+  function stopWithChildren(id: string, by: 'user' | 'urgent'): void {
+    // A child that waits for a usage limit must not go on by itself either.
+    childrenOf(id).forEach((child) => (child.running ? stopTurn(child.id, 'user') : markStopped(child.id)))
+    stopTurn(id, by)
+  }
+
   /** What an event means for the place of its thread in the list. */
-  function changesFrom(thread: Thread, event: AdapterEvent): Partial<Thread> {
+  function changesFrom(thread: Thread, event: ChatEvent['event']): Partial<Thread> {
     if (event.type === 'permission' || event.type === 'question') {
       return { snoozedUntil: null, settledAt: null }
     }
@@ -977,9 +1566,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
       subagent: side === null && main.id === state.openId ? state.subagent : null,
       // The user can be at work in the side chat that takes the place of the thread.
       wide: state.wide && isSameSide,
-      // An unused draft that nobody looks at has nothing to come back for.
+      // An unused draft that nobody looks at has nothing to come back for, unless files are on their way to it.
       threads: state.threads.filter(
-        (entry) => entry.id === main.id || entry.id === kept?.id || !isUnused(state.threads, entry)
+        (entry) =>
+          entry.id === main.id || entry.id === kept?.id || state.reading[entry.id] || !isUnused(state.threads, entry)
       )
     })
   }
@@ -1044,9 +1634,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
         })
       })
     apply(change, limitOf)
-    undoable(label, () =>
+    if (done) {
+      pauseQueues(id)
+    }
+    undoable(label, () => {
       apply({ pinned, settledAt, snoozedUntil, archivedAt }, (entry) => stopped.get(entry.limit) ?? entry.limit)
-    )
+    })
+  }
+
+  /**
+   * The thread is settled or archived now, so what waits in its queue and in those of its side chats and child threads
+   * needs Resume or Send now, as after Stop.
+   */
+  function pauseQueues(id: string): void {
+    for (const thread of state.threads.filter((entry) => entry.id === id || entry.parentId === id)) {
+      if (staysPaused({ ...chatState(state, thread), paused: true })) {
+        setLive(thread.id, { paused: true })
+      }
+    }
   }
 
   /**
@@ -1064,6 +1669,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       newThread({
         now: now(),
         parentId: from.parentId ?? from.id,
+        // A side chat of a side chat belongs to the main thread, so its parent is not where it goes on from.
+        ...(from.parentId === null ? {} : { forkOf: { id: from.id } }),
         context: historyOf(from),
         mode: copiedMode(from),
         draft: asks ? EMPTY_DRAFT : draft
@@ -1073,8 +1680,83 @@ export function createThreadManager(options: ThreadManagerOptions) {
     set({ threads: [...state.threads, side] })
     open(side.id)
     if (asks) {
-      post(side.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
+      dispatch(side.id, { ...draftOf(draft), text: draftPrompt(draft) }, 'queue')
     }
+  }
+
+  /**
+   * Sends the draft of a thread to the picked model, or gives it to the running turn as `followUp` says. Each other model
+   * gets the draft in a new thread of its own.
+   */
+  function submit(
+    id: string,
+    {
+      mode = 'stay',
+      followUp = 'queue',
+      picked = null,
+      others = []
+    }: { mode?: SendMode; followUp?: FollowUp; picked?: ModelChoice | null; others?: ModelChoice[] } = {}
+  ): void {
+    const thread = find(id)
+    if (!thread) {
+      return
+    }
+    const { draft } = thread
+    const own = draftOf(draft)
+    const question = draft.quote === null ? sideCommand(draft.text) : null
+    if (question === null && isEmptyMessage(own)) {
+      return
+    }
+    history = [...history, own]
+    if (question !== null) {
+      update(id, (current) => ({ ...current, draft: EMPTY_DRAFT }))
+      startSide(id, { ...draft, text: question }, picked)
+      return
+    }
+    const message = { ...own, text: draftPrompt(draft) }
+    const order = threadSections(state).flatMap(({ section, threads }) =>
+      section === 'Pinned' || section === 'Active' ? threads : []
+    )
+    // A fork that has not sent anything yet is the start of each of the threads.
+    const start: Partial<Thread> =
+      isDraft(thread) && thread.context.length > 0
+        ? {
+            context: thread.context,
+            mode: thread.mode,
+            forkOf: thread.forkOf,
+            items: thread.items.filter((item) => item.kind === 'note' && item.text.startsWith(GOES_ON_FROM))
+          }
+        : {}
+    const added = others.map((choice) => withChoice(newThread({ ...start, now: now() }), choice))
+    set({
+      threads: [...added, ...state.threads.map((entry) => (entry.id === id ? { ...entry, draft: EMPTY_DRAFT } : entry))]
+    })
+    dispatch(id, message, followUp, picked)
+    for (const entry of added) {
+      // A model that the message names is for the first thread only.
+      post(entry.id, withoutModel(message))
+    }
+    if (mode === 'background') {
+      openDraft()
+    } else if (mode === 'next') {
+      openNext(order, id)
+    } else {
+      open(id)
+    }
+  }
+
+  /** Null when the agent offers neither the wanted mode nor Supervised, so the user must choose. */
+  function modeOf(id: string): PermissionMode | null {
+    const thread = find(id)
+    return thread ? effectiveMode(wantedMode(thread), agentOf(id)) : 'supervised'
+  }
+
+  function editMessage(id: string, change: (draft: Draft) => Draft): void {
+    update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...threadDraftOf(change(draftOf(thread.draft))) } }))
+  }
+
+  function countReading(id: string, change: 1 | -1): void {
+    set({ reading: { ...state.reading, [id]: (state.reading[id] ?? 0) + change } })
   }
 
   /** `asks` is whether a due thread whose agent is not listed makes it ask for the agents again. */
@@ -1090,7 +1772,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       )
     )
     if (swept.some((thread, index) => thread !== state.threads[index])) {
+      const settled = swept.filter(({ settledAt }, index) => settledAt !== null && state.threads[index]?.settledAt === null)
       set({ threads: swept })
+      settled.forEach(({ id }) => pauseQueues(id))
     }
     resumeReset(asks)
   }
@@ -1160,7 +1844,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   function start(saved: ThreadStore): void {
-    const threads = saved.threads.map((entry) => {
+    const threads = saved.threads.map(withMessageIds).map((entry) => {
       // An earlier version saved side chat results without an id.
       const undelivered = entry.undelivered.map((message) => ({ sourceId: crypto.randomUUID(), ...message }))
       const thread = undelivered.length > 0 ? { ...entry, undelivered } : entry
@@ -1216,13 +1900,24 @@ export function createThreadManager(options: ThreadManagerOptions) {
     setDraft: (id: string, change: Partial<ThreadDraft>) =>
       update(id, (thread) => ({ ...thread, draft: { ...thread.draft, ...change } })),
 
-    /** Opens the thread with the files in its message. */
-    attach: (id: string, files: string[]) => {
-      update(id, (thread) => ({
-        ...thread,
-        draft: { ...thread.draft, files: [...new Set([...thread.draft.files, ...files])] }
-      }))
+    countReading,
+    /**
+     * Opens the thread and puts the files in its message when they are read. The thread says which ones it cannot take.
+     * The user can be in another thread by then, and stays there.
+     */
+    attach: async (id: string, read: () => Promise<FilesResult>): Promise<void> => {
       open(id)
+      countReading(id, 1)
+      const result = await read().catch((): FilesResult => ({ files: [], errors: ['The files could not be read.'] }))
+      const thread = find(id)
+      if (thread) {
+        const { accepted, problem } = acceptFiles(draftOf(thread.draft).files, result)
+        editMessage(id, (draft) => ({ ...draft, files: [...draft.files, ...accepted] }))
+        if (problem) {
+          note(id, problem)
+        }
+      }
+      countReading(id, -1)
     },
 
     /** Picks the model for the next message of a thread. Another provider ends a resume at the reset. */
@@ -1236,47 +1931,158 @@ export function createThreadManager(options: ThreadManagerOptions) {
      * Sends the draft of a thread to the first target, or without one to the model that the thread has. Each other
      * target gets the draft in a new thread of its own.
      */
-    send: (id: string, mode: SendMode = 'stay', targets: ModelChoice[] = []): void => {
+    send: (id: string, mode: SendMode = 'stay', [picked, ...others]: ModelChoice[] = []): void =>
+      submit(id, { mode, picked, others }),
+    submit,
+
+    stop: (id: string): void => stopWithChildren(id, 'user'),
+
+    pick,
+    root,
+    canSteer: (id: string, draft: Draft): boolean => {
+      const thread = find(id)
+      return thread !== undefined && !hasUndelivered(thread) && takesSteer(senderOf(thread), draft)
+    },
+    takesGoal: (id: string, draft: Draft): boolean => {
+      const thread = find(id)
+      return thread !== undefined && newGoalProblem(senderOf(thread), draft) === null
+    },
+    cautionFor: (id: string, draft: Draft): string | null => {
+      const thread = find(id)
+      const taker = thread && recipientOf(senderOf(thread), draft).taker
+      return thread && taker ? modeCaution(taker, effectiveMode(wantedMode(thread), taker)) : null
+    },
+
+    /** Sends a message of the queue before the others. Only this can stop a turn that does not take the message. */
+    sendNow: (id: string, entryId: string): void => {
       const thread = find(id)
       if (!thread) {
         return
       }
-      const { draft } = thread
-      const [target, ...others] = targets
-      const question = draft.quote === null ? sideCommand(draft.text) : null
-      if (question !== null) {
-        update(id, (current) => ({ ...current, draft: EMPTY_DRAFT }))
-        startSide(id, { ...draft, text: question }, target)
+      const { queue, status, sending, changingGoal, urgentTurn } = chatState(state, thread)
+      const entry = queue.find((other) => other.id === entryId)
+      if (!entry || sending.some((sent) => sent.id === entryId)) {
         return
       }
-      if (!draft.text.trim() || thread.running) {
+      const joins = !hasUndelivered(thread) && !cannotJoin(senderOf(thread), entry.draft)
+      updateChat(id, (current) => markUrgent(current, entryId))
+      // A goal change ends by itself in a moment, and stopping it would undo what the user asked for.
+      if (status === 'running' && !changingGoal && !urgentTurn && !joins) {
+        stopWithChildren(id, 'urgent')
+      }
+      advance(id)
+    },
+    /** Sends a message of the transcript again, for which it is not known if the agent got it. */
+    resend: (id: string, item: ChatText): void => {
+      const thread = find(id)
+      if (!thread || (!thread.running && !modeOf(id)) || item.delivery !== 'unknown' || !thread.items.includes(item)) {
         return
       }
-      const order = threadSections(state).flatMap(({ section, threads }) =>
-        section === 'Pinned' || section === 'Active' ? threads : []
-      )
-      const added = others.map((choice) => withChoice(newThread({ now: now() }), choice))
-      const sent = { ...withChoice(thread, target ?? choiceOf(thread)), draft: EMPTY_DRAFT }
-      set({ threads: [...added, ...state.threads.map((entry) => (entry.id === id ? sent : entry))] })
-      for (const entry of [sent, ...added]) {
-        post(entry.id, draftPrompt(draft), { files: draft.files, links: draft.threads })
-      }
-      if (mode === 'background') {
-        openDraft()
-      } else if (mode === 'next') {
-        openNext(order, id)
-      } else {
-        open(id)
-      }
+      updateChat(id, (current) => ({
+        ...current,
+        items: current.items.map((other) => (other === item ? { ...item, delivery: 'resent' } : other))
+      }))
+      dispatch(id, draftOfItem(item), 'steer')
+    },
+    /** Opening another message first saves the open one. If that cannot be saved, it stays open. */
+    editQueued: (id: string, entryId: string | null): void => {
+      updateChat(id, (current) => {
+        if (entryId === null) {
+          return { ...current, editing: null }
+        }
+        const entry = current.queue.find((other) => other.id === entryId)
+        const saved = entry && current.editing !== entryId ? saveEdit(current) : null
+        return entry && saved ? { ...saved, editing: entryId, editingText: entry.draft.text } : current
+      })
+      advance(id)
+    },
+    typeQueued: (id: string, text: string): void => setLive(id, { editingText: text }),
+    saveQueued: (id: string): void => {
+      updateChat(id, (current) => saveEdit(current) ?? current)
+      advance(id)
+    },
+    removeQueued: (id: string, entryId: string): void => {
+      updateChat(id, (current) => ({
+        ...current,
+        queue: current.queue.filter((entry) => entry.id !== entryId),
+        urgent: current.urgent.filter((other) => other !== entryId),
+        steered: current.steered.filter((other) => other !== entryId),
+        editing: current.editing === entryId ? null : current.editing
+      }))
+      advance(id)
+    },
+    resumeQueue: (id: string): void => {
+      update(id, (thread) => ({ ...thread, ...broughtBack() }))
+      setLive(id, { paused: false })
+      advance(id)
     },
 
-    /** Stops the turn of a thread and the child threads that it started, also after that turn is over. */
-    stop: (id: string): void => {
-      // A child that waits for a usage limit must not go on by itself either.
-      childrenOf(id).forEach((child) => (child.running ? stopTurn(child.id) : markStopped(child.id)))
-      if (find(id)?.running) {
-        stopTurn(id)
+    compact,
+    setGoal,
+    note,
+    /** Opens an empty thread with this draft. A fork keeps the model and the mode, and its agent gets the conversation. */
+    clear: (id: string, draft: Draft, fork = false): void => {
+      const from = find(id)
+      if (!from) {
+        return
       }
+      const context = fork ? historyOf(from) : []
+      const { quote, citations } = from.draft
+      // The draft held the command.
+      update(id, (thread) => ({ ...thread, draft: EMPTY_DRAFT }))
+      openDraft()
+      const next = state.openId ?? ''
+      update(next, (thread) => ({
+        ...(fork ? { ...withChoice(thread, choiceOf(from)), context, mode: copiedMode(from) } : thread),
+        ...(context.length > 0 ? { forkOf: { id } } : {}),
+        draft: { ...thread.draft, quote, citations }
+      }))
+      if (context.length > 0) {
+        // The transcript does not show the context, so this says that it is there.
+        note(next, `${GOES_ON_FROM} "${threadTitle(from)}". The agent gets that conversation.`)
+      }
+      editMessage(next, () => draft)
+      wantsFocus.add(next)
+    },
+    editMessage,
+    /** Adds something that the user pointed at to the message, and goes there. */
+    addChip: (id: string, chip: ContextChip): void => {
+      wantsFocus.add(id)
+      editMessage(id, (draft) => withChip(draft, chip))
+    },
+    takeFocus: (id: string): boolean => wantsFocus.delete(id),
+    history: (): Draft[] => history,
+    /** The conversations that a message of the thread can mention, newest first. */
+    earlier: (id: string): ThreadLink[] =>
+      state.threads
+        .filter((thread) => thread.id !== id && thread.archivedAt === null && !isDraft(thread))
+        .sort((left, right) => right.activeAt - left.activeAt)
+        .map((thread) => ({ id: thread.id, title: threadTitle(thread) })),
+    loadCatalog: (): void => {
+      catalogRead += 1
+      const read = catalogRead
+      chat.catalog(root).then(
+        (catalog) => {
+          if (read === catalogRead && !disposed) {
+            set({ catalog })
+            options.onLeftOut?.(root, catalog.leftOut ?? [])
+          }
+        },
+        () => undefined
+      )
+    },
+    loadAgents: (): void => {
+      if (loadingAgents) {
+        return
+      }
+      loadingAgents = true
+      chat
+        .agents()
+        // After a failure the earlier list stays, and the next load tries again.
+        .then((agents) => set({ agents }), () => undefined)
+        .finally(() => {
+          loadingAgents = false
+        })
     },
 
     /** The user ends a run on its card, and the host then cancels the turn that works in it and its child threads. */
@@ -1288,11 +2094,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
     findAgent,
     agentOf,
-    /** Null when the agent offers neither the wanted mode nor Supervised, so the user must choose. */
-    modeOf: (id: string): PermissionMode | null => {
-      const thread = find(id)
-      return thread ? effectiveMode(wantedMode(thread), agentOf(id)) : 'supervised'
-    },
+    modeOf,
     /** The widest mode of a child thread. Undefined for a thread that can use any mode. */
     modeLimit: (id: string): PermissionMode | undefined => {
       const thread = find(id)
@@ -1321,7 +2123,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
     /** Lets the user choose files for the answer to a question. */
     pickAnswerFiles: (id: string, { requestId }: ChatAsk): void => {
       chat.pickFiles().then(
-        (paths) => updateChat(id, (current) => addFiles(current, requestId, paths)),
+        (paths) => {
+          const problems = [...new Set(paths.flatMap((path) => pathProblem(path) ?? []))]
+          const usable = paths.filter((path) => pathProblem(path) === null)
+          updateChat(id, (current) =>
+            problems.reduce(
+              (chat, text) => withItem(chat, { kind: 'error', text }),
+              addFiles(current, requestId, usable)
+            )
+          )
+        },
         () =>
           updateChat(id, (current) => withItem(current, { kind: 'error', text: 'The files could not be chosen.' }))
       )
@@ -1343,15 +2154,56 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     },
 
-    /** Answers a request. The feedback of a denial is the message that the user is writing, so it takes the citations along. */
-    answer: (id: string, ask: ChatAsk, reply: ChatReply): void => {
+    /** Declines a request with the message that the user is writing. */
+    decline: (id: string, ask: ChatAsk, draft: Draft): void => {
+      const { requestId } = ask
+      const written = find(id)?.draft
+      const { answering } = state.live[id] ?? NOT_LIVE
+      if (answering.includes(requestId)) {
+        return
+      }
+      const declineWith = (catalog: ChatCatalog): void => {
+        const reply = { decision: 'deny' as const, feedback: toReply(draft, catalog.skills) }
+        manager.answer(id, ask, reply, leftOutNotes(draft.text, catalog), written)
+      }
+      const reading = readSkillsFor(draft.text)
+      if (!reading) {
+        declineWith(state.catalog)
+        return
+      }
+      // The request takes no other answer while the skills are read.
+      setLive(id, { answering: [...answering, requestId] })
+      void reading.then((catalog) => {
+        if (disposed) {
+          return
+        }
+        const current = state.live[id] ?? NOT_LIVE
+        setLive(id, { answering: current.answering.filter((entry) => entry !== requestId) })
+        // The turn can end while the skills are read, and the request goes away with it.
+        if (current.asks.some((entry) => entry.requestId === requestId)) {
+          declineWith(catalog)
+        }
+      })
+    },
+
+    /**
+     * Answers a request. The feedback of a denial is the message that the user wrote, so it takes the citations of
+     * `written` along. The transcript shows the notes below it.
+     */
+    answer: (
+      id: string,
+      ask: ChatAsk,
+      reply: ChatReply,
+      notes: string[] = [],
+      written: ThreadDraft = find(id)?.draft ?? EMPTY_DRAFT
+    ): void => {
       const { requestId } = ask
       const { answering } = state.live[id] ?? NOT_LIVE
       if (answering.includes(requestId)) {
         return
       }
       const typed = 'decision' in reply ? (reply.feedback ?? '') : ''
-      const citations = find(id)?.draft.citations ?? []
+      const { citations = [] } = written
       const feedback = typed ? quoted(citations, typed) : null
       const files = 'files' in reply ? (reply.files ?? []) : []
       // A later session has to know the question and the answer. The agent can react before the host confirms the
@@ -1361,16 +2213,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const noted: ThreadItem[] =
         ask.type === 'question' && 'answer' in reply
           ? [
-              { kind: 'agent', text: ask.prompt, asked: true },
+              { kind: 'agent', text: ask.prompt, id: crypto.randomUUID(), asked: true },
               {
                 kind: 'user',
                 text: answerText(ask, reply.answer),
+                id: crypto.randomUUID(),
                 asked: true,
                 ...(files.length > 0 ? { files } : {})
               }
             ]
           : feedback
-            ? [{ kind: 'user', text: feedback, asked: true }]
+            ? [
+                { kind: 'user', text: feedback, id: crypto.randomUUID(), asked: true, messageId: requestId },
+                ...notes.map((text): ThreadItem => ({ kind: 'note', text }))
+              ]
             : []
       setLive(id, { answering: [...answering, requestId], split: true })
       const settled = (current: ChatState): ChatState => ({
@@ -1379,7 +2235,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       })
       // The agent can ask before its start is confirmed, and the host refuses an answer until then. The request stays
       // so the user can answer again.
-      void request(
+      request(
+        id,
         chat.answer({ chatId: id, requestId, ...reply, ...(feedback ? { feedback } : {}) }),
         (error) => {
           answerPlaces = answerPlaces.filter((entry) => entry !== place)
@@ -1400,12 +2257,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
             items: [...current.items.slice(0, at), ...noted, ...current.items.slice(at)]
           }))
           if (feedback) {
-            // What the user typed or cited since then was not sent.
+            // The reply had the files and the other parts of the message in its text. What the user typed, attached or
+            // cited since then was not sent.
+            const sent = typed.trimStart().startsWith(written.text.trim()) ? written : EMPTY_DRAFT
             update(id, ({ draft, ...thread }) => ({
               ...thread,
               draft: {
                 ...draft,
-                text: draft.text.trim() === typed ? '' : draft.text,
+                text: draft.text === sent.text ? '' : draft.text,
+                files: draft.files.filter((path) => !sent.files.includes(path)),
+                chips: draft.chips?.filter((chip) => !sent.chips?.includes(chip)),
                 citations: draft.citations?.filter((citation) => !citations.includes(citation))
               }
             }))
@@ -1485,12 +2346,29 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       const wasOpen = state.openId === id
       const used = !isUnused(state.threads, thread)
-      const sides = state.threads.filter((entry) => entry.parentId === id).map((entry) => entry.id)
-      const moveSides = (parentId: string | null): Thread[] =>
-        state.threads.map((entry) => (sides.includes(entry.id) ? { ...entry, parentId } : entry))
+      /** The links of the side chats and forks as they were, for an undo. */
+      const links = new Map<string, Pick<Thread, 'parentId' | 'forkOf'>>()
+      const threads = state.threads.flatMap((entry): Thread[] => {
+        const { parentId, forkOf } = entry
+        // An unused side chat goes away too, because it would pass as a fork without its parent.
+        if (entry === thread || (parentId === id && isEmptyDraft(entry))) {
+          return []
+        }
+        if (parentId !== id && forkOf?.id !== id) {
+          return [entry]
+        }
+        links.set(entry.id, { parentId, forkOf })
+        // The side chats have work of their own, so they stay as threads. They go on from where this draft did.
+        return [
+          {
+            ...entry,
+            parentId: parentId === id ? null : parentId,
+            forkOf: forkOf && forkOf.id !== id ? forkOf : thread.forkOf
+          }
+        ]
+      })
       set({
-        // The side chats have work of their own, so they stay as threads.
-        threads: moveSides(null).filter((entry) => entry.id !== id),
+        threads,
         ...(state.sideId === id ? { sideId: null } : {})
       })
       if (wasOpen) {
@@ -1498,7 +2376,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       if (used) {
         undoable('Draft discarded', () => {
-          set({ threads: [thread, ...moveSides(id)] })
+          const restored = state.threads.map((entry) => {
+            const before = links.get(entry.id)
+            return before ? { ...entry, ...before } : entry
+          })
+          set({ threads: [thread, ...restored] })
           open(id)
         })
       }
@@ -1534,7 +2416,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
         return
       }
       const { delegated } = side
-      const item: ThreadItem = { kind: 'side', text: result.text, ...(delegated ? { delegated } : {}) }
+      const id = crypto.randomUUID()
+      const item: ThreadItem = { kind: 'side', text: result.text, id, ...(delegated ? { delegated } : {}) }
       updateChat(parent.id, (current) => withItem(current, item), {
         undelivered: [...parent.undelivered, { ...sideResult(result.text, delegated), sourceId: crypto.randomUUID() }],
         activeAt: now(),
@@ -1590,7 +2473,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
           context: thread.context,
           mode: copiedMode(thread),
           // A call of the turn that still runs has no result in the fork.
-          items: stopCalls(thread.items.slice(0, itemIndex + 1))
+          items: stopCalls(thread.items.slice(0, itemIndex + 1)),
+          forkOf: { id }
         }),
         choiceOf(thread)
       )
@@ -1623,7 +2507,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
     /** Leaves the project. No window could stop or answer its turns any more. */
     dispose: () => {
       for (const thread of state.threads.filter((entry) => entry.running)) {
-        chat.stop(thread.id).catch(() => undefined)
+        // The host does not know a turn whose message still waits for the skills.
+        if (!unsent.has(thread.id)) {
+          chat.stop(thread.id).catch(() => undefined)
+        }
         updateChat(thread.id, (current) => withItem(endTurn(current, 'cancelled'), { kind: 'note', text: LEFT_PROJECT }))
       }
       flush()

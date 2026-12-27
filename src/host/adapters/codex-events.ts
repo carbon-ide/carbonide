@@ -27,6 +27,10 @@ export type CodexItem = {
   agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>
   kind?: string
   agentThreadId?: string
+  /** The image an `imageView` looked at. */
+  path?: string
+  /** The image an `imageGeneration` made. */
+  savedPath?: string | null
 }
 
 type CodexWindow = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null }
@@ -160,6 +164,10 @@ export function itemEvents(sessionId: string, item: CodexItem, phase: 'started' 
   }
   if (item.type === 'plan' && item.text) {
     return [{ type: 'plan', sessionId, explanation: item.text, steps: [] }]
+  }
+  const image = item.type === 'imageView' ? item.path : item.type === 'imageGeneration' ? item.savedPath : null
+  if (image) {
+    return [{ type: 'media', sessionId, path: image }]
   }
   return item.type === 'contextCompaction' ? [{ type: 'compacted', sessionId }] : []
 }

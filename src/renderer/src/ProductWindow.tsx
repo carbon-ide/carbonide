@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { PERMISSION_MODES } from '../../shared/adapters'
+import type { LeftOutSkill } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -40,6 +41,7 @@ import {
   SearchField,
   Select,
   Status,
+  Toggle,
   Toolbar,
   ToolbarSeparator,
   type CommandItem,
@@ -124,6 +126,8 @@ export function ProductWindow(): ReactElement {
   const loadSeq = useRef(0)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
+  /** The left-out skills that the console already named, with their project. */
+  const reportedSkills = useRef(new Set<string>())
   const newestBriefs = useRef<BriefSnapshot | null>(null)
   graphRef.current = graph
   layoutRootRef.current = layoutRoot
@@ -478,6 +482,15 @@ export function ProductWindow(): ReactElement {
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
+  const reportLeftOut = (root: string, skills: LeftOutSkill[]): void => {
+    for (const { name, reason } of skills) {
+      const key = JSON.stringify([root, name, reason])
+      if (!reportedSkills.current.has(key)) {
+        reportedSkills.current.add(key)
+        pushLine(`Left out the skill "${name}". ${reason}`)
+      }
+    }
+  }
   const delegatesAllowed = projectRoot
     ? matchesFolder(projectFolder, settings.delegateApprovals[projectRoot])
     : false
@@ -496,7 +509,8 @@ export function ProductWindow(): ReactElement {
     defaultMode,
     folder: projectFolder,
     delegates: { allowed: delegatesAllowed, allow: () => allowDelegates(true) },
-    reopen: openRecent
+    reopen: openRecent,
+    onLeftOut: reportLeftOut
   })
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
   const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
@@ -749,6 +763,7 @@ export function ProductWindow(): ReactElement {
           savePreferences={savePreferences}
           view={settings.chatView}
           onViewChange={(chatView) => saveSettings({ chatView })}
+          composer={settings.composer}
           runs={agentRuns.filter(
             (run) =>
               !projectRoot ||
@@ -815,6 +830,32 @@ export function ProductWindow(): ReactElement {
               { value: 'docs', label: 'Docs' }
             ]}
             onValueChange={(value) => saveSettings({ theme: value === 'docs' ? 'docs' : 'graphite' })}
+          />
+          <Toggle
+            checked={settings.composer.liveMarkdown}
+            onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
+          >
+            Style Markdown while typing
+          </Toggle>
+          <Select
+            label="While the agent works"
+            value={settings.composer.followUp}
+            options={[
+              { value: 'queue', label: 'Queue the next message' },
+              { value: 'steer', label: 'Steer the running turn' }
+            ]}
+            onValueChange={(value) => saveSettings({ composer: { followUp: value === 'steer' ? 'steer' : 'queue' } })}
+          />
+          <Select
+            label="Send with"
+            value={settings.composer.sendKey}
+            options={[
+              { value: 'enter', label: 'Enter' },
+              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' }
+            ]}
+            onValueChange={(value) =>
+              saveSettings({ composer: { sendKey: value === 'mod-enter' ? 'mod-enter' : 'enter' } })
+            }
           />
           {projectRoot && projectFolder && agent ? (
             <Select

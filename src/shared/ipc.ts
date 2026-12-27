@@ -40,13 +40,25 @@ import type {
   ChatAgentResult,
   ChatAnswerRequest,
   ChatApi,
+  ChatCatalog,
+  ChatControlRequest,
   ChatEvent,
   ChatLimitsRequest,
   ChatResult,
   ChatSendRequest,
-  ChatSendResult
+  ChatSendResult,
+  ChatSteerRequest,
+  FilesApi
 } from './chat'
-import { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice } from './chat'
+import {
+  isChatAnswerRequest,
+  isChatControlRequest,
+  isChatEvent,
+  isChatId,
+  isChatSendRequest,
+  isChatSteerRequest,
+  isModelChoice
+} from './chat'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
 export type {
@@ -54,14 +66,27 @@ export type {
   ChatAgentResult,
   ChatAnswerRequest,
   ChatApi,
+  ChatCatalog,
+  ChatControlRequest,
   ChatEvent,
   ChatLimitsRequest,
   ChatPreferences,
   ChatResult,
   ChatSendRequest,
-  ChatSendResult
+  ChatSendResult,
+  ChatSteerRequest,
+  FilesApi
 }
-export { isChatAnswerRequest, isChatEvent, isChatId, isChatSendRequest, isModelChoice, parseChatPreferences }
+export {
+  isChatAnswerRequest,
+  isChatControlRequest,
+  isChatEvent,
+  isChatId,
+  isChatSendRequest,
+  isChatSteerRequest,
+  isModelChoice,
+  parseChatPreferences
+}
 export type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions }
 export type { AgentRunActionResult, AgentRunList, AgentRunSnapshot, AgentRunStartResult }
 export { isAgentRunList, isAgentRunSnapshot }
@@ -112,11 +137,19 @@ export const IPC_CHANNELS = {
   chatOptions: 'carbonide:chat:options',
   chatLimits: 'carbonide:chat:limits',
   chatSend: 'carbonide:chat:send',
+  chatSteer: 'carbonide:chat:steer',
+  chatControl: 'carbonide:chat:control',
   chatStop: 'carbonide:chat:stop',
   chatAnswer: 'carbonide:chat:answer',
+  chatCatalog: 'carbonide:chat:catalog',
+  chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
   chatPickFiles: 'carbonide:chat:pick-files',
   chatEvent: 'carbonide:chat:event',
+  filesDescribe: 'carbonide:files:describe',
+  filesSave: 'carbonide:files:save',
+  filesPick: 'carbonide:files:pick',
+  filesPreview: 'carbonide:files:preview',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
   threadsFlush: 'carbonide:threads:flush',
@@ -165,6 +198,14 @@ export type WindowBounds = {
   height: number
 }
 
+export type ChatSettings = {
+  /** Styles Markdown while it is typed. The agent gets the typed text either way. */
+  liveMarkdown: boolean
+  /** What Send does while a turn runs. */
+  followUp: 'queue' | 'steer'
+  sendKey: 'enter' | 'mod-enter'
+}
+
 export const TOOL_DISPLAYS = ['all', 'hide-successful', 'hide-all', 'zen'] as const
 
 /** Which tool calls the chat shows. Zen also hides everything but the last message of each turn. */
@@ -183,6 +224,8 @@ export type ChatViewPreferences = {
 
 export type CarbonideSettings = {
   theme: ThemeName
+  /** How the composer behaves. The model choices are in `chat`. */
+  composer: ChatSettings
   lastProjectPath: string | null
   recentProjects: string[]
   windowBounds: WindowBounds | null
@@ -205,6 +248,7 @@ export type SavedPermissionMode = {
 
 export type SettingsPatch = {
   theme?: ThemeName
+  composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
   /** Changes only the fields it has. */
@@ -263,10 +307,7 @@ export type CarbonideApi = {
   }
   chat: ChatApi
   threads: ThreadsApi
-  files: {
-    /** The absolute path of a dropped file, or null when it is not a file on disk. */
-    pathOf: (file: File) => string | null
-  }
+  files: FilesApi
   app: {
     about: () => Promise<void>
   }
@@ -304,6 +345,9 @@ export type HostRequest =
   | { id: string; type: 'chat.options' }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
+  | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
+  | ({ id: string; type: 'chat.control' } & ChatControlRequest)
+  | { id: string; type: 'chat.catalog'; root: string }
   | { id: string; type: 'chat.stop'; chatId: string }
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
@@ -360,6 +404,9 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatSendResult }
+  | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
+  /** The catalog was not read. An empty one would say that there are no files and skills. */
+  | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
@@ -383,6 +430,8 @@ export type HostEvent =
   /** An event of a session that no chat owns. */
   | { type: 'adapter.event'; payload: AdapterEvent }
 
+export const DEFAULT_CHAT_SETTINGS: ChatSettings = { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' }
+
 export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
   toolDisplay: 'all',
   announceMessages: false,
@@ -392,6 +441,7 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
 
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: 'graphite',
+  composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
   windowBounds: null,
@@ -493,6 +543,9 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     request.type === 'chat.options' ||
     (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
+    (request.type === 'chat.steer' && isChatSteerRequest(request)) ||
+    (request.type === 'chat.control' && isChatControlRequest(request)) ||
+    (request.type === 'chat.catalog' && typeof request.root === 'string' && request.root.length > 0) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request))
   )
@@ -581,6 +634,16 @@ export function rememberRecentProject(recents: string[], path: string): string[]
   return next.slice(0, MAX_RECENT_PROJECTS)
 }
 
+/** Keeps only valid values, so neither a patch nor an edited file can store anything else. */
+export function parseChatSettings(value: unknown): Partial<ChatSettings> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<ChatSettings>
+  return {
+    ...(typeof raw.liveMarkdown === 'boolean' ? { liveMarkdown: raw.liveMarkdown } : {}),
+    ...(raw.followUp === 'queue' || raw.followUp === 'steer' ? { followUp: raw.followUp } : {}),
+    ...(raw.sendKey === 'enter' || raw.sendKey === 'mod-enter' ? { sendKey: raw.sendKey } : {})
+  }
+}
+
 export function parseSettings(value: unknown): CarbonideSettings {
   if (!value || typeof value !== 'object') {
     return { ...DEFAULT_SETTINGS, recentProjects: [] }
@@ -605,6 +668,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
 
   return {
     theme: isThemeName(raw.theme) ? raw.theme : 'graphite',
+    composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
         ? raw.lastProjectPath

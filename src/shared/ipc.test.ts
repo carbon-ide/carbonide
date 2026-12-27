@@ -187,6 +187,14 @@ describe('theme and settings', () => {
     expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
   })
 
+  it('keeps the valid chat settings and replaces the others', () => {
+    expect(parseSettings({ composer: { liveMarkdown: false, followUp: 'steer', sendKey: 'space' } }).composer).toEqual({
+      liveMarkdown: false,
+      followUp: 'steer',
+      sendKey: 'enter'
+    })
+  })
+
   it('keeps a valid last path, recents, and window bounds', () => {
     const parsed = parseSettings({
       theme: 'docs',
@@ -205,6 +213,7 @@ describe('theme and settings', () => {
 
     expect(parsed).toEqual({
       theme: 'docs',
+      composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },

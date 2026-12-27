@@ -5,6 +5,7 @@ import {
   CLOSE_LIMIT_MS,
   CODEX_EXIT_GRACE_MS,
   CODEX_INTERRUPT_GRACE_MS,
+  CODEX_STEER_GRACE_MS,
   EXIT_WAIT_MS,
   HARNESS_CANCEL_GRACE_MS,
   HARNESS_KILL_GRACE_MS,
@@ -30,7 +31,7 @@ describe('the times for stopping an agent', () => {
 
   it.each([
     ['Claude', CLAUDE_CANCEL_GRACE_MS + CLAUDE_KILL_AFTER_MS],
-    ['Codex', CODEX_INTERRUPT_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS],
+    ['Codex', CODEX_INTERRUPT_GRACE_MS + CODEX_STEER_GRACE_MS + 2 * CODEX_EXIT_GRACE_MS],
     ['a harness', HARNESS_CANCEL_GRACE_MS + HARNESS_KILL_GRACE_MS]
   ])('waits longer in Stop, Accept and Discard than it takes to kill %s', (_name, untilKilled) => {
     expect(SESSION_END_TIMEOUT_MS).toBeGreaterThan(untilKilled + TERM_GRACE_MS + EXIT_WAIT_MS)

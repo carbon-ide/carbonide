@@ -96,8 +96,8 @@ export function createCodexPrompts(options: {
   emit: (event: AdapterEvent) => void
   respond: (rpcId: RpcId, result: unknown) => void
   refuse: (rpcId: RpcId, message: string) => void
-  /** Sends text to the turn that asked. A Codex refusal cannot carry any. */
-  tell: (threadId: string, turnId: string, text: string) => void
+  /** Sends the text of a denial to the turn that asked. A Codex refusal cannot carry any. */
+  tell: (threadId: string, turnId: string, text: string, requestId: string) => void
   /** The name of the subagent that owns the thread, or null for the main thread. */
   subagentName: (threadId: string) => string | null
   /** The MCP servers that ask the user themselves. */
@@ -123,13 +123,14 @@ export function createCodexPrompts(options: {
       answer: (decision, feedback) => {
         if (feedback && threadId && turnId && !endsTurn) {
           // Sent first, so the agent has it when it learns of the refusal.
-          tell(threadId, turnId, feedback)
+          tell(threadId, turnId, feedback, requestId)
         } else if (feedback) {
           emit({
             type: 'warning',
             sessionId,
             message: 'Codex could not take your reply here. Send it as a new message.',
-            unsent: feedback
+            unsent: feedback,
+            messageId: requestId
           })
         }
         answer(decision)

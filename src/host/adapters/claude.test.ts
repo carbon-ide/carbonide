@@ -239,6 +239,7 @@ function setup(
     loadSdk: async () => fake.sdk,
     resolveBinary: () => ({ path: '/sdk/claude', source: 'sdk' }),
     cancelGraceMs: 20,
+    suggestionWaitMs: 0,
     ...adapterOptions
   })
   const host = createSessionHost({ adapters: [adapter], env: {}, run: signedIn })
@@ -338,6 +339,55 @@ describe('createClaudeAdapter', () => {
     ])
     expect(events.flatMap((event) => (event.type === 'text' ? [event.text] : []))).toEqual(['Work', 'ing'])
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Write', target: 'a.ts' })
+  })
+
+  it('asks for a suggested next prompt from the second turn on, and ends without one after a wait', async () => {
+    const { host, calls, events, waitFor, start } = setup(
+      {
+        script: (turn, index) => {
+          turn.result()
+          if (index === 1) {
+            turn.send({ type: 'prompt_suggestion', suggestion: 'Run the tests' })
+          }
+        }
+      },
+      { suggestionWaitMs: 40 }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 2)).resolves.toMatchObject({ reason: 'completed' })
+    expect(events.filter((event) => event.type === 'suggestion')).toEqual([
+      { type: 'suggestion', sessionId, text: 'Run the tests' }
+    ])
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 3)).resolves.toMatchObject({ reason: 'completed' })
+    const turns = calls.filter((options) => options.enableFileCheckpointing)
+    expect(turns.map((options) => options.promptSuggestions)).toEqual([undefined, true, true])
+  })
+
+  it('answers a message that arrives while it waits for a suggestion', async () => {
+    const { host, events, waitFor, start } = setup(
+      {
+        script: async (turn, index) => {
+          await turn.nextPrompt()
+          turn.result()
+          if (index === 1) {
+            await turn.nextPrompt()
+            turn.send(delta('Second answer'))
+            turn.result()
+          }
+        }
+      },
+      { suggestionWaitMs: 60 }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'More' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
   })
 
   it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
@@ -1169,6 +1219,33 @@ describe('createClaudeAdapter', () => {
       { type: 'text', text: 'Update the brief' }
     ])
     expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
+  })
+
+  it.each([
+    { replayed: true, named: true },
+    { replayed: false, named: true },
+    { replayed: false, named: false }
+  ])('says at the end if nothing shows that Claude got a message (%o)', async ({ replayed, named }) => {
+    const messageId = '7d2f3c8a-91be-4c55-a0de-5f1f6f0b1c11'
+    const { host, turns, events, waitFor, start } = setup({
+      script: async (turn) => {
+        const first = await turn.nextPrompt()
+        const steered = await turn.nextPrompt()
+        if (replayed) {
+          turn.send({ ...steered, isReplay: true })
+        }
+        // Older versions of Claude do not name the messages that a result answers.
+        turn.result({ ...(named ? { user_message_uuids: [first.uuid] } : {}), is_error: true, result: 'Overloaded' })
+      }
+    })
+    const sessionId = await start()
+    expect(await host.steer(sessionId, 'Use tabs', [], messageId)).toEqual({ ok: true })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'error', error: 'Overloaded' })
+    expect(turns[0]?.prompts[1]?.uuid).toBe(messageId)
+    expect(events.filter((event) => event.type === 'warning')).toEqual(
+      replayed ? [] : [{ type: 'warning', sessionId, message: expect.any(String), messageId, unknown: true }]
+    )
+    expect(events.at(-1)?.type).toBe('session.ended')
   })
 
   it('reads an attached image by its path and names an attached file for Claude to open', async () => {

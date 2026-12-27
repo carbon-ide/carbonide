@@ -16,7 +16,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
-import { IPC_CHANNELS } from '../shared/ipc'
+import type { FilesResult } from '../shared/chat'
+import { IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { readSettings, rememberOpenedProject } from './persist'
@@ -72,6 +73,10 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       chatOptions: async () => [],
       chatLimits: async () => [],
       sendChat: async () => ({ ok: true }),
+      steerChat: async () => ({ ok: true }),
+      controlChat: async () => ({ ok: true }),
+      getChatCatalog: async () => ({ files: [], skills: [] }),
+      listAgents: async () => [],
       stopChat: async () => ({ ok: true }),
       stopAllChats: () => undefined,
       answerChat: async () => ({ ok: true }),
@@ -444,6 +449,133 @@ describe('settings IPC', () => {
     expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/one': folder, '/tmp/two': folder })
     set({ delegateApproval: { root: '/tmp/one', folder: null } })
     expect(readSettings(dir).delegateApprovals).toEqual({ '/tmp/two': folder })
+  })
+
+  /** Registers the handlers over a host whose chat methods the test can replace. */
+  function setup() {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    handlers.clear()
+    registerIpc(context)
+    const call = async (channel: string, ...args: unknown[]): Promise<unknown> => handlers.get(channel)?.({}, ...args)
+    return { dir, host: context.host, call }
+  }
+
+  it.each([
+    [
+      IPC_CHANNELS.chatSteer,
+      'steerChat',
+      { chatId: 'chat-1', turnId: 't', prompt: 'Use tabs', attachments: [{ kind: 'file', path: '/tmp/a.txt' }] },
+      { chatId: 'chat-1', prompt: 'Use tabs' }
+    ],
+    [
+      IPC_CHANNELS.chatSteer,
+      'steerChat',
+      { chatId: 'chat-1', turnId: 't', prompt: 'Ask Codex', delegateTo: [{ provider: 'codex', model: 'gpt-5' }] },
+      { chatId: 'chat-1', turnId: 't', prompt: 'Ask Codex', delegateTo: [{ model: 'gpt-5' }] }
+    ],
+    [
+      IPC_CHANNELS.chatControl,
+      'controlChat',
+      { chatId: 'chat-1', control: { type: 'goal', objective: 'Ship it', paused: true } },
+      { chatId: 'chat-1', control: { type: 'rewind' } }
+    ]
+  ] as const)('passes a valid request on %s to the host, and refuses an invalid one', async (channel, method, valid, invalid) => {
+    const { host, call } = setup()
+    const work = vi.fn(async () => ({ ok: true as const }))
+    host[method] = work
+    await expect(call(channel, valid)).resolves.toEqual({ ok: true })
+    expect(work).toHaveBeenCalledExactlyOnceWith(valid)
+    await expect(call(channel, invalid)).resolves.toMatchObject({ ok: false })
+    await expect(call(channel, null)).resolves.toMatchObject({ ok: false })
+    expect(work).toHaveBeenCalledOnce()
+    work.mockRejectedValueOnce(new Error('The host exited'))
+    await expect(call(channel, valid)).resolves.toEqual({ ok: false, error: 'The host exited' })
+  })
+
+  it('does not take a failed catalog or list of agents for an empty one', async () => {
+    const { host, call } = setup()
+    const catalog = { files: ['app/'], skills: [] }
+    const getChatCatalog = vi.fn(async () => catalog)
+    host.getChatCatalog = getChatCatalog
+    await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).resolves.toEqual(catalog)
+    expect(getChatCatalog).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next')
+    await expect(call(IPC_CHANNELS.chatCatalog, 7)).resolves.toEqual({ files: [], skills: [] })
+    getChatCatalog.mockRejectedValueOnce(new Error('The host exited'))
+    await expect(call(IPC_CHANNELS.chatCatalog, '/tmp/mini-next')).rejects.toThrow('The host exited')
+
+    await expect(call(IPC_CHANNELS.chatAgents)).resolves.toEqual([])
+    host.listAgents = async () => {
+      throw new Error('Host request timed out')
+    }
+    await expect(call(IPC_CHANNELS.chatAgents)).rejects.toThrow('timed out')
+  })
+
+  it('describes, saves, picks, and previews files', async () => {
+    const { dir, host, call } = setup()
+    const path = join(dir, 'notes.txt')
+    writeFileSync(path, 'Hello')
+    const described = { files: [{ kind: 'file', path, name: 'notes.txt', size: 5 }], errors: [] }
+    await expect(call(IPC_CHANNELS.filesDescribe, [path, 7])).resolves.toEqual(described)
+    await expect(call(IPC_CHANNELS.filesDescribe, path)).resolves.toEqual({ files: [], errors: [] })
+
+    const saved = (await call(IPC_CHANNELS.filesSave, 'paste.txt', new Uint8Array([72, 105]))) as FilesResult
+    expect(saved).toMatchObject({ files: [{ name: 'paste.txt', size: 2 }], errors: [] })
+    expect(saved.files[0]?.path.startsWith(dir)).toBe(true)
+    await expect(call(IPC_CHANNELS.filesSave, 'paste.txt', 'Hi')).resolves.toMatchObject({
+      files: [],
+      errors: [expect.any(String)]
+    })
+
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: [path] })
+    await expect(call(IPC_CHANNELS.filesPick, 'files')).resolves.toEqual(described)
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    await expect(call(IPC_CHANNELS.filesPick, 'folder')).resolves.toEqual({ files: [], errors: [] })
+    expect(vi.mocked(dialog.showOpenDialog).mock.calls.map(([options]) => options)).toEqual([
+      expect.objectContaining({ properties: ['openFile', 'multiSelections'] }),
+      expect.objectContaining({ properties: ['openDirectory'] })
+    ])
+
+    host.getProject = async () => ({ root: dir })
+    await expect(call(IPC_CHANNELS.filesPreview, { path: 'notes.txt', bases: [dir] })).resolves.toMatchObject({
+      ok: true,
+      preview: { kind: 'text', text: 'Hello', outside: false }
+    })
+    await expect(call(IPC_CHANNELS.filesPreview, { path, bases: ['relative'] })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('previews from the folders of projects and runs, and from no other folder that the window names', async () => {
+    const folder = (): string => {
+      const path = mkdtempSync(join(tmpdir(), 'carbonide-preview-ipc-'))
+      writeFileSync(join(path, 'notes.txt'), 'Hello')
+      return path
+    }
+    const [open, recent, run, other] = [folder(), folder(), folder(), folder()]
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-chat-ipc-'))
+    rememberOpenedProject(dir, recent)
+    const context = contextFor(dir, vi.fn())
+    context.host.getProject = async () => ({ root: open ?? null })
+    let sendRuns: Parameters<typeof context.host.onAgentRunsUpdated>[0] = () => undefined
+    context.host.onAgentRunsUpdated = (listener) => {
+      sendRuns = listener
+    }
+    handlers.clear()
+    registerIpc(context)
+    const preview = async (path: string, base: string): Promise<unknown> =>
+      handlers.get(IPC_CHANNELS.filesPreview)?.({}, { path, bases: [base] })
+
+    await expect(preview('notes.txt', run)).resolves.toMatchObject({ ok: false })
+    sendRuns({ runs: [{ cwd: run } as AgentRunSnapshot] })
+    for (const base of [open, recent, run]) {
+      await expect(preview('notes.txt', base)).resolves.toMatchObject({ ok: true, preview: { outside: false } })
+    }
+    await expect(preview('notes.txt', other)).resolves.toMatchObject({ ok: false })
+    // The file itself is on this computer, but it belongs to no opened folder.
+    await expect(preview(join(other, 'notes.txt'), other)).resolves.toMatchObject({ preview: { outside: true } })
+    // Linux takes two slashes for one, so this would open if the window could say that the share is open.
+    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: false })
+    context.host.getProject = async () => ({ root: `/${other}` })
+    await expect(preview(`/${join(other, 'notes.txt')}`, `/${other}`)).resolves.toMatchObject({ ok: true })
   })
 })
 

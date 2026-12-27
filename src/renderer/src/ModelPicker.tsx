@@ -14,6 +14,7 @@ import {
   modelsOf,
   providerLabel,
   readyVendors,
+  sameChoice,
   shortcutOf,
   stepEffort,
   type ModelChoices
@@ -26,17 +27,6 @@ const VENDOR_DEFAULT = ''
 /** Names the entry that sends no model. The Cursor SDK reads no model from a configuration and takes its automatic one. */
 function ownSettingLabel(provider: AdapterProvider): string {
   return provider === 'cursor' ? 'Automatic' : `Set in ${providerLabel(provider)}`
-}
-
-function sameChoice(left: ModelChoice | null | undefined, right: ModelChoice | null | undefined): boolean {
-  return (
-    !!left &&
-    !!right &&
-    left.provider === right.provider &&
-    left.model === right.model &&
-    left.effort === right.effort &&
-    left.serviceTier === right.serviceTier
-  )
 }
 
 function choiceLabel({ provider, model }: ModelChoice, { adapters, preferences }: ModelChoices): string {

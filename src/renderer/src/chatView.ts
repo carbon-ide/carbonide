@@ -1,10 +1,10 @@
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
-import type { ChatItem, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
+import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
 
 type Activity = ChatTool | ChatSubagent
 
 export type ChatEntry =
-  | { kind: 'item'; index: number; item: ChatText }
+  | { kind: 'item'; index: number; item: ChatText | ChatMedia }
   /** Calls with nothing shown between them. */
   | { kind: 'group'; index: number; calls: Array<{ index: number; item: Activity }> }
 
@@ -15,14 +15,24 @@ export const TOOL_DISPLAY_LABELS: Record<ToolDisplay, string> = {
   zen: 'Zen'
 }
 
-function isActivity(item: ChatItem): item is Activity {
+export function isActivity(item: ChatItem): item is Activity {
   return item.kind === 'tool' || item.kind === 'subagent'
 }
 
-/** The agent wrote another message before the user did, so this one is only a step on the way. */
-function isIntermediate(items: ChatItem[], index: number): boolean {
-  const next = items.slice(index + 1).find((item) => item.kind === 'agent' || item.kind === 'user')
-  return next?.kind === 'agent'
+/** The agent messages that are only a step on the way, because the agent wrote another one before the user did. */
+function intermediateMessages(items: ChatItem[]): Set<ChatItem> {
+  const found = new Set<ChatItem>()
+  let next: 'agent' | 'user' | null = null
+  for (const item of items.toReversed()) {
+    const { kind } = item
+    if (kind === 'agent' || kind === 'user') {
+      if (kind === 'agent' && next === 'agent') {
+        found.add(item)
+      }
+      next = kind
+    }
+  }
+  return found
 }
 
 /** A subagent can complete its work although one of its calls failed. */
@@ -31,9 +41,8 @@ function hasFailedCall(item: Activity): boolean {
 }
 
 /** Approvals and questions are not items, so no display mode can hide them. */
-function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolean {
-  const item = items[index]
-  if (!item || display === 'all') {
+function isShown(item: ChatItem, display: ToolDisplay, intermediate: Set<ChatItem>): boolean {
+  if (display === 'all') {
     return true
   }
   if (isActivity(item)) {
@@ -42,12 +51,13 @@ function isShown(items: ChatItem[], index: number, display: ToolDisplay): boolea
   if (display !== 'zen') {
     return true
   }
-  return item.kind === 'agent' ? !isIntermediate(items, index) : item.kind !== 'reasoning'
+  return item.kind !== 'reasoning' && !intermediate.has(item)
 }
 
 export function matches(item: ChatItem, query: string): boolean {
   const wanted = query.trim().toLowerCase()
-  if (!wanted) {
+  // An image or video shows no text that could be found.
+  if (!wanted || item.kind === 'media') {
     return false
   }
   const texts = item.kind === 'tool' ? [item.name, item.target, item.output, item.diff] : [item.text]
@@ -60,8 +70,9 @@ export function matches(item: ChatItem, query: string): boolean {
 /** What the transcript shows. A search also shows the hidden items it finds, for as long as it is there. */
 export function chatEntries(items: ChatItem[], display: ToolDisplay, query = ''): ChatEntry[] {
   const entries: ChatEntry[] = []
+  const intermediate = display === 'zen' ? intermediateMessages(items) : new Set<ChatItem>()
   items.forEach((item, index) => {
-    if (!isShown(items, index, display) && !matches(item, query)) {
+    if (!isShown(item, display, intermediate) && !matches(item, query)) {
       return
     }
     const last = entries.at(-1)
@@ -141,7 +152,8 @@ export function announcements(
   { announceMessages, announceSteps }: Pick<ChatViewPreferences, 'announceMessages' | 'announceSteps'>
 ): string[] {
   const said: string[] = []
-  if (before.status === 'idle' && after.status !== 'idle') {
+  // A goal change without a turn holds the chat for a moment, but the agent does no work then.
+  if (before.status === 'idle' && after.status !== 'idle' && !after.changingGoal) {
     said.push('The agent started.')
   }
   if (announceMessages) {
@@ -159,7 +171,7 @@ export function announcements(
         : `The agent asks: ${ask.prompt}`
     )
   }
-  if (before.status !== 'idle' && after.status === 'idle') {
+  if (before.status !== 'idle' && after.status === 'idle' && !before.changingGoal) {
     const error = after.items.findLast((item) => item.kind === 'error')
     said.push(
       after.outcome === 'completed'

@@ -36,7 +36,7 @@ import {
 } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
-import type { AdapterSessionContext, AgentAdapter } from './adapters/types'
+import type { AdapterSessionContext, AgentAdapter, SteerResult } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
@@ -114,6 +114,7 @@ async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = 
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
     adapters,
+    home: mkdtempSync(join(tmpdir(), 'carbonide-chat-home-')),
     ...options
   })
   hosts.push(host)
@@ -362,6 +363,7 @@ describe('a chat turn', () => {
       }
     }
     const { send, events, runs } = await openChat([broken])
+    // The queue keeps a message that no agent got.
     await expect(send('Work')).resolves.toEqual({ ok: false, error: 'The agent crashed.' })
     expect(events('session.ended')).toEqual([expect.objectContaining({ reason: 'error', error: 'The agent crashed.' })])
     expect(await runs()).toEqual([])
@@ -430,8 +432,9 @@ describe('a chat turn', () => {
       throw new Error('The start was cancelled.')
     }
     const { send, waitFor } = await openChat([agent])
-    await send('First')
-    await send('Second')
+    // The queue keeps a message that was stopped before the agent did anything.
+    await expect(send('First')).resolves.toMatchObject({ ok: false, error: expect.stringContaining('stopped') })
+    await expect(send('Second')).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['start'])
   })
@@ -1553,6 +1556,7 @@ describe('switching the model of a thread', () => {
     const claude = vendor('claude', 'ready', async (context) => {
       say(context, 'Before ')
       context.emit({ type: 'question', sessionId: context.sessionId, requestId: 'q1', prompt: 'Which port?' })
+      say(context, 'Still checking ')
       await new Promise<void>((resolve) => {
         finish = resolve
       })
@@ -1563,6 +1567,7 @@ describe('switching the model of a thread', () => {
       await new Promise<void>((resolve) => {
         confirm = resolve
       })
+      say(context, 'the routes.')
       return { ...handle, answerQuestion: () => say(context, 'Port is not valid.') }
     }
     const codex = reporting('codex', 1000)
@@ -1580,7 +1585,10 @@ describe('switching the model of a thread', () => {
     await send('Go on', { provider: 'codex' })
     await waitFor('session.ended', 1)
     const prompt = codex.turns[0]?.context.prompt ?? ''
-    expect(prompt).toMatch(/Before[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*Port is not valid\./)
+    // The refused answer did not end the message that the agent was writing, but the one that it took did.
+    expect(prompt).toMatch(
+      /Before[\s\S]*>\nStill checking the routes\.\n<[\s\S]*Which port\?[\s\S]*from="user">\nabc\n[\s\S]*>\nPort is not valid\./
+    )
     expect(prompt.match(/Which port\?/g)).toHaveLength(1)
     expect(prompt).not.toContain('too early')
   })
@@ -1602,7 +1610,8 @@ describe('switching the model of a thread', () => {
       ...(await start(context)),
       answerPermission: (requestId, _decision, feedback) => {
         if (requestId === 'p2') {
-          context.emit({ type: 'warning', sessionId: context.sessionId, message: 'Not taken.', unsent: feedback })
+          const { sessionId } = context
+          context.emit({ type: 'warning', sessionId, message: 'Not taken.', unsent: feedback, messageId: requestId })
         }
       }
     })
@@ -1624,6 +1633,132 @@ describe('switching the model of a thread', () => {
     expect(context?.prompt).toMatch(/from="user">\nUse pnpm\n[\s\S]*Which design\?[\s\S]*1 attached files were not copied/)
     expect(context?.prompt).not.toContain('Never arrived')
     expect(context?.prompt).not.toContain('/tmp/a.png')
+  })
+
+  it('leaves out the reply that the agent did not get, and not a later one with the same text', async () => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      const { sessionId } = context
+      for (const requestId of ['p1', 'p2']) {
+        context.emit({ type: 'permission', sessionId, requestId, tool: 'Bash', detail: 'npm test' })
+      }
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      context.emit({ type: 'warning', sessionId, message: 'Not taken.', unsent: 'Use pnpm', messageId: 'p1' })
+    })
+    const { start } = claude
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      // As with the real agents, the reaction comes after the call returned.
+      answerPermission: (requestId) => queueMicrotask(() => say(context, `Denied ${requestId}.`))
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor } = await openChat([claude, codex])
+    await send('Test it', { provider: 'claude' })
+    for (const requestId of ['p1', 'p2']) {
+      await chat({ type: 'chat.answer', chatId: CHAT, requestId, decision: 'deny', feedback: 'Use pnpm' })
+    }
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt ?? ''
+    expect(prompt).toMatch(/Denied p1\.[\s\S]*from="user">\nUse pnpm\n[\s\S]*Denied p2\./)
+    expect(prompt.match(/Use pnpm/g)).toHaveLength(1)
+  })
+
+  it('hands over a steered message without an answer, but not one that the agent refused', async () => {
+    const claude = vendor('claude', 'ready', forever)
+    const { start } = claude
+    claude.capabilities = () => ({ ...FAKE_CAPABILITIES, steer: true })
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      steer: async (text) => ({ ok: false, error: 'No.', ...(text === 'Use tabs' ? { unknown: true } : {}) })
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor, chatEvents } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    const turnId = await until(() => chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.turn')?.turnId)
+    const steer = (prompt: string) => chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt })
+    await expect(steer('Use tabs')).resolves.toEqual({ ok: false, error: 'No.', unknown: true })
+    await expect(steer('Use spaces')).resolves.toEqual({ ok: false, error: 'No.' })
+    await chat({ type: 'chat.stop', chatId: CHAT })
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    const prompt = codex.turns[0]?.context.prompt
+    expect(prompt).toContain('Use tabs')
+    expect(prompt).not.toContain('Use spaces')
+  })
+
+  const REFUSED: SteerResult = { ok: false, error: 'No.' }
+  it.each<[string, { results: SteerResult[]; meanwhile?: 'text' | 'tool' }, RegExp]>([
+    ['goes on with the same reply after a refused steer', { results: [REFUSED] }, /agent">\nOne two\n/],
+    [
+      'keeps the text from before and after a refusal in one reply',
+      { results: [REFUSED], meanwhile: 'text' },
+      /agent">\nOne and two\n/
+    ],
+    ['keeps one reply when two steers are refused in order', { results: [REFUSED, REFUSED] }, /agent">\nOne two\n/],
+    [
+      'keeps two replies apart when a tool call came before the refusal',
+      { results: [REFUSED], meanwhile: 'tool' },
+      /agent">\nOne\n<\/message>\s*<message from="agent">\n two\n/
+    ],
+    [
+      'starts a new reply after a steer that the agent took',
+      { results: [{ ok: true }] },
+      /agent">\nOne\n[\s\S]*user">\nSteer 0\n[\s\S]*agent">\n two\n/
+    ],
+    [
+      'starts a new reply after a steer without an answer',
+      { results: [{ ...REFUSED, unknown: true }] },
+      /agent">\nOne\n[\s\S]*user">\nSteer 0\n[\s\S]*agent">\n two\n/
+    ]
+  ])('%s', async (_name, { results, meanwhile }, expected) => {
+    let finish: (() => void) | undefined
+    const claude = vendor('claude', 'ready', async (context) => {
+      say(context, 'One')
+      await new Promise<void>((resolve) => {
+        finish = resolve
+      })
+      say(context, ' two')
+    })
+    const { start } = claude
+    const settle: ((result: SteerResult) => void)[] = []
+    claude.capabilities = () => ({ ...FAKE_CAPABILITIES, steer: true })
+    claude.start = async (context) => ({
+      ...(await start(context)),
+      steer: () => {
+        if (meanwhile === 'text') {
+          say(context, ' and')
+        } else if (meanwhile === 'tool') {
+          context.emit({ type: 'tool', sessionId: context.sessionId, callId: 'c', name: 'Run', target: 'ls' })
+        }
+        return new Promise((resolve) => settle.push(resolve))
+      }
+    })
+    const codex = reporting('codex', 1000)
+    const { chat, send, waitFor, chatEvents } = await openChat([claude, codex])
+    await send('Build the page', { provider: 'claude' })
+    await waitFor('text')
+    const turnId = await until(() => chatEvents.map(({ event }) => event).find((event) => event.type === 'chat.turn')?.turnId)
+    // Every steer waits before the first one is answered.
+    const steers = results.map((_, index) => chat({ type: 'chat.steer', chatId: CHAT, turnId, prompt: `Steer ${index}` }))
+    await until(() => settle.length === results.length || undefined)
+    for (const [index, result] of results.entries()) {
+      settle[index]?.(result)
+      await expect(steers[index]).resolves.toEqual(result)
+    }
+    finish?.()
+    await waitFor('session.ended')
+
+    await send('Go on', { provider: 'codex' })
+    await waitFor('session.ended', 1)
+    expect(codex.turns[0]?.context.prompt).toMatch(expected)
   })
 
   it('hands the messages over again when the turn was stopped before the new provider did anything', async () => {
@@ -1755,6 +1890,38 @@ describe('switching the model of a thread', () => {
     // That message never reached an agent.
     expect(cursor.turns[0]?.context.prompt).not.toContain('Try cursor')
     expect(events('session.ended')).toHaveLength(4)
+  })
+
+  it.each([
+    ['was stopped while the agent started', true],
+    ['failed to start', false]
+  ])('hands over no message of a resumed session that %s', async (_name, stopped) => {
+    const codex = reporting('codex', 1000)
+    const claude = reporting('claude', 1000)
+    let resuming = false
+    codex.resume = ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        resuming = true
+        if (stopped) {
+          signal?.addEventListener('abort', () => reject(new Error('The start was cancelled.')))
+        } else {
+          reject(new Error('The login expired.'))
+        }
+      })
+    const { chat, send, waitFor } = await openChat([codex, claude])
+    await send('Build the page', { provider: 'codex' })
+    await waitFor('session.ended')
+    const refused = send('Delete the old API routes', { provider: 'codex' })
+    await until(() => resuming)
+    if (stopped) {
+      await chat({ type: 'chat.stop', chatId: CHAT })
+    }
+    await expect(refused).resolves.toMatchObject({ ok: false })
+
+    await expect(send('Add a test', { provider: 'claude' })).resolves.toEqual({ ok: true })
+    const prompt = claude.turns[0]?.context.prompt
+    expect(prompt).toMatch(/Build the page[\s\S]*codex answers[\s\S]*Add a test$/)
+    expect(prompt).not.toContain('Delete the old API routes')
   })
 })
 
@@ -2192,6 +2359,34 @@ describe('a delegated child thread', () => {
     expect(claude.turns).toEqual([])
   })
 
+  it('starts although the agent goes on to another turn by itself in the meantime', async () => {
+    let answerLogin: (() => void) | undefined
+    const claude = vendor('claude', 'ready')
+    const { login } = claude
+    claude.login = async () => {
+      await new Promise<void>((resolve) => {
+        answerLogin = resolve
+      })
+      return login()
+    }
+    const rig = await delegating({ task: { prompt: 'Child task', provider: 'claude' }, others: [claude] })
+    await rig.start({ permissionMode: 'full-access' })
+    await until(() => answerLogin)
+    const context = rig.agent.turns[0]?.context
+    for (const turnId of ['vendor-1', 'vendor-2']) {
+      context?.emit({ type: 'turn.started', sessionId: context.sessionId, turnId })
+    }
+    // A steered message has to name the new turn.
+    const turnIds = rig.chatEvents.flatMap(({ event }) => (event.type === 'chat.turn' ? [event.turnId] : []))
+    expect(new Set(turnIds).size).toBe(2)
+    // The child asks for the login once more when it starts.
+    claude.login = login
+    answerLogin?.()
+    await until(() => rig.results[0])
+    expect(rig.results[0]?.isError).toBe(false)
+    expect(claude.turns.map((turn) => turn.context.prompt)).toEqual(['Child task'])
+  })
+
   it('goes to the model that the user named, and the parent keeps its own', async () => {
     const claude = vendor('claude', 'ready')
     const rig = await delegating({ others: [claude] })
@@ -2203,6 +2398,42 @@ describe('a delegated child thread', () => {
     await rig.send('Next', { model: 'fake-model', delegates: true })
     await until(() => rig.agent.turns.length === 2)
     expect(rig.agent.turns.map(({ context }) => context.model)).toEqual(['fake-model', 'fake-model'])
+  })
+
+  it.each<[string, SteerResult, string[]]>([
+    ['goes to the model that a steered message names', { ok: true }, ['sonnet']],
+    ['does not go to the model of a steered message that was refused', { ok: false, error: 'No.' }, ['opus']]
+  ])('%s', async (_name, result, models) => {
+    const claude = vendor('claude', 'ready')
+    let goOn: (() => void) | undefined
+    const rig = await delegating({
+      others: [claude],
+      work: async (context) => {
+        await new Promise<void>((resolve) => (goOn = resolve))
+        await callTool(context, 'delegate_task', { prompt: 'Child task' })
+      }
+    })
+    const { agent } = rig
+    const { capabilities, start } = agent
+    agent.capabilities = () => ({ ...capabilities(), steer: true })
+    agent.start = async (context) => ({ ...(await start(context)), steer: async () => result })
+    await rig.send('Wait', { delegates: true, delegateTo: [{ provider: 'claude', model: 'opus' }] })
+    const turnId = await until(
+      () => rig.chatEvents.flatMap(({ event }) => (event.type === 'chat.turn' ? [event.turnId] : []))[0]
+    )
+    await expect(
+      rig.chat({
+        type: 'chat.steer',
+        chatId: CHAT,
+        turnId,
+        prompt: 'Use Sonnet',
+        delegateTo: [{ provider: 'claude', model: 'sonnet' }]
+      })
+    ).resolves.toEqual(result)
+    goOn?.()
+    await rig.allow()
+    await rig.ended(CHAT)
+    expect(claude.turns.map(({ context }) => context.model)).toEqual(models)
   })
 
   it('is refused for an agent that is not ready or a model that it does not have', async () => {
@@ -2279,6 +2510,31 @@ describe('choosing the agent', () => {
     await expect(send('Hello', { provider: null })).resolves.toEqual({ ok: true })
     await waitFor('session.ended')
     expect(agents.map((agent) => agent.turns.length)).toEqual([0, 1, 0])
+  })
+
+  it('keeps the vendor and the model of the chat until another vendor is named', async () => {
+    const agents = [vendor('claude', 'ready'), vendor('codex', 'ready')]
+    const { root, send: sendTurn, waitFor, chatEvents } = await openChat(agents)
+    const send = (fields: Partial<ChatSendRequest>) => sendTurn('Hello', { provider: null, ...fields })
+    const gone = [{ kind: 'file' as const, path: join(root, 'gone.txt') }]
+    // A refused first message does not bind the chat to its agent.
+    await expect(send({ provider: 'codex', model: 'gpt', attachments: gone })).resolves.toMatchObject({ ok: false })
+    await expect(send({ provider: 'claude', model: 'opus' })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    // A refused message for another vendor does not move the chat either.
+    await expect(send({ provider: 'codex', model: 'gpt', attachments: gone })).resolves.toMatchObject({ ok: false })
+    await expect(send({})).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 1)
+    expect(agents[0]?.turns.map(({ context }) => context.model)).toEqual(['opus', 'opus'])
+    expect(agents[1]?.turns).toEqual([])
+    const named = () => chatEvents.flatMap(({ event }) => (event.type === 'chat.agent' ? [event.provider] : []))
+    // The rail hears who answers again after the switch that did not happen.
+    expect(named().at(-1)).toBe('claude')
+
+    await expect(send({ provider: 'codex', model: 'gpt' })).resolves.toEqual({ ok: true })
+    await waitFor('session.ended', 2)
+    expect(agents[1]?.turns.map(({ kind, context }) => [kind, context.model])).toEqual([['start', 'gpt']])
+    expect(named().at(-1)).toBe('codex')
   })
 
   it('tells the window which agent and modes the next turn has', async () => {

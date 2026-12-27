@@ -101,13 +101,53 @@ describe('createHostRuntime', () => {
     emit('chat-2', { type: 'session.ended', sessionId: 'chat-2-s', reason: 'completed' })
     emit('chat-1', { type: 'nonsense', sessionId: 'chat-1-s' })
     emit('chat-2', { type: 'chat.released' })
-    expect(events.slice(3)).toEqual([{ chatId: 'chat-2', event: { type: 'chat.released' } }])
+    emit('chat-1', { type: 'chat.turn' })
+    emit('chat-1', { type: 'chat.turn', turnId: 'turn-1' })
+    expect(events.slice(3)).toEqual([
+      { chatId: 'chat-2', event: { type: 'chat.released' } },
+      { chatId: 'chat-1', event: { type: 'chat.turn', turnId: 'turn-1' } }
+    ])
 
     child.emit('exit', 1)
-    expect(events.slice(4)).toEqual([
+    expect(events.slice(5)).toEqual([
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'session.ended', reason: 'error' }) },
       { chatId: 'chat-1', event: expect.objectContaining({ type: 'warning' }) }
     ])
+  })
+
+  it('does not know if the agent got a message when the host exits before it answers', async () => {
+    const child = new FakeChild()
+    const runtime = createHostRuntime({
+      fork: () => child,
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never })
+    })
+    const message = { chatId: 'chat-1', turnId: 'turn-1', prompt: 'Use tabs' }
+    await expect(runtime.steerChat(message)).rejects.toThrow('not running')
+    runtime.start()
+    const steering = runtime.steerChat(message)
+    child.emit('exit', 1)
+    await expect(steering).resolves.toMatchObject({ ok: false, unknown: true })
+  })
+
+  it('fails to read the catalog when the host refuses it', async () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+    })
+    runtime.start()
+    const answer = (response: object): void => {
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      port2.emit('message', { data: { id: request.id, ...response } })
+    }
+    const refused = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.catalog-rejected', error: 'That project is not open.' })
+    await expect(refused).rejects.toThrow('That project is not open.')
+
+    const catalog = { files: ['app/page.tsx'], skills: [] }
+    const read = runtime.getChatCatalog('/tmp/mini-next')
+    answer({ type: 'chat.cataloged', catalog })
+    await expect(read).resolves.toEqual(catalog)
   })
 
   it('notes once in a finished chat that a restarted host forgot it', () => {

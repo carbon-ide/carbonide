@@ -81,11 +81,23 @@ export function createCarbonideApi(): CarbonideApi {
       options: () => ipcRenderer.invoke(IPC_CHANNELS.chatOptions),
       limits: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatLimits, request),
       send: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSend, request),
+      steer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatSteer, request),
+      control: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatControl, request),
       stop: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatStop, chatId),
       answer: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatAnswer, request),
+      catalog: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.chatCatalog, root),
+      agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
+    },
+    files: {
+      // A page no longer sees the path of a dropped file, so only the preload can ask for it.
+      pathFor: (file) => webUtils.getPathForFile(file),
+      describe: (paths: string[]) => ipcRenderer.invoke(IPC_CHANNELS.filesDescribe, paths),
+      save: (name: string, data: Uint8Array) => ipcRenderer.invoke(IPC_CHANNELS.filesSave, name, data),
+      pick: (what) => ipcRenderer.invoke(IPC_CHANNELS.filesPick, what),
+      preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request)
     },
     threads: {
       load: (root: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsLoad, root),
@@ -93,9 +105,6 @@ export function createCarbonideApi(): CarbonideApi {
       // The page is gone before an answer to `invoke` would arrive.
       flush: (key, change) => ipcRenderer.sendSync(IPC_CHANNELS.threadsFlush, key, change) as ThreadsSaved,
       title: (prompt: string) => ipcRenderer.invoke(IPC_CHANNELS.threadsTitle, prompt)
-    },
-    files: {
-      pathOf: (file: File) => webUtils.getPathForFile(file) || null
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

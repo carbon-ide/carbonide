@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { CarbonideSettings } from '../shared/ipc'
+import { DEFAULT_CHAT_SETTINGS, type CarbonideSettings } from '../shared/ipc'
 import { DEFAULT_CHAT_PREFERENCES, MAX_LIST_WIDTH } from '../shared/threads'
 import { readSettings, rememberOpenedProject, updateSettings, writeSettings } from './persist'
 
@@ -11,6 +11,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     expect(readSettings(dir)).toEqual({
       theme: 'graphite',
+      composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: null,
       recentProjects: [],
       windowBounds: null,
@@ -25,6 +26,7 @@ describe('persist', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     const settings: CarbonideSettings = {
       theme: 'docs',
+      composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
       windowBounds: { x: 12, y: 24, width: 1400, height: 900 },
@@ -64,6 +66,14 @@ describe('persist', () => {
     const next = rememberOpenedProject(dir, '/tmp/two')
     expect(next.lastProjectPath).toBe('/tmp/two')
     expect(next.recentProjects).toEqual(['/tmp/two', '/tmp/one'])
+  })
+
+  it('updates only the patched chat setting', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
+    updateSettings(dir, { composer: { followUp: 'steer' } })
+    updateSettings(dir, { composer: { liveMarkdown: false } })
+    updateSettings(dir, { chat: { ...DEFAULT_CHAT_PREFERENCES, lastChoice: { provider: 'codex' } } })
+    expect(readSettings(dir).composer).toEqual({ ...DEFAULT_CHAT_SETTINGS, followUp: 'steer', liveMarkdown: false })
   })
 
   it('keeps the chat preferences when something else is saved, and drops damaged ones', () => {

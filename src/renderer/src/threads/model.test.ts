@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import type { Thread, ThreadItem } from '../../../shared/threads'
 import {
   SETTLE_AFTER_MS,
+  linkedThread,
   matchThread,
   newThread,
   sideCommand,
@@ -8,7 +10,8 @@ import {
   sweepThread,
   takeReferences,
   threadReference,
-  titleFrom
+  titleFrom,
+  withMessageIds
 } from './model'
 
 const NOW = new Date(2026, 0, 7, 15).getTime() // A Wednesday.
@@ -46,6 +49,61 @@ describe('search', () => {
     expect(matchThread(thread, 'sign-in')).toEqual({ excerpt: 'Branch feat/sign-in' })
     expect(matchThread(thread, 'cookie')).toEqual({ excerpt: 'The cookie was missing.' })
     expect(matchThread(thread, 'database')).toBeNull()
+  })
+})
+
+describe('a reference to another thread', () => {
+  it('leaves out what the reader has, also in threads that were saved without message ids', () => {
+    const items: ThreadItem[] = [
+      { kind: 'user', text: 'Main' },
+      { kind: 'note', text: 'A note' },
+      { kind: 'agent', text: 'Same words' }
+    ]
+    const main = withMessageIds(newThread({ now: NOW, items }))
+    expect(withMessageIds(main)).toBe(main)
+    const own: ThreadItem = { kind: 'agent', text: 'Same words', id: 'own' }
+    const fork = newThread({ now: NOW, items: [...main.items, own] })
+    const said = (reader: Thread | null) => linkedThread(fork, reader).slice(1).map(({ text }) => text.split('\n').at(-1))
+    expect(said(null)).toEqual(['Main', 'Same words', 'Same words'])
+    expect(said(main)).toEqual(['Same words'])
+    // The names stay the same when the file is read again.
+    expect(said(withMessageIds({ ...main, items }))).toEqual(['Same words'])
+  })
+
+  it('leaves out a context that was saved without message ids, but only for a reader', () => {
+    const main = withMessageIds(newThread({ now: NOW, items: [{ kind: 'user', text: 'Main' }] }))
+    const side = withMessageIds({
+      ...newThread({ now: NOW, items: [{ kind: 'user', text: 'Side' }] }),
+      parentId: main.id,
+      context: [
+        { from: 'user', text: 'Main' },
+        { from: 'agent', text: 'Added in between', id: 'between' }
+      ]
+    })
+    const said = (reader: Thread | null) => linkedThread(side, reader).slice(1).map(({ text }) => text.split('\n').at(-1))
+    expect(said(main)).toEqual(['Added in between', 'Side'])
+    expect(said(null)).toEqual(['Main', 'Added in between', 'Side'])
+  })
+
+  it('keeps the context of a side chat of a child thread that was saved without message ids', () => {
+    const main = withMessageIds(newThread({ now: NOW, items: [{ kind: 'user', text: 'Main' }] }))
+    // The parent of such a side chat is the main thread, but its context is the conversation of the child thread.
+    const side = withMessageIds({
+      ...newThread({ now: NOW, items: [{ kind: 'user', text: 'Side' }] }),
+      parentId: main.id,
+      context: [
+        { from: 'user', text: 'Main' },
+        { from: 'agent', text: 'Main' },
+        { from: 'user', text: 'Child task' },
+        { from: 'agent', text: 'Child answer' }
+      ]
+    })
+    expect(linkedThread(side, main).slice(1).map(({ text }) => text)).toEqual([
+      'The agent wrote in that thread:\nMain',
+      'The user wrote in that thread:\nChild task',
+      'The agent wrote in that thread:\nChild answer',
+      'The user wrote in that thread:\nSide'
+    ])
   })
 })
 
@@ -96,7 +154,21 @@ describe('composer text', () => {
       text: 'See',
       threads: [{ id: thread.id, title: 'Fix [login]' }]
     })
-    const unknown = ' [x](carbonide://thread/nobody) '
+    expect(takeReferences(`${reference} ${reference}`, find).threads).toHaveLength(1)
+    const unknown =' [x](carbonide://thread/nobody) '
     expect(takeReferences(unknown, find)).toEqual({ text: unknown, threads: [] })
+  })
+
+  it.each([
+    ['REF\n    a = 1\n    b = 2\n', '    a = 1\n    b = 2'],
+    ['REF \r\n \r\n  - a\r\n  - b', '  - a\r\n  - b'],
+    ['REF  this', 'this'],
+    ['REF REF this', 'this'],
+    ['See REF this', 'See this'],
+    ['- a\n  REF b', '- a\n  b'],
+    [' REF \n ', '']
+  ])('keeps the indentation of the text around a reference in %j', (pasted, text) => {
+    const thread = newThread({ now: NOW, title: 'Alpha' })
+    expect(takeReferences(pasted.replaceAll('REF', threadReference(thread)), () => thread).text).toBe(text)
   })
 })

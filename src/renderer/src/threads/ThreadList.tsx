@@ -182,12 +182,15 @@ export function ThreadList({
   state,
   width,
   pathOf,
+  onAttach,
   onCopy
 }: {
   manager: ThreadManager
   state: ThreadsState
   width: number
   pathOf: (file: File) => string | null
+  /** Files or folders were dropped on a thread. */
+  onAttach: (id: string, paths: string[]) => void
   onCopy: (text: string) => void
 }): ReactElement {
   const [query, setQuery] = useState('')
@@ -212,7 +215,7 @@ export function ThreadList({
     setDropId(null)
     const files = droppedFiles(event, pathOf)
     if (files.length > 0) {
-      manager.attach(thread.id, files)
+      onAttach(thread.id, files)
       return
     }
     const moved = event.dataTransfer.getData(THREAD_DRAG)
