@@ -75,6 +75,7 @@ import {
   endTurn,
   finishAsk,
   giveBack,
+  loseTurn,
   markSending,
   markUnknown,
   markUrgent,
@@ -300,7 +301,9 @@ type Turn = {
 }
 
 /** What to send to go on with a thread from an earlier launch whose last turn ended early. Reads it from the transcript. */
-function savedRecovery({ items }: Thread): Omit<ChatRecovery, 'pause'> | null {
+function savedRecovery(thread: Thread): Omit<ChatRecovery, 'pause'> | null {
+  // A message to a running turn that the agent may have got is not what that turn was started with.
+  const items = thread.items.filter((item) => !(isPrompt(item) && item.messageId && item.delivery === 'unknown'))
   const at = items.findLastIndex(isPrompt)
   const last = items[at]
   if (!last || !isPrompt(last)) {
@@ -1039,10 +1042,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
           ...(delegateTo.length > 0 ? { delegateTo } : {})
         })
       }),
-      (error) => {
+      (error, unknown) => {
         if (endWait(id, turn)) {
-          if (atReset) {
-            // The limit stays on screen with its Resume. By itself, the thread would be refused again and again.
+          if (atReset || unknown) {
+            // The limit stays on screen with its Resume. By itself, the thread would be refused again and again, or send
+            // a message that the agent may have.
             update(id, (current) => ({ ...current, limit: current.limit && { ...current.limit, resume: false } }))
           }
           // The end of the turn can arrive as an event first. It says why itself, and it can bring another limit.
@@ -1052,7 +1056,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         const stopped = state.live[id]?.stopping === true
         reshapeChat(
           id,
-          (current) => refuseTurn(current, item, error, queuedId),
+          (current) => (unknown ? loseTurn(current, item, error) : refuseTurn(current, item, error, queuedId)),
           ends ? { unread: !stopped && !isSeen(id), ...(stopped ? {} : { snoozedUntil: null }) } : {}
         )
         findAgent(id)
@@ -1356,6 +1360,14 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return false
   }
 
+  /** The user sent this message again, so it is not offered once more. */
+  function markResent(id: string, item: ChatText): void {
+    updateChat(id, (current) => ({
+      ...current,
+      items: current.items.map((other) => (other === item ? { ...item, delivery: 'resent' } : other))
+    }))
+  }
+
   /**
    * Goes on after a turn that ended early. The choice is the one that the picker shows. Without it, the thread keeps its
    * own, which the vendor may not offer any more.
@@ -1377,6 +1389,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       isPrompt(last) &&
       last.text === toMessage(draft).prompt &&
       !hasWork(thread.items.slice(at))
+    if (again && last.delivery === 'unknown') {
+      markResent(id, last)
+    }
     return post(id, draft, { choice, earlier, goal, atReset, again })
   }
 
@@ -1982,11 +1997,15 @@ export function createThreadManager(options: ThreadManagerOptions) {
       if (!thread || (!thread.running && !modeOf(id)) || item.delivery !== 'unknown' || !thread.items.includes(item)) {
         return
       }
-      updateChat(id, (current) => ({
-        ...current,
-        items: current.items.map((other) => (other === item ? { ...item, delivery: 'resent' } : other))
-      }))
-      dispatch(id, draftOfItem(item), 'steer')
+      const recovery = state.live[id]?.recovery
+      markResent(id, item)
+      if (!thread.running && recovery?.lost === item) {
+        // The transcript does not have everything that went with the message, such as its goal.
+        const { draft, earlier, goal } = recovery
+        post(id, draft, { ...modelFor(senderOf(thread), draft), earlier, goal, again: true })
+      } else {
+        dispatch(id, draftOfItem(item), 'steer')
+      }
     },
     /** Opening another message first saves the open one. If that cannot be saved, it stays open. */
     editQueued: (id: string, entryId: string | null): void => {

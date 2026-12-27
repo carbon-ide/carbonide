@@ -215,7 +215,7 @@ export function answerText({ secret }: { secret?: boolean }, answer: string): st
   return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
 }
 
-/** `unknown` means that a steered message went out but no answer came, so the agent may have it. */
+/** `unknown` means that a message went out but no answer came, so the agent may have it. */
 export type ChatResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 /** `leftOut` is there only when some of the added context did not fit. */

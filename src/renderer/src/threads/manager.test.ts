@@ -703,6 +703,91 @@ describe('sending', () => {
     expect(get(id).running).toBe(false)
   })
 
+  describe('a message that the agent may have got when the host exits', () => {
+    const LOST = { ok: false, error: 'Host process exited', unknown: true } as const
+    const HOST_ENDED = { type: 'session.ended', reason: 'error', error: 'The host stopped.' } as const
+    const delivery = (thread: Thread) => thread.items.flatMap((item) => (item.kind === 'user' ? [item.delivery] : []))
+
+    it('is sent again with its goal, and is not in the history twice', async () => {
+      const { manager, api, get, openId } = await setup({ agent: { ...CLAUDE, goals: true } })
+      manager.findAgent(openId())
+      await vi.advanceTimersByTimeAsync(0)
+      const id = openId()
+      api.send.mockResolvedValueOnce(LOST)
+      expect(manager.setGoal(id, 'All tests pass')).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivery(get(id))).toEqual(['unknown'])
+      const [item] = get(id).items
+      if (item?.kind !== 'user') {
+        throw new Error('The message is gone.')
+      }
+      manager.resend(id, item)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: item.text, goal: 'All tests pass' })
+      expect(api.send.mock.lastCall?.[0].history).toBeUndefined()
+      expect(delivery(get(id))).toEqual(['resent', undefined])
+    })
+
+    it('is marked too when the end of its turn arrives first, but not when the agent worked on it', async () => {
+      const { manager, api, emit, get, openId } = await setup()
+      for (const works of [false, true]) {
+        let lose: () => void = () => undefined
+        api.send.mockReturnValueOnce(new Promise((resolve) => (lose = () => resolve(LOST))))
+        manager.newThread()
+        const id = openId()
+        manager.setDraft(id, { text: 'Work' })
+        manager.send(id)
+        if (works) {
+          emit(id, { type: 'text', text: 'Looking.' })
+        }
+        emit(id, HOST_ENDED)
+        lose()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(get(id).running).toBe(false)
+        expect(delivery(get(id))).toEqual([works ? undefined : 'unknown'])
+        expect(texts(get(id).items).filter((text) => text === 'The host stopped.')).toHaveLength(1)
+      }
+    })
+
+    it('is not sent by itself when an earlier limit resets', async () => {
+      const { manager, api, emit, get, talk } = await setup({ onLimit: 'resume' })
+      const id = await talk('Work', null)
+      emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      expect(get(id).limit?.resume).toBe(true)
+      api.send.mockResolvedValueOnce(LOST)
+      manager.setDraft(id, { text: 'Go on' })
+      manager.send(id)
+      await vi.advanceTimersByTimeAsync(2 * HOUR)
+      expect(api.send).toHaveBeenCalledTimes(2)
+      expect(get(id).limit?.resume).toBe(false)
+    })
+
+    it('is not what a thread goes on with after a restart when it joined a running turn', async () => {
+      const store = memoryStore()
+      const before = await setup({ store, onLimit: 'resume' })
+      const id = await before.talk('Work', null)
+      before.publish({ chatId: id, event: { type: 'chat.turn', turnId: 'turn-1' } })
+      before.publish({
+        chatId: id,
+        event: { type: 'chat.agent', provider: 'claude', label: 'Claude', capabilities: { ...EMPTY_CAPABILITIES, steer: true } }
+      })
+      before.emit(id, { type: 'text', text: 'Half' })
+      before.api.steer.mockResolvedValueOnce(LOST)
+      before.manager.setDraft(id, { text: 'Use tabs' })
+      before.manager.submit(id, { followUp: 'steer' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(delivery(before.get(id))).toEqual([undefined, 'unknown'])
+      before.emit(id, { ...HOST_ENDED, usagePause: { resetsAt: (Date.now() + HOUR) / 1000 } })
+      before.manager.dispose()
+
+      const after = await setup({ store })
+      after.manager.follow({ provider: 'claude', agents: [CLAUDE] })
+      await vi.advanceTimersByTimeAsync(2 * HOUR)
+      expect(after.api.send).toHaveBeenCalledOnce()
+      expect(after.api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Continue where you stopped.', original: 'Work' })
+    })
+  })
+
   it('sends the files and thread references again when it retries a message that the agent did not get', async () => {
     const { manager, api, talk, openId } = await setup()
     const other = await talk('Pick a color', 'Blue.')

@@ -528,6 +528,29 @@ describe('follow-ups', () => {
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Now' })
   })
 
+  it.each([
+    ['the host says so', async () => ({ ok: false as const, error: 'Host process exited', unknown: true as const })],
+    ['the host does not answer', () => Promise.reject(new Error('Gone.'))]
+  ])('sends a queued message that starts a turn again only when the user asks, when %s', async (_case, answer) => {
+    const { api, user, begin, end } = await setup()
+    await begin()
+    await user.type(message(), 'Next{Enter}')
+    await user.type(message(), 'Last{Enter}')
+    api.send.mockImplementationOnce(answer)
+    end()
+    await waitFor(() => expect(lines().slice(0, 3)).toEqual(['Work', 'Next', UNKNOWN]))
+    expect(within(queue()).getAllByRole('listitem')).toHaveLength(1)
+    expect(queue()).toHaveTextContent('Last')
+    expect(api.send).toHaveBeenCalledTimes(2)
+    // Only the message itself offers to send it again.
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument()
+
+    await user.click(button('Send again'))
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Next' })
+    expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
+  })
+
   it('marks a message that the agent never confirmed, also when it was taken at first', async () => {
     const { api, user, begin, emit, end } = await setup()
     await begin()

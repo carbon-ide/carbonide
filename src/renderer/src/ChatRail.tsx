@@ -605,7 +605,8 @@ function ChatRecovery({
   models?: ModelChoices
 }): ReactElement | null {
   const { limit, id, items } = thread
-  if (thread.running || !(limit || chat.recovery)) {
+  // A message that the agent may have got has its own Send again in the transcript.
+  if (thread.running || !(limit || (chat.recovery && !chat.recovery.lost))) {
     return null
   }
   // The prompt of a turn that never began can always be sent again. To go on, the agent must resume the conversation.
