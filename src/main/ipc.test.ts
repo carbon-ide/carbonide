@@ -600,6 +600,17 @@ describe('settings IPC', () => {
     context.host.getProject = async () => ({ root: share })
     await expect(preview(`${share}/notes.txt`, share)).resolves.toMatchObject({ ok: true })
   })
+
+  it.skipIf(process.platform === 'win32')('attaches from an open network folder that the settings do not have', async () => {
+    const share = `/${previewFolder()}`
+    const { host, call } = setup()
+    const describeNotes = () => call(IPC_CHANNELS.filesDescribe, [`${share}/notes.txt`])
+    await expect(describeNotes()).resolves.toMatchObject({ files: [], errors: [expect.any(String)] })
+    host.getProject = async () => ({ root: share })
+    await expect(describeNotes()).resolves.toMatchObject({ files: [{ name: 'notes.txt' }], errors: [] })
+    host.getProject = () => Promise.reject(new Error('The host exited'))
+    await expect(describeNotes()).resolves.toMatchObject({ files: [], errors: [expect.any(String)] })
+  })
 })
 
 describe('threads IPC', () => {

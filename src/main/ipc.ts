@@ -395,7 +395,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.filesDescribe, async (_event, paths: unknown): Promise<FilesResult> => {
     const valid = Array.isArray(paths) ? paths.filter((path): path is string => typeof path === 'string') : []
-    return describeFiles(valid, [...runFolders, ...readSettings(context.userDataDir).recentProjects])
+    return describeFiles(valid, await withOpenProject(knownFolders()))
   })
 
   ipcMain.handle(IPC_CHANNELS.filesSave, async (_event, name: unknown, data: unknown): Promise<FilesResult> => {
@@ -421,20 +421,22 @@ export function registerIpc(context: IpcContext): void {
     runFolders = runs.map((run) => run.cwd)
   })
 
+  const knownFolders = (): string[] => [...runFolders, ...readSettings(context.userDataDir).recentProjects]
+
+  /** The project is missing from the recent ones when the settings could not be saved. */
+  async function withOpenProject(folders: string[]): Promise<string[]> {
+    const project = await context.host.getProject().catch(() => null)
+    return project?.root ? [...folders, project.root] : folders
+  }
+
   /**
    * The ones of these folders that the user opened as a project, or that a run works in. A preview may follow links to
    * another computer inside them, so the window can only choose among folders that are known here.
    */
   async function openedFolders(folders: string[]): Promise<string[]> {
-    const known = new Set([...runFolders, ...readSettings(context.userDataDir).recentProjects])
-    if (folders.some((folder) => !known.has(folder))) {
-      // The project is missing from the recent ones when the settings could not be saved.
-      const project = await context.host.getProject().catch(() => null)
-      if (project?.root) {
-        known.add(project.root)
-      }
-    }
-    return folders.filter((folder) => known.has(folder))
+    const saved = knownFolders()
+    const known = folders.every((folder) => saved.includes(folder)) ? saved : await withOpenProject(saved)
+    return folders.filter((folder) => known.includes(folder))
   }
 
   ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {

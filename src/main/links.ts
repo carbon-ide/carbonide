@@ -82,7 +82,8 @@ export async function reachesNetwork(path: string, bases: string[]): Promise<boo
       ? !WINDOWS_TARGET.test(target) && !(isSharePath(target) && baseOf(target))
       : refused(target)
   let current = path
-  for (let links = 0; links < MAX_LINKS; links += 1) {
+  // The last round only looks at where the last allowed link led. One more link is refused.
+  for (let links = 0; links <= MAX_LINKS; links += 1) {
     if (refused(current)) {
       return true
     }
