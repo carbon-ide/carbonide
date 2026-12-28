@@ -1,0 +1,65 @@
+import { describe, expect, it } from 'vitest'
+import { readZipEntries } from './zip'
+
+type Entry = { name: Buffer; flags?: number; extraLength?: number }
+
+function directoryOf(entries: Entry[]): Buffer {
+  return Buffer.concat(
+    entries.flatMap(({ name, flags = 0, extraLength = 0 }) => {
+      const entry = Buffer.alloc(46)
+      entry.writeUInt32LE(0x02014b50, 0)
+      entry.writeUInt16LE(flags, 8)
+      entry.writeUInt32LE(7, 24)
+      entry.writeUInt16LE(name.length, 28)
+      entry.writeUInt16LE(extraLength, 30)
+      return [entry, name]
+    })
+  )
+}
+
+function endOf(count: number, size: number, comment = Buffer.alloc(0)): Buffer {
+  const end = Buffer.alloc(22)
+  end.writeUInt32LE(0x06054b50, 0)
+  end.writeUInt16LE(count, 10)
+  end.writeUInt32LE(size, 12)
+  end.writeUInt16LE(comment.length, 20)
+  return Buffer.concat([end, comment])
+}
+
+function zipOf(entries: Entry[], comment?: Buffer): Buffer {
+  const directory = directoryOf(entries)
+  return Buffer.concat([directory, endOf(entries.length, directory.length, comment)])
+}
+
+const named = (name: string): Entry => ({ name: Buffer.from(name) })
+const paths = (zip: Buffer): string[] | undefined => readZipEntries(zip)?.map(({ path }) => path)
+
+describe('readZipEntries', () => {
+  it('reads names without the UTF-8 flag as CP437', () => {
+    const name = Buffer.from([0x81, 0x62, 0x65, 0x72, 0x2e, 0x74, 0x78, 0x74])
+    expect(paths(zipOf([{ name }]))).toEqual(['über.txt'])
+    expect(paths(zipOf([{ name: Buffer.from([0x80, 0xe1, 0xff]) }]))).toEqual(['Çß\u00a0'])
+    expect(paths(zipOf([{ name: Buffer.from('über.txt'), flags: 0x0800 }]))).toEqual(['über.txt'])
+  })
+
+  it('refuses an entry that does not fit into the directory', () => {
+    expect(readZipEntries(zipOf([named('a.txt')]))).toEqual([{ path: 'a.txt', size: 7 }])
+    expect(readZipEntries(zipOf([named('a.txt'), { ...named('b.txt'), extraLength: 1 }]))).toBeNull()
+    const long = zipOf([named('a.txt')])
+    long.writeUInt16LE(20, 28)
+    expect(readZipEntries(long)).toBeNull()
+  })
+
+  it.each([
+    ['whose comment ends too early', Buffer.concat([endOf(0, 0), Buffer.from('more')])],
+    ['that looks complete', endOf(0, 0)]
+  ])('does not take an end record inside the comment %s', (_name, comment) => {
+    expect(paths(zipOf([named('a.txt')], comment))).toEqual(['a.txt'])
+  })
+
+  it('still reads an archive with other bytes after its end', () => {
+    expect(paths(Buffer.concat([zipOf([named('a.txt')]), Buffer.from('\n')]))).toEqual(['a.txt'])
+    expect(paths(zipOf([]))).toEqual([])
+    expect(readZipEntries(Buffer.from('no archive'))).toBeNull()
+  })
+})
