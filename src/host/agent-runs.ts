@@ -44,7 +44,7 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
-import { removeCheckpointRefs, unfinishedRestore } from './checkpoints'
+import { createCheckpoints, removeCheckpointRefs, unfinishedRestore, type Checkpoints } from './checkpoints'
 import { readContainedFile } from './contained-file'
 import { canMergeLines, countChangedLines } from './merge'
 import {
@@ -70,6 +70,7 @@ import {
   type FolderIdentity
 } from './run-files'
 import { git, localGitFilters } from './run-git'
+import { saveStartDifferences } from './start-differences'
 
 /** Tools can write thousands of files here, so warnings name only the folder. */
 const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
@@ -655,8 +656,14 @@ function syncTree(from: string, to: string, lenient = false): string[] {
   return skipped
 }
 
-function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): string[] {
+/** `dirty` has every path that `git status` lists, by the name in git and by the one on the disk. */
+function overlayWorkingTree(
+  gitRoot: string,
+  destRoot: string,
+  prefix: string
+): { skipped: string[]; dirty: Set<string> } {
   const skipped: string[] = []
+  const dirty = new Set<string>()
   const listings = new Map<string, string[]>()
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
   if (prefix) {
@@ -678,12 +685,13 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
       continue
     }
     const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
+    dirty.add(relativePath).add(diskPath)
     matchDiskSpelling(gitRoot, destRoot, diskPath, listings)
     overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
-  return skipped
+  return { skipped, dirty }
 }
 
 function overlayExistingPath(gitRoot: string, destRoot: string, relativePath: string, skipped: string[]): void {
@@ -1716,7 +1724,9 @@ export function defaultAgentRunsDir(): string {
   return join(tmpdir(), 'carbonide-agent-runs')
 }
 
-export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRunHost {
+/** With the `checkpoints` of the chat, the first one does not store the files again that the start of a run stored. */
+export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Checkpoints } = {}): AgentRunHost {
+  const { checkpoints = createCheckpoints() } = options
   let runsDir = options.runsDir ?? defaultAgentRunsDir()
   try {
     mkdirSync(runsDir, { recursive: true, mode: RUNS_DIR_MODE })
@@ -1896,6 +1906,28 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       backupRoot: backupRootFor(record),
       started: record.snapshot,
       reviewed: record.reviewSnapshot ?? {}
+    }
+  }
+
+  function workspaceOf(record: RunRecord): RunWorkspace {
+    const prefix = worktreePrefix(record)
+    const folder = copyFolder(record)
+    return {
+      id: record.id,
+      runDir: runDirFor(runsDir, record),
+      folder,
+      cwd: record.cwd,
+      prefix: prefix === '.' ? '' : prefix,
+      isolation: record.isolation,
+      locked: record.settled
+        ? `This run was already ${record.settled}, so its files can no longer be changed.`
+        : record.acceptUnreadable || isAccepting(record)
+          ? 'The Accept of this run is not finished, so its files cannot be changed. Finish the Accept or discard the run first.'
+          : null,
+      readTree: () => {
+        const ignored = ignoredEntriesFor(record, 'worktree')
+        return walkTree(folder, folder, { files: [], links: {} }, true, (path) => pathIsIgnored(path, ignored))
+      }
     }
   }
 
@@ -2175,6 +2207,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // Keep going if the platform ignores POSIX modes.
         }
         let skipped: string[] = []
+        let dirty = new Set<string>()
         const ignoredFolder = Boolean(gitInfo?.hasHead && folderIgnoredByGit(gitInfo.root, canonicalProject))
         if (gitInfo?.hasHead && !ignoredFolder) {
           const tree = join(runDir, 'tree')
@@ -2201,7 +2234,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             throw new Error('The agent worktree path is not inside the isolated copy.')
           }
           mkdirSync(record.cwd, { recursive: true })
-          skipped = overlayWorkingTree(gitInfo.root, tree, gitInfo.prefix)
+          const overlay = overlayWorkingTree(gitInfo.root, tree, gitInfo.prefix)
+          skipped = overlay.skipped
+          dirty = overlay.dirty
           record.trackedIgnoredAtStart = trackedIgnoredPaths(gitInfo.root)
         } else {
           if (ignoredFolder) {
@@ -2226,6 +2261,14 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         // Accept compares against these copies. They also hold the edits that were not committed when the run started.
         for (const path of Object.keys(record.snapshot)) {
           copyFile(join(record.cwd, path), join(startCopyRoot(runDir), path))
+        }
+        if (record.isolation === 'worktree') {
+          try {
+            const run = workspaceOf(record)
+            saveStartDifferences(run, checkpoints.tree(run), dirty)
+          } catch {
+            // The run works without it. Its comparisons with a commit can then list files that nobody changed.
+          }
         }
         record.starting = false
         persist(record)
@@ -2343,25 +2386,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         return null
       }
       repairLink(record, openRoot)
-      const prefix = worktreePrefix(record)
-      const folder = copyFolder(record)
-      return {
-        id: record.id,
-        runDir: runDirFor(runsDir, record),
-        folder,
-        cwd: record.cwd,
-        prefix: prefix === '.' ? '' : prefix,
-        isolation: record.isolation,
-        locked: record.settled
-          ? `This run was already ${record.settled}, so its files can no longer be changed.`
-          : record.acceptUnreadable || isAccepting(record)
-            ? 'The Accept of this run is not finished, so its files cannot be changed. Finish the Accept or discard the run first.'
-            : null,
-        readTree: () => {
-          const ignored = ignoredEntriesFor(record, 'worktree')
-          return walkTree(folder, folder, { files: [], links: {} }, true, (path) => pathIsIgnored(path, ignored))
-        }
-      }
+      return workspaceOf(record)
     },
     unfinishedRestore: (runId) => {
       const record = runs.get(runId)

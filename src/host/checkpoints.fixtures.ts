@@ -11,7 +11,7 @@ import { readDiff } from './run-diffs'
 export function openCheckpoints(project: string) {
   const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-checkpoint-runs-'))
   const checkpoints = createCheckpoints()
-  const host = createAgentRunHost({ runsDir })
+  const host = createAgentRunHost({ runsDir, checkpoints })
   const started = host.start(project)
   if (!started.ok) {
     throw new Error(started.error)

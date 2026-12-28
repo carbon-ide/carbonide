@@ -16,6 +16,7 @@ import {
 } from './run-entries'
 import { hashRegularFile } from './run-files'
 import { git, gitUntrimmed } from './run-git'
+import { asCommitted, readStartDifferences } from './start-differences'
 
 const TIMEOUT_MS = 60_000
 const MAX_COMMITS = 50
@@ -412,8 +413,10 @@ function comparisonFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffS
     const from: Entries = parent.ok ? readEntries(run, parent.stdout) : new Map()
     return { from, to: readEntries(run, commit), againstCommit: () => false }
   }
-  const from = readEntries(run, scope.type === 'branch' ? branchPoint(run, scope.base) : 'HEAD')
-  return { from, to: readEntries(run, checkpoints.tree(run)), againstCommit: () => true, isNow: true }
+  const head = readEntries(run, 'HEAD')
+  const from = scope.type === 'branch' ? readEntries(run, branchPoint(run, scope.base)) : head
+  const copy = readEntries(run, checkpoints.tree(run))
+  return { from, to: asCommitted(copy, head, readStartDifferences(run)), againstCommit: () => true, isNow: true }
 }
 
 export function readDiff(

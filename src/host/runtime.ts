@@ -132,7 +132,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
-  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir })
+  const checkpoints = createCheckpoints()
+  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir, checkpoints })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
   const sessionEndTimeoutMs = options.sessionEndTimeoutMs ?? SESSION_END_TIMEOUT_MS
 
@@ -208,7 +209,6 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
-  const checkpoints = createCheckpoints()
   const workspace = createWorkspaceHost({
     agentRuns,
     checkpoints,
