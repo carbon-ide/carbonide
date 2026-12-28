@@ -2973,6 +2973,17 @@ describe('ProductWindow', () => {
       await waitFor(() => expect(field()).toHaveFocus())
     })
 
+    it('gives the keyboard back to where it was before the palette', async () => {
+      const { user } = await openWindow()
+      const before = screen.getByRole('button', { name: 'Pages' })
+      before.focus()
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /New terminal/ }))
+      await waitFor(() => expect(field()).toHaveFocus())
+      await user.keyboard('{Control>}`{/Control}')
+      expect(before).toHaveFocus()
+    })
+
     it('attaches the selected output to the message', async () => {
       const { emit, api, user } = await openWindow()
       await user.click(screen.getByRole('button', { name: 'New terminal' }))

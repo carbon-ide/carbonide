@@ -1045,6 +1045,8 @@ export function ProductWindow(): ReactElement {
     }
     const command = commands.find((entry) => entry.id === id)
     if (!command?.disabled) {
+      // The palette first gives the keyboard back, because the commands of the terminal look at where it is.
+      flushSync(() => setPaletteOpen(false))
       command?.run()
     }
   }
