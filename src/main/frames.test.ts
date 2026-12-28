@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_SETTINGS } from '../shared/ipc'
 import { FRAME_SCHEME, FRAME_URL } from '../shared/visual'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createMainWindowOptions } from './window'
@@ -35,7 +36,7 @@ describe('the page that shows HTML of an agent', () => {
   })
 
   it('gets no preload script, so it has no way to call the main process', () => {
-    expect(createMainWindowOptions('/preload/index.js', '#e4e9f4').webPreferences).toMatchObject({
+    expect(createMainWindowOptions('/preload/index.js', '#e4e9f4', DEFAULT_SETTINGS).webPreferences).toMatchObject({
       nodeIntegrationInSubFrames: false,
       nodeIntegration: false,
       contextIsolation: true,

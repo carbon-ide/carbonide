@@ -13,181 +13,27 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
   FAKE_CAPABILITIES,
   PERMISSION_MODES,
-  type AdapterEvent,
   type AdapterLoginState,
-  type AdapterProvider,
   type PermissionMode,
   type VendorProvider
 } from '../shared/adapters'
-import type { ChatMessage, ChatSetup } from '../shared/chat'
-import {
-  HOST_MESSAGE,
-  isChatEvent,
-  type ChatEvent,
-  type ChatSendRequest,
-  type HostEvent,
-  type HostRequest,
-  type HostResponse
-} from '../shared/ipc'
+import type { ChatMessage, ChatSendRequest, ChatSetup } from '../shared/chat'
+import { isChatEvent } from '../shared/ipc'
 import { createCodexAdapter } from './adapters/codex'
 import { createFakeAdapter } from './adapters/fake'
 import type { AdapterSessionContext, AgentAdapter, SteerResult } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, commitAll, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
 import { loadCompiledProject } from './compilers'
+import { CHAT, PAGE, WAIT_MS, forever, openChat, say, scripted, until } from './chat.fixtures'
 import { estimateTokens } from './handoff'
-import { folderIdentity, type FolderIdentity } from './run-files'
-import { createHostRuntime, type HostRuntimeOptions } from './runtime'
-
-const CHAT = 'chat-1'
-const PAGE = 'app/page.tsx'
-const hosts: Array<ReturnType<typeof createHostRuntime>> = []
-
-afterEach(async () => {
-  await Promise.all(hosts.map((host) => host.stop()))
-  hosts.length = 0
-})
-
-/** Git can take many seconds on a busy computer. This stays below the time limit of a test. */
-const WAIT_MS = 15_000
-
-async function until<Match>(find: () => Match | undefined | false | null): Promise<Match> {
-  const started = Date.now()
-  for (;;) {
-    // The host runs git synchronously, so the time can be over when its answer is already here. Look before giving up.
-    const expired = Date.now() - started >= WAIT_MS
-    const match = find()
-    if (match) {
-      return match
-    }
-    if (expired) {
-      throw new Error('Timed out.')
-    }
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-}
-
-/** Runs `work` as the agent's turn. A cancel ends the turn after `onCancel`. */
-function scripted(
-  work: (context: AdapterSessionContext) => void | Promise<void>,
-  onCancel: (context: AdapterSessionContext) => void | Promise<void> = () => undefined
-): AgentAdapter & { turns: Array<{ kind: 'start' | 'resume'; context: AdapterSessionContext }> } {
-  const turns: Array<{ kind: 'start' | 'resume'; context: AdapterSessionContext }> = []
-  const run = (kind: 'start' | 'resume') => async (context: AdapterSessionContext) => {
-    turns.push({ kind, context })
-    let cancelled = false
-    const end = (reason: 'completed' | 'cancelled'): void =>
-      context.emit({ type: 'session.ended', sessionId: context.sessionId, reason })
-    void Promise.resolve(work(context)).then(() => {
-      if (!cancelled) {
-        end('completed')
-      }
-    })
-    return {
-      sessionId: context.sessionId,
-      cwd: context.cwd,
-      answerPermission: () => undefined,
-      answerQuestion: () => undefined,
-      cancel: () => {
-        if (!cancelled) {
-          cancelled = true
-          void Promise.resolve(onCancel(context)).then(() => end('cancelled'))
-        }
-      }
-    }
-  }
-  return { provider: 'fake', capabilities: () => FAKE_CAPABILITIES, start: run('start'), resume: run('resume'), turns }
-}
-
-const say = (context: AdapterSessionContext, text: string): void =>
-  context.emit({ type: 'text', sessionId: context.sessionId, text })
-
-const forever = (): Promise<void> => new Promise(() => undefined)
-
-async function openChat(adapters: AgentAdapter[], options: HostRuntimeOptions = {}, root = initGitProject('one')) {
-  const host = createHostRuntime({
-    watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
-    runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')),
-    adapters,
-    home: mkdtempSync(join(tmpdir(), 'carbonide-chat-home-')),
-    ...options
-  })
-  hosts.push(host)
-  const responses = new Map<string, HostResponse>()
-  /** The folder that the window shows for each opened path. */
-  const shown = new Map<string, FolderIdentity | null>()
-  const chatEvents: ChatEvent[] = []
-  const adapterEvents: AdapterEvent[] = []
-  /** What the main process answers when the host asks for the settings. */
-  const settings: { now: ChatSetup | null } = { now: null }
-  let post: ((event: { data: unknown }) => void) | undefined
-  host.attachPort({
-    on: (_event, listener) => {
-      post = listener
-    },
-    start: () => undefined,
-    postMessage: (message) => {
-      const envelope = message as HostResponse | { event: HostEvent }
-      if ('id' in envelope) {
-        responses.set(envelope.id, envelope)
-      } else if (envelope.event.type === 'chat.event') {
-        chatEvents.push(envelope.event.payload)
-      } else if (envelope.event.type === 'chat.setup-wanted') {
-        const { id } = envelope.event.payload
-        post?.({ data: { type: HOST_MESSAGE.request, request: { id, type: 'chat.setup', setup: settings.now } } })
-      } else if (envelope.event.type === 'adapter.event') {
-        adapterEvents.push(envelope.event.payload)
-      }
-    }
-  })
-
-  let nextId = 0
-  type Unsent = HostRequest extends infer Request ? (Request extends { id: string } ? Omit<Request, 'id'> : never) : never
-  /** Goes through the port, so requests wait for each other as they do in the app. */
-  const request = async (payload: Unsent): Promise<HostResponse> => {
-    nextId += 1
-    const id = `request-${nextId}`
-    post?.({ data: { type: HOST_MESSAGE.request, request: { ...payload, id } } })
-    const response = await until(() => responses.get(id))
-    if ((response.type === 'project.opened' || response.type === 'project.state') && response.root) {
-      shown.set(response.root, response.folder)
-    }
-    return response
-  }
-  const chat = async (payload: Unsent) => {
-    const response = await request(payload)
-    if (response.type !== 'chat.done') {
-      throw new Error(`Unexpected ${response.type}`)
-    }
-    return response.result
-  }
-  type SendFields = Omit<Partial<ChatSendRequest>, 'prompt' | 'provider'> & { provider?: AdapterProvider | null }
-  const send = (prompt: string, { provider = 'fake', ...fields }: SendFields = {}) =>
-    chat({
-      type: 'chat.send',
-      chatId: CHAT,
-      root,
-      folder: shown.get(fields.root ?? root) ?? null,
-      ...fields,
-      prompt,
-      ...(provider === null ? {} : { provider })
-    })
-  const events = <Type extends AdapterEvent['type']>(type: Type) =>
-    chatEvents.map(({ event }) => event).filter((event): event is Extract<AdapterEvent, { type: Type }> => event.type === type)
-  const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) => until(() => events(type)[nth])
-  const runs = async () => {
-    const listed = await request({ type: 'agent-run.list' })
-    return listed.type === 'agent-run.state' ? listed.runs : []
-  }
-
-  await request({ type: 'project.open', path: root })
-  return { root, host, request, chat, send, events, waitFor, runs, chatEvents, adapterEvents, settings }
-}
+import { folderIdentity } from './run-files'
+import type { HostRuntimeOptions } from './runtime'
 
 describe('a chat turn', () => {
   it('sends, streams, takes answers, and leaves the run ready for review', async () => {
@@ -311,6 +157,74 @@ describe('a chat turn', () => {
       type: 'agent-run.accepted'
     })
     expect(readFileSync(join(root, PAGE), 'utf8')).toContain('two')
+  })
+
+  it('asks for a Next.js app in a new project, which opens again after its first accept', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"next":"16.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const { request, send, waitFor, runs } = await openChat([agent], {}, root)
+    await expect(send('Build a recipe box')).resolves.toEqual({ ok: true })
+    await waitFor('session.ended')
+    await send('Add a search')
+    await waitFor('session.ended', 1)
+    const prompts = agent.turns.map(({ context }) => context.prompt)
+    expect(prompts[0]).toMatch(/^Build a recipe box\n\n<carbonide_note>\n.*Next\.js app/)
+    // The session knows it by now.
+    expect(prompts[1]).toBe('Add a search')
+
+    const runId = (await runs())[0]?.id ?? ''
+    await expect(request({ type: 'agent-run.accept', runId })).resolves.toMatchObject({ type: 'agent-run.accepted' })
+    await expect(request({ type: 'project.open', path: root })).resolves.toMatchObject({ type: 'project.opened' })
+    await send('Add a footer')
+    await waitFor('session.ended', 2)
+    expect(agent.turns[2]?.context.prompt).not.toContain('carbonide_note')
+  })
+
+  it('does not ask for a Next.js app again when the saved run of a new project has one', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"next":"16.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-'))
+    const before = await openChat([agent], { runsDir }, root)
+    await before.send('Build a recipe box')
+    await before.waitFor('session.ended')
+    const runId = (await until(async () => (await before.runs())[0]))?.id ?? ''
+    await before.host.stop()
+
+    const after = await openChat([agent], { runsDir }, root)
+    await expect(after.send('Make the header blue', { runId })).resolves.toEqual({ ok: true })
+    await after.waitFor('session.ended')
+    expect(agent.turns[1]?.kind).toBe('start')
+    expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
+    expect(agent.turns[1]?.context.prompt).toBe('Make the header blue')
+  })
+
+  it('asks for a Next.js app in the first message that is not a command', async () => {
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'package.json'), '{"dependencies":{"vite":"8.0.0"}}')
+      say(context, 'Done')
+    })
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-chat-new-')))
+    git(root, ['init'])
+    const { send, waitFor } = await openChat([agent], {}, root)
+    const messages = ['/plan Build a recipe box', '/home/me/spec.md describes the app. Build it.', 'Add a search']
+    for (const [index, message] of messages.entries()) {
+      await expect(send(message)).resolves.toEqual({ ok: true })
+      await waitFor('session.ended', index)
+    }
+    const [command, path, later] = agent.turns.map(({ context }) => context.prompt)
+    expect(command).toBe(messages[0])
+    expect(agent.turns[1]?.kind).toBe('resume')
+    // A path is not a command. The agent already chose something else in its copy, so it still has to know.
+    expect(path).toMatch(/^\/home\/me\/spec\.md describes the app\. Build it\.\n\n<carbonide_note>\n.*Next\.js app/)
+    expect(later).toBe(messages[2])
   })
 
   it('goes on with the same session and folder, and starts a new one after an accept', async () => {
@@ -716,7 +630,7 @@ describe('several threads', () => {
     const branch = git(root, ['branch', '--show-current'])
     for (const chatId of ['a', 'b']) {
       expect(started(chatId)).toEqual([
-        { type: 'chat.started', provider: 'fake', branch, runId: expect.any(String) }
+        { type: 'chat.started', provider: 'fake', branch, runId: expect.any(String), checkpointId: expect.any(String) }
       ])
     }
     expect(new Set([started('a')[0]?.runId, started('b')[0]?.runId])).toEqual(new Set(running.map(({ id }) => id)))

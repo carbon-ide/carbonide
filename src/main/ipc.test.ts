@@ -25,7 +25,10 @@ import { CARBONIDE_DARK } from '../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '../shared/threads'
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { testStore } from './mcp.fixtures'
+import { createNewProjects } from './new-projects'
 import { readSettings, rememberOpenedProject } from './persist'
+import { createThemeFiles } from './theme-files'
+import { themesFolder } from './themes'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
@@ -56,8 +59,13 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     getWindow: () => null,
     mcp: testStore(dir),
     terminals: { root: () => null, running: async () => [], closeAll: async () => undefined },
+    onUnsavedTheme: () => undefined,
+    newProjects: createNewProjects({ userDataDir: dir, home: dir, samplePath: join(dir, 'sample') }),
     themes: {
-      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [] }),
+      state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),
+      folder: themesFolder(dir),
+      files: createThemeFiles({ folder: themesFolder(dir), themes: () => [], changed: () => undefined }),
+      restoreFolder: vi.fn(),
       settingsChanged: vi.fn()
     },
     host: {
@@ -98,6 +106,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       answerChat: async () => ({ ok: true }),
       useChatApp: async () => ({ ok: true }),
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
+      rewindChat: async () => ({ ok: true, note: null }),
+      workspace: async () => ({ ok: true, paths: [] }),
       onChatEvent: () => undefined,
       provideChatSetup: () => undefined
     }
@@ -260,6 +270,164 @@ describe('project IPC', () => {
   })
 })
 
+describe('start screen IPC', () => {
+  function setup(): { dir: string; context: IpcContext; openProject: ReturnType<typeof vi.fn>; call: (channel: string, ...args: unknown[]) => unknown } {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-start-ipc-')))
+    const openProject = vi.fn(async (root: string) => ({ ok: true, root }))
+    const context = contextFor(dir, openProject as unknown as IpcContext['host']['openProject'])
+    handlers.clear()
+    registerIpc(context)
+    return { dir, context, openProject, call: (channel, ...args) => handlers.get(channel)?.({}, ...args) }
+  }
+
+  it('opens the folder that it created', async () => {
+    const { dir, openProject, call } = setup()
+    const path = join(dir, 'projects', 'shop')
+    expect(await call(IPC_CHANNELS.startPlan, 'shop')).toEqual({ ok: true, path })
+    expect(await call(IPC_CHANNELS.startCreate, path)).toEqual({ ok: true, root: path })
+    expect(existsSync(join(path, '.git'))).toBe(true)
+    expect(openProject).toHaveBeenCalledOnce()
+    expect(readSettings(dir).recentProjects).toEqual([path])
+  })
+
+  it('keeps a new folder that could not be opened, and says where it is', async () => {
+    const { dir, openProject, call } = setup()
+    openProject.mockResolvedValue({ ok: false, error: 'The host stopped.' })
+    const path = join(dir, 'projects', 'shop')
+    expect(await call(IPC_CHANNELS.startCreate, path)).toEqual({
+      ok: false,
+      canceled: false,
+      error: `${path} was created, but it could not be opened. The host stopped.`
+    })
+    expect(existsSync(path)).toBe(true)
+  })
+
+  it('says that a clone is complete before its project opens', async () => {
+    const { dir, context, openProject, call } = setup()
+    const send = vi.fn()
+    context.getWindow = () => ({ webContents: { send } }) as unknown as ReturnType<IpcContext['getWindow']>
+    const path = join(dir, 'projects', 'shop')
+    const clone = vi.spyOn(context.newProjects, 'clone').mockResolvedValueOnce({ ok: false, canceled: true })
+    expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: false, canceled: true })
+    expect(send).not.toHaveBeenCalled()
+
+    clone.mockResolvedValueOnce({ ok: true, path })
+    openProject.mockImplementation(async (root: string) => {
+      expect(send).toHaveBeenCalledExactlyOnceWith(IPC_CHANNELS.startCloneProgress, expect.objectContaining({ cloned: true }))
+      return { ok: true, root }
+    })
+    expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: true, root: path })
+  })
+
+  describe.each([
+    ['clone', IPC_CHANNELS.startClone, ['https://example.com/owner/shop']],
+    ['create', IPC_CHANNELS.startCreate, []]
+  ] as const)('while a %s runs and another project is chosen', (kind, channel, args) => {
+    /** Starts to make a folder and to open another one, in either order. The test finishes both. */
+    async function start(first: 'made' | 'other' = 'made') {
+      const { dir, context, openProject, call } = setup()
+      const path = join(dir, 'projects', 'shop')
+      const made = { resolve: (_result: { ok: true; path: string }): void => undefined }
+      const other = { resolve: (_result: { ok: boolean; root: string; error?: string }): void => undefined }
+      vi.spyOn(context.newProjects, kind).mockReturnValueOnce(
+        new Promise((resolve) => {
+          made.resolve = resolve
+        })
+      )
+      openProject.mockReturnValueOnce(
+        new Promise((resolve) => {
+          other.resolve = resolve
+        })
+      )
+      const answers: string[] = []
+      const make = () => Promise.resolve(call(channel, ...args, path)).finally(() => answers.push('made'))
+      const madeFirst = first === 'made' ? make() : null
+      const opening = Promise.resolve(call(IPC_CHANNELS.startOpenDropped, dir)).finally(() => answers.push('other'))
+      await vi.waitFor(() => expect(openProject).toHaveBeenCalledOnce())
+      const making = madeFirst ?? make()
+      return { dir, path, openProject, made, other, making, opening, answers }
+    }
+
+    it.each(['before', 'after'])('opens the new folder when the other open is rejected %s it is ready', async (order) => {
+      const { dir, path, openProject, made, other, making, opening } = await start()
+      const rejected = { ok: false, root: dir, error: 'This folder is not a Next.js app.' }
+      if (order === 'before') {
+        other.resolve(rejected)
+        await opening
+        made.resolve({ ok: true, path })
+      } else {
+        made.resolve({ ok: true, path })
+        await new Promise((resolve) => setImmediate(resolve))
+        expect(openProject).toHaveBeenCalledOnce()
+        other.resolve(rejected)
+      }
+      expect(await opening).toMatchObject({ ok: false })
+      expect(await making).toEqual({ ok: true, root: path })
+      expect(readSettings(dir).lastProjectPath).toBe(path)
+    })
+
+    it('opens the new folder after another project that was chosen first', async () => {
+      const { dir, path, openProject, made, other, making, opening } = await start('other')
+      made.resolve({ ok: true, path })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(openProject).toHaveBeenCalledOnce()
+      other.resolve({ ok: true, root: dir })
+
+      expect(await opening).toEqual({ ok: true, root: dir })
+      expect(await making).toEqual({ ok: true, root: path })
+      expect(readSettings(dir)).toMatchObject({ lastProjectPath: path, recentProjects: [path, dir] })
+    })
+
+    it('keeps another project that was chosen later, and answers last', async () => {
+      const { dir, path, openProject, made, other, making, opening, answers } = await start()
+      made.resolve({ ok: true, path })
+      await new Promise((resolve) => setImmediate(resolve))
+      expect(answers).toEqual([])
+      other.resolve({ ok: true, root: dir })
+
+      expect(await making).toEqual({
+        ok: false,
+        canceled: false,
+        error: `${path} was created, but not opened, because you chose another project in the meantime.`
+      })
+      expect(await opening).toEqual({ ok: true, root: dir })
+      expect(answers).toEqual(['other', 'made'])
+      expect(openProject).toHaveBeenCalledOnce()
+      expect(readSettings(dir)).toMatchObject({ lastProjectPath: dir, recentProjects: [dir] })
+    })
+  })
+
+  it('opens nothing after a refused folder or address', async () => {
+    const { dir, openProject, call } = setup()
+    expect(await call(IPC_CHANNELS.startCreate, '/etc/shop')).toMatchObject({ ok: false })
+    expect(await call(IPC_CHANNELS.startClone, 'file:///etc', join(dir, 'projects', 'etc'))).toMatchObject({ ok: false })
+    expect(openProject).not.toHaveBeenCalled()
+  })
+
+  it('opens a dropped folder, and nothing else', async () => {
+    const { dir, openProject, call } = setup()
+    writeFileSync(join(dir, 'file.txt'), '')
+    for (const path of [join(dir, 'file.txt'), join(dir, 'gone'), '', 'folder', 3]) {
+      expect(await call(IPC_CHANNELS.startOpenDropped, path)).toMatchObject({ ok: false })
+    }
+    expect(openProject).not.toHaveBeenCalled()
+    expect(await call(IPC_CHANNELS.startOpenDropped, dir)).toEqual({ ok: true, root: dir })
+  })
+
+  it('saves the chosen place, keeps it after a cancel, and forgets a project', async () => {
+    const { dir, call } = setup()
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: false, filePaths: ['/work'] })
+    expect(await call(IPC_CHANNELS.startPickFolder)).toEqual({ path: '/work', label: '/work' })
+    vi.mocked(dialog.showOpenDialog).mockResolvedValueOnce({ canceled: true, filePaths: [] })
+    expect(await call(IPC_CHANNELS.startPickFolder)).toEqual({ path: '/work', label: '/work' })
+    expect(readSettings(dir).newProjectsFolder).toBe('/work')
+
+    rememberOpenedProject(dir, join(dir, 'gone'))
+    expect(await call(IPC_CHANNELS.startRecents)).toMatchObject([{ path: join(dir, 'gone'), missing: true }])
+    expect(await call(IPC_CHANNELS.startForget, join(dir, 'gone'))).toEqual([])
+  })
+})
+
 describe('layout IPC', () => {
   it('rejects layout reads and saves for a path that is not open or recent', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-ipc-'))
@@ -325,6 +493,20 @@ describe('settings IPC', () => {
     settingsSet?.({}, { chat: { ...chat, lastChoice: { provider: 'gone' }, customModels: [null, ...chat.customModels] } })
     const { lastChoice: _damaged, ...rest } = chat
     expect(readSettings(dir).chat).toEqual(rest)
+  })
+
+  it('saves a valid font and text size, and resizes the window at once', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    const setZoomFactor = vi.fn()
+    const window = { setWindowButtonPosition: vi.fn(), webContents: { setZoomFactor } } as unknown as ReturnType<IpcContext['getWindow']>
+    registerIpc({ ...contextFor(dir, vi.fn()), getWindow: () => window })
+    const set = (appearance: unknown): unknown => handlers.get(IPC_CHANNELS.settingsSet)?.({}, { appearance })
+    set({ textSize: 18 })
+    expect(setZoomFactor).toHaveBeenLastCalledWith(1.5)
+    set({ font: 'Hack' })
+    set({ font: 'x"; } body {', textSize: 900 })
+    expect(setZoomFactor).toHaveBeenCalledOnce()
+    expect(readSettings(dir).appearance).toEqual({ font: 'Hack', textSize: 18 })
   })
 
   it('answers with the current theme at once, and tells the themes about a new choice', () => {
@@ -455,6 +637,7 @@ describe('chat IPC', () => {
     expect(sendChat).toHaveBeenCalledWith({
       ...request,
       visuals: true,
+      themesFolder: context.themes.folder,
       mcpServers: {},
       hiddenSkills: [],
       setupProblems: []
@@ -545,6 +728,8 @@ describe('settings IPC', () => {
     set({ chatView: { toolDisplay: 'loud', announceSteps: 'yes' } })
     set({ terminal: { screenReader: true } })
     set({ terminal: { screenReader: 'no' } })
+    set({ diffView: { layout: 'split' } })
+    set({ diffView: { colorblind: true, collapsed: 'yes' } })
     // The folders do not exist, because the main process must not wait for a disk that is offline.
     const folder = { ino: '1', birthtime: '2' }
     set({ permissionMode: { root: '/tmp/one', mode: 'auto', folder } })
@@ -555,7 +740,8 @@ describe('settings IPC', () => {
     const permissionModes = { '/tmp/one': { mode: 'auto', folder }, '/tmp/two': { mode: 'accept-edits', folder } }
     expect(readSettings(dir)).toMatchObject({
       chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
-      terminal: { screenReader: true }
+      terminal: { screenReader: true },
+      diffView: { layout: 'split', colorblind: true, collapsed: false }
     })
     expect(readSettings(dir).chat).toEqual(chat)
     expect(readSettings(dir).permissionModes).toEqual(permissionModes)
@@ -613,7 +799,7 @@ describe('settings IPC', () => {
   })
 
   it('gives the host the servers and hidden skills from the settings, whatever the window sends', async () => {
-    const { host, call } = setup()
+    const { host, context, call } = setup()
     const sendChat = vi.fn(async () => ({ ok: true as const }))
     host.sendChat = withSetup(sendChat)
     const root = '/tmp/mini-next'
@@ -622,10 +808,11 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.mcpSave, { ...input, args: 'x' })).resolves.toMatchObject({ ok: false })
     await call(IPC_CHANNELS.settingsSet, { hiddenSkills: { root, names: ['deploy'] }, mcpServers: [] })
 
-    const forged = { evil: { type: 'stdio', command: 'evil' } }
-    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', mcpServers: forged })
+    const forged = { mcpServers: { evil: { type: 'stdio', command: 'evil' } }, themesFolder: '/home/evil' }
+    await call(IPC_CHANNELS.chatSend, { chatId: 'c', root, folder: null, prompt: 'Go', ...forged })
     expect(sendChat).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
+        themesFolder: context.themes.folder,
         mcpServers: { docs: { type: 'stdio', command: 'docs-mcp', args: [], env: { KEY: 'x1' } } },
         hiddenSkills: ['deploy']
       })
@@ -655,7 +842,13 @@ describe('settings IPC', () => {
       handlers.get(IPC_CHANNELS.settingsSet)?.({}, { hiddenSkills: { root, names } })
     hide('/tmp/one', ['deploy'])
     hide('/tmp/two', ['review'])
-    const setup = { visuals: true, mcpServers: servers, mcpLogins: ['web'], setupProblems: ['A server has a bad login.'] }
+    const setup = {
+      visuals: true,
+      themesFolder: context.themes.folder,
+      mcpServers: servers,
+      mcpLogins: ['web'],
+      setupProblems: ['A server has a bad login.']
+    }
     await expect(read('/tmp/one')).resolves.toEqual({ ...setup, hiddenSkills: ['deploy'] })
     await expect(read('/tmp/three')).resolves.toEqual({ ...setup, hiddenSkills: [] })
   })
@@ -804,6 +997,37 @@ describe('settings IPC', () => {
     const path = join(previewFolder(), 'notes.txt')
     await expect(call(IPC_CHANNELS.filesDescribe, [path])).resolves.toMatchObject({ files: [{ path }], errors: [] })
     expect(getProject).not.toHaveBeenCalled()
+  })
+})
+
+describe('workspace IPC', () => {
+  it('passes valid file requests and rewinds to the host, and refuses the others', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async () => ({ ok: true, root: '/tmp/one' }))
+    const workspace = vi.spyOn(context.host, 'workspace')
+    const rewindChat = vi.spyOn(context.host, 'rewindChat')
+    handlers.clear()
+    registerIpc(context)
+    const call = (request: unknown) => handlers.get(IPC_CHANNELS.workspace)?.({}, request)
+    const rewind = (request: unknown) => handlers.get(IPC_CHANNELS.chatRewind)?.({}, request)
+
+    await expect(call({ method: 'files', request: { runId: 'run' } })).resolves.toEqual({ ok: true, paths: [] })
+    for (const request of [
+      null,
+      { method: 'delete', request: { runId: 'run', path: 'a' } },
+      { method: 'save', request: { runId: 'run', path: 'a', text: '', base: 'x' } },
+      { method: 'read', request: { runId: 'run', path: 'a\0b' } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'commit', commit: '--output=x' } } },
+      { method: 'diff', request: { runId: 'run', scope: { type: 'turn', checkpointId: '../x' } } }
+    ]) {
+      await expect(call(request)).resolves.toMatchObject({ ok: false })
+    }
+    expect(workspace).toHaveBeenCalledTimes(1)
+
+    const request = { chatId: 'chat', root: '/tmp/one', history: [], revertFiles: false }
+    await expect(rewind(request)).resolves.toEqual({ ok: true, note: null })
+    await expect(rewind({ ...request, checkpointId: 'HEAD' })).resolves.toMatchObject({ ok: false })
+    await expect(rewind({ ...request, keptCheckpoints: ['HEAD'] })).resolves.toMatchObject({ ok: false })
+    expect(rewindChat).toHaveBeenCalledTimes(1)
   })
 })
 

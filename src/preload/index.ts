@@ -14,9 +14,11 @@ import {
 } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
+import type { CloneProgress } from '../shared/start'
 import type { TerminalEvent } from '../shared/terminal'
 import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
+import { WORKSPACE_METHODS, type WorkspaceApi, type WorkspaceRequest } from '../shared/workspace'
 
 export type { CarbonideApi }
 
@@ -53,6 +55,20 @@ export function createCarbonideApi(): CarbonideApi {
       recents: () => ipcRenderer.invoke(IPC_CHANNELS.recentsGet),
       onChanged: (listener) => subscribe<ProjectChangedEvent>(IPC_CHANNELS.projectChanged, listener)
     },
+    start: {
+      recents: () => ipcRenderer.invoke(IPC_CHANNELS.startRecents),
+      forget: (path) => ipcRenderer.invoke(IPC_CHANNELS.startForget, path),
+      folder: () => ipcRenderer.invoke(IPC_CHANNELS.startFolder),
+      pickFolder: () => ipcRenderer.invoke(IPC_CHANNELS.startPickFolder),
+      plan: (name) => ipcRenderer.invoke(IPC_CHANNELS.startPlan, name),
+      create: (path) => ipcRenderer.invoke(IPC_CHANNELS.startCreate, path),
+      clone: (address, path) => ipcRenderer.invoke(IPC_CHANNELS.startClone, address, path),
+      cancelClone: () => ipcRenderer.invoke(IPC_CHANNELS.startCancelClone),
+      onCloneProgress: (listener) => subscribe<CloneProgress>(IPC_CHANNELS.startCloneProgress, listener),
+      sample: () => ipcRenderer.invoke(IPC_CHANNELS.startSample),
+      // Only a file that the user dropped has a path, so the page cannot name a folder by itself.
+      openDropped: (file) => ipcRenderer.invoke(IPC_CHANNELS.startOpenDropped, webUtils.getPathForFile(file))
+    },
     graph: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
       onUpdated: (listener) => subscribe<GraphSnapshot>(IPC_CHANNELS.graphUpdated, listener),
@@ -87,7 +103,16 @@ export function createCarbonideApi(): CarbonideApi {
     },
     theme: {
       current: () => ipcRenderer.sendSync(IPC_CHANNELS.themeCurrent) as ThemeState,
-      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener)
+      onUpdated: (listener) => subscribe<ThemeState>(IPC_CHANNELS.themeUpdated, listener),
+      onFilesChanged: (listener) => subscribe<void>(IPC_CHANNELS.themeFilesChanged, listener),
+      setUnsaved: (unsaved) => ipcRenderer.send(IPC_CHANNELS.themeUnsaved, unsaved),
+      create: () => ipcRenderer.invoke(IPC_CHANNELS.themeCreate),
+      read: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeRead, id),
+      save: (id, text, base) => ipcRenderer.invoke(IPC_CHANNELS.themeSave, id, text, base),
+      share: (id) => ipcRenderer.invoke(IPC_CHANNELS.themeShare, id),
+      openFolder: () => ipcRenderer.invoke(IPC_CHANNELS.themeOpenFolder),
+      listVsCode: () => ipcRenderer.invoke(IPC_CHANNELS.themeListVsCode),
+      addVsCode: (key) => ipcRenderer.invoke(IPC_CHANNELS.themeAddVsCode, key)
     },
     agentRun: {
       start: () => ipcRenderer.invoke(IPC_CHANNELS.agentRunStart),
@@ -112,9 +137,16 @@ export function createCarbonideApi(): CarbonideApi {
         ipcRenderer.invoke(IPC_CHANNELS.chatFolder, root, folder, limit),
       agents: () => ipcRenderer.invoke(IPC_CHANNELS.chatAgents),
       agent: (chatId: string) => ipcRenderer.invoke(IPC_CHANNELS.chatAgent, chatId),
+      rewind: (request) => ipcRenderer.invoke(IPC_CHANNELS.chatRewind, request),
       pickFiles: () => ipcRenderer.invoke(IPC_CHANNELS.chatPickFiles),
       onEvent: (listener) => subscribe<ChatEvent>(IPC_CHANNELS.chatEvent, listener)
     },
+    workspace:Object.fromEntries(
+      WORKSPACE_METHODS.map((method) => [
+        method,
+        (request: WorkspaceRequest) => ipcRenderer.invoke(IPC_CHANNELS.workspace, { method, request })
+      ])
+    ) as WorkspaceApi,
     files: {
       // A page no longer sees the path of a dropped file, so only the preload can ask for it.
       pathFor: (file) => webUtils.getPathForFile(file),

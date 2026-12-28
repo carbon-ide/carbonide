@@ -69,6 +69,18 @@
   --on-danger: var(--color-button-text);
   --on-needs-you: var(--color-button-text);
   --on-string: var(--color-button-text);
+  --diff-added: var(--color-string);
+  --diff-removed: var(--color-danger);
+  --diff-added-fill: var(--color-added);
+  --diff-removed-fill: var(--color-removed);
+}
+
+/* Blue and orange stay apart in the common kinds of color blindness. The built-in themes have them in these colors. */
+[data-diff-colors='colorblind'] {
+  --diff-added: var(--color-function);
+  --diff-removed: var(--color-needs-you);
+  --diff-added-fill: color-mix(in srgb, var(--diff-added) 22%, transparent);
+  --diff-removed-fill: color-mix(in srgb, var(--diff-removed) 22%, transparent);
 }
 
 html,
@@ -1159,21 +1171,78 @@ body,
 }
 
 /* These can be taller than the window. The body scrolls, so the title and the buttons stay in view. */
-.settings-dialog,
+.vscode-themes,
 .skills-dialog {
   max-height: 100%;
 }
 
-.settings-dialog .ui-dialog__body,
+.vscode-themes .ui-dialog__body,
 .skills-dialog .ui-dialog__body {
   min-height: 0;
   overflow-y: auto;
 }
 
+.vscode-themes {
+  width: min(520px, 100%);
+}
+
 /* Room for the focus outlines, which the scrolling body would cut. */
-.settings-dialog .ui-dialog__body {
+.vscode-themes .ui-dialog__body {
   margin: -4px;
   padding: 4px;
+}
+
+.vscode-themes__bar {
+  display: flex;
+  gap: 8px;
+}
+
+.vscode-themes__bar .ui-search {
+  flex: 1;
+}
+
+.vscode-themes__list {
+  max-height: 320px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.vscode-themes__list button {
+  display: flex;
+  gap: 12px;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.vscode-themes__list button:hover:not(:disabled) {
+  background: var(--color-raised-background);
+}
+
+.vscode-themes__list button:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -1px;
+}
+
+.vscode-themes__source {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.vscode-themes__result {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
 }
 
 .skills-dialog__file,
@@ -2111,8 +2180,412 @@ body,
   flex: 1;
 }
 
-.product-shell__center > .ui-empty-state {
+.product-shell__tabs > .ui-tabs__panel > .ui-empty-state {
   margin: auto;
+}
+
+.start-screen {
+  flex: 1;
+  box-sizing: border-box;
+  min-height: 0;
+  /* The same place as in a window of 1000px, and closer to the top in a small one. */
+  padding: min(149px, 14.9vh) 24px 40px;
+  overflow-y: auto;
+}
+
+.start-screen--dragged {
+  background: var(--color-raised-background);
+}
+
+.start-screen__column {
+  width: 720px;
+  max-width: 100%;
+  margin: 0 auto;
+}
+
+.start-screen__title {
+  margin: 0 0 24px;
+  font-size: 24px;
+  font-weight: 600;
+  line-height: 32px;
+}
+
+.start-screen__prompt {
+  color: var(--color-function);
+}
+
+.start-composer {
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-card-background);
+}
+
+.start-composer:focus-within:has(.start-composer__input:focus) {
+  border-color: var(--color-function);
+}
+
+.start-composer__body {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  min-height: 83px;
+  padding: 14px 15px 6px;
+}
+
+.start-composer__input {
+  flex: 1;
+  field-sizing: content;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 40px;
+  max-height: 240px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.start-composer__input::placeholder {
+  color: var(--color-text-muted);
+  opacity: 1;
+}
+
+.start-screen__hint {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__path {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.start-screen__problem {
+  color: var(--color-danger);
+  overflow-wrap: anywhere;
+}
+
+.start-composer__footer {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 43px;
+  padding: 0 11px 0 15px;
+  border-top: 1px solid var(--color-border);
+}
+
+.start-composer__footer .ui-select {
+  width: auto;
+  min-width: 0;
+}
+
+/* The value says what it is, so the label is only for a screen reader. */
+.start-composer__footer .ui-select__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.start-composer__footer .ui-select__trigger {
+  gap: 5px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  font-size: 12px;
+}
+
+.start-composer__footer .ui-select__trigger:hover:not(:disabled):not(:focus-visible) {
+  background: transparent;
+  color: var(--color-function);
+}
+
+.start-composer__footer .ui-select__trigger:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 3px;
+}
+
+.start-composer__footer .ui-select__value,
+.start-composer__footer .ui-select__placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.start-composer__footer .ui-select__list {
+  z-index: 10;
+  right: auto;
+  left: -9px;
+  min-width: 160px;
+  max-width: 480px;
+  width: max-content;
+}
+
+.start-composer__send {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: var(--color-button);
+  color: var(--color-button-text);
+  cursor: pointer;
+}
+
+.start-composer__send:hover:not([aria-disabled='true']) {
+  background: var(--button-hover);
+}
+
+.start-composer__send:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.start-composer__send[aria-disabled='true'],
+.start-recent[aria-disabled='true'] {
+  cursor: default;
+}
+
+.start-screen__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+
+.start-screen__button.ui-button {
+  min-height: 26px;
+  padding: 0 11px;
+  background: var(--color-card-background);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.start-screen__button.ui-button:hover:not([aria-disabled='true']) {
+  background: var(--color-raised-background);
+}
+
+.start-screen__button.ui-button[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.45;
+}
+
+.start-screen__work {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  margin: 16px 0 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__progress {
+  width: 160px;
+  height: 6px;
+  accent-color: var(--color-function);
+}
+
+.start-screen__lists {
+  display: grid;
+  grid-template-columns: minmax(0, 380px) minmax(0, 290px);
+  gap: 50px;
+  margin-top: 53px;
+}
+
+.start-screen__heading {
+  margin: 0 0 7px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.start-screen__runs {
+  margin-top: 32px;
+  overflow-wrap: anywhere;
+}
+
+.start-screen__runs > summary {
+  cursor: pointer;
+}
+
+.start-screen__runs > .product-shell__run + .product-shell__run {
+  margin-top: 24px;
+}
+
+.start-screen__recents,
+.start-screen__agents {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  outline: none;
+  list-style: none;
+}
+
+/* The rows are wider than the text above them, so the names stand below it. */
+.start-screen__recents {
+  margin: 0 -10px;
+}
+
+.start-recent {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 38px;
+  padding: 0 12px 0 10px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.start-recent svg {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+}
+
+.start-recent--missing {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.start-recent__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The first one is marked until the pointer or the keys are at another one. */
+.start-recent:hover,
+.start-recent:focus-visible,
+.start-screen__recents:not(:hover, :focus-within) > li:first-child > .start-recent {
+  background: var(--color-raised-background);
+}
+
+.start-recent:focus-visible {
+  outline: 1px solid var(--color-function);
+}
+
+.start-agent {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  height: 38px;
+  font-size: 12px;
+}
+
+.start-state {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 7px;
+  align-items: center;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.start-state--review,
+.start-state--working {
+  color: var(--color-text);
+}
+
+.start-state--review::before,
+.start-state--working::before,
+.start-state--connected::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  content: '';
+}
+
+.start-state--review::before {
+  background: var(--color-needs-you);
+}
+
+.start-state--working::before {
+  background: var(--color-function);
+}
+
+.start-state--connected::before {
+  background: var(--color-string);
+}
+
+.start-screen__empty,
+.start-screen__note,
+.start-screen__steps {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.start-screen__empty {
+  padding: 10px 0;
+}
+
+.start-screen__note {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 6px;
+}
+
+.start-screen__steps {
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.start-clone {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.start-clone .ui-field {
+  width: 100%;
+}
+
+.start-clone__folder {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.start-clone .start-screen__hint {
+  min-height: 36px;
 }
 
 /* It fills the gap between two panels. */
@@ -2216,13 +2689,802 @@ body,
 }
 
 .product-shell__tabs {
+  flex: 1;
+  min-height: 0;
+}
+
+.product-shell__tabs > .ui-tabs__list,
+.product-shell__tabs > .ui-tabs__rule {
   flex-shrink: 0;
+}
+
+.product-shell__tabs--alone > .ui-tabs__list,
+.product-shell__tabs--alone > .ui-tabs__rule {
+  display: none;
+}
+
+.product-shell__tabs > .ui-tabs__list {
+  overflow-x: auto;
+  scrollbar-width: none;
 }
 
 .product-shell__tabs .ui-tab {
   min-width: 84px;
   justify-content: flex-start;
   padding: 0 10px;
+}
+
+.product-shell__tabs > .ui-tabs__panel:not([hidden]) {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 0;
+}
+
+/* A tab with a button that closes it. Both stand on the same background. */
+.ui-tab-box {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  border-radius: var(--radius-button);
+}
+
+.ui-tab-box--selected {
+  background: var(--color-raised-background);
+}
+
+.product-shell .ui-tab-box .ui-tab {
+  min-width: 0;
+  padding-right: 4px;
+}
+
+.ui-tab-box__close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-right: 3px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.ui-tab-box__close:hover {
+  background: var(--color-border);
+  color: var(--color-text);
+}
+
+.settings-view {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  /* The parts depend on the room in the middle, and not on the size of the window. */
+  container-type: inline-size;
+}
+
+.settings-view__side {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 190px;
+  padding: 14px 12px;
+  overflow-y: auto;
+  border-right: 1px solid var(--color-border);
+}
+
+.settings-view__side .ui-search {
+  box-sizing: border-box;
+  width: 100%;
+  font-size: 12px;
+}
+
+.settings-view__side nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 14px;
+}
+
+.settings-view__side nav button {
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.settings-view__side nav button:hover {
+  color: var(--color-text);
+}
+
+.settings-view__side nav button[aria-current='true'] {
+  background: var(--color-raised-background);
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.settings-view__side nav button:focus-visible {
+  outline: 1px solid var(--color-function);
+}
+
+.settings-view__main {
+  /* Keeps hidden text in the part that scrolls. Otherwise it can lie below the window and make the whole page scroll. */
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  padding: 28px 32px;
+  overflow-y: auto;
+}
+
+.settings-view__main > section {
+  max-width: 750px;
+}
+
+.settings-view__main > section + section {
+  margin-top: 32px;
+}
+
+.settings-view__main h2 {
+  margin: 0 0 24px;
+  font-size: 19px;
+  font-weight: 600;
+}
+
+.settings-view__empty {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.settings-view__problem {
+  margin: 12px 0 0;
+  color: var(--color-danger);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.settings-view__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.settings-view__actions .ui-button,
+.setting__row > .ui-button {
+  min-height: 26px;
+  font-size: 12px;
+}
+
+.settings-view .ui-button--secondary:not(:hover) {
+  background: transparent;
+}
+
+.setting__row > .ui-button {
+  min-width: 78px;
+}
+
+.settings-view hr {
+  margin: 26px 0 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+}
+
+.setting + .setting {
+  margin-top: 26px;
+}
+
+.setting[hidden],
+.settings-view section[hidden] {
+  display: none;
+}
+
+.setting__row {
+  display: flex;
+  gap: 24px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.setting__text h3 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.setting__text p {
+  margin: 3px 0 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.setting__row > .ui-select {
+  flex-shrink: 0;
+  width: 200px;
+}
+
+.setting__row .ui-select__trigger,
+.setting__row .ui-select__option {
+  font-size: 12px;
+}
+
+/* The title of the row already says it. The control keeps it as its name. */
+.setting__row > .ui-select > .ui-select__label,
+.setting__row > .ui-toggle > .ui-toggle__label,
+.setting__row > .ui-checkbox > .ui-checkbox__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.setting__row > .ui-toggle {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.setting__body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.setting__body .ui-field,
+.setting__body .ui-select {
+  width: 100%;
+  max-width: 320px;
+}
+
+.setting__row + .setting__body:not(:empty) {
+  margin-top: 10px;
+}
+
+.setting__body > .settings-view__problem {
+  margin: 0;
+}
+
+@container (max-width: 560px) {
+  .settings-view__side {
+    width: 140px;
+  }
+
+  .settings-view__main {
+    padding: 20px 16px;
+  }
+
+  .setting__row {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+}
+
+.segmented {
+  display: flex;
+  flex-shrink: 0;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: var(--color-raised-background);
+}
+
+.segmented label {
+  position: relative;
+  cursor: pointer;
+}
+
+.segmented input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.segmented span {
+  display: block;
+  min-width: 80px;
+  padding: 0 1px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-button);
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 22px;
+  text-align: center;
+}
+
+.segmented input:checked + span {
+  border-color: var(--color-border);
+  background: var(--color-card-background);
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.segmented input:focus-visible + span {
+  outline: 1px solid var(--color-function);
+}
+
+.theme-cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.theme-card {
+  position: relative;
+  box-sizing: border-box;
+  width: 176px;
+  height: 136px;
+  padding: 7px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-card-background);
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.theme-card:hover {
+  border-color: var(--color-text-muted);
+}
+
+.theme-card--chosen,
+.theme-card--chosen:hover {
+  border-color: var(--color-function);
+}
+
+.theme-card:focus-visible {
+  outline: 2px solid var(--color-function);
+  outline-offset: 1px;
+}
+
+.theme-card__name,
+.theme-card__source {
+  display: block;
+  margin: 7px 28px 0 3px;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-card__source {
+  margin-top: 2px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.theme-card__check {
+  position: absolute;
+  right: 9px;
+  bottom: 21px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--color-function);
+  color: var(--color-panel-background);
+}
+
+.theme-picture {
+  display: flex;
+  gap: 4px;
+  box-sizing: border-box;
+  height: 78px;
+  padding: 6px;
+  border-radius: 6px;
+}
+
+.theme-picture__side,
+.theme-picture__code {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  border-radius: 4px;
+}
+
+.theme-picture__side {
+  gap: 5px;
+  width: 34px;
+  padding: 8px 6px;
+}
+
+.theme-picture__side > span {
+  height: 3px;
+  border-radius: 2px;
+}
+
+.theme-picture__code {
+  flex: 1;
+  gap: 7px;
+  padding: 10px 8px;
+}
+
+.theme-picture__code > span {
+  display: flex;
+  gap: 4px;
+}
+
+.theme-picture__code > span > span {
+  height: 3px;
+  border-radius: 2px;
+}
+
+.theme-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.theme-editor__bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  height: 35px;
+  padding: 0 9px 0 13px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.theme-editor__bar .ui-breadcrumbs {
+  flex: 1;
+  min-width: 0;
+}
+
+.theme-editor__bar .ui-breadcrumbs__item:first-child:not(:last-child) {
+  min-width: 0;
+}
+
+.theme-editor__bar .ui-breadcrumbs__ancestor {
+  display: block;
+  overflow: hidden;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.theme-editor__bar .ui-button {
+  flex-shrink: 0;
+  min-height: 26px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.theme-editor__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.theme-editor__colors,
+.theme-editor__file {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: auto;
+}
+
+.theme-editor__colors {
+  padding: 18px 11px 24px;
+  border-right: 1px solid var(--color-border);
+}
+
+.theme-editor__file {
+  padding: 12px 19px 24px 13px;
+}
+
+.theme-editor__colors h3 {
+  margin: 0;
+  padding: 4px 8px 6px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+}
+
+.theme-editor__colors ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.theme-editor__colors li {
+  position: relative;
+}
+
+.theme-editor__weak,
+.theme-editor__problem,
+.theme-editor__note,
+.theme-editor__conflict {
+  margin: 0;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.theme-editor__weak {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin: 0 0 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-needs-you);
+  border-radius: var(--radius-button);
+}
+
+.theme-editor__weak svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+  color: var(--color-needs-you);
+}
+
+.theme-editor__problem {
+  color: var(--color-danger);
+}
+
+.theme-editor__note {
+  color: var(--color-text-muted);
+}
+
+.theme-editor > .theme-editor__note,
+.theme-editor__conflict {
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--color-border);
+  overflow-wrap: anywhere;
+}
+
+.theme-editor__conflict {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.theme-editor__conflict p {
+  flex: 1 1 240px;
+  margin: 0;
+}
+
+.theme-editor__file [role='status'] + .theme-editor__note {
+  margin-top: 8px;
+}
+
+.theme-color {
+  display: grid;
+  grid-template-columns: 18px 1fr auto;
+  column-gap: 12px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 30px;
+  margin-bottom: 2px;
+  padding: 5px 10px 5px 8px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.theme-color:hover,
+.theme-color--picked {
+  background: var(--color-raised-background);
+}
+
+.theme-color:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -1px;
+}
+
+.theme-color__swatch {
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 1px solid var(--color-text-muted);
+  border-radius: 5px;
+}
+
+.theme-color__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.theme-color__hex {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.theme-color__weak {
+  display: flex;
+  grid-column: 2 / -1;
+  gap: 6px;
+  align-items: center;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.theme-color__weak svg {
+  flex-shrink: 0;
+  color: var(--color-needs-you);
+}
+
+.color-picker {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 2px);
+  right: 8px;
+  box-sizing: border-box;
+  width: 210px;
+  /* The list of colors clips what sticks out on the left, and cannot scroll there. */
+  max-width: calc(100% - 8px);
+  padding: 9px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-card-background);
+  box-shadow: 0 8px 16px var(--shade);
+}
+
+.color-picker__area {
+  position: relative;
+  height: 74px;
+  border-radius: 5px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.color-picker__area:focus-visible,
+.color-picker__hue:focus-visible {
+  outline: 2px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.color-picker__point {
+  position: absolute;
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-text);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--color-panel-background);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.color-picker__hue {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 11px 0 10px;
+  border-radius: 4px;
+  appearance: none;
+  cursor: pointer;
+}
+
+.color-picker__hue::-webkit-slider-thumb {
+  box-sizing: border-box;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--color-text);
+  border-radius: 50%;
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--color-panel-background);
+  appearance: none;
+}
+
+.color-picker__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.color-picker .ui-field {
+  width: 88px;
+}
+
+.color-picker .ui-field__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.color-picker .ui-field__input {
+  padding: 3px 6px;
+  font-size: 12px;
+}
+
+.color-picker__reads {
+  color: var(--color-string);
+  font-size: 11px;
+}
+
+.color-picker__reads--weak {
+  color: var(--color-danger);
+}
+
+.json-text {
+  display: flex;
+  gap: 16px;
+  min-width: max-content;
+  margin-bottom: 14px;
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.json-text__numbers {
+  display: flex;
+  flex-direction: column;
+  min-width: 24px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  text-align: right;
+  user-select: none;
+}
+
+.json-text__field {
+  position: relative;
+  flex: 1;
+}
+
+.json-text__field pre,
+.json-text__field textarea {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 8px 0 0;
+  border: 0;
+  font: inherit;
+  letter-spacing: normal;
+  tab-size: 2;
+  white-space: pre;
+}
+
+.json-text__field textarea {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--color-text);
+}
+
+.json-text__field textarea:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 4px;
+  border-radius: 2px;
+}
+
+.json-text__field textarea::selection {
+  background: color-mix(in srgb, var(--color-function) 30%, transparent);
+}
+
+.json-text__name {
+  color: var(--color-function);
+}
+
+.json-text__value {
+  color: var(--color-string);
 }
 
 .product-shell .sidebar {
@@ -3524,11 +4786,301 @@ video.chat-media {
 }
 
 .chat-rail__diff .is-added {
-  background: var(--color-added);
+  background: var(--diff-added-fill);
 }
 
 .chat-rail__diff .is-removed {
-  background: var(--color-removed);
+  background: var(--diff-removed-fill);
+}
+
+.chat-pane--review {
+  border-left: 1px solid var(--color-border);
+}
+
+/* Like a side chat, the changes go below the thread when the chat is narrow. */
+@container (max-width: 559px) {
+  .chat-pane--review {
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+  }
+
+  .chat-pane--review > .review__body {
+    flex: 1 0 320px;
+  }
+}
+
+.chat-pane--review .ui-tabs {
+  flex: 1;
+  width: auto;
+}
+
+.review__body {
+  flex: 1;
+  overflow: auto;
+  padding: 12px;
+}
+
+.review__view {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.review__tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.review__tools .ui-select {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
+}
+
+.review__tools .ui-select__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review__tools .ui-select__list {
+  z-index: 3;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.review__tools .ui-search {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.review__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.review__files {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.review__files button {
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.review__files button:hover {
+  background: var(--color-raised-background);
+}
+
+.review__comment {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-panel-background);
+}
+
+.review__code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.review__input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-app-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  resize: vertical;
+}
+
+.diff__file {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+}
+
+.diff__file-head {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 8px;
+}
+
+.diff__path {
+  min-width: 0;
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  overflow-wrap: anywhere;
+}
+
+.diff__added {
+  color: var(--diff-added);
+}
+
+.diff__removed {
+  color: var(--diff-removed);
+}
+
+.diff__body {
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.diff__hunk {
+  padding: 2px 8px;
+  overflow: hidden;
+  background: var(--color-app-background);
+  color: var(--color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff__row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.diff__cell {
+  display: flex;
+  min-width: 0;
+}
+
+.diff__cell--added {
+  background: var(--diff-added-fill);
+}
+
+.diff__cell--removed {
+  background: var(--diff-removed-fill);
+}
+
+.diff__cell--empty {
+  background: var(--color-app-background);
+}
+
+.diff__cell.is-match .diff__text {
+  text-decoration: underline;
+}
+
+.diff__cell.is-current {
+  outline: 1px solid var(--color-needs-you);
+  outline-offset: -1px;
+}
+
+.diff__number {
+  flex: none;
+  box-sizing: border-box;
+  width: 48px;
+  padding: 0 8px 0 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  text-align: right;
+}
+
+button.diff__number {
+  cursor: pointer;
+}
+
+button.diff__number:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.diff__sign {
+  flex: none;
+  width: 14px;
+  white-space: pre;
+  user-select: none;
+}
+
+.diff__cell--added .diff__sign {
+  color: var(--diff-added);
+}
+
+.diff__cell--removed .diff__sign {
+  color: var(--diff-removed);
+}
+
+.diff__text {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.preview__frame {
+  box-sizing: border-box;
+  width: 100%;
+  height: 70vh;
+  border: 1px solid var(--color-border);
+  /* A page without its own background expects the light canvas of the browser, whatever the theme is. */
+  color-scheme: light;
+  background: Canvas;
+}
+
+.preview__code,
+.preview__markdown pre {
+  margin: 0;
+  overflow: auto;
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.preview__markdown {
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.preview__markdown pre {
+  padding: 8px;
+  background: var(--color-app-background);
+}
+
+.preview__markdown code {
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.preview__link {
+  text-decoration: underline;
+}
+
+.preview__table {
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.preview__table th,
+.preview__table td {
+  padding: 4px 8px;
+  border: 1px solid var(--color-border);
+  text-align: left;
 }
 
 .product-shell__preferences {

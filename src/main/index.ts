@@ -1,4 +1,4 @@
-import { app, BrowserWindow, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -19,14 +19,16 @@ import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createNewProjects } from './new-projects'
 import { readSettings, updateSettings } from './persist'
-import { createQuit } from './quit'
+import { askInTurn, createQuit } from './quit'
 import { createRunningPrograms } from './running-programs'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
 import { createTerminals } from './terminals'
 import { createThemes, type Themes } from './themes'
-import { createMainWindowOptions } from './window'
+import { createUnsavedTheme } from './unsaved-theme'
+import { createMainWindowOptions, keepTextSize } from './window'
 
 let mainWindow: BrowserWindow | null = null
 const singleInstance = app.requestSingleInstanceLock()
@@ -51,11 +53,20 @@ function themes(): Themes {
       // A reload and a resize show this color before the page paints.
       mainWindow?.setBackgroundColor(state.active.colors['app.background'])
       broadcastToWindows(IPC_CHANNELS.themeUpdated, state)
-    }
+    },
+    onFiles: () => broadcastToWindows(IPC_CHANNELS.themeFilesChanged, null)
   })
   return openThemes
 }
 
+/** Stops a project that is still being created, and removes what it created. */
+let cancelNewProject = async (): Promise<void> => undefined
+
+const unsavedTheme = createUnsavedTheme({
+  show: (question) =>
+    mainWindow ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question),
+  isQuitting: () => quit.isQuitting()
+})
 const runningPrograms = createRunningPrograms({
   terminals: { count: () => terminals.count(), closeAll: () => terminals.closeAll() },
   ask: () => mayCloseTerminals(terminals, mainWindow, APP_NAME),
@@ -64,13 +75,22 @@ const runningPrograms = createRunningPrograms({
   quit: () => app.quit()
 })
 const quit = createQuit({
-  mayQuit: runningPrograms.mayQuit,
+  mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
-    return Promise.allSettled([host.stop(), terminals.closeAll()])
+    return Promise.allSettled([host.stop(), terminals.closeAll(), cancelNewProject()])
   },
   quit: () => app.quit()
 })
+
+/** The page that waited for this work is gone, with the text that it had. */
+function pageGone(): void {
+  unsavedTheme.set(false)
+  host.stopAllChats()
+  void cancelNewProject()
+  // Their output was only in the page, so nobody could reach the terminals any more.
+  void terminals.closeAll()
+}
 
 let relaunching = false
 
@@ -180,12 +200,11 @@ async function loadRenderer(window: BrowserWindow): Promise<void> {
 }
 
 function createWindow(): void {
-  const settings = readSettings(app.getPath('userData'))
   mainWindow = new BrowserWindow(
     createMainWindowOptions(
       join(__dirname, '../preload/index.js'),
       themes().state().active.colors['app.background'],
-      settings.windowBounds,
+      readSettings(app.getPath('userData')),
       iconPath()
     )
   )
@@ -206,19 +225,16 @@ function createWindow(): void {
     }
   })
 
+  // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
+  webContents.on('did-navigate', pageGone)
+  webContents.on('render-process-gone', pageGone)
   mainWindow.on('closed', () => {
     mainWindow = null
     pageGone()
   })
+  webContents.on('will-prevent-unload', unsavedTheme.willPreventUnload)
 
-  const pageGone = (): void => {
-    host.stopAllChats()
-    // Their output was only in the page, so nobody could reach the terminals any more.
-    void terminals.closeAll()
-  }
-  // A reloaded or crashed page starts with an empty chat too. The first load has no turns to stop.
-  mainWindow.webContents.on('did-navigate', pageGone)
-  mainWindow.webContents.on('render-process-gone', pageGone)
+  keepTextSize(mainWindow, () => readSettings(app.getPath('userData')).appearance.textSize)
 
   mainWindow.webContents.setWindowOpenHandler(() => {
     return { action: 'deny' }
@@ -280,11 +296,19 @@ app.whenReady().then(() => {
   })
 
   const userDataDir = app.getPath('userData')
+  const newProjects = createNewProjects({
+    userDataDir,
+    home: app.getPath('home'),
+    samplePath: join(app.getAppPath(), 'fixtures/mini-next')
+  })
+  cancelNewProject = newProjects.cancel
   const context: IpcContext = {
     userDataDir,
+    newProjects,
     host,
     themes: themes(),
     terminals,
+    onUnsavedTheme: unsavedTheme.set,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }

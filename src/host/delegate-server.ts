@@ -3,7 +3,16 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { VENDOR_PROVIDERS, type AdapterMcpServers } from '../shared/adapters'
 import { OWN_MCP_SERVER as SERVER_NAME } from '../shared/mcp'
-import { colorVariable, THEME_COLORS } from '../shared/themes'
+import {
+  BUILT_IN_THEMES,
+  CARBONIDE_DARK,
+  colorVariable,
+  READABLE_CONTRAST,
+  TEXT_PAIRS,
+  THEME_COLORS,
+  writeThemeFile,
+  type ThemeColor
+} from '../shared/themes'
 import type { VisualInput } from './visuals'
 
 const PROTOCOL_VERSION = '2025-06-18'
@@ -20,7 +29,7 @@ export type DelegateTools = {
 }
 
 /** What the agent of a chat may use. */
-export type OfferedTools = { delegates: boolean; visuals: boolean }
+export type OfferedTools = { delegates: boolean; visuals: boolean; themesFolder?: string }
 
 export type DelegateServer = {
   /** The server for the sessions of one chat. It is the same each time, because a session keeps it when it resumes. */
@@ -95,6 +104,36 @@ const VISUAL_TOOL = {
   annotations: { readOnlyHint: true, openWorldHint: false }
 }
 
+const THEME_TOOL = {
+  name: 'theme_format',
+  title: 'Read the theme format',
+  description:
+    'Tells how to write a color theme for Carbonide, the app that this conversation is in: the folder, the file format and the names of the colors. ' +
+    'Call it when the user asks for a theme of the app or for a change to one. It changes nothing. You write the file yourself.',
+  inputSchema: { type: 'object', properties: {} },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}
+
+/** Everything an agent needs to write a theme file with its own tools, so the permission rules of the chat count. */
+function themeFormat(folder: string): string {
+  const { id: base, type, colors } = CARBONIDE_DARK
+  const backs = [...new Set(TEXT_PAIRS.map(([, back]) => back))]
+  const frontsOn = (back: ThemeColor): string =>
+    TEXT_PAIRS.flatMap(([front, on]) => (on === back ? [front] : [])).join(', ')
+  return [
+    `A theme is one JSON file in this folder: ${folder}`,
+    'Its name is the id of the theme, such as kelp.json. Write a new file with your own file tools, also when the folder is outside of the project. Do not replace a file that the user did not name.',
+    `The ids ${BUILT_IN_THEMES.map(({ id }) => id).join(', ')} are built in. They cannot be changed, but a theme can extend them.`,
+    'This example has every color, with the values of Carbonide Dark:',
+    writeThemeFile({ name: 'My theme', type, extends: base, colors }).trim(),
+    '"type" is "light" or "dark". A color that is left out comes from the theme in "extends". Colors are only #rgb or #rrggbb, without comments in the file. Unknown names are ignored.',
+    '"button", "danger", "needsYou" and "string" are also backgrounds of buttons and badges. "added" and "removed" are the backgrounds of changed lines.',
+    `Text needs a contrast of at least ${READABLE_CONTRAST} to 1 on its background. Check these pairs before you finish:`,
+    backs.map((back) => `- on ${back}: ${frontsOn(back)}`).join('\n'),
+    'Carbonide sees the file at once and lists it in the settings, under Appearance. Tell the user to choose it there. To change a theme, change only its values and keep the rest of the file.'
+  ].join('\n\n')
+}
+
 type Rpc = { id?: unknown; method?: unknown; params?: Record<string, unknown> }
 
 class RpcError extends Error {
@@ -142,13 +181,15 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
 
   async function callTool(chatId: string, params: Record<string, unknown>): Promise<unknown> {
     const input = (params.arguments ?? {}) as Record<string, unknown>
-    const { delegates, visuals } = offers.get(chatId) ?? { delegates: false, visuals: false }
+    const { delegates, visuals, themesFolder } = offers.get(chatId) ?? { delegates: false, visuals: false }
     let result: ToolReply
     if (visuals && params.name === VISUAL_TOOL.name) {
       const html = optionalText(input.html)
       result = html
         ? tools.show(chatId, { html, title: optionalText(input.title), text: optionalText(input.text) })
         : { text: 'The visual needs HTML.', isError: true }
+    } else if (themesFolder && params.name === THEME_TOOL.name) {
+      result = { text: themeFormat(themesFolder) }
     } else if (!delegates) {
       throw new RpcError(-32602, 'Unknown tool.')
     } else if (params.name === 'delegate_task') {
@@ -179,7 +220,13 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
     }
     if (method === 'tools/list') {
       const offered = offers.get(chatId)
-      return { tools: [...(offered?.delegates ? TOOLS : []), ...(offered?.visuals ? [VISUAL_TOOL] : [])] }
+      return {
+        tools: [
+          ...(offered?.delegates ? TOOLS : []),
+          ...(offered?.visuals ? [VISUAL_TOOL] : []),
+          ...(offered?.themesFolder ? [THEME_TOOL] : [])
+        ]
+      }
     }
     if (method === 'tools/call') {
       return callTool(chatId, params)

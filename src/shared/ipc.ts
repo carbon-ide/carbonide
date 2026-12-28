@@ -16,7 +16,6 @@ import type {
   AdapterEvent,
   AdapterProvider,
   AdapterResumeRequest,
-  AdapterRewindResult,
   AdapterStartRequest,
   AdapterUsageWindow,
   PermissionDecision,
@@ -34,6 +33,7 @@ import {
   isPermissionMode
 } from './adapters'
 
+import { DEFAULT_APPEARANCE, parseAppearance, type AppearanceSettings } from './appearance'
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import { parseChatKeys, type ChatKeyChanges } from './keys'
 import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
@@ -49,6 +49,8 @@ import type {
   ChatEvent,
   ChatLimitsRequest,
   ChatResult,
+  ChatRewindRequest,
+  ChatRewindResult,
   ChatSendRequest,
   ChatSendResult,
   ChatSetup,
@@ -61,11 +63,13 @@ import {
   isChatControlRequest,
   isChatEvent,
   isChatId,
+  isChatRewindRequest,
   isChatSendRequest,
   isChatSetup,
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import type { StartApi } from './start'
 import {
   DEFAULT_TERMINAL_PREFERENCES,
   readTerminalPreferences,
@@ -74,6 +78,7 @@ import {
 } from './terminal'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
+import type { WorkspaceApi, WorkspaceCall, WorkspaceResult } from './workspace'
 
 export type {
   AdapterUsageWindow,
@@ -138,10 +143,30 @@ export const IPC_CHANNELS = {
   layoutGet: 'carbonide:layout:get',
   layoutSet: 'carbonide:layout:set',
   recentsGet: 'carbonide:recents:get',
+  startRecents: 'carbonide:start:recents',
+  startForget: 'carbonide:start:forget',
+  startFolder: 'carbonide:start:folder',
+  startPickFolder: 'carbonide:start:pick-folder',
+  startPlan: 'carbonide:start:plan',
+  startCreate: 'carbonide:start:create',
+  startClone: 'carbonide:start:clone',
+  startCancelClone: 'carbonide:start:cancel-clone',
+  startCloneProgress: 'carbonide:start:clone-progress',
+  startSample: 'carbonide:start:sample',
+  startOpenDropped: 'carbonide:start:open-dropped',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
   themeCurrent: 'carbonide:theme:current',
   themeUpdated: 'carbonide:theme:updated',
+  themeFilesChanged: 'carbonide:theme:files-changed',
+  themeUnsaved: 'carbonide:theme:unsaved',
+  themeCreate: 'carbonide:theme:create',
+  themeRead: 'carbonide:theme:read',
+  themeSave: 'carbonide:theme:save',
+  themeShare: 'carbonide:theme:share',
+  themeOpenFolder: 'carbonide:theme:open-folder',
+  themeListVsCode: 'carbonide:theme:list-vscode',
+  themeAddVsCode: 'carbonide:theme:add-vscode',
   appAbout: 'carbonide:app:about',
   frameControl: 'carbonide:frame:control',
   frameEdit: 'carbonide:frame:edit',
@@ -173,6 +198,8 @@ export const IPC_CHANNELS = {
   chatFolder: 'carbonide:chat:folder',
   chatAgents: 'carbonide:chat:agents',
   chatAgent: 'carbonide:chat:agent',
+  chatRewind: 'carbonide:chat:rewind',
+  workspace: 'carbonide:workspace',
   chatPickFiles: 'carbonide:chat:pick-files',
   chatEvent: 'carbonide:chat:event',
   filesDescribe: 'carbonide:files:describe',
@@ -264,16 +291,32 @@ export type ChatViewPreferences = {
   titleStatus: boolean
 }
 
+/** How the changes of a run are shown. */
+export type DiffViewPreferences = {
+  layout: 'unified' | 'split'
+  hideWhitespace: boolean
+  /** Blue and orange in place of green and red. */
+  colorblind: boolean
+  /** Files start closed. */
+  collapsed: boolean
+}
+
 export type CarbonideSettings = {
   theme: ThemeSettings
+  appearance: AppearanceSettings
   /** How the composer behaves. The model choices are in `chat`. */
   composer: ChatSettings
   lastProjectPath: string | null
   recentProjects: string[]
+  /** When each recent project was last opened, in milliseconds, by path. */
+  projectsOpenedAt: Record<string, number>
+  /** Where new project folders go. Null until the user chose a place. */
+  newProjectsFolder: string | null
   windowBounds: WindowBounds | null
   chat: ChatPreferences
   chatView: ChatViewPreferences
   terminal: TerminalPreferences
+  diffView: DiffViewPreferences
   /**
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
    * repository cannot give an agent more access.
@@ -298,6 +341,8 @@ export type SavedPermissionMode = {
 export type SettingsPatch = {
   /** Changes only the fields it has. */
   theme?: Partial<ThemeSettings>
+  /** Changes only the fields it has. */
+  appearance?: Partial<AppearanceSettings>
   composer?: Partial<ChatSettings>
   /** Replaces all of the saved chat preferences. */
   chat?: ChatPreferences
@@ -305,6 +350,8 @@ export type SettingsPatch = {
   chatView?: Partial<ChatViewPreferences>
   /** Changes only the fields it has. */
   terminal?: Partial<TerminalPreferences>
+  /** Changes only the fields it has. */
+  diffView?: Partial<DiffViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
@@ -358,6 +405,7 @@ export type CarbonideApi = {
     recents: () => Promise<string[]>
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
   }
+  start: StartApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
@@ -395,6 +443,8 @@ export type CarbonideApi = {
     onUpdated: (listener: (list: AgentRunList) => void) => () => void
   }
   chat: ChatApi
+  /** The changes and the files of a run. */
+  workspace: WorkspaceApi
   threads: ThreadsApi
   files: FilesApi
   terminal: TerminalApi
@@ -443,6 +493,8 @@ export type HostRequest =
   | ({ id: string; type: 'chat.answer' } & ChatAnswerRequest)
   | ({ id: string; type: 'chat.app' } & ChatAppRequest)
   | { id: string; type: 'chat.agent'; chatId: string }
+  | ({ id: string; type: 'chat.rewind' } & ChatRewindRequest)
+  | { id: string; type: 'workspace'; call: WorkspaceCall }
   /** Answers `chat.setup-wanted` and has its id. Null when the settings could not be read. */
   | { id: string; type: 'chat.setup'; setup: ChatSetup | null }
   | { id: string; type: 'adapter.list' }
@@ -500,6 +552,8 @@ export type HostResponse =
   | { id: string; type: 'agent-run.accepted'; run: AgentRunSnapshot | null; changed: string[] }
   | { id: string; type: 'agent-run.discarded' }
   | { id: string; type: 'chat.done'; result: ChatSendResult }
+  | { id: string; type: 'chat.rewound'; result: ChatRewindResult }
+  | { id: string; type: 'workspace'; result: WorkspaceResult }
   | { id: string; type: 'chat.app-done'; result: ChatAppResult }
   | { id: string; type: 'chat.cataloged'; catalog: ChatCatalog }
   | { id: string; type: 'chat.folder'; listing: FolderListing }
@@ -515,7 +569,7 @@ export type HostResponse =
   | { id: string; type: 'adapter.answered' }
   | { id: string; type: 'adapter.steered' }
   | { id: string; type: 'adapter.controlled' }
-  | ({ id: string; type: 'adapter.rewound' } & AdapterRewindResult)
+  | { id: string; type: 'adapter.rewound' }
 
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
@@ -539,15 +593,26 @@ export const DEFAULT_CHAT_VIEW: ChatViewPreferences = {
   titleStatus: false
 }
 
+export const DEFAULT_DIFF_VIEW: DiffViewPreferences = {
+  layout: 'unified',
+  hideWhitespace: false,
+  colorblind: false,
+  collapsed: false
+}
+
 export const DEFAULT_SETTINGS: CarbonideSettings = {
   theme: DEFAULT_THEME_SETTINGS,
+  appearance: DEFAULT_APPEARANCE,
   composer: DEFAULT_CHAT_SETTINGS,
   lastProjectPath: null,
   recentProjects: [],
+  projectsOpenedAt: {},
+  newProjectsFolder: null,
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
   terminal: DEFAULT_TERMINAL_PREFERENCES,
+  diffView: DEFAULT_DIFF_VIEW,
   permissionModes: {},
   delegateApprovals: {},
   panels: {},
@@ -572,6 +637,21 @@ export function readChatView(value: unknown): Partial<ChatViewPreferences> {
   return read
 }
 
+/** Keeps the fields that are valid. */
+export function readDiffView(value: unknown): Partial<DiffViewPreferences> {
+  const raw = (value && typeof value === 'object' ? value : {}) as Partial<DiffViewPreferences>
+  const read: Partial<DiffViewPreferences> = {}
+  if (raw.layout === 'unified' || raw.layout === 'split') {
+    read.layout = raw.layout
+  }
+  for (const key of ['hideWhitespace', 'colorblind', 'collapsed'] as const) {
+    if (typeof raw[key] === 'boolean') {
+      read[key] = raw[key]
+    }
+  }
+  return read
+}
+
 export function isSavedPermissionMode(value: unknown): value is SavedPermissionMode {
   const { mode, folder } = (value && typeof value === 'object' ? value : {}) as Partial<SavedPermissionMode>
   return isPermissionMode(mode) && isFolderIdentity(folder)
@@ -587,6 +667,11 @@ function readPermissionModes(value: unknown): Record<string, SavedPermissionMode
 function readDelegateApprovals(value: unknown): Record<string, FolderIdentity> {
   const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
   return Object.fromEntries(entries.filter((entry): entry is [string, FolderIdentity] => isFolderIdentity(entry[1])))
+}
+
+function readTimes(value: unknown): Record<string, number> {
+  const entries: Array<[string, unknown]> = value && typeof value === 'object' ? Object.entries(value) : []
+  return Object.fromEntries(entries.filter((entry): entry is [string, number] => Number.isFinite(entry[1])))
 }
 
 export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
@@ -662,6 +747,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
     (request.type === 'chat.folder' && isFolderRequest(request)) ||
     ((request.type === 'chat.stop' || request.type === 'chat.agent') && isChatId(request.chatId)) ||
     (request.type === 'chat.answer' && isChatAnswerRequest(request)) ||
+    (request.type === 'chat.rewind' && isChatRewindRequest(request)) ||
     (request.type === 'chat.app' && isChatAppRequest(request)) ||
     (request.type === 'chat.setup' && (request.setup === null || isChatSetup(request.setup)))
   )
@@ -786,6 +872,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
   return {
     // Older versions saved one name here, `graphite` or `docs`. It becomes the default.
     theme: { ...DEFAULT_THEME_SETTINGS, ...parseThemeSettings(raw.theme) },
+    appearance: { ...DEFAULT_APPEARANCE, ...parseAppearance(raw.appearance) },
     composer: { ...DEFAULT_CHAT_SETTINGS, ...parseChatSettings(raw.composer) },
     lastProjectPath:
       typeof raw.lastProjectPath === 'string' && raw.lastProjectPath.length > 0
@@ -794,10 +881,14 @@ export function parseSettings(value: unknown): CarbonideSettings {
     recentProjects: Array.isArray(raw.recentProjects)
       ? raw.recentProjects.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
       : [],
+    projectsOpenedAt: readTimes(raw.projectsOpenedAt),
+    newProjectsFolder:
+      typeof raw.newProjectsFolder === 'string' && raw.newProjectsFolder.length > 0 ? raw.newProjectsFolder : null,
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
     terminal: { ...DEFAULT_TERMINAL_PREFERENCES, ...readTerminalPreferences(raw.terminal) },
+    diffView: { ...DEFAULT_DIFF_VIEW, ...readDiffView(raw.diffView) },
     permissionModes: readPermissionModes(raw.permissionModes),
     delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
     panels: parsePanels(raw.panels),

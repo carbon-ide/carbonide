@@ -1,11 +1,12 @@
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { AGENT_TAG, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot } from '../process-tree'
+import { AGENT_TAG, LONGEST_LIST_MS, processTree, startOf, type ProcessRoot, type ProcessTree } from '../process-tree'
+import { REMEMBER_WAIT_MS } from '../stop-times'
 
 const END_ROUND_MS = 5000
 const EXIT_EVENT_MS = 500
-/** Shorter than the wait for SIGKILL of every agent, so SIGTERM still comes first. */
-const REMEMBER_WAIT_MS = 1000
+/** How often a wait for the end of all agents checks whether going on is of any use. */
+const REFUSED_CHECK_MS = 50
 
 export type AgentProcess = {
   child: ChildProcess
@@ -24,8 +25,8 @@ export type StartProcess = (command: string, args: string[], options: SpawnOptio
 
 /** The agent processes that are not known to be gone, with their roots. */
 const running = new Map<AgentProcess, ProcessRoot>()
-/** What is left of each of them, as its own process tree last saw it. */
-const leftOf = new Map<AgentProcess, () => ProcessRoot[]>()
+/** The process tree of each of them, which knows what it last saw of the agent. */
+const trees = new Map<AgentProcess, ProcessTree>()
 const listeners = new Set<(roots: ProcessRoot[]) => void>()
 
 function changed(): void {
@@ -87,7 +88,7 @@ export function startAgentProcess(
       round = Math.min(round * 2, LONGEST_LIST_MS)
     }
     running.delete(agent)
-    leftOf.delete(agent)
+    trees.delete(agent)
     changed()
   }
 
@@ -124,7 +125,7 @@ export function startAgentProcess(
     }
   }
   running.set(agent, root)
-  leftOf.set(agent, tree.left)
+  trees.set(agent, tree)
   changed()
   void startOf(root.pid).then((started) => {
     // Until the exit is reported, no other process can have the number.
@@ -138,20 +139,31 @@ export function startAgentProcess(
 
 /** What the agents left behind, also where nothing but their own process trees can still connect it to them. */
 export function agentLeftovers(): ProcessRoot[] {
-  return [...leftOf.values()].flatMap((left) => left())
+  return [...trees.values()].flatMap((tree) => tree.left())
 }
 
-/** Kills every agent process that is left. Returns false if one still runs when the time is over. */
+/**
+ * Kills every agent process that is left. Returns false if one still runs when the time is over, or as soon as only
+ * processes that refused SIGKILL are left, because more time would end none of them.
+ */
 export async function endAgentProcesses(timeoutMs: number): Promise<boolean> {
   const left = [...running.keys()]
   left.forEach((agent) => agent.end())
   let timer: ReturnType<typeof setTimeout> | undefined
+  let check: ReturnType<typeof setInterval> | undefined
   const ended = await Promise.race([
     Promise.all(left.map(({ gone }) => gone)).then(() => true),
     new Promise<boolean>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs)
+      check = setInterval(() => {
+        const still = left.flatMap((agent) => trees.get(agent) ?? [])
+        if (still.length > 0 && still.every((tree) => tree.onlyRefused())) {
+          resolve(false)
+        }
+      }, REFUSED_CHECK_MS)
     })
   ])
   clearTimeout(timer)
+  clearInterval(check)
   return ended
 }

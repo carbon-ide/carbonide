@@ -65,6 +65,7 @@ type Opened = BriefIndex & {
 const indexes: BriefIndex[] = []
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   hashing.onFile = () => undefined
   for (const index of indexes.splice(0)) {
@@ -1390,13 +1391,18 @@ exec '${real}' "$@"
     git(root, 'switch', '-q', 'main')
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
     const before = read(root, briefFile(GREET_PATH))
+    // Only the clock stands still, so a slow computer cannot use up the delay between the switches.
+    vi.useFakeTimers({ toFake: ['Date'] })
     const index = await open(root, 400)
 
     git(root, 'switch', '-q', 'without')
     await index.reload()
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
     git(root, 'switch', '-q', 'main')
     await index.reload()
+    vi.setSystemTime(Date.now() + 600)
     await new Promise((resolve) => setTimeout(resolve, 600))
+    await index.refresh()
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
     expect(index.status(HI)).toBe('current')
   })

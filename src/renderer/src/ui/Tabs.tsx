@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useRef,
   useState,
@@ -6,6 +7,7 @@ import {
   type ReactElement,
   type ReactNode
 } from 'react'
+import { CloseIcon } from './icons/Icon'
 
 export type TabItem = {
   id: string
@@ -15,6 +17,8 @@ export type TabItem = {
   iconOnly?: boolean
   disabled?: boolean
   panel?: ReactNode
+  /** Gives the tab a button that closes it. Delete does the same from the keyboard. */
+  onClose?: () => void
 }
 
 export type TabsProps = {
@@ -47,6 +51,21 @@ export function Tabs({
   const selected = value ?? uncontrolled
   const panels = items.filter((item) => item.panel && (keepPanels || (item.id === selected && !item.disabled)))
   const classes = ['ui-tabs', className].filter(Boolean).join(' ')
+
+  // The tab that had the focus is gone after it was closed, so the one that is shown now takes it.
+  const closing = useRef<string | null>(null)
+  useEffect(() => {
+    // The owner can ask a question first, and keep the tab.
+    if (closing.current !== null && !items.some((item) => item.id === closing.current)) {
+      closing.current = null
+      tabRefs.current[items.findIndex((item) => item.id === selected)]?.focus()
+    }
+  }, [items, selected])
+
+  function close(item: TabItem): void {
+    closing.current = item.id
+    item.onClose?.()
+  }
 
   function select(id: string): void {
     const item = items.find((entry) => entry.id === id)
@@ -85,6 +104,12 @@ export function Tabs({
       move(index, -1)
       return
     }
+    const item = items[index]
+    if (event.key === 'Delete' && item?.onClose) {
+      event.preventDefault()
+      close(item)
+      return
+    }
     if (event.key === 'Home') {
       event.preventDefault()
       const first = items.findIndex((item) => !item.disabled)
@@ -114,7 +139,7 @@ export function Tabs({
           const isSelected = item.id === selected && !item.disabled
           const tabId = `${reactId}-tab-${item.id}`
           const panelId = `${reactId}-panel-${item.id}`
-          return (
+          const tab = (
             <button
               key={item.id}
               ref={(node) => {
@@ -126,6 +151,7 @@ export function Tabs({
               className={['ui-tab', isSelected ? 'ui-tab--selected' : ''].filter(Boolean).join(' ')}
               aria-selected={isSelected}
               aria-controls={item.panel ? panelId : undefined}
+              aria-keyshortcuts={item.onClose ? 'Delete' : undefined}
               disabled={item.disabled}
               tabIndex={isSelected ? 0 : -1}
               title={item.iconOnly ? item.label : undefined}
@@ -140,6 +166,26 @@ export function Tabs({
               <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
               {isSelected ? <span className="ui-tab__underline" /> : null}
             </button>
+          )
+          return item.onClose ? (
+            <div
+              key={item.id}
+              className={isSelected ? 'ui-tab-box ui-tab-box--selected' : 'ui-tab-box'}
+              role="presentation"
+            >
+              {tab}
+              <button
+                type="button"
+                className="ui-tab-box__close"
+                aria-label={`Close ${item.label}`}
+                tabIndex={-1}
+                onClick={() => close(item)}
+              >
+                <CloseIcon size={12} />
+              </button>
+            </div>
+          ) : (
+            tab
           )
         })}
       </div>

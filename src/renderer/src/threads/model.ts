@@ -8,6 +8,7 @@ import {
 import {
   EMPTY_DRAFT,
   isDraft,
+  type ReviewComment,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
@@ -15,7 +16,7 @@ import {
   type ThreadText
 } from '../../../shared/threads'
 import { visualMessage } from '../../../shared/visual'
-import { filesOf, quoted } from '../draft'
+import { draftOf, filesOf, isEmptyDraft as isEmptyMessage, quoted } from '../draft'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
 
@@ -90,10 +91,19 @@ export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
 
 /**
  * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. The notes of
- * commands and what is left of a side chat go away too.
+ * commands and what is left of a side chat go away too. One that went back to before its first message does not keep the
+ * run, which can still have the edits of that conversation.
  */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined, context: [], items: [], forkOf: undefined }
+  return {
+    ...withChoice(thread, null),
+    mode: undefined,
+    context: [],
+    items: [],
+    forkOf: undefined,
+    runId: null,
+    branch: null
+  }
 }
 
 /** A message that started a turn. */
@@ -298,9 +308,35 @@ export function sweepThread(thread: Thread, busy: boolean, now: number): Thread 
   return settles ? { ...thread, settledAt: now } : thread
 }
 
-/** The text of a draft. The passage it asks about comes first, then the plans that it cites. */
-export function draftPrompt(draft: Pick<ThreadDraft, 'text' | 'quote' | 'citations'>): string {
-  const text = quoted(draft.citations ?? [], draft.text)
+/** Where a comment belongs, for example `page.tsx:12`. */
+export function commentPlace({ path, line, side }: ReviewComment): string {
+  return line === null ? fileName(path) : `${fileName(path)}:${line}${side === 'old' ? ' (removed)' : ''}`
+}
+
+function commentText({ path, line, side, code, text }: ReviewComment): string {
+  const place =
+    line === null ? 'whole file' : side === 'old' ? `removed line, line ${line} before the change` : `line ${line}`
+  return [`\`${path}\`, ${place}:`, ...(line === null ? [] : [`> ${code}`]), text].join('\n')
+}
+
+/** There is something to send. A passage or a plan alone says nothing yet. */
+export function canSendDraft(draft: ThreadDraft): boolean {
+  return !isEmptyMessage(draftOf(draft)) || (draft.comments ?? []).length > 0
+}
+
+/** A text with the review comments after it. */
+export function withComments(text: string, comments: ReviewComment[] = []): string {
+  return comments.length > 0
+    ? [text.trimEnd(), 'Review comments:', ...comments.map(commentText)].filter(Boolean).join('\n\n')
+    : text
+}
+
+/**
+ * The text of a draft. The passage it asks about comes first, then the plans that it cites. The review comments follow
+ * what the user typed.
+ */
+export function draftPrompt(draft: Pick<ThreadDraft, 'text' | 'quote' | 'citations' | 'comments'>): string {
+  const text = withComments(quoted(draft.citations ?? [], draft.text), draft.comments)
   return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
 }
 

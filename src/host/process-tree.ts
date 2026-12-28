@@ -350,11 +350,14 @@ function toRoot({ pid, started, startedAt }: ProcessEntry): ProcessRoot {
   return { pid, started, startedAt: startedAt ?? 0 }
 }
 
-function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
+/** Returns false when the process may still run but refused the signal, such as one that was started with sudo. */
+function signal(pid: number, name: 'SIGTERM' | 'SIGKILL'): boolean {
   try {
     process.kill(pid, name)
-  } catch {
-    // It is gone already. If it is not, the next list shows it.
+    return true
+  } catch (error) {
+    // Mostly it is gone already. If it is not, the next list shows it.
+    return (error as NodeJS.ErrnoException).code === 'ESRCH'
   }
 }
 
@@ -386,10 +389,13 @@ export type ProcessTree = {
    * started on Windows before `oursUntil`, then gets a signal, together with what is below it while it runs. Anything
    * else that may belong to the target only counts as `running`. The call returns before the time is over when a complete
    * list shows only processes that it cannot end.
+   *
+   * With `giveUp` the call also returns `running` early when a complete list shows only processes that refused SIGKILL.
+   * A loop that calls again at once must not set it, because it would never pause.
    */
   end: (
     timeoutMs: number,
-    options?: { force?: boolean; callsAgain?: boolean; later?: boolean }
+    options?: { force?: boolean; callsAgain?: boolean; later?: boolean; giveUp?: boolean }
   ) => Promise<EndResult>
   /**
    * What the last complete list showed of the target, as roots for another tree. That tree also finds the ones whose
@@ -402,6 +408,8 @@ export type ProcessTree = {
    * because what just got a signal can be gone.
    */
   shown: () => ProcessEntry[]
+  /** Whether the last complete list showed only processes that refused SIGKILL, so that waiting for them is no use. */
+  onlyRefused: () => boolean
 }
 
 export function processTree(target: () => ProcessTarget): ProcessTree {
@@ -416,6 +424,8 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
    * that is gone. A different start shows a later process of the target, which gets its own SIGKILL.
    */
   const killed = new Map<number, (string | undefined)[]>()
+  /** The processes that refused SIGKILL, by number and start. */
+  const refused = new Set<string>()
   /**
    * What the last complete list of `end` found, until it got SIGKILL. That is sent when it is due, also while the next
    * list is still being made. Always empty on Windows, where the first signal already ends a process and its number
@@ -491,10 +501,10 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     return { found, sure }
   }
 
-  function send(pid: number, name: 'SIGTERM' | 'SIGKILL'): void {
+  function send(pid: number, name: 'SIGTERM' | 'SIGKILL'): boolean {
     signalled = true
     shown = []
-    signal(pid, name)
+    return signal(pid, name)
   }
 
   function wasKilled(pid: number, started: string | undefined): boolean {
@@ -507,8 +517,14 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
   function kill(pid: number, started: string | undefined): void {
     if (!wasKilled(pid, started)) {
       killed.set(pid, [...(killed.get(pid) ?? []), started])
-      send(pid, 'SIGKILL')
+      if (!send(pid, 'SIGKILL')) {
+        refused.add(`${pid} ${started}`)
+      }
     }
+  }
+
+  function onlyRefused(): boolean {
+    return leftover.length > 0 && leftover.every(({ pid, started }) => refused.has(`${pid} ${started}`))
   }
 
   /**
@@ -556,7 +572,10 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     }
   }
 
-  async function end(timeoutMs: number, { force = false, callsAgain = false, later = false } = {}): Promise<EndResult> {
+  async function end(
+    timeoutMs: number,
+    { force = false, callsAgain = false, later = false, giveUp = false } = {}
+  ): Promise<EndResult> {
     const deadline = Date.now() + timeoutMs
     const timeLeft = (): number => Math.max(1, deadline - Date.now())
     let killing: Promise<unknown> = Promise.resolve()
@@ -651,7 +670,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       sure.forEach((entry) => stop(entry, untilKill <= 0))
       last = untilKill <= 0 || process.platform === 'win32' ? [] : sure
       const left = deadline - Date.now()
-      if (left <= 0) {
+      if (left <= 0 || (giveUp && onlyRefused())) {
         await killing
         return 'running'
       }
@@ -666,6 +685,7 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
     },
     end,
     left: () => followed?.filter(({ ended }) => !ended) ?? leftover.map(toRoot),
-    shown: () => shown
+    shown: () => shown,
+    onlyRefused
   }
 }

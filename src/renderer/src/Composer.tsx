@@ -50,7 +50,7 @@ import {
 } from './draft'
 import { LIVE_MARKDOWN_LIMIT, markdownParts } from './liveMarkdown'
 import type { ModelChoices } from './modelChoice'
-import { draftPrompt, sideCommand, takeReferences } from './threads/model'
+import { commentPlace, draftPrompt, sideCommand, takeReferences } from './threads/model'
 import { Button, IconButton, Select } from './ui'
 import { CloseIcon, FileIcon, FolderIcon, PlusIcon } from './ui/icons/Icon'
 
@@ -153,7 +153,7 @@ export function Composer({
   onPreview
 }: ComposerProps): ReactElement {
   const { state, root, loadCatalog, loadAgents, agent, mode, enabled, isSide } = chat
-  const { draft, setDraft, reading, quote, citations } = chat
+  const { draft, setDraft, reading, quote, citations, comments } = chat
   const { status, suggestion, asks, answering } = state
   // A question for a side chat does not wait for the turn.
   const isSideQuestion = quote === null && sideCommand(draft.text) !== null
@@ -442,10 +442,12 @@ export function Composer({
   }
 
   const limitProblem = useMemo(
-    () => draftProblem({ ...draft, text: draftPrompt({ text: draft.text, quote, citations }) }),
-    [citations, draft, quote]
+    () => draftProblem({ ...draft, text: draftPrompt({ text: draft.text, quote, citations, comments }) }),
+    [citations, comments, draft, quote]
   )
-  const empty = isEmptyDraft(draft)
+  /** Nothing that the user wrote or attached here. Comments from the review stay out of the stash. */
+  const unwritten = isEmptyDraft(draft)
+  const empty = unwritten && comments.length === 0
   // While a turn runs, the message can wait in the queue until an agent is ready again.
   const blocked = (models?.blocked === true || mode === null) && (status === 'idle' || isSideQuestion)
   const ready = enabled && !blocked && !empty && !reading && limitProblem === null
@@ -558,7 +560,7 @@ export function Composer({
 
   const restore = (entry: StashedDraft): void => {
     // Text that is in the composer now takes the place of the restored draft.
-    const kept = empty ? [] : [{ id: crypto.randomUUID(), draft }]
+    const kept = unwritten ? [] : [{ id: crypto.randomUUID(), draft }]
     if (changeStash((saved) => [...kept, ...saved.filter((other) => other.id !== entry.id)])) {
       replaceDraft(entry.draft)
       input.current?.focus()
@@ -645,7 +647,7 @@ export function Composer({
       ? 'Decline and say what to do instead'
       : (suggested ?? (isSide ? 'Ask anything' : 'Ask anything, or /side for a side chat'))
   const { threads = [] } = draft
-  const hasChips = quote !== null || draft.files.length + draft.chips.length + threads.length > 0
+  const hasChips = quote !== null || comments.length + draft.files.length + draft.chips.length + threads.length > 0
 
   return (
     <>
@@ -701,6 +703,14 @@ export function Composer({
         ) : null}
         {hasChips ? (
           <ul className="chat-composer__chips" aria-label="Attached">
+            {comments.map((comment, index) => (
+              <Chip
+                key={index}
+                label={`Comment: ${commentPlace(comment)}`}
+                title={`${comment.path}\n${comment.text}`}
+                onRemove={() => chat.uncomment(index)}
+              />
+            ))}
             {quote === null ? null : <Chip label="Selected passage" title={quote} onRemove={chat.dropQuote} />}
             {draft.files.map((file) => (
               <Chip
@@ -842,7 +852,7 @@ export function Composer({
           <IconButton label="Attach folder" disabled={!enabled || !filesApi} onClick={() => pick('folder')}>
             <FolderIcon size={16} />
           </IconButton>
-          {enabled && !empty ? (
+          {enabled && !unwritten ? (
             <Button size="small" kind="ghost" disabled={reading} onClick={stashDraft}>
               Stash
             </Button>

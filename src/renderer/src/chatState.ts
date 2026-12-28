@@ -253,7 +253,12 @@ export function markSending(state: ChatState, id: string, item: ChatItem): ChatS
 /** The queued message that is open for editing, with the text as it is now. */
 export function openEdit({ queue, editing, editingText }: ChatState): QueuedMessage | null {
   const entry = queue.find(({ id }) => id === editing)
-  return entry ? { ...entry, draft: { ...entry.draft, text: editingText } } : null
+  if (!entry || entry.draft.text === editingText) {
+    return entry ?? null
+  }
+  // The text is not what its parts gave any more.
+  const { source: _source, ...draft } = entry.draft
+  return { ...entry, draft: { ...draft, text: editingText } }
 }
 
 /** Saves the queued message that is open for editing and closes it. Returns null when it cannot be sent like that. */

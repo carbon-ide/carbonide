@@ -8,7 +8,8 @@ import { choiceOf } from './model'
 
 const NOTHING_SENT: Chat['sent'] = {}
 const NO_CITATIONS: string[] = []
-const NO_MODELS: Chat['delegateModels'] = []
+const NO_COMMENTS: Chat['comments'] = []
+const NO_MODELS:Chat['delegateModels'] = []
 
 type Shown =
   | 'activeId'
@@ -28,6 +29,7 @@ type Shown =
   | 'reading'
   | 'quote'
   | 'citations'
+  | 'comments'
   | 'root'
   | 'catalog'
   | 'agents'
@@ -56,12 +58,14 @@ function actionsOf(manager: ThreadManager | null, id: string | null): Omit<Chat,
     dropQuote: run((to, thread) => to.setDraft(thread, { quote: null })),
     cite: run((to, thread, text) => to.cite(thread, text)),
     uncite: run((to, thread, index) => to.uncite(thread, index)),
+    uncomment: run((to, thread, index) => to.uncomment(thread, index)),
     addChip: run((to, thread, chip) => to.addChip(thread, chip)),
     takeFocus: ask((to, thread) => to.takeFocus(thread), false),
     findThread: (thread) => manager?.find(thread),
     openThread: (thread) => manager?.open(thread),
     openSubagent: run((to, thread, subagent) => to.openSubagent(thread, subagent)),
     fork: run((to, thread, index) => to.fork(thread, index)),
+    rewind: ask((to, thread, index, revertFiles) => to.rewind(thread, index, revertFiles), Promise.resolve(false)),
     sendToEach: run((to, thread, followUp, picked, others, mode) =>
       to.submit(thread, { followUp, picked, others, mode })
     ),
@@ -127,6 +131,7 @@ export function useThreadChat(manager: ThreadManager | null, state: ThreadsState
     reading: id !== null && (state?.reading[id] ?? 0) > 0,
     quote: written?.quote ?? null,
     citations: written?.citations ?? NO_CITATIONS,
+    comments: written?.comments ?? NO_COMMENTS,
     root: manager?.root ?? null,
     catalog: state?.catalog ?? EMPTY_CATALOG,
     agents: state?.agents ?? null

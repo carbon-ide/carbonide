@@ -195,12 +195,16 @@ describe('theme and settings', () => {
   it('keeps a valid last path, recents, and window bounds', () => {
     const parsed = parseSettings({
       theme: { mode: 'dark', light: 'docs', dark: 7 },
+      appearance: { font: 'Fira Code', textSize: 99 },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
+      projectsOpenedAt: { '/tmp/mini-next': 5, '/tmp/other': 'today' },
+      newProjectsFolder: 7,
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', titleStatus: 'yes' },
       terminal: { screenReader: 'yes' },
+      diffView: { layout: 'sideways', colorblind: true },
       permissionModes: {
         '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
@@ -212,13 +216,17 @@ describe('theme and settings', () => {
 
     expect(parsed).toEqual({
       theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      appearance: { font: 'Fira Code', textSize: 12 },
       composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
+      projectsOpenedAt: { '/tmp/mini-next': 5 },
+      newProjectsFolder: null,
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { ...DEFAULT_SETTINGS.chat, lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
       terminal: { screenReader: false },
+      diffView: { layout: 'unified', hideWhitespace: false, colorblind: true, collapsed: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
       delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
       panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } },

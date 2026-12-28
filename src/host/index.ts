@@ -27,7 +27,8 @@ async function shutDown(): Promise<void> {
     roots: [self, ...leftByAgents],
     tags: hostTag ? [`${HOST_TAG}=${hostTag}`] : []
   }))
-  const result = await tree.end(Math.max(0, deadline - Date.now()))
+  // Waiting for a process that refuses SIGKILL would use up the time that the report needs on a busy computer.
+  const result = await tree.end(Math.max(0, deadline - Date.now()), { giveUp: true })
   if (result !== 'gone') {
     // Once the parents are gone, the main process cannot find these by itself. One that has ended by now does no harm,
     // because each is only taken with its start.

@@ -6,9 +6,10 @@ import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { writeStash } from './draft'
 import { Galleries, shouldShowGalleries } from './Galleries'
 import { stubFrameApi } from './shell/frame.fixtures'
+import { stubStartApi } from './start.fixtures'
 import { stubTerminalApi } from './terminal/terminal.fixtures'
 import { stubThemeApi } from './theme.fixtures'
-import { memoryStore } from './threads/rail.fixture'
+import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
 function stubApi(): void {
   window.carbonide = {
@@ -28,6 +29,7 @@ function stubApi(): void {
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined)
     },
+    start: stubStartApi(),
     graph: {
       get: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
@@ -63,6 +65,7 @@ function stubApi(): void {
     },
     chat: stubChatApi().api,
     files: stubFilesApi(),
+    workspace: fakeWorkspace(),
     threads: memoryStore(),
     terminal: stubTerminalApi().api,
     app: {
@@ -77,13 +80,12 @@ afterEach(() => {
 })
 
 describe('App', () => {
-  it('shows the Carbonide product window by default', () => {
+  it('shows the Carbonide product window by default', async () => {
     stubApi()
     render(<App />)
 
     expect(screen.getByText('Carbonide')).toBeInTheDocument()
-    expect(screen.getByText('No graph yet')).toBeInTheDocument()
-    expect(screen.getByText('The folder must be a Next.js app.')).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'What do you want to build?' })).toBeInTheDocument()
     expect(screen.queryByRole('heading', { name: 'A4.F1 — Forms & inputs' })).not.toBeInTheDocument()
   })
 
@@ -92,7 +94,7 @@ describe('App', () => {
     render(<App />)
 
     expect(screen.queryByRole('heading', { name: 'A4.F2 — Feedback & status' })).not.toBeInTheDocument()
-    expect(screen.getByRole('complementary', { name: 'Chat' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Chat', hidden: true })).toBeInTheDocument()
     expect(screen.queryByRole('complementary', { name: 'Inspector' })).not.toBeInTheDocument()
   })
 

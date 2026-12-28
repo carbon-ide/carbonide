@@ -16,7 +16,7 @@ export function createQuit(options: {
   quit: () => void
 }): Quit {
   let step: 'open' | 'asking' | 'stopping' | 'stopped' = 'open'
-  const answer = (allowed: boolean): void => {
+  const answer =(allowed: boolean): void => {
     if (!allowed) {
       step = 'open'
       return
@@ -48,5 +48,16 @@ export function createQuit(options: {
         void allowed.catch(() => false).then(answer)
       }
     }
+  }
+}
+
+/** Asks the second question only after a yes to the first one. Without a question to wait for, the answer is there at once. */
+export function askInTurn(
+  first: () => boolean | Promise<boolean>,
+  second: () => boolean
+): () => boolean | Promise<boolean> {
+  return () => {
+    const allowed = first()
+    return typeof allowed === 'boolean' ? allowed && second() : allowed.then((yes) => yes && second())
   }
 }

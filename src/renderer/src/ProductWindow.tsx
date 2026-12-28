@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
-import { PERMISSION_MODES } from '../../shared/adapters'
 import type { LeftOutSkill } from '../../shared/chat'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
@@ -20,25 +19,26 @@ import {
 } from '../../shared/ipc'
 import { chatKeys, isPressed } from '../../shared/keys'
 import type { Panel, PanelLayout } from '../../shared/panels'
-import { CARBONIDE_DARK, THEME_MODES, type ThemeState } from '../../shared/themes'
-import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../shared/threads'
-import { effectiveMode, modeCaution, permissionModeOptions } from './chat'
-import { ChatKeyFields, sendKeyProblem, usedBy } from './ChatKeys'
+import { CARBONIDE_DARK, type Theme, type ThemeState } from '../../shared/themes'
+import type { ChatPreferences } from '../../shared/threads'
+import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { terminalChip } from './draft'
-import { McpServerFields, SkillFields } from './SessionSettings'
 import { GraphCanvas } from './GraphCanvas'
-import { EffortKeyFields } from './ModelPicker'
-import type { RunAction, RunMessage } from './RunReview'
+import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
+import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
+import { SettingsView } from './settings/SettingsView'
+import { ThemeEditor } from './settings/ThemeEditor'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
 import { changesToReview, folderName } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
-import { usePanels } from './shell/panels'
+import { usePanels, type FittedPanel } from './shell/panels'
 import { StatusBar } from './shell/StatusBar'
 import { TitleBar } from './shell/TitleBar'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
+import { connectedAgent, StartScreen, useAgentList, type FirstMessage } from './StartScreen'
 import { isInTerminal } from './terminal/keys'
 import { TerminalPanel } from './terminal/TerminalPanel'
 import { useTerminals } from './terminal/useTerminals'
@@ -47,30 +47,20 @@ import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
 import { useThreads } from './threads/useThreads'
+import { wearTheme } from './theme'
 import {
-  Checkbox,
   CommandPalette,
   Console,
   Dialog,
   EmptyState,
-  Field,
   IconButton,
-  Select,
   Tabs,
-  Toggle,
   type CommandItem,
   type ConsoleLine,
   type ConsoleTab
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
 import { ChatIcon, FolderIcon, FolderOpenIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
-
-const TITLE_FIELDS: Array<{ name: keyof TitlePreferences; label: string; placeholder: string }> = [
-  { name: 'endpoint', label: 'Title endpoint', placeholder: 'http://localhost:11434/v1' },
-  { name: 'model', label: 'Title model', placeholder: 'A small, cheap model' },
-  { name: 'keyVariable', label: 'Environment variable with your key', placeholder: 'MY_API_KEY' },
-  { name: 'instructions', label: 'Title instructions', placeholder: 'Use at most five words' }
-]
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -90,6 +80,13 @@ const PANEL_COMMANDS: Array<{ panel: Panel; name: string; shortcut: string }> = 
 ]
 
 const PALETTE_COMMAND = 'palette'
+
+const MAP_TAB = 'map'
+const SETTINGS_TAB = 'settings'
+const THEME_TAB = 'theme:'
+const themeTab = (id: string): string => `${THEME_TAB}${id}`
+/** The theme that a tab edits, or null for another tab. */
+const themeOf = (tab: string): string | null => (tab.startsWith(THEME_TAB) ? tab.slice(THEME_TAB.length) : null)
 
 type SidebarTab = 'files' | 'threads'
 
@@ -124,6 +121,15 @@ export function ProductWindow(): ReactElement {
   const [projectRoot, setProjectRoot] = useState<string | null>(null)
   /** The same as `projectRoot`, for answers that arrive before the next render. */
   const currentProject = useRef<string | null>(null)
+  /**
+   * The host said once which project is open, or that none is. It can be slow to answer while it opens the last project,
+   * and a start screen would then go away with what the user typed or started there.
+   */
+  const [projectKnown, setProjectKnown] = useState<'asking' | 'slow' | 'known'>('asking')
+  /** A project was open in this window. When it is lost, its threads stay on screen, so the start screen does not come. */
+  const [hadProject, setHadProject] = useState(false)
+  /** The message that a new project starts with, until its threads can take it. */
+  const [firstMessage, setFirstMessage] = useState<(FirstMessage & { root: string }) | null>(null)
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [branch, setBranch] = useState<string | null>(null)
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
@@ -134,9 +140,15 @@ export function ProductWindow(): ReactElement {
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null)
   const [lines, setLines] = useState<ConsoleLine[]>([])
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const [settingsOpen, setSettingsOpen] = useState(false)
-  /** Why the key that was chosen for Send was not saved. */
-  const [sendProblem, setSendProblem] = useState<string | null>(null)
+  /** The tabs next to the first one, which is always there and has the map or the start screen. */
+  const [openTabs, setOpenTabs] = useState<string[]>([])
+  const [tab, setTab] = useState(MAP_TAB)
+  const [settingsFocus, setSettingsFocus] = useState(0)
+  const [addingVsCode, setAddingVsCode] = useState(false)
+  /** The themes with a text that is not saved. */
+  const [unsavedThemes, setUnsavedThemes] = useState<string[]>([])
+  /** The theme whose tab closes only after a question. */
+  const [closing, setClosing] = useState<string | null>(null)
   const [recents, setRecents] = useState<string[]>([])
   const [graph, setGraph] = useState<GraphSnapshot | null>(null)
   const [briefs, setBriefs] = useState<BriefSnapshot | null>(null)
@@ -171,6 +183,9 @@ export function ProductWindow(): ReactElement {
   const showProject = useCallback((root: string | null) => {
     currentProject.current = root
     setProjectRoot(root)
+    if (root !== null) {
+      setHadProject(true)
+    }
   }, [])
 
   const pushLine = useCallback((text: string) => {
@@ -196,6 +211,22 @@ export function ProductWindow(): ReactElement {
       refreshSkills()
     }
   }, [paletteOpen, refreshSkills])
+
+  // Quitting, and closing or reloading the window, ask first, like closing the tab does. The main process shows the
+  // question. A quit asks before the window closes, so the main process has to know about the text by then.
+  const losesThemeText = unsavedThemes.length > 0
+  useEffect(() => {
+    if (!losesThemeText) {
+      return
+    }
+    const stay = (event: BeforeUnloadEvent): void => event.preventDefault()
+    window.addEventListener('beforeunload', stay)
+    api?.theme.setUnsaved(true)
+    return () => {
+      window.removeEventListener('beforeunload', stay)
+      api?.theme.setUnsaved(false)
+    }
+  }, [api, losesThemeText])
 
   const saving = useRef(Promise.resolve())
   /** Shows the change at once. The saved copy does not come back into the state, because it can be older than a later change. */
@@ -345,6 +376,7 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(snapshot.folder ?? null)
       setBranch(snapshot.branch ?? null)
     }
+    setProjectKnown((current) => (snapshot.unknown && current !== 'known' ? 'slow' : 'known'))
     // These do not come from the host, so the user can pick another project while it is slow to answer.
     setRecents(await api.project.recents())
     if (snapshot.unknown) {
@@ -386,6 +418,32 @@ export function ProductWindow(): ReactElement {
     }
     await loadGraph(Boolean(current))
   }, [api, loadGraph, showProject])
+
+  const openTab = (id: string): void => {
+    setOpenTabs((current) => (current.includes(id) ? current : [...current, id]))
+    setTab(id)
+  }
+  const closeTab = (id: string): void => {
+    const all = [MAP_TAB, ...openTabs]
+    if (tab === id) {
+      setTab(all[all.indexOf(id) - 1] ?? MAP_TAB)
+    }
+    setOpenTabs(openTabs.filter((open) => open !== id))
+    setUnsavedThemes((current) => current.filter((theme) => theme !== themeOf(id)))
+  }
+  // The window wears the theme that is edited, also on the map. The settings show the chosen one, or a new choice there
+  // would not be seen.
+  const lastEdited = useRef<string | null>(null)
+  if (themeOf(tab) !== null) {
+    lastEdited.current = tab
+  } else if (tab === SETTINGS_TAB || !openTabs.includes(lastEdited.current ?? '')) {
+    lastEdited.current = null
+  }
+  const wornTheme = lastEdited.current && themeOf(lastEdited.current)
+  useEffect(() => {
+    wearTheme('edited', wornTheme)
+    return () => wearTheme('edited', null)
+  }, [wornTheme])
 
   // `startTheme` shows the colors. This only has what the settings and the console say about the themes.
   useEffect(() => {
@@ -518,6 +576,19 @@ export function ProductWindow(): ReactElement {
     [api, showOpened]
   )
 
+  const showCreated = useCallback(
+    (result: ProjectOpenResult, first?: FirstMessage) => {
+      if (result.ok && first) {
+        setFirstMessage({ ...first, root: result.root })
+      }
+      return showOpened(result)
+    },
+    [showOpened]
+  )
+
+  const starting = projectRoot === null && !hadProject
+  const agentList = useAgentList(api?.chat, starting && projectKnown === 'known')
+
   const savedMode = projectRoot ? settings.permissionModes[projectRoot] : undefined
   // Another folder can be at the path that the mode was saved for.
   const defaultMode = savedMode && matchesFolder(projectFolder, savedMode.folder) ? savedMode.mode : 'supervised'
@@ -534,11 +605,16 @@ export function ProductWindow(): ReactElement {
     ? matchesFolder(projectFolder, settings.delegateApprovals[projectRoot])
     : false
 
-  const saveSettings = (patch: SettingsPatch): void => {
-    // Changed chat preferences and panels can still wait to be saved, so the answer may not have them yet.
-    void api?.settings
-      .set(patch)
-      .then((next) => setSettings((current) => ({ ...next, chat: current.chat, panels: current.panels })))
+  const saveSettings = async (patch: SettingsPatch): Promise<void> => {
+    try {
+      const next = await api?.settings.set(patch)
+      if (next) {
+        // Changed chat preferences and panels can still wait to be saved, so the answer may not have them yet.
+        setSettings((current) => ({ ...next, chat: current.chat, panels: current.panels }))
+      }
+    } catch {
+      pushLine('The setting could not be saved.')
+    }
   }
   const savePanels = (root: string, layout: PanelLayout): void => {
     setSettings((current) => ({ ...current, panels: { ...current.panels, [root]: layout } }))
@@ -547,11 +623,18 @@ export function ProductWindow(): ReactElement {
       .catch(() => pushLine('The sizes of the panels could not be saved.'))
   }
   const panels = usePanels(projectRoot, projectRoot === null ? undefined : settings.panels[projectRoot], savePanels)
-  const { left, right, bottom } = panels.shown
-  const openPanel = panels.setOpen
+  // The start screen has the whole window. The panels come back as they were with the project.
+  const shownPanel = (panel: Panel): FittedPanel =>
+    starting ? { ...panels.shown[panel], open: false } : panels.shown[panel]
+  const [left, right, bottom] = [shownPanel('left'), shownPanel('right'), shownPanel('bottom')]
+  const openPanel = (panel: Panel, open: boolean): void => {
+    if (!starting) {
+      panels.setOpen(panel, open)
+    }
+  }
   const allowDelegates = (allowed: boolean): void => {
     if (projectRoot && projectFolder) {
-      saveSettings({ delegateApproval: { root: projectRoot, folder: allowed ? projectFolder : null } })
+      void saveSettings({ delegateApproval: { root: projectRoot, folder: allowed ? projectFolder : null } })
     }
   }
 
@@ -564,7 +647,30 @@ export function ProductWindow(): ReactElement {
     onLeftOut: reportLeftOut
   })
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
-  const defaultCaution = projectRoot && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
+
+  // The threads of a new project are read first, so its message waits for them.
+  const firstManager = threads?.manager ?? null
+  const setPanelOpen = panels.setOpen
+  useEffect(() => {
+    if (!firstMessage || (projectRoot === firstMessage.root && firstManager?.root !== projectRoot)) {
+      return
+    }
+    setFirstMessage(null)
+    if (!firstManager || projectRoot !== firstMessage.root) {
+      // Another project was opened in the meantime.
+      return
+    }
+    const { text, choice, supervised } = firstMessage
+    firstManager.newThread()
+    const id = firstManager.getState().openId
+    if (id !== null) {
+      firstManager.editMessage(id, (draft) => ({ ...draft, text }))
+      if (supervised) {
+        firstManager.submit(id, { picked: choice })
+      }
+    }
+    setPanelOpen('right', true)
+  }, [firstManager, firstMessage, projectRoot, setPanelOpen])
 
   const saveLayout = useCallback(
     async (canvas: string, positions: LayoutPositions) => {
@@ -631,6 +737,9 @@ export function ProductWindow(): ReactElement {
       })
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
+
+  /** The errors of runs that are not in the list any more. */
+  const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
 
   const stuck = Object.values(runErrors).find(({ restartToken }) => restartToken !== undefined)
 
@@ -741,7 +850,10 @@ export function ProductWindow(): ReactElement {
       shortcut: 'Mod+,',
       group: 'App',
       menu: 'File',
-      run: () => setSettingsOpen(true)
+      run: () => {
+        openTab(SETTINGS_TAB)
+        setSettingsFocus((count) => count + 1)
+      }
     },
     { id: 'about', title: 'About Carbonide', group: 'App', menu: 'Help', run: () => void api?.app.about() },
     ...recents.map((path) => ({
@@ -791,10 +903,11 @@ export function ProductWindow(): ReactElement {
     },
     ...PANEL_COMMANDS.map(({ panel, name, shortcut }) => ({
       id: `panel:${panel}`,
-      title: `${panels.shown[panel].open ? 'Hide' : 'Show'} ${name}`,
+      title: `${shownPanel(panel).open ? 'Hide' : 'Show'} ${name}`,
       shortcut,
       group: 'View',
       menu: 'View' as const,
+      disabled: starting,
       run: () => panels.toggle(panel)
     })),
     {
@@ -803,6 +916,7 @@ export function ProductWindow(): ReactElement {
       shortcut: 'Ctrl+`',
       group: 'View',
       menu: 'View',
+      disabled: starting,
       run: toggleTerminal
     },
     {
@@ -827,8 +941,22 @@ export function ProductWindow(): ReactElement {
         terminals.setFinding(true)
       }
     },
-    { id: 'files', title: 'Go to files', group: 'View', menu: 'View', run: () => showSidebar('files') },
-    { id: 'threads', title: 'Go to threads', group: 'View', menu: 'View', run: () => showSidebar('threads') },
+    {
+      id: 'files',
+      title: 'Go to files',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('files')
+    },
+    {
+      id: 'threads',
+      title: 'Go to threads',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('threads')
+    },
     ...EDIT_COMMANDS.map(({ action, title, shortcut }) => ({
       id: `edit:${action}`,
       title,
@@ -867,7 +995,7 @@ export function ProductWindow(): ReactElement {
         ({ shortcut, handled }) => shortcut && !handled && matchesShortcut(event, shortcut, mac)
       )
       // A dialog keeps the keyboard, except that the palette can always open.
-      const covered = command?.id !== PALETTE_COMMAND && document.querySelector('[aria-modal="true"]') !== null
+      const covered = command?.id !== PALETTE_COMMAND && isBehindDialog()
       if (!command || command.disabled || covered || event.defaultPrevented) {
         return
       }
@@ -879,7 +1007,7 @@ export function ProductWindow(): ReactElement {
     // The chat opens its own search. It has to be on screen before that, or the search could not take the focus.
     const onFind = (event: KeyboardEvent): void => {
       const { keys, chatShown, showChat } = latestCommands.current
-      const elsewhere = isInTerminal(event.target) || document.querySelector('[aria-modal="true"]') !== null
+      const elsewhere = isInTerminal(event.target) || isBehindDialog()
       if (!chatShown && isPressed(event, keys.find) && !elsewhere) {
         flushSync(showChat)
       }
@@ -921,7 +1049,143 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const ownSendKey = settings.composer.keys?.send
+  /** The start screen has no tab bar until another tab is open. */
+  const startAlone = starting && openTabs.length === 0
+  /** The start screen says itself what went wrong. */
+  const startShown = starting && projectKnown === 'known' && tab === MAP_TAB
+  const start =
+    projectKnown === 'known' ? (
+      <StartScreen
+        api={api}
+        error={error}
+        runs={agentRuns}
+        agents={agentList}
+        preferences={settings.chat}
+        savePreferences={savePreferences}
+        sendKey={keys.send}
+        takesFocus={startAlone}
+        onOpenFolder={openProject}
+        onOpenRecent={openRecent}
+        onOpened={showCreated}
+        onRecents={setRecents}
+      >
+        {agentRuns.length > 0 || goneRunErrors.length > 0 ? (
+          <details className="start-screen__runs">
+            <summary className="start-screen__heading">Agent runs ({agentRuns.length})</summary>
+            {agentRuns.map((run) => (
+              <RunReview
+                key={run.id}
+                run={run}
+                busy={busyRunIds.includes(run.id)}
+                error={runErrors[run.id]?.text}
+                question={copyQuestions[run.id]?.text}
+                canAccept={false}
+                onHideError={() => clearRunError(run.id)}
+                onAction={(action, copyQuestionShown) => runAction(run, action, copyQuestionShown)}
+              />
+            ))}
+            {goneRunErrors.map(({ run, text }) => (
+              <HiddenRunMessage key={run.id} run={run} text={text} onHide={() => clearRunError(run.id)} />
+            ))}
+          </details>
+        ) : null}
+      </StartScreen>
+    ) : projectKnown === 'slow' ? (
+      <EmptyState title="Still loading" description="The last project can take a while to open." />
+    ) : null
+  const map = projectRoot ? (
+    mapShown && graph.graph.nodes.length === 0 ? (
+      <EmptyState title="No files yet" description="The map shows the project as soon as it has code." />
+    ) : mapShown ? (
+      <GraphCanvas
+        snapshot={graph}
+        briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
+        layout={layout}
+        layoutEpoch={layoutEpoch}
+        visible={tab === MAP_TAB}
+        onLayoutChange={saveLayout}
+      />
+    ) : (
+      <EmptyState
+        title={graphLoading ? 'Loading map' : 'Map unavailable'}
+        description={
+          graphError ??
+          (graphLoading
+            ? 'Reading the Next.js project into the graph.'
+            : 'The last good map stays on screen after a failed reload.')
+        }
+      />
+    )
+  ) : (
+    <EmptyState
+      title="No graph yet"
+      description="The folder must be a Next.js app."
+      action={
+        <button type="button" className="product-shell__text-link" onClick={() => void openProject()}>
+          <FolderOpenIcon size={16} />
+          Open project
+        </button>
+      }
+    />
+  )
+  const askToClose = (id: string): void => {
+    const theme = themeOf(id)
+    if (theme !== null && unsavedThemes.includes(theme)) {
+      setClosing(theme)
+    } else {
+      closeTab(id)
+    }
+  }
+  /** Chooses the theme for its mode, and turns that mode on when the other one is shown. */
+  const chooseTheme = ({ id, type }: Theme): void => {
+    void saveSettings({ theme: { [type]: id, ...(themes?.active.type === type ? {} : { mode: type }) } })
+  }
+  const tabPanel = (id: string): ReactElement | null => {
+    if (!api) {
+      return null
+    }
+    const theme = themeOf(id)
+    if (theme !== null) {
+      return themes ? (
+        <ThemeEditor
+          api={api.theme}
+          id={theme}
+          themes={themes}
+          inUse={themes.active.id === theme}
+          onUse={chooseTheme}
+          onUnsaved={(unsaved) => {
+            setUnsavedThemes((current) => [...current.filter((entry) => entry !== theme), ...(unsaved ? [theme] : [])])
+            if (!unsaved && closing === theme) {
+              // The save that was under way is done, so there is nothing to ask any more.
+              setClosing(null)
+              closeTab(id)
+            }
+          }}
+        />
+      ) : null
+    }
+    return (
+      <SettingsView
+        api={api}
+        settings={settings}
+        themes={themes}
+        project={projectRoot && projectFolder ? { root: projectRoot, folder: projectFolder } : null}
+        agent={agent}
+        defaultMode={defaultMode}
+        delegatesAllowed={delegatesAllowed}
+        visible={tab === id}
+        focusToken={settingsFocus}
+        onAllowDelegates={allowDelegates}
+        onSave={saveSettings}
+        onSavePreferences={savePreferences}
+        onServers={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
+        onResetPanels={panels.resetSizes}
+        onEditTheme={(theme) => openTab(themeTab(theme))}
+        onAddVsCode={() => setAddingVsCode(true)}
+      />
+    )
+  }
+
   const work = skillsRun
     ? ({ kind: 'running', text: `${skillsRun.kind === 'remove' ? 'Removing' : 'Adding'} brief skills` } as const)
     : error
@@ -947,7 +1211,7 @@ export function ProductWindow(): ReactElement {
         status={titleStatusOf(threads?.state ?? null, settings.chatView)}
         project={projectName}
         searches={manager ? 'find a thread or run a command' : 'run a command'}
-        shown={{ left: left.open, bottom: bottom.open, right: right.open }}
+        shown={starting ? null : { left: left.open, bottom: bottom.open, right: right.open }}
         onToggle={panels.toggle}
         onOpenPalette={() => setPaletteOpen(true)}
       />
@@ -995,46 +1259,30 @@ export function ProductWindow(): ReactElement {
         </section>
         {left.open ? <PanelEdge panel="left" label="Resize sidebar" controls="sidebar" panels={panels} /> : null}
         <div className="product-shell__middle">
-          <section className="shell-panel product-shell__center" aria-label="Canvas">
+          {/* One section for both, so a tab stays as it is when a project opens. */}
+          <section className="shell-panel product-shell__center" aria-label={starting ? 'Start' : 'Canvas'}>
             <Tabs
-              className="product-shell__tabs"
+              className={startAlone ? 'product-shell__tabs product-shell__tabs--alone' : 'product-shell__tabs'}
               label="Open tabs"
-              items={[{ id: 'map', label: 'map', icon: <MapIcon size={16} /> }]}
+              value={tab}
+              onValueChange={setTab}
+              keepPanels
+              items={[
+                starting
+                  ? { id: MAP_TAB, label: 'start', panel: start }
+                  : { id: MAP_TAB, label: 'map', icon: <MapIcon size={16} />, panel: map },
+                ...openTabs.map((id) => ({
+                  id,
+                  label: id === SETTINGS_TAB ? 'settings' : `${themeOf(id)}.json`,
+                  panel: tabPanel(id),
+                  onClose: () => askToClose(id)
+                }))
+              ]}
             />
-            {projectRoot ? (
-              mapShown ? (
-                <GraphCanvas
-                  snapshot={graph}
-                  briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
-                  layout={layout}
-                  layoutEpoch={layoutEpoch}
-                  onLayoutChange={saveLayout}
-                />
-              ) : (
-                <EmptyState
-                  title={graphLoading ? 'Loading map' : 'Map unavailable'}
-                  description={
-                    graphError ??
-                    (graphLoading
-                      ? 'Reading the Next.js project into the graph.'
-                      : 'The last good map stays on screen after a failed reload.')
-                  }
-                />
-              )
-            ) : (
-              <EmptyState
-                title="No graph yet"
-                description="The folder must be a Next.js app."
-                action={
-                  <button type="button" className="product-shell__text-link" onClick={() => void openProject()}>
-                    <FolderOpenIcon size={16} />
-                    Open project
-                  </button>
-                }
-              />
-            )}
-            {error ? <p className="product-shell__error">{error}</p> : null}
-            {projectRoot && graph && graphError ? <p className="product-shell__error">{graphError}</p> : null}
+            {error && !startShown ? <p className="product-shell__error">{error}</p> : null}
+            {tab === MAP_TAB && projectRoot && graph && graphError ? (
+              <p className="product-shell__error">{graphError}</p>
+            ) : null}
           </section>
           {bottom.open ? (
             <PanelEdge panel="bottom" label="Resize bottom panel" controls="bottom-panel" panels={panels} />
@@ -1086,7 +1334,9 @@ export function ProductWindow(): ReactElement {
             preferences={settings.chat}
             savePreferences={savePreferences}
             view={settings.chatView}
-            onViewChange={(chatView) => saveSettings({ chatView })}
+            onViewChange={(chatView) => void saveSettings({ chatView })}
+            diffView={settings.diffView}
+            onDiffViewChange={(diffView) => void saveSettings({ diffView })}
             composer={settings.composer}
             runs={agentRuns.filter(
               (run) =>
@@ -1112,7 +1362,7 @@ export function ProductWindow(): ReactElement {
         waiting={waitingThreads}
         changes={changes.size}
         work={work}
-        agent={agent?.label ?? null}
+        agent={starting ? connectedAgent(agentList, settings.chat) : (agent?.label ?? null)}
         heartbeat={heartbeat?.count ?? null}
       />
       {/* These speak and stay in reach also while the chat is closed. */}
@@ -1129,9 +1379,13 @@ export function ProductWindow(): ReactElement {
         onOpenChange={setPaletteOpen}
         onSelect={onCommand}
       />
-      <SkillsDialog skills={skills} hidden={paletteOpen || settingsOpen || stuck !== undefined} />
+      <SkillsDialog
+        skills={skills}
+        hidden={paletteOpen || addingVsCode || closing !== null || stuck !== undefined}
+      />
+      {api && addingVsCode ? <AddVsCodeTheme api={api.theme} onClose={() => setAddingVsCode(false)} /> : null}
       <Dialog
-        open={stuck !== undefined && !paletteOpen && !settingsOpen}
+        open={stuck !== undefined && !paletteOpen && !addingVsCode && closing === null}
         title="Restart the background process?"
         description="The agent of this run did not stop, so the run stays blocked. A restart ends that agent and every other agent that is working now. The edits so far stay in their runs, and the runs can be used again once every agent has ended."
         confirmLabel="Restart"
@@ -1140,190 +1394,13 @@ export function ProductWindow(): ReactElement {
         onConfirm={() => stuck && answerRestart(stuck, true)}
       />
       <Dialog
-        open={settingsOpen}
-        title="Settings"
-        className="settings-dialog"
-        description="Settings are saved on this machine. Clear a shortcut with Backspace."
-        kind="form"
-        confirmLabel="Done"
-        cancelLabel="Close"
-        onOpenChange={setSettingsOpen}
-        onConfirm={() => setSettingsOpen(false)}
-      >
-        <div className="product-shell__preferences">
-          <Select
-            label="Theme"
-            value={settings.theme.mode}
-            options={[
-              { value: 'system', label: 'System' },
-              { value: 'light', label: 'Light' },
-              { value: 'dark', label: 'Dark' }
-            ]}
-            onValueChange={(value) =>
-              saveSettings({ theme: { mode: THEME_MODES.find((mode) => mode === value) ?? 'system' } })
-            }
-          />
-          {(['light', 'dark'] as const).map((type) => (
-            <Select
-              key={type}
-              label={type === 'light' ? 'Light theme' : 'Dark theme'}
-              value={settings.theme[type]}
-              placeholder="Choose a theme"
-              options={(themes?.themes ?? [])
-                .filter((theme) => theme.type === type)
-                .map(({ id, name }) => ({ value: id, label: name }))}
-              onValueChange={(id) => saveSettings({ theme: { [type]: id } })}
-            />
-          ))}
-          {themes?.problems.map((problem) => (
-            <p key={problem} className="chat-composer__problem">
-              {problem}
-            </p>
-          ))}
-          <Toggle
-            checked={settings.composer.liveMarkdown}
-            onCheckedChange={(liveMarkdown) => saveSettings({ composer: { liveMarkdown } })}
-          >
-            Style Markdown while typing
-          </Toggle>
-          <Select
-            label="While the agent works"
-            value={settings.composer.followUp}
-            options={[
-              { value: 'queue', label: 'Queue the next message' },
-              { value: 'steer', label: 'Steer the running turn' }
-            ]}
-            onValueChange={(value) => saveSettings({ composer: { followUp: value === 'steer' ? 'steer' : 'queue' } })}
-          />
-          <Select
-            label="Send with"
-            value={ownSendKey ? 'own' : settings.composer.sendKey}
-            options={[
-              { value: 'enter', label: 'Enter' },
-              { value: 'mod-enter', label: 'Cmd or Ctrl + Enter' },
-              ...(ownSendKey ? [{ value: 'own', label: ownSendKey }] : [])
-            ]}
-            onValueChange={(value) => {
-              if (value === 'own') {
-                return
-              }
-              const sendKey = value === 'mod-enter' ? 'mod-enter' : 'enter'
-              const taken = sendKeyProblem(settings.composer, sendKey, settings.chat.effortKeys)
-              setSendProblem(taken)
-              if (!taken) {
-                const { send, ...keys } = settings.composer.keys ?? {}
-                saveSettings({ composer: { sendKey, ...(send ? { keys } : {}) } })
-              }
-            }}
-          />
-          {sendProblem ? (
-            <p className="chat-rail__hint" role="alert">
-              {sendProblem}
-            </p>
-          ) : null}
-          {projectRoot && projectFolder && agent ? (
-            <Select
-              label="Permissions for new chats in this project"
-              value={effectiveMode(defaultMode, agent) ?? ''}
-              placeholder="Choose a permission mode"
-              options={permissionModeOptions(agent)}
-              onValueChange={(value) => {
-                const mode = PERMISSION_MODES.find((entry) => entry === value)
-                if (mode) {
-                  saveSettings({ permissionMode: { root: projectRoot, mode, folder: projectFolder } })
-                }
-              }}
-            />
-          ) : null}
-          {defaultCaution ? <p className="chat-rail__weak">{defaultCaution}</p> : null}
-          {projectRoot && projectFolder ? (
-            <Checkbox checked={delegatesAllowed} onChange={(event) => allowDelegates(event.target.checked)}>
-              Let agents start child threads in this project without asking
-            </Checkbox>
-          ) : null}
-          <Checkbox
-            checked={settings.chatView.announceMessages}
-            onChange={(event) => saveSettings({ chatView: { announceMessages: event.target.checked } })}
-          >
-            Read agent messages to a screen reader
-          </Checkbox>
-          <Checkbox
-            checked={settings.chatView.announceSteps}
-            onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
-          >
-            Read the current step to a screen reader
-          </Checkbox>
-          <Checkbox
-            checked={settings.terminal.screenReader}
-            onChange={(event) => saveSettings({ terminal: { screenReader: event.target.checked } })}
-          >
-            Read the terminal to a screen reader
-          </Checkbox>
-          <Checkbox
-            checked={settings.chatView.titleStatus}
-            onChange={(event) => saveSettings({ chatView: { titleStatus: event.target.checked } })}
-          >
-            Show the chat status in the window title
-          </Checkbox>
-          <Select
-            label="When a usage limit stops a thread"
-            value={settings.chat.onLimit}
-            options={[
-              { value: 'ask', label: 'Ask me' },
-              { value: 'resume', label: 'Resume at reset' },
-              { value: 'snooze', label: 'Snooze until reset' }
-            ]}
-            onValueChange={(value) =>
-              savePreferences((saved) => ({ ...saved, onLimit: ON_LIMIT.find((entry) => entry === value) ?? 'ask' }))
-            }
-          />
-          <p className="ui-dialog__description">
-            Thread titles come from the first prompt. To have a model write them, enter a local endpoint, or an https
-            endpoint with the environment variable that holds your own key.
-          </p>
-          {TITLE_FIELDS.map(({ name, label, placeholder }) => (
-            <Field
-              key={name}
-              label={label}
-              placeholder={placeholder}
-              autoComplete="off"
-              value={settings.chat.titles[name]}
-              onChange={(event) => {
-                const { value } = event.target
-                savePreferences((saved) => ({ ...saved, titles: { ...saved.titles, [name]: value } }))
-              }}
-            />
-          ))}
-          <EffortKeyFields
-            preferences={settings.chat}
-            savePreferences={savePreferences}
-            isTaken={(shortcut) => usedBy(shortcut, chatKeys(settings.composer), undefined) !== null}
-          />
-          <ChatKeyFields
-            settings={settings.composer}
-            effortKeys={settings.chat.effortKeys}
-            onChange={(keys) => {
-              setSendProblem(null)
-              saveSettings({ composer: { keys } })
-            }}
-          />
-          {api ? (
-            <McpServerFields
-              api={api.mcp}
-              servers={settings.mcpServers}
-              onChange={(mcpServers) => setSettings((current) => ({ ...current, mcpServers }))}
-            />
-          ) : null}
-          {api && projectRoot ? (
-            <SkillFields
-              catalog={api.chat.catalog}
-              root={projectRoot}
-              hidden={settings.hiddenSkills[projectRoot] ?? []}
-              onChange={(names) => saveSettings({ hiddenSkills: { root: projectRoot, names } })}
-            />
-          ) : null}
-        </div>
-      </Dialog>
+        open={closing !== null}
+        title="Close without saving?"
+        description={`The text of ${closing}.json is not a working theme yet, or another app changed the file. Closing loses what you wrote.`}
+        confirmLabel="Close anyway"
+        onOpenChange={() => setClosing(null)}
+        onConfirm={() => closing && closeTab(themeTab(closing))}
+      />
     </div>
   )
 }

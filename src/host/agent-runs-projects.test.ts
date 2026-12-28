@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
@@ -16,6 +17,7 @@ import { describe, expect, it } from 'vitest'
 import { GIT_MISSING_WARNING } from '../shared/agent-runs'
 import { createAgentRunHost } from './agent-runs'
 import { canCreateSymlink, folderBytes, git, initGitProject, writeNextFiles } from './agent-runs.fixtures'
+import { openCheckpoints } from './checkpoints.fixtures'
 
 describe('agent runs in unusual projects', () => {
   it('refuses to replace a folder that still contains node_modules', () => {
@@ -837,6 +839,108 @@ describe('agent runs in unusual projects', () => {
     const accepted = host.accept(started.run.id, project)
     expect(accepted.ok, accepted.ok ? '' : accepted.error).toBe(true)
     expect(readFileSync(logo, 'utf8')).toBe('real image\n')
+  })
+
+  it('leaves no checkpoint in a repository that was moved before the run was discarded', () => {
+    const project = initGitProject('moved-discard')
+    const { host, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    expect(host.stop(id).ok).toBe(true)
+    const moved = `${project}-moved`
+    renameSync(project, moved)
+    const refs = (): string => git(moved, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
+    expect(refs()).toContain(id)
+    expect(host.discard(id, false, undefined, moved)).toEqual({ ok: true, run: null })
+    expect(refs()).toBe('')
+    expect(git(moved, ['worktree', 'list', '--porcelain'])).not.toContain(id)
+  })
+
+  it.each([
+    { action: 'discard', restarts: false, opened: true },
+    { action: 'accept', restarts: false, opened: true },
+    { action: 'discard', restarts: true, opened: true },
+    { action: 'accept', restarts: true, opened: true },
+    { action: 'discard', restarts: true, opened: false }
+  ])(
+    'leaves no checkpoint in a repository that was moved, used and moved back before $action, restarts: $restarts, opened: $opened',
+    ({ action, restarts, opened }) => {
+      const project = initGitProject(`moved-back-${action}`)
+      const { host: first, runsDir, id, workspace, checkpoints } = openCheckpoints(project)
+      let host = first
+      expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+      const moved = `${project}-moved`
+      renameSync(project, moved)
+      expect(host.workspace(id, moved)).not.toBeNull()
+      // This saves the record with the other path.
+      expect(host.stop(id, moved).ok).toBe(true)
+      renameSync(moved, project)
+      if (restarts) {
+        if (opened) {
+          // The look repairs the link, so the next host sees nothing wrong with it.
+          expect(host.workspace(id, project)).not.toBeNull()
+        }
+        host = createAgentRunHost({ runsDir })
+      }
+      const refs = (): string => git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
+      expect(refs()).toContain(id)
+      const result =
+        action === 'discard' ? host.discard(id, false, undefined, opened ? project : null) : host.accept(id, project)
+      expect(result).toMatchObject({ ok: true, run: null })
+      expect(refs()).toBe('')
+      expect(git(project, ['worktree', 'list', '--porcelain'])).not.toContain(id)
+    }
+  )
+
+  it.each([
+    { action: 'discard', reason: 'a hook' },
+    { action: 'accept', reason: 'a hook' },
+    { action: 'discard', reason: 'a lock' },
+    { action: 'accept', reason: 'a lock' },
+    { action: 'discard', reason: 'an unreadable repository' }
+  ])('says which checkpoints stay after $action because of $reason', ({ action, reason }) => {
+    const project = initGitProject(`kept-refs-${action}`)
+    const { host, runsDir, id, cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    expect(host.stop(id).ok).toBe(true)
+    const head = readFileSync(join(project, '.git/HEAD'))
+    if (reason === 'a hook') {
+      git(project, ['config', 'hook.demo.event', 'reference-transaction'])
+      git(project, ['config', 'hook.demo.command', 'touch hook-ran'])
+    } else if (reason === 'a lock') {
+      // A git that was killed leaves this behind.
+      writeFileSync(join(project, '.git/packed-refs.lock'), '')
+    } else {
+      rmSync(join(project, '.git/HEAD'))
+    }
+    const result = action === 'discard' ? host.discard(id, false, undefined, project) : host.accept(id, project)
+    expect(result.ok).toBe(true)
+    expect(existsSync(cwd)).toBe(false)
+    // A restart keeps the message too.
+    const restarted = createAgentRunHost({ runsDir })
+    for (const [run] of [host.list(), restarted.list()]) {
+      expect(run).toMatchObject({ settled: `${action}ed`, copyLeft: false, refsKept: true, backups: [] })
+      expect(run?.warning).toContain(
+        `Git could not remove the hidden references of this run, refs/carbonide/checkpoints/${id}, from the repository`
+      )
+    }
+    expect(restarted.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
+    expect(restarted.list()).toEqual([])
+    expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    writeFileSync(join(project, '.git/HEAD'), head)
+    expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${id}/first`)
+  })
+
+  it('names the checkpoints after discard when the repository is gone, until the run is dismissed', () => {
+    const project = initGitProject('gone-repository')
+    const { host, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    rmSync(project, { recursive: true, force: true })
+    expect(host.discard(id)).toEqual({ ok: true, run: null })
+    expect(host.list()).toMatchObject([
+      { settled: 'discarded', refsKept: true, warning: expect.stringContaining(`refs/carbonide/checkpoints/${id}`) }
+    ])
+    expect(host.discard(id)).toEqual({ ok: true, run: null })
+    expect(host.list()).toEqual([])
   })
 
   it('keeps separate folders that differ only in case when one of them is opened', () => {

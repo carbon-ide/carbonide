@@ -11,6 +11,7 @@ vi.mock('electron', () => ({
     invoke: vi.fn(),
     on: vi.fn(),
     removeListener: vi.fn(),
+    send: vi.fn(),
     sendSync: vi.fn()
   },
   webUtils: {
@@ -68,6 +69,14 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUpdated, expect.any(Function))
   })
 
+  it('says when theme text is unsaved', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    createCarbonideApi().theme.setUnsaved(true)
+    expect(ipcRenderer.send).toHaveBeenLastCalledWith(IPC_CHANNELS.themeUnsaved, true)
+  })
+
   it('names the system, and gives the title bar only named actions', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
@@ -120,6 +129,14 @@ describe('exposeCarbonideApi', () => {
       'app',
       { 'cap:pages': [1, 2] }
     )
+  })
+
+  it('reads the path of a dropped folder itself, so a page cannot name one', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().start.openDropped({ name: 'shop', path: '/etc' } as unknown as File)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.startOpenDropped, '/tmp/shop')
   })
 
   it('passes the project root and the folder of the question on skills changes', async () => {

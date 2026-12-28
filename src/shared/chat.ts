@@ -18,6 +18,7 @@ import {
 } from './adapters'
 import { isFolderIdentity, type FolderIdentity } from './folder'
 import type { ChatAppRequest, ChatAppResult } from './mcp-apps'
+import { isCheckpointId } from './workspace'
 
 /** The longest message a user can type, in characters. */
 export const MESSAGE_LIMIT = 120_000
@@ -183,8 +184,10 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   delegates?: true
   /** The models that the user named in the prompt for child threads. The model of this chat stays the same. */
   delegateTo?: ModelChoice[]
-  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next four. */
+  /** The agent gets the tool that shows a page in the thread. Only the main process sets this and the next five. */
   visuals?: true
+  /** The folder of the theme files. The agent gets the tool that tells it how to write one there. */
+  themesFolder?: string
   /** The MCP servers of the user, with their secrets. */
   mcpServers?: AdapterMcpServers
   /** The names of the servers whose `Authorization` header is a login. Carbonide renews it, so its value changes. */
@@ -195,10 +198,31 @@ export type ChatSendRequest = ChatPrompt & Omit<Partial<ModelChoice>, 'model'> &
   setupProblems?: string[]
 }
 
+/** Takes the conversation back to before one message of the user. */
+export type ChatRewindRequest = {
+  chatId: string
+  root: string
+  /** The checkpoint before that message. Without one, only the conversation can go back. */
+  checkpointId?: string
+  /** The run that has the checkpoint. */
+  runId?: string
+  /** The run that the thread works in now. The message can be from an earlier one. */
+  threadRunId?: string
+  /** The messages that stay. */
+  history: ChatMessage[]
+  /** The checkpoints of the messages that stay. They tell the host whether a turn has to be dropped at all. */
+  keptCheckpoints?: string[]
+  /** Puts the files of the run back to the checkpoint too. */
+  revertFiles: boolean
+}
+
+/** `note` says how the agent goes on when it cannot keep its session. */
+export type ChatRewindResult = { ok: true; note: string | null } | { ok: false; error: string }
+
 /** What the settings of Carbonide give a session. */
 export type ChatSetup = Pick<
   ChatSendRequest,
-  'visuals' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
+  'visuals' | 'themesFolder' | 'mcpServers' | 'mcpLogins' | 'hiddenSkills' | 'setupProblems'
 >
 
 export type ChatSteerRequest = ChatPrompt & {
@@ -234,8 +258,16 @@ export function answerText({ secret }: { secret?: boolean }, answer: string): st
   return secret ? '[This answer is secret and was left out.]' : answer || '[No answer]'
 }
 
-/** `unknown` means that a message went out but no answer came, so the agent may have it. */
-export type ChatResult = { ok: true } | { ok: false; error: string; unknown?: true }
+export type ChatResult =
+  | { ok: true }
+  | {
+      ok: false
+      error: string
+      /** A message went out but no answer came, so the agent may have it. */
+      unknown?: true
+      /** The user has to do something else before the message can be sent, so it goes back to the composer. */
+      keepMessage?: true
+    }
 
 /** `leftOut` is there only when some of the added context did not fit. */
 export type ChatSendResult = { ok: true; leftOut?: LeftOutContext[] } | Extract<ChatResult, { ok: false }>
@@ -274,6 +306,8 @@ export type ChatStartedEvent = {
   runId: string
   provider: AdapterProvider
   branch: string | null
+  /** The files as they were before this message. Absent when they could not be saved. */
+  checkpointId?: string
 }
 
 /** The agent of the chat started a child thread, whose events carry the `chatId` of the child. */
@@ -353,6 +387,8 @@ export type ChatApi = {
   /** Asks the turn to stop. It has stopped when `session.ended` arrives, or when `send` is refused. */
   stop: (chatId: string) => Promise<ChatResult>
   answer: (request: ChatAnswerRequest) => Promise<ChatResult>
+  /** Refused while a turn runs. When it is refused, neither the conversation nor a file went back. */
+  rewind: (request: ChatRewindRequest) => Promise<ChatRewindResult>
   /** Does what the page of an MCP server asks for. It can wait for the user, who gets a permission request. */
   app: (request: ChatAppRequest) => Promise<ChatAppResult>
   catalog: (root: string) => Promise<ChatCatalog>
@@ -593,6 +629,24 @@ export function isChatSendRequest(value: unknown): value is ChatSendRequest {
   )
 }
 
+export function isChatRewindRequest(value: unknown): value is ChatRewindRequest {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const request = value as ChatRewindRequest
+  return (
+    isChatId(request.chatId) &&
+    isNonEmptyString(request.root) &&
+    (request.checkpointId === undefined || isCheckpointId(request.checkpointId)) &&
+    (request.runId === undefined || isNonEmptyString(request.runId)) &&
+    (request.threadRunId === undefined || isNonEmptyString(request.threadRunId)) &&
+    isChatMessages(request.history) &&
+    (request.keptCheckpoints === undefined ||
+      (Array.isArray(request.keptCheckpoints) && request.keptCheckpoints.every(isCheckpointId))) &&
+    typeof request.revertFiles === 'boolean'
+  )
+}
+
 export function isChatSteerRequest(value: unknown): value is ChatSteerRequest {
   if (!value || typeof value !== 'object') {
     return false
@@ -611,9 +665,10 @@ export function isChatSetup(value: unknown): value is ChatSetup {
   if (!value || typeof value !== 'object') {
     return false
   }
-  const { visuals, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
+  const { visuals, themesFolder, mcpServers, mcpLogins, hiddenSkills, setupProblems } = value as ChatSetup
   return (
     (visuals === undefined || visuals === true) &&
+    isOptionalText(themesFolder) &&
     (mcpServers === undefined || isAdapterMcpServers(mcpServers)) &&
     isOptionalTexts(mcpLogins) &&
     isOptionalTexts(hiddenSkills) &&
@@ -707,7 +762,8 @@ function isChatStartedEvent(value: unknown): value is ChatStartedEvent {
     event?.type === 'chat.started' &&
     isNonEmptyString(event.runId) &&
     isAdapterProvider(event.provider) &&
-    (event.branch === null || typeof event.branch === 'string')
+    (event.branch === null || typeof event.branch === 'string') &&
+    (event.checkpointId === undefined || isCheckpointId(event.checkpointId))
   )
 }
 

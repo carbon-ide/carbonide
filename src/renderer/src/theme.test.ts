@@ -1,8 +1,8 @@
 /// <reference types="node" />
 import { afterEach, describe, expect, it } from 'vitest'
 import { CARBONIDE_DARK, CARBONIDE_LIGHT, colorVariable, THEME_COLORS, type Theme } from '../../shared/themes'
-import { applyTheme, startTheme } from './theme'
-import { stubThemeApi, themeState } from './theme.fixtures'
+import { applyTheme, startTheme, wearTheme } from './theme'
+import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 
 const root = document.documentElement
 
@@ -60,6 +60,35 @@ describe('startTheme', () => {
     stop()
     emit(themeState({ active: CARBONIDE_LIGHT }))
     expect(shown('app.background')).toBe('#10141c')
+  })
+
+  it('wears a preview over the theme that is edited, and goes back to the chosen one', () => {
+    const themes = [...themeState().themes, KELP]
+    const { api, emit } = stubThemeApi(themeState({ active: CARBONIDE_DARK, themes }))
+    const stop = startTheme(api)
+    wearTheme('edited', 'kelp')
+    expect(shown('text')).toBe(KELP.colors.text)
+    // The editor saved the file, so the same theme has other colors now.
+    const colors = { ...KELP.colors, text: '#abcdef' }
+    emit(themeState({ active: CARBONIDE_DARK, themes: [...themeState().themes, { ...KELP, colors }] }))
+    expect(shown('text')).toBe('#abcdef')
+    wearTheme('preview', 'carbonide-light')
+    expect(root.dataset.theme).toBe('light')
+    wearTheme('preview', null)
+    expect(shown('text')).toBe('#abcdef')
+    // A theme whose file is gone cannot be worn.
+    emit(themeState({ active: CARBONIDE_DARK }))
+    expect(shown('text')).toBe(CARBONIDE_DARK.colors.text)
+    wearTheme('edited', null)
+    stop()
+  })
+
+  it('shows the chosen code font, with the font of the app behind it', () => {
+    const { api, emit } = stubThemeApi()
+    const stop = startTheme(api)
+    emit(themeState({ font: 'Hack' }))
+    expect(root.style.getPropertyValue('--font-ui')).toMatch(/^['"]?Hack['"]?, .*Spline Sans Mono/)
+    stop()
   })
 
   it('has colors without the app around it', () => {

@@ -345,7 +345,7 @@ describe('createAgentRunHost', () => {
   })
 
   it('looks up git from a trusted working directory', () => {
-    const source = readFileSync(new URL('./agent-runs.ts', import.meta.url), 'utf8')
+    const source = readFileSync(new URL('./run-git.ts', import.meta.url), 'utf8')
     expect(source).toContain("spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args]")
     expect(source).toContain("'core.fsmonitor=false'")
     expect(source).toContain("'core.hooksPath=/dev/null'")
@@ -353,7 +353,7 @@ describe('createAgentRunHost', () => {
     expect(source).toContain("'filter.lfs.required=false'")
     expect(source).toContain('cwd: tmpdir()')
     expect(source).toContain("LC_ALL: 'C'")
-    expect(source).toContain('GIT_STATUS_TIMEOUT_MS')
+    expect(readFileSync(new URL('./agent-runs.ts', import.meta.url), 'utf8')).toContain('GIT_STATUS_TIMEOUT_MS')
     const project = initGitProject('gitcwd')
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
     const host = createAgentRunHost({ runsDir })

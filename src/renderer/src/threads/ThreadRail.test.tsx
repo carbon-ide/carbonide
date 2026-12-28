@@ -235,6 +235,16 @@ describe('the runs to review', () => {
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
   })
 
+  it('offer Accept only while a project is open', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { runs: [run('a')] })
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+
+    await rail.open(null)
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    expect(screen.getByText(/^To accept the isolated edits, open the project first\./)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeInTheDocument()
+  })
+
   it('give links, images and comments their folder before a session starts again', async () => {
     const changed: AgentRunSnapshot = { ...run('a'), changes: [{ kind: 'edited', path: 'app/page.tsx' }] }
     const store = memoryStore()
