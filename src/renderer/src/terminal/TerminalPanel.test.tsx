@@ -108,6 +108,18 @@ describe('terminal panel', () => {
     expect(names()).toEqual(['shell'])
   })
 
+  it('does not save a name with the Enter that confirms an input method', async () => {
+    render(<Panel />)
+    await add()
+    await user.click(screen.getByRole('button', { name: 'Rename shell' }))
+    const name = screen.getByRole('textbox', { name: 'New name of shell' })
+    fireEvent.change(name, { target: { value: 'にほん' } })
+    fireEvent.keyDown(name, { key: 'Enter', isComposing: true })
+    expect(name).toBeInTheDocument()
+    fireEvent.keyDown(name, { key: 'Enter' })
+    expect(names()).toEqual(['にほん'])
+  })
+
   it('shows output in its own terminal, and says how much of it is on screen', async () => {
     render(<Panel />)
     await add()

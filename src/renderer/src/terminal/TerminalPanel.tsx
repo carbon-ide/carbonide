@@ -123,7 +123,8 @@ function TerminalRow({ entry, terminals }: { entry: TerminalEntry; terminals: Op
           onChange={(event) => setDraft(event.target.value)}
           onBlur={() => finish(true)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' || event.key === 'Escape') {
+            // An input method uses these keys for the text that it still composes.
+            if (!event.nativeEvent.isComposing && (event.key === 'Enter' || event.key === 'Escape')) {
               event.preventDefault()
               finish(event.key === 'Enter')
               // The field is gone after the next render, and the keyboard should stay in the list.
