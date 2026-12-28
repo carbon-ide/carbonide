@@ -127,6 +127,7 @@ export const IPC_CHANNELS = {
   hostRestart: 'carbonide:host:restart',
   projectOpen: 'carbonide:project:open',
   projectOpenPath: 'carbonide:project:open-path',
+  projectClose: 'carbonide:project:close',
   projectGet: 'carbonide:project:get',
   projectChanged: 'carbonide:project:changed',
   graphGet: 'carbonide:graph:get',
@@ -227,6 +228,8 @@ export type ProjectOpenResult =
   | { ok: true; root: string; folder?: FolderIdentity | null }
   | { ok: false; canceled: true }
   | { ok: false; canceled: false; error: string }
+
+export type ProjectCloseResult = { ok: true } | { ok: false; error: string }
 
 export type ProjectChangedEvent = {
   root: string
@@ -383,6 +386,8 @@ export type CarbonideApi = {
   project: {
     open: () => Promise<ProjectOpenResult>
     openPath: (path: string) => Promise<ProjectOpenResult>
+    /** Ends the agents of the open project, like opening another one does. The next launch shows the start screen. */
+    close: () => Promise<ProjectCloseResult>
     get: () => Promise<ProjectSnapshot>
     recents: () => Promise<string[]>
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void

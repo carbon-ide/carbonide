@@ -1202,6 +1202,50 @@ describe('createHostRuntime', () => {
     })
   })
 
+  it('waits as long as a close takes, and does not open the closed project again after a restart', async () => {
+    vi.useFakeTimers()
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      const children: FakeChild[] = []
+      const ports: FakePort[] = []
+      const runtime = createHostRuntime({
+        fork: () => {
+          const child = new FakeChild()
+          children.push(child)
+          return child
+        },
+        createChannel: () => {
+          const port2 = new FakePort()
+          ports.push(port2)
+          return { port1: new FakePort() as never, port2: port2 as never }
+        }
+      })
+      const lastRequest = (): { id: string; type: string } =>
+        (ports[0]?.sent.at(-1) as { request: { id: string; type: string } }).request
+
+      runtime.start()
+      const opened = runtime.openProject('/tmp/mini-next')
+      ports[0]?.emit('message', { data: { id: lastRequest().id, type: 'project.opened', root: '/tmp/mini-next' } })
+      await opened
+      const closed = vi.fn()
+      const closing = runtime.closeProject().then(closed)
+      expect(lastRequest().type).toBe('project.close')
+      // An agent that does not react is given longer than most requests may take.
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(closed).not.toHaveBeenCalled()
+      ports[0]?.emit('message', { data: { id: lastRequest().id, type: 'project.closed' } })
+      await closing
+
+      children[0]?.emit('exit', 1)
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(ports).toHaveLength(2)
+      expect(ports[1]?.sent).toEqual([])
+    } finally {
+      report.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
   it('does not report a timed-out open as successful', async () => {
     vi.useFakeTimers()
     try {

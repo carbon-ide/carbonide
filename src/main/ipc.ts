@@ -24,6 +24,7 @@ import {
   type ChatResult,
   type ChatSendResult,
   type LayoutLoad,
+  type ProjectCloseResult,
   type ProjectOpenResult,
   type ProjectSnapshot,
   type SettingsPatch
@@ -178,6 +179,21 @@ export function registerIpc(context: IpcContext): void {
       return fail('Choose a recent project.')
     }
     return openProjectPath(context, path)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.projectClose, async (): Promise<ProjectCloseResult> => {
+    try {
+      await context.host.closeProject()
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'The host did not answer.'
+      return { ok: false, error: `The project could not be closed. ${reason}` }
+    }
+    try {
+      updateSettings(context.userDataDir, { lastProjectPath: null })
+    } catch {
+      // The host already closed the project. A settings write failure is separate.
+    }
+    return { ok: true }
   })
 
   ipcMain.handle(IPC_CHANNELS.startRecents, () => recentProjects(context.userDataDir))

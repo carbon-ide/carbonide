@@ -569,6 +569,34 @@ export function ProductWindow(): ReactElement {
     [api, showOpened]
   )
 
+  const closingProject = useRef(false)
+  const closeProject = useCallback(async () => {
+    const root = currentProject.current
+    // Agents can take a while to end, and a second close could then hit a project that was opened in the meantime.
+    if (!api || root === null || closingProject.current) {
+      return
+    }
+    closingProject.current = true
+    try {
+      const result = await api.project.close()
+      if (!result.ok) {
+        setError(result.error)
+        pushLine(result.error)
+        return
+      }
+      setError(null)
+      showProject(null)
+      setHadProject(false)
+      setProjectFolder(null)
+      setBranch(null)
+      setTab(MAP_TAB)
+      pushLine(`Closed ${root}`)
+      await refreshProject()
+    } finally {
+      closingProject.current = false
+    }
+  }, [api, pushLine, refreshProject, setError, showProject])
+
   const showCreated = useCallback(
     (result: ProjectOpenResult, first?: FirstMessage) => {
       if (result.ok && first) {
@@ -631,7 +659,7 @@ export function ProductWindow(): ReactElement {
     }
   }
 
-  const threads = useThreads(api, projectRoot, settings.chat, pushLine, {
+  const keptThreads = useThreads(api, projectRoot, settings.chat, pushLine, {
     defaultMode,
     hidden: !right.open,
     folder: projectFolder,
@@ -639,6 +667,8 @@ export function ProductWindow(): ReactElement {
     reopen: openRecent,
     onLeftOut: reportLeftOut
   })
+  // The threads of a lost project stay on screen, but not those of a project that the user closed.
+  const threads = starting ? null : keptThreads
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
 
   // The threads of a new project are read first, so its message waits for them.
@@ -783,6 +813,14 @@ export function ProductWindow(): ReactElement {
       group: 'Project',
       menu: 'File',
       run: () => void openProject()
+    },
+    {
+      id: 'close',
+      title: 'Close project',
+      group: 'Project',
+      menu: 'File',
+      disabled: projectRoot === null,
+      run: () => void closeProject()
     },
     ...(offerTitle && !skillsRunning
       ? [{ id: 'skills:offer', title: offerTitle, group: 'Project', menu: 'File' as const, run: () => skills.ask('offer') }]
