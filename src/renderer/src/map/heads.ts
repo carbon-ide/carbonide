@@ -21,27 +21,30 @@ export function stemOf(path: string): string {
   return name === 'index' && folder ? folder : name
 }
 
+/** The code with a space for each character of a string, so that what is left are brackets and separators of the code. */
+function withoutStrings(code: string): string {
+  // The end of a string can be cut off.
+  return code.replace(/(["'`])(?:\\.|(?!\1)[^\\])*(?:\1|\\?$)/g, (string) => ' '.repeat(string.length))
+}
+
 /** Splits at a separator that is not inside brackets or a string. */
 function splitTop(text: string, separator: string): string[] {
-  const parts = ['']
+  const parts: string[] = []
+  const code = withoutStrings(text)
   let depth = 0
-  let quote = ''
-  for (const char of text) {
-    if (quote) {
-      quote = char === quote ? '' : quote
-    } else if ('\'"`'.includes(char)) {
-      quote = char
-    } else if ('([{<'.includes(char)) {
+  let start = 0
+  for (let index = 0; index < code.length; index += 1) {
+    const char = code[index]!
+    if ('([{<'.includes(char)) {
       depth += 1
-    } else if (')]}'.includes(char) || (char === '>' && !parts.at(-1)!.endsWith('='))) {
+    } else if (')]}'.includes(char) || (char === '>' && code[index - 1] !== '=')) {
       depth -= 1
     } else if (char === separator && depth === 0) {
-      parts.push('')
-      continue
+      parts.push(text.slice(start, index))
+      start = index + 1
     }
-    parts[parts.length - 1] += char
   }
-  return parts
+  return [...parts, text.slice(start)]
 }
 
 /** One parameter without its type and its default. */
@@ -69,17 +72,20 @@ function parameterName(text: string): string {
 export function parametersOf(snippet: string, name: string): string {
   const cut = snippet.endsWith('...')
   const code = cut ? snippet.slice(0, -3) : snippet
-  const after = code.slice(Math.max(0, code.indexOf(name)) + name.length)
+  // The whole name, because `port` is also a part of `export`.
+  const whole = `(?<![\\p{L}\\p{N}_$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`
+  const after = code.slice(Math.max(0, code.search(new RegExp(whole, 'u'))) + name.length)
   // Only what can stand between a name and its parameters: a type, or the start of an arrow function.
   const start = /^\s*(?:<[^(]*>)?\s*(?::[^=]*)?(?:=\s*(?:async\s*)?(?:function\s*\w*\s*)?(?:<[^(]*>)?\s*)?\(/.exec(after)
   if (!start) {
     return ''
   }
   const rest = after.slice(start[0].length)
+  const brackets = withoutStrings(rest)
   let depth = 1
   let end = 0
   for (; end < rest.length && depth > 0; end += 1) {
-    depth += '([{'.includes(rest[end]!) ? 1 : ')]}'.includes(rest[end]!) ? -1 : 0
+    depth += '([{'.includes(brackets[end]!) ? 1 : ')]}'.includes(brackets[end]!) ? -1 : 0
   }
   const isWhole = depth === 0
   const names = splitTop(isWhole ? rest.slice(0, end - 1) : rest, ',')

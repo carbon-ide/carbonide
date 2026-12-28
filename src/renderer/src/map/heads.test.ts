@@ -57,7 +57,12 @@ describe('the head of a card', () => {
     ['total: Sum = (a, { b = 1, c: d }) => a', 'total', '(a, { b, c })'],
     ['export default function Long({ children, title }: { children: React.ReactNode ...', 'Long', '({ children, title }, …)'],
     ['export function save(order: Order, custo...', 'save', '(order, custo, …)'],
-    ['export const limit = 4', 'limit', '']
+    ['export const limit = 4', 'limit', ''],
+    ['export function port(host: string) {}', 'port', '(host)'],
+    ['export const $ = (query: string) => query', '$', '(query)'],
+    ['export function wrap(end = ")", start = \'(\', text = `}`) {}', 'wrap', '(end, start, text)'],
+    ['export function join(mark = "\\"),", list: string[]) {}', 'join', '(mark, list)'],
+    ['export function cut(end = ")", star...', 'cut', '(end, star, …)']
   ])('has the names of the parameters of %s', (snippet, name, parameters) => {
     expect(parametersOf(snippet, name)).toBe(parameters)
   })
