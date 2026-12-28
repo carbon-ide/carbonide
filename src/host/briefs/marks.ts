@@ -50,7 +50,7 @@ type Seen = Pick<MarkPlace, 'status' | 'version'> & {
  * after `quietMs`.
  */
 export function createBriefMarks(quietMs: number): BriefMarks {
-  const openedAt = Date.now()
+  const openedAt = clock()
   const fileChanges = new Map<string, number>()
   /** Null until the first update, which shows how the project was found. */
   let seen: Map<string, Seen> | null = null
@@ -62,13 +62,13 @@ export function createBriefMarks(quietMs: number): BriefMarks {
 
   return {
     filesChanged: (paths) => {
-      const now = Date.now()
+      const now = clock()
       for (const path of paths) {
         fileChanges.set(path, now)
       }
     },
     update: (places, git) => {
-      const now = Date.now()
+      const now = clock()
       // The first HEAD is where the project was found, also when that is in the middle of an update.
       head ??= git.head
       if (git.settled && git.head !== null && git.head !== head) {
@@ -125,6 +125,11 @@ export function createBriefMarks(quietMs: number): BriefMarks {
       return { marked, wait }
     }
   }
+}
+
+/** Milliseconds that never go back, also when the user or the network sets the time of the computer. */
+function clock(): number {
+  return Math.floor(performance.now())
 }
 
 function newest(left: number | null, right: number | null): number | null {
