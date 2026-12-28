@@ -2589,9 +2589,8 @@ describe('ProductWindow', () => {
       const { api, user } = await openWindow()
       const before = screen.getByRole('button', { name: 'New terminal' })
       before.focus()
-      await user.keyboard('{Control>}`{/Control}')
-      expect(api.open).not.toHaveBeenCalled()
-      expect(screen.queryByRole('tabpanel', { name: 'Terminal' })).not.toBeInTheDocument()
+      // The panel is open on the tab of the terminal, but nothing runs in it yet.
+      expect(screen.getByText('No terminal is open')).toBeInTheDocument()
       await user.keyboard('{Control>}`{/Control}')
       await waitFor(() => expect(field()).toHaveFocus())
       expect(api.open).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next', { cols: 80, rows: 24 })
@@ -2603,6 +2602,26 @@ describe('ProductWindow', () => {
       expect(api.open).toHaveBeenCalledOnce()
       expect(api.close).not.toHaveBeenCalled()
       expect(api.write).not.toHaveBeenCalled()
+    })
+
+    it('starts a terminal with the key also when the panel was closed, and only hides it without a project', async () => {
+      stubDisplay()
+      stubApi()
+      const { api } = stubTerminalApi()
+      window.carbonide.terminal = api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.keyboard('{Control>}`{/Control}')
+      expect(screen.queryByRole('tabpanel', { name: 'Terminal' })).not.toBeInTheDocument()
+      expect(api.open).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Open project' }))
+      await screen.findByRole('button', { name: 'Pages' })
+      await user.click(screen.getByRole('button', { name: 'Close bottom panel' }))
+      expect(screen.queryByRole('tabpanel', { name: 'Terminal' })).not.toBeInTheDocument()
+      await user.keyboard('{Control>}`{/Control}')
+      await waitFor(() => expect(field()).toHaveFocus())
+      expect(api.open).toHaveBeenCalledOnce()
     })
 
     it('is read to a screen reader once the person asks for it in the settings', async () => {

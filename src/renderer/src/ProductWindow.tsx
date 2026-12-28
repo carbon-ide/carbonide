@@ -684,8 +684,10 @@ export function ProductWindow(): ReactElement {
     setBottomTab('terminal')
     openPanel('bottom', true)
   }
+  // The panel can be open without a terminal. Then the key starts one, unless there is no project to start it in.
+  const hidesTerminal = terminalShown && (terminals.entries.length > 0 || projectRoot === null)
   const toggleTerminal = (): void => {
-    if (!terminalShown) {
+    if (!hidesTerminal) {
       revealTerminal()
       terminals.show()
       return
@@ -797,7 +799,7 @@ export function ProductWindow(): ReactElement {
     })),
     {
       id: 'terminal',
-      title: `${terminalShown ? 'Hide' : 'Show'} terminal`,
+      title: `${hidesTerminal ? 'Hide' : 'Show'} terminal`,
       shortcut: 'Ctrl+`',
       group: 'View',
       menu: 'View',
