@@ -216,9 +216,9 @@ function GraphCanvasInner({
   const [wantedFilter, setFilter] = useState<MapFilter>('all')
   const [canvases, setCanvases] = useState<Record<string, LayoutPositions>>(layout.canvases)
   /** What the user opened or closed. The others follow the default. */
-  const [chosen, setChosen] = useState<Record<string, boolean>>({})
-  /** Which run is shown of a file that several changed. */
-  const [runAt, setRunAt] = useState<Record<string, number>>({})
+  const [chosen, setChosen] = useState<ReadonlyMap<string, boolean>>(new Map())
+  /** The id of the run that the user chose for a file that several changed. The others show the first. */
+  const [chosenRuns, setChosenRuns] = useState<ReadonlyMap<string, string>>(new Map())
   const [goal, setGoal] = useState<Goal | null>({ type: 'fit' })
   const [foundId, setFoundId] = useState<string | null>(null)
 
@@ -231,8 +231,8 @@ function GraphCanvasInner({
     if (loaded.root !== snapshot.root) {
       setScope(WHOLE_PROJECT)
       setFilter('all')
-      setChosen({})
-      setRunAt({})
+      setChosen(new Map())
+      setChosenRuns(new Map())
       setFoundId(null)
     }
   }
@@ -245,16 +245,16 @@ function GraphCanvasInner({
   const runOf = useCallback(
     (path: string): ChangedFile | undefined => {
       const all = changes.get(path) ?? []
-      return all[(runAt[path] ?? 0) % Math.max(1, all.length)]
+      return all.find(({ runId }) => runId === chosenRuns.get(path)) ?? all[0]
     },
-    [changes, runAt]
+    [changes, chosenRuns]
   )
   const openPaths = useMemo(() => {
     const paths = shownPaths({ project, changed, scope, filter })
     // A folder card has no room for a diff, so none is read for it.
     const onMap = foldersIn(paths, scope) ? [] : paths.filter((path) => changed.has(path))
     const byDefault = new Set(onMap.slice(0, MAX_OPEN))
-    return new Set(onMap.filter((path) => chosen[path] ?? byDefault.has(path)))
+    return new Set(onMap.filter((path) => chosen.get(path) ?? byDefault.has(path)))
   }, [changed, chosen, filter, project, scope])
   const wanted = useMemo(
     () =>
@@ -545,11 +545,19 @@ function GraphCanvasInner({
 
   const onToggle = useCallback((path: string, open: boolean) => {
     isMoved.current = true
-    setChosen((current) => ({ ...current, [path]: open }))
+    setChosen((current) => new Map(current).set(path, open))
   }, [])
-  const onNextRun = useCallback((path: string) => {
-    setRunAt((current) => ({ ...current, [path]: (current[path] ?? 0) + 1 }))
-  }, [])
+  const onNextRun = useCallback(
+    (path: string) => {
+      const all = changes.get(path) ?? []
+      const shown = all.findIndex(({ runId }) => runId === runOf(path)?.runId)
+      const next = all[(shown + 1) % all.length]
+      if (next) {
+        setChosenRuns((current) => new Map(current).set(path, next.runId))
+      }
+    },
+    [changes, runOf]
+  )
   const state = useMemo<MapState>(
     () => ({ project, briefs, changes, diffs, review, runOf, foundId, onToggle, onNextRun }),
     [briefs, changes, diffs, foundId, onNextRun, onToggle, project, review, runOf]

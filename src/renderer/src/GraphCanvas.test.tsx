@@ -252,6 +252,33 @@ describe('a changed file on the map', () => {
     expect(onAction).toHaveBeenCalledExactlyOnceWith(runs[1], 'accept')
   })
 
+  it('stays on the chosen run when an earlier one is discarded', async () => {
+    const onAction = vi.fn()
+    const runs = [runOf('run-1', [GREET]), runOf('run-2', [GREET]), runOf('run-3', [GREET])]
+    const user = userEvent.setup()
+    const { rerender } = render(canvas({}, runs, { onAction }))
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    rerender(canvas({}, runs.slice(1), { onAction }))
+    expect(article(GREET)).toHaveTextContent('Run run-2, 1 of 2')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onAction).toHaveBeenCalledExactlyOnceWith(runs[1], 'discard')
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    expect(article(GREET)).toHaveTextContent('Run run-3, 2 of 2')
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    expect(article(GREET)).toHaveTextContent('Run run-2, 1 of 2')
+  })
+
+  it('works for a file with the name of something that every object has', async () => {
+    const paths = [GREET, 'app/page.tsx', 'app/layout.tsx', 'middleware.ts', 'constructor']
+    const user = userEvent.setup()
+    render(canvas({}, [runOf('run-1', paths), runOf('run-2', ['constructor'])]))
+    // It is past the first few, so it starts closed.
+    await user.click(screen.getByRole('button', { name: 'Show the changes to constructor' }))
+    expect(article('constructor')).toHaveTextContent('Run run-1, 1 of 2')
+    await user.click(within(article('constructor')).getByRole('button', { name: 'Next run' }))
+    expect(article('constructor')).toHaveTextContent('Run run-2, 2 of 2')
+  })
+
   it('can be closed and opened, and only the first few start open', async () => {
     const paths = [GREET, 'app/page.tsx', 'app/layout.tsx', 'middleware.ts', 'components/Button.tsx', 'lib/new.ts']
     render(canvas({}, [runOf('run-1', paths)]))
