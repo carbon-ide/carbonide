@@ -37,9 +37,14 @@ export type TerminalScreen = {
   copy: () => void
   find: (text: string, direction: 'next' | 'previous' | 'typing') => void
   endFind: () => void
+  /** Takes the colors of the theme, and the font that the page has now. */
   setTheme: (theme: Theme) => void
   setScreenReader: (used: boolean) => void
   dispose: () => void
+}
+
+function pageFont(): string {
+  return getComputedStyle(document.documentElement).getPropertyValue('--font-ui').trim() || 'monospace'
 }
 
 function xtermTheme(theme: Theme): ITheme {
@@ -108,7 +113,7 @@ export function createScreen(options: {
     ...size,
     // The marks of the search need it.
     allowProposedApi: true,
-    fontFamily: getComputedStyle(document.documentElement).getPropertyValue('--font-ui').trim() || 'monospace',
+    fontFamily: pageFont(),
     fontSize: 12,
     fontWeightBold: 600,
     lineHeight: 1.35,
@@ -180,6 +185,13 @@ export function createScreen(options: {
     }
   }
 
+  const fit = (): void => {
+    const wanted = element && element.clientWidth > 0 && element.clientHeight > 0 ? fitter.proposeDimensions() : undefined
+    if (wanted && Number.isFinite(wanted.cols) && Number.isFinite(wanted.rows)) {
+      fitter.fit()
+    }
+  }
+
   return {
     attach: (next) => {
       if (element) {
@@ -191,12 +203,7 @@ export function createScreen(options: {
       terminal.open(next)
     },
     write: (text, done) => terminal.write(text, done),
-    fit: () => {
-      const wanted = element && element.clientWidth > 0 && element.clientHeight > 0 ? fitter.proposeDimensions() : undefined
-      if (wanted && Number.isFinite(wanted.cols) && Number.isFinite(wanted.rows)) {
-        fitter.fit()
-      }
-    },
+    fit,
     focus: () => terminal.focus(),
     paste: (text) => terminal.paste(text),
     selection: () => terminal.getSelection(),
@@ -212,6 +219,12 @@ export function createScreen(options: {
     setTheme: (next) => {
       theme = next
       terminal.options.theme = xtermTheme(next)
+      const font = pageFont()
+      if (font !== terminal.options.fontFamily) {
+        terminal.options.fontFamily = font
+        // Other letters have another width, so another number of them fits.
+        fit()
+      }
     },
     setScreenReader: (used) => {
       terminal.options.screenReaderMode = used

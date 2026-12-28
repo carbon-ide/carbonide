@@ -47,7 +47,7 @@ import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
 import { useThreads } from './threads/useThreads'
-import { wearTheme } from './theme'
+import { useShownTheme, wearTheme } from './theme'
 import {
   CommandPalette,
   Console,
@@ -779,7 +779,7 @@ export function ProductWindow(): ReactElement {
   const terminals = useTerminals(
     api,
     projectRoot,
-    themes?.active ?? CARBONIDE_DARK,
+    useShownTheme(themes?.active ?? CARBONIDE_DARK),
     settings.terminal.screenReader,
     pushLine
   )

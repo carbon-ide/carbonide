@@ -1,12 +1,15 @@
 import { fireEvent } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mocked } from 'vitest'
 import { DEFAULT_TERMINAL_SIZE, MAX_TERMINAL_INPUT } from '../../../shared/terminal'
-import { CARBONIDE_DARK } from '../../../shared/themes'
+import { CARBONIDE_DARK, CARBONIDE_LIGHT } from '../../../shared/themes'
 import { createScreen, hasSeveralLines, safePaste, type ScreenEvents, type TerminalScreen } from './screen'
 import { stubDisplay } from './terminal.fixtures'
 
 /** What xterm was made with, because the links have no place on a page without a layout. */
-const made = vi.hoisted(() => ({ options: [] as Array<Record<string, unknown>> }))
+const made = vi.hoisted(() => ({
+  options: [] as Array<Record<string, unknown>>,
+  terminals: [] as Array<{ options: { fontFamily?: string; theme?: { background?: string } } }>
+}))
 vi.mock('@xterm/xterm', async (original) => {
   const module = await original<typeof import('@xterm/xterm')>()
   return {
@@ -15,6 +18,7 @@ vi.mock('@xterm/xterm', async (original) => {
       constructor(options: ConstructorParameters<typeof module.Terminal>[0]) {
         super(options)
         made.options.push(options as Record<string, unknown>)
+        made.terminals.push(this)
       }
     }
   }
@@ -56,7 +60,8 @@ beforeEach(() => {
 afterEach(() => {
   screen.dispose()
   element.remove()
-  made.options.length = 0
+  made.options.length = made.terminals.length = 0
+  document.documentElement.removeAttribute('style')
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -128,6 +133,14 @@ describe('terminal screen', () => {
   it('sends a long paste in parts that the main process takes', () => {
     screen.paste('x'.repeat(MAX_TERMINAL_INPUT + 5))
     expect(events.onInput.mock.calls.map(([text]) => text.length)).toEqual([MAX_TERMINAL_INPUT, 5])
+  })
+
+  it('takes the colors of another theme and the font that the page has by then', () => {
+    document.documentElement.style.setProperty('--font-ui', 'Hack, monospace')
+    screen.setTheme(CARBONIDE_LIGHT)
+    const options = made.terminals.at(-1)?.options
+    expect(options?.fontFamily).toBe('Hack, monospace')
+    expect(options?.theme?.background).toBe(CARBONIDE_LIGHT.colors['panel.background'])
   })
 
   it('has keys for paste and search', () => {
