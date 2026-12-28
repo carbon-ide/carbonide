@@ -17,7 +17,7 @@ function directoryOf(entries: Entry[]): Buffer {
   )
 }
 
-function endOf(count: number, size: number, comment = Buffer.alloc(0)): Buffer {
+function endOf(count: number, size: number, comment: Buffer = Buffer.alloc(0)): Buffer {
   const end = Buffer.alloc(22)
   end.writeUInt32LE(0x06054b50, 0)
   end.writeUInt16LE(count, 10)
@@ -26,7 +26,7 @@ function endOf(count: number, size: number, comment = Buffer.alloc(0)): Buffer {
   return Buffer.concat([end, comment])
 }
 
-function zipOf(entries: Entry[], comment?: Buffer): Buffer {
+function zipOf(entries: Entry[], comment: Buffer = Buffer.alloc(0)): Buffer {
   const directory = directoryOf(entries)
   return Buffer.concat([directory, endOf(entries.length, directory.length, comment)])
 }

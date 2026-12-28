@@ -3,7 +3,7 @@ import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
-import { endOf, quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
+import { quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
 import { git, gitUntrimmed } from './run-git'
 
@@ -261,8 +261,7 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
     if (from === null) {
       throw new Error('The checkpoint of this turn no longer exists.')
     }
-    const end = checkpoints.commit(run, endOf(scope.checkpointId))
-    return [from, end ?? checkpoints.tree(run, scope.checkpointId)]
+    return [from, checkpoints.end(run, scope.checkpointId) ??checkpoints.tree(run, scope.checkpointId)]
   }
   if (run.isolation !== 'worktree') {
     throw new Error(NO_GIT)

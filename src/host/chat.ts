@@ -1059,7 +1059,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         // Another turn got the run while this waited, and its agent is at work there.
         return
       }
-      const reviewed = agentRuns.stop(runId, project()?.root)
+      let reviewed: ReturnType<AgentRunHost['stop']>
+      try {
+        reviewed = agentRuns.stop(runId, project()?.root)
+      } catch (error) {
+        // The turn is over also when the review could not be saved, and its diff must not get later edits.
+        endTurn(runId, turn)
+        throw error
+      }
       const folder = agentRuns.folder(runId)
       if (discardUnchanged && folder && sessions.worksIn(folder)) {
         openDiscards.set(runId, turn)

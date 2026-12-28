@@ -203,6 +203,34 @@ it('accepts again after a later restore that worked, and keeps the files of the 
   expect(accept()).toMatchObject({ ok: true, changed: [] })
 })
 
+it('undoes a restore and says why when the mark of an earlier failed one cannot be deleted', () => {
+  const { cwd, keptAt, restoreAgain, accept } = failRestore(refuseMoves)
+  const before = paths.map((path) => existsSync(join(cwd, path)))
+  disk.keeps = (path) => /[\\/]unfinished$/.test(path) && keptAt('a.txt').startsWith(join(path, '..'))
+  const blocked = restoreAgain()
+  freeDisk()
+  expect(blocked).toEqual({ ok: false, error: expect.stringContaining('earlier restore') })
+  expect(blocked).toMatchObject({ error: expect.stringContaining('The file is in use.') })
+  expect(paths.map((path) => existsSync(join(cwd, path)))).toEqual(before)
+  // The message and its restore are still there, so the user can try again.
+  expect(accept()).toMatchObject(refused)
+  expect(restoreAgain()).toEqual({ ok: true })
+  expect(accept()).toMatchObject({ ok: true, changed: [] })
+})
+
+it('undoes a restore whose own mark can be neither deleted nor moved away', () => {
+  const { cwd, workspace, checkpoints } = openTwoFiles()
+  expect(checkpoints.save(workspace(), 'before')).toEqual({ ok: true })
+  writeFileSync(join(cwd, 'a.txt'), 'newer\n')
+  disk.keeps = (path) => /[\\/]unfinished$/.test(path)
+  disk.refuses = (to) => to.includes('unused-')
+  expect(checkpoints.restore(workspace(), 'before')).toMatchObject({ ok: false })
+  freeDisk()
+  expect(readFileSync(join(cwd, 'a.txt'), 'utf8')).toBe('newer\n')
+  expect(checkpoints.restore(workspace(), 'before')).toEqual({ ok: true })
+  expect(readdirSync(workspace().runDir).filter((name) => /^(restore|unused)-/.test(name))).toEqual([])
+})
+
 it('still warns about the files of the first failed restore when a second one fails and takes nothing', () => {
   const { cwd, keptAt, restoreAgain, accept } = failRestore(refuseMoves)
   refuseMoves(cwd)

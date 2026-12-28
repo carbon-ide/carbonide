@@ -1,4 +1,4 @@
-import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
@@ -275,8 +275,30 @@ export function hashFile(path: string, mode?: number | null): string | null {
   }
 }
 
+/**
+ * The hash of `hashFile` and the id that git has for the same bytes, from one read. Two reads could see two versions of a
+ * file that is written in between.
+ */
+export function hashFileAndBlob(path: string, algorithm: 'sha1' | 'sha256'): { hash: string; oid: string } | null {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const { mode, size } = fstatSync(fd)
+    const hash = createHash('sha256').update(`mode:${mode & 0o777}\n`)
+    const blob = createHash(algorithm).update(`blob ${size}\0`)
+    addContent({ update: (chunk) => [hash, blob].forEach((each) => each.update(chunk)) }, fd)
+    return { hash: hash.digest('hex'), oid: blob.digest('hex') }
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+}
+
 /** Returns the size of the content. */
-function addContent(hash: Hash, fd: number): number {
+function addContent(hash: { update: (chunk: Buffer) => unknown }, fd: number): number {
   const buffer = Buffer.alloc(64 * 1024)
   let size = 0
   for (;;) {

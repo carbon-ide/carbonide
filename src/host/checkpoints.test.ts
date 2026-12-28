@@ -7,10 +7,12 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   rmSync,
   statSync,
   symlinkSync,
   truncateSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -127,6 +129,45 @@ describe('a restore', () => {
     symlinkSync('docs', join(cwd, 'docs'))
     expect(restore('before')).toEqual({ ok: true })
     expect(read('docs/deep/guide.md')).toBe('a\n')
+  })
+
+  it.skipIf(!canCreateSymlink())('is refused when a parent folder became a link that git ignores', () => {
+    const project = initGitProject('one')
+    mkdirSync(join(project, 'docs'))
+    writeFileSync(join(project, 'docs/guide.md'), 'a\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '--quiet', '-m', 'docs'])
+    // The rule ignores the link, but not the file that git tracks already.
+    writeFileSync(join(project, '.gitignore'), 'docs\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '--quiet', '-m', 'rule'])
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'before')).toEqual({ ok: true })
+    const outside = mkdtempSync(join(tmpdir(), 'carbonide-outside-'))
+    rmSync(join(cwd, 'docs'), { recursive: true })
+    symlinkSync(outside, join(cwd, 'docs'))
+    writeFileSync(join(cwd, PAGE), 'newer\n')
+    expect(checkpoints.restore(workspace(), 'before')).toEqual({ ok: false, error: expect.stringContaining('docs') })
+    expect(readlinkSync(join(cwd, 'docs'))).toBe(outside)
+    expect(readFileSync(join(cwd, PAGE), 'utf8')).toBe('newer\n')
+
+    unlinkSync(join(cwd, 'docs'))
+    expect(checkpoints.restore(workspace(), 'before')).toEqual({ ok: true })
+    expect(readFileSync(join(cwd, 'docs/guide.md'), 'utf8')).toBe('a\n')
+  })
+
+  it('puts back the exact bytes after the rules for line endings changed', () => {
+    const { save, restore, write, read, cwd, workspace } = openWith({ '.gitattributes': '*.txt text eol=crlf\n', 'a.txt': 'a\n' })
+    write('a.txt', 'a\r\n')
+    save('first')
+    write('.gitattributes', '*.txt -text\n')
+    save('second')
+    const stored = (id: string): string =>
+      git(cwd, ['cat-file', '-s', `refs/carbonide/checkpoints/${workspace().id}/${id}:a.txt`])
+    expect([stored('first'), stored('second')]).toEqual(['3', '3'])
+    write('a.txt', 'b\n')
+    expect(restore('second')).toEqual({ ok: true })
+    expect(read('a.txt')).toBe('a\r\n')
   })
 
   it.skipIf(ignoresFolderPermissions)('changes nothing when one file cannot be written', () => {

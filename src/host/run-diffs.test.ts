@@ -31,6 +31,51 @@ describe('the changes of a turn', () => {
   })
 })
 
+describe('a turn whose end could not be saved', () => {
+  const turn = { type: 'turn', checkpointId: 'first' } as const
+
+  /** A run after its first turn, and the lock that keeps git from writing the end of that turn. */
+  function openTurn() {
+    const project = initGitProject('one')
+    const opened = openCheckpoints(project)
+    const { id, cwd, workspace, checkpoints } = opened
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, 'mine.txt'), 'x\n')
+    const lock = join(project, `.git/refs/carbonide/checkpoints/${id}/${endOf('first')}.lock`)
+    return { ...opened, project, lock }
+  }
+
+  it('still ends where it did when git could not write the reference', () => {
+    const opened = openTurn()
+    const { cwd, workspace, checkpoints, lock } = opened
+    writeFileSync(lock, '')
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    writeFileSync(join(cwd, 'later.txt'), 'x\n')
+    expect(changesIn(opened, turn)).toEqual(['added mine.txt'])
+    // The next message does not become its end, and neither does a restart.
+    const restarted = { ...opened, checkpoints: createCheckpoints() }
+    expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(changesIn(restarted, turn)).toEqual(['added mine.txt'])
+    rmSync(lock)
+    expect(changesIn(restarted, turn)).toEqual(['added mine.txt'])
+    expect(checkpoints.commit(workspace(), endOf('first'))).not.toBeNull()
+  })
+
+  it('says so when nothing of the end could be saved', () => {
+    const opened = openTurn()
+    const { project, cwd, workspace, checkpoints } = opened
+    git(project, ['config', 'hook.demo.event', 'post-index-change'])
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    git(project, ['config', '--remove-section', 'hook.demo'])
+    writeFileSync(join(cwd, 'later.txt'), 'x\n')
+    const lost = [expect.stringContaining('The end of this turn could not be saved')]
+    expect(changesIn(opened, turn)).toEqual(lost)
+    const restarted = { ...opened, checkpoints: createCheckpoints() }
+    expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(changesIn(restarted, turn)).toEqual(lost)
+  })
+})
+
 /** The kind and the path of each change in one comparison. */
 function changesIn({ workspace, checkpoints }: ReturnType<typeof openCheckpoints>, scope: DiffScope): string[] {
   const diff = readDiff(workspace(), checkpoints, scope)
