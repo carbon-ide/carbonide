@@ -533,12 +533,20 @@ export function setThemeColor(text: string, name: ThemeColor, value: string): st
 
 /** The text of a new theme file. */
 export function writeThemeFile(theme: ThemeFile): string {
-  const { name, type, extends: base, colors } = theme
+  const { name, type, extends: base, colors, terminal } = theme
+  const ansi = TERMINAL_COLORS.flatMap((key) => (terminal?.[key] ? [[key, terminal[key].toUpperCase()]] : []))
   const sections = (Object.keys(THEME_SECTIONS) as ThemeSection[]).map((section) => {
     const names: readonly ThemeColor[] = THEME_SECTIONS[section]
     return [section, Object.fromEntries(names.flatMap((key) => (colors[key] ? [[key, colors[key].toUpperCase()]] : [])))]
   })
-  const file = { name, type, extends: base, ...sourceOf(theme), ...Object.fromEntries(sections) }
+  const file = {
+    name,
+    type,
+    extends: base,
+    ...sourceOf(theme),
+    ...Object.fromEntries(sections),
+    ...(ansi.length > 0 ? { terminal: Object.fromEntries(ansi) } : {})
+  }
   return `${JSON.stringify(file, null, 2)}\n`
 }
 
