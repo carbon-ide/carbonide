@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { listPrograms, parsePrograms, programsBelow, runningPrograms, type Program } from './terminal-programs'
+import { listPrograms, parsePiped, parsePrograms, programsBelow, runningPrograms, type Program } from './terminal-programs'
 import { findShell, shellEnvironment } from './terminal-shell'
 
 const program = (pid: number, parent: number, name: string, fields: Partial<Program> = {}): Program => ({
@@ -22,9 +22,15 @@ describe('runningPrograms', () => {
   })
 
   it('leaves out the helpers of the prompt, but not a shell inside the shell', () => {
-    const helpers = [program(11, 10, 'gitstatusd-linux'), program(12, 11, 'git'), program(13, 10, 'zsh')]
+    const helpers = [program(11, 10, 'gitstatusd-linux'), program(12, 11, 'git'), program(13, 10, 'zsh', { piped: true })]
     expect(names([program(10, 1, 'zsh'), ...helpers])).toEqual([])
     expect(names([program(10, 1, 'zsh', { foreground: 13 }), ...helpers])).toEqual(['zsh'])
+  })
+
+  it('has a shell that works in the background, but not a copy of the shell in a terminal of its own', () => {
+    const shell = program(10, 1, 'zsh')
+    expect(names([shell, program(11, 10, 'zsh')])).toEqual(['zsh'])
+    expect(names([shell, program(11, 10, 'zsh', { tty: 'ttys009' })])).toEqual([])
   })
 
   it('has a program that took the place of the shell', () => {
@@ -56,6 +62,11 @@ describe('the list of processes', () => {
       expect.objectContaining({ pid: 500, tty: 'ttys003', foreground: 512, name: '-zsh' }),
       expect.objectContaining({ pid: 512, parent: 500, name: 'node', started: 'Mon Dec 21 09:01:00 2026' })
     ])
+  })
+
+  it('reads from lsof on macOS which programs write into a pipe', () => {
+    const output = ['p512', 'f1', 'tCHR', 'p513', 'f1', 'tPIPE', 'p514', 'f1', 'tFIFO', ''].join('\n')
+    expect([...parsePiped(output)]).toEqual([513, 514])
   })
 
   it('has this process on this system', async () => {

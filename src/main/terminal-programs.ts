@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename } from 'node:path'
 import { listProcesses, type ProcessRoot } from '../host/process-tree'
 
@@ -13,6 +13,8 @@ export type Program = {
   tty: string | null
   /** The process group that has the keyboard of that terminal. */
   foreground: number | null
+  /** Its output goes into a pipe. Only looked up for a program with the name of its parent, and not on Windows. */
+  piped?: boolean
 }
 
 /** They belong to the prompt and run for as long as the shell does, or to the Windows console itself. */
@@ -70,11 +72,57 @@ export function parsePrograms(output: string): Program[] {
   })
 }
 
+/** The numbers of the processes with a pipe in the output of `lsof -d 1 -F pt`. */
+export function parsePiped(output: string): Set<number> {
+  const piped = new Set<number>()
+  let pid = 0
+  for (const line of output.split('\n')) {
+    if (line.startsWith('p')) {
+      pid = Number(line.slice(1))
+    } else if (line === 'tPIPE' || line === 'tFIFO') {
+      piped.add(pid)
+    }
+  }
+  return piped
+}
+
+function pipedOf(pids: number[]): Promise<Set<number>> {
+  return new Promise((resolve) => {
+    execFile(
+      '/usr/sbin/lsof',
+      ['-w', '-n', '-P', '-a', '-p', pids.join(','), '-d', '1', '-F', 'pt'],
+      { timeout: LIST_TIMEOUT_MS, maxBuffer: MAX_LIST_BYTES },
+      // It also reports an error when one of the processes has just ended, and still lists the others.
+      (_error, stdout) => resolve(parsePiped(stdout))
+    )
+  })
+}
+
+function isPiped(pid: number): boolean {
+  try {
+    return statSync(`/proc/${pid}/fd/1`).isFIFO()
+  } catch {
+    return false
+  }
+}
+
+/** Finds out for each program that can be a copy of the shell above it whether it writes into a pipe. */
+async function withPipes(programs: Program[]): Promise<Program[]> {
+  const names = new Map(programs.map(({ pid, name }) => [pid, plainName(name)]))
+  const copies = programs.filter(({ tty, name, parent }) => tty !== null && names.get(parent) === plainName(name))
+  if (copies.length === 0) {
+    return programs
+  }
+  const pids = copies.map(({ pid }) => pid)
+  const piped = process.platform === 'linux' ? new Set(pids.filter(isPiped)) : await pipedOf(pids)
+  return programs.map((program) => (piped.has(program.pid) ? { ...program, piped: true } : program))
+}
+
 /** Every running process, or null when they cannot be listed. */
 export async function listPrograms(): Promise<Program[] | null> {
   if (process.platform === 'linux') {
     try {
-      return listFromProc()
+      return await withPipes(listFromProc())
     } catch {
       return null
     }
@@ -85,7 +133,7 @@ export async function listPrograms(): Promise<Program[] | null> {
       ? entries.map(({ pid, parent, name, started }) => ({ pid, parent, name, started, tty: null, foreground: null }))
       : null
   }
-  return new Promise((resolve) => {
+  const programs = await new Promise<Program[] | null>((resolve) => {
     execFile(
       '/bin/ps',
       ['-A', '-o', 'pid=,ppid=,tpgid=,stat=,tty=,lstart=,comm='],
@@ -94,6 +142,7 @@ export async function listPrograms(): Promise<Program[] | null> {
       (error, stdout) => resolve(error ? null : parsePrograms(stdout))
     )
   })
+  return programs && withPipes(programs)
 }
 
 /** A program chooses its own name, so nothing but plain text of a sensible length reaches the window. */
@@ -144,12 +193,15 @@ export function runningPrograms(all: Program[], shell: number, shellNames: strin
   const helpers = new Set(below.filter(({ name }) => HELPERS.test(plainName(name))).map(({ pid }) => pid))
   const ofHelpers = new Set(childrenOf(below, helpers).map(({ pid }) => pid))
   const inFront = own?.foreground ?? null
+  // A prompt can keep a copy of the shell in the background, for example to look at git. The prompt reads its answers
+  // from a pipe or from a second terminal. A job of the person has neither.
+  const ofPrompt = ({ piped, tty }: Program): boolean =>
+    piped === true || (tty !== null && own !== undefined && own.tty !== null && tty !== own.tty)
   const started = below.filter(
     (program) =>
       !helpers.has(program.pid) &&
       !ofHelpers.has(program.pid) &&
-      // A prompt can keep a copy of the shell in the background, for example to look at git.
-      (!isShell(program) || program.pid === inFront)
+      (!isShell(program) || program.pid === inFront || !ofPrompt(program))
   )
   // `exec vim` puts the program in the place of the shell.
   const replaced = own && !isShell(own) ? [own] : []
