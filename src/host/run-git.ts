@@ -35,7 +35,7 @@ export function git(
   repoCwd: string,
   args: string[],
   timeout?: number,
-  input?: string,
+  input?: string | Buffer,
   env?: NodeJS.ProcessEnv
 ): GitResult {
   const result = gitUntrimmed(repoCwd, args, timeout, input, env)
@@ -48,7 +48,7 @@ export function gitUntrimmed(
   repoCwd: string,
   args: string[],
   timeout = 20_000,
-  input?: string,
+  input?: string | Buffer,
   env: NodeJS.ProcessEnv = {}
 ): GitResult {
   const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {

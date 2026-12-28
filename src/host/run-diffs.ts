@@ -3,8 +3,18 @@ import { join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
-import { quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
-import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
+import { quotedPath, refuseHooks, type Checkpoints } from './checkpoints'
+import {
+  changedPaths,
+  isRegular,
+  objectSizes,
+  readEntries,
+  repositoryArgs,
+  writeEntries,
+  type Entries,
+  type Entry
+} from './run-entries'
+import { hashRegularFile } from './run-files'
 import { git, gitUntrimmed } from './run-git'
 
 const TIMEOUT_MS = 60_000
@@ -12,16 +22,38 @@ const MAX_COMMITS = 50
 /** A longer patch of one file is not read by anyone, and it would make the window slow. */
 const MAX_FILE_PATCH = 1_000_000
 const MAX_PATCH = 20_000_000
+/**
+ * How large both versions of the files in one patch can be together. A patch of short lines is about twice as long, and
+ * the output of git has to fit into its limit. A file that is larger on its own gets no patch.
+ */
+const MAX_PATCHED_BYTES = 64 * 1024 * 1024
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
+const TOO_LARGE = 'This change is too large to show.'
+const UNREADABLE = 'The changes could not be read.'
 
 type RawChange = {
   path: string
   status: DiffFile['status']
-  /** The object of the file before the change. */
-  oid: string
-  modeChanged: boolean
+  before: Entry | null
+  after: Entry | null
+  /**
+   * Set when a file on the disk is compared with a commit. Git can convert line endings for a commit, so they do not
+   * count then.
+   */
+  againstCommit: boolean
   /** Set for a downloaded git-lfs file, because its patch would compare the pointer with the real file. */
   sameContent?: boolean
+}
+
+/** The part of a patch that belongs to one file. Undefined when git printed none. */
+type Patch = { section: string | undefined; tooLarge?: true }
+
+type Comparison = {
+  from: Entries
+  to: Entries
+  againstCommit: (path: string) => boolean
+  /** Set when `to` has the files as they are now, so they can also be read from the disk. */
+  isNow?: true
 }
 
 function read(run: RunWorkspace, args: string[], fallback: string, runGit = git): string {
@@ -37,28 +69,21 @@ function shownPath(prefix: string, path: string): string {
   return prefix ? posix.relative(prefix, path) : path
 }
 
-/** The files that differ. A run reviews neither tool folders nor the link that git keeps for a submodule. */
-function listChanges(run: RunWorkspace, from: string, to: string): RawChange[] {
-  const parts = read(run, ['diff-tree', '-r', '-z', '--raw', '--no-renames', from, to], 'The changes could not be read.')
-    .split('\0')
-    .filter(Boolean)
-  const changes: RawChange[] = []
-  const submodules: string[] = []
-  for (let index = 0; index + 1 < parts.length; index += 2) {
-    const [before = '', after = '', oid = '', , status] = parts[index]!.split(' ')
-    const path = parts[index + 1]!
-    if (before === ':160000' || after === '160000') {
-      submodules.push(path)
-    } else if (!path.split('/').some((part) => RUN_SKIP_DIRS.has(part))) {
-      changes.push({
-        path,
-        oid,
-        status: status === 'A' ? 'added' : status === 'D' ? 'deleted' : 'edited',
-        modeChanged: before !== `:${after}`
-      })
-    }
-  }
-  return changes.filter(({ path }) => !submodules.some((submodule) => path.startsWith(`${submodule}/`)))
+/** Windows does not keep whether a file can be run, and the project can tell git to ignore that on every disk. */
+function ignoresPermissions(run: RunWorkspace): boolean {
+  return (
+    process.platform === 'win32' ||
+    git(run.folder, ['config', '--type=bool', '--get', 'core.fileMode']).stdout === 'false'
+  )
+}
+
+/** The files that differ. */
+function listChanges({ from, to, againstCommit }: Comparison): RawChange[] {
+  return changedPaths(from, to).map((path) => {
+    const [before, after] = [from.get(path) ?? null, to.get(path) ?? null]
+    const status = before === null ? 'added' : after === null ? 'deleted' : 'edited'
+    return { path, status, before, after, againstCommit: againstCommit(path) }
+  })
 }
 
 /** The object of the pointer that git-lfs would commit for a file. Null for a link, and when it cannot be read. */
@@ -83,21 +108,21 @@ function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] 
   const names = edited.map(({ path }) => `${path}\0`).join('')
   const listed = git(run.folder, ['check-attr', '-z', '--stdin', 'filter'], TIMEOUT_MS, names)
   if (!listed.ok) {
-    throw new Error(listed.stderr || 'The changes could not be read.')
+    throw new Error(listed.stderr || UNREADABLE)
   }
   // Three fields for each file: its path, the name of the attribute and the value.
   const fields = listed.stdout.split('\0')
   const tracked = new Set(fields.filter((_, index) => index % 3 === 0 && fields[index + 2] === 'lfs'))
-  const isDownload = ({ path, oid, status }: RawChange): boolean =>
+  const isDownload = ({ path, before, status }: RawChange): boolean =>
     status === 'edited' &&
+    before !== null &&
     tracked.has(path) &&
-    lfsPointerId(join(run.folder, path), oid.length === 64 ? 'sha256' : 'sha1') === oid
+    lfsPointerId(join(run.folder, path), before.oid.length === 64 ? 'sha256' : 'sha1') === before.oid
   return changes.flatMap((change) => {
     if (!isDownload(change)) {
       return [change]
     }
-    // Windows does not keep whether a file can be run, so there it differs from every commit that has it.
-    return change.modeChanged && process.platform !== 'win32' ? [{ ...change, sameContent: true }] : []
+    return change.before?.mode === change.after?.mode ? [] : [{ ...change, sameContent: true }]
   })
 }
 
@@ -120,6 +145,63 @@ function headerOf(path: string): string {
   return `diff --git ${name('a')} ${name('b')}`
 }
 
+/** The patch of each file. Git gets only these files, and never more of them at once than its output can hold. */
+function readPatches(run: RunWorkspace, changes: RawChange[], flags: string[]): Map<string, Patch> {
+  const oids = changes.flatMap(({ before, after }) =>
+    before?.oid === after?.oid ? [] : [before, after].flatMap((entry) => (entry ? [entry.oid] : []))
+  )
+  const sizes = new Map(objectSizes(run, [...new Set(oids)], UNREADABLE).map(({ oid, size }) => [oid, size]))
+  const sizeOf = ({ before, after }: RawChange): number =>
+    before?.oid === after?.oid ? 0 : (sizes.get(before?.oid ?? '') ?? 0) + (sizes.get(after?.oid ?? '') ?? 0)
+
+  const patches = new Map<string, Patch>()
+  const batches: RawChange[][] = []
+  let batchBytes = Infinity
+  for (const change of changes) {
+    const size = sizeOf(change)
+    if (size > MAX_PATCHED_BYTES) {
+      patches.set(change.path, { section: undefined, tooLarge: true })
+      continue
+    }
+    batchBytes += size
+    if (batchBytes > MAX_PATCHED_BYTES) {
+      batches.push([])
+      batchBytes = size
+    }
+    batches.at(-1)?.push(change)
+  }
+  const args = [
+    '-c',
+    // Names in other scripts stay readable, and match the names in the list.
+    'core.quotePath=false',
+    'diff-tree',
+    '-r',
+    '-p',
+    '--no-renames',
+    '--no-color',
+    // The project can name commands for these.
+    '--no-ext-diff',
+    '--no-textconv',
+    '--src-prefix=a/',
+    '--dst-prefix=b/',
+    ...flags
+  ]
+  for (const batch of batches) {
+    const [from, to] = (['before', 'after'] as const).map((side) => {
+      const entries = batch.flatMap((change): Array<[string, Entry]> => {
+        const entry = change[side]
+        return entry ? [[change.path, entry]] : []
+      })
+      return writeEntries(run, entries, UNREADABLE, true)
+    }) as [string, string]
+    const sections = patchSections(read(run, [...args, from, to], UNREADABLE, gitUntrimmed))
+    for (const { path } of batch) {
+      patches.set(path, { section: sections.get(headerOf(path)) })
+    }
+  }
+  return patches
+}
+
 function countLines(patch: string): { added: number; removed: number } {
   let added = 0
   let removed = 0
@@ -138,74 +220,119 @@ function countLines(patch: string): { added: number; removed: number } {
   return { added, removed }
 }
 
+function hunksOf(section: string | undefined): string | null {
+  const start = section?.search(/^@@ /m) ?? -1
+  return section === undefined || start < 0 ? null : section.slice(start).replace(/\n$/, '')
+}
+
+function isBinary(section: string | undefined): boolean {
+  return section !== undefined && /^Binary files |^GIT binary patch/m.test(section)
+}
+
+/** True when only one of the two versions has a newline at its end. */
+function changesLastNewline(section: string | undefined): boolean {
+  const ends = { '-': false, '+': false }
+  let sign = ''
+  for (const line of (hunksOf(section) ?? '').split('\n')) {
+    if (line.startsWith('\\') && (sign === '-' || sign === '+')) {
+      ends[sign] = true
+    }
+    sign = line.charAt(0)
+  }
+  return ends['-'] !== ends['+']
+}
+
+/**
+ * When git ignores the line endings, it also ignores whether the last line has one. The files where it found nothing are
+ * read again without that, and the ones where only the last newline changed get that patch.
+ */
+function addLastNewlines(run: RunWorkspace, changes: RawChange[], patches: Map<string, Patch>): void {
+  const unexplained = changes.filter(({ path, before, after, sameContent }) => {
+    const { section, tooLarge } = patches.get(path) ?? { section: undefined }
+    const isEdit = isRegular(before) && isRegular(after) && before.oid !== after.oid
+    return isEdit && !sameContent && !tooLarge && hunksOf(section) === null && !isBinary(section)
+  })
+  for (const [path, patch] of readPatches(run, unexplained, [])) {
+    if (changesLastNewline(patch.section)) {
+      patches.set(path, patch)
+    }
+  }
+}
+
 /** Null when only something changed that the comparison ignores. Git then prints no section for the file. */
 function describeFile(
   change: RawChange,
   shown: string,
-  section: string | undefined,
-  ignoresSpace: boolean
+  { section, tooLarge }: Patch,
+  hideWhitespace: boolean
 ): DiffFile | null {
   const file: DiffFile = { path: shown, status: change.status, added: 0, removed: 0, patch: null, note: null }
+  if (tooLarge) {
+    return { ...file, note: TOO_LARGE }
+  }
   if (change.sameContent) {
     return { ...file, note: 'Only the permissions changed.' }
   }
-  const start = section?.search(/^@@ /m) ?? -1
-  if (section !== undefined && start >= 0) {
-    const patch = section.slice(start).replace(/\n$/, '')
+  const patch = hunksOf(section)
+  if (patch !== null) {
+    if (change.againstCommit && patch.includes('\r') && changesLastNewline(section) && !hasOtherEdits(patch)) {
+      // The rest of this patch would be the line endings that git converts anyway.
+      return { ...file, note: 'Only the newline at the end of the file changed.' }
+    }
     const counts = countLines(patch)
-    return patch.length > MAX_FILE_PATCH
-      ? { ...file, ...counts, note: 'This change is too large to show.' }
-      : { ...file, ...counts, patch }
+    return patch.length > MAX_FILE_PATCH ? { ...file, ...counts, note: TOO_LARGE } : { ...file, ...counts, patch }
   }
-  if (section !== undefined && /^Binary files |^GIT binary patch/m.test(section)) {
+  if (isBinary(section)) {
     return { ...file, note: 'A binary file.' }
   }
   if (section !== undefined && /^old mode /m.test(section)) {
-    // Windows does not keep whether a file can be run, so there it differs from every commit that has it.
-    return process.platform === 'win32' ? null : { ...file, note: 'Only the permissions changed.' }
+    return { ...file, note: 'Only the permissions changed.' }
   }
   if (change.status !== 'edited') {
     return { ...file, note: 'An empty file.' }
   }
-  return ignoresSpace ? null : { ...file, note: 'No line changed.' }
+  return hideWhitespace || change.againstCommit ? null : { ...file, note: 'No line changed.' }
 }
 
-/** `againstCommit` is set when the files as they are now are compared with a commit of the user. */
-function diffTrees(
-  run: RunWorkspace,
-  [from, to]: [from: string, to: string],
-  hideWhitespace: boolean,
-  againstCommit: boolean
-): DiffFile[] {
-  const listed = listChanges(run, from, to)
-  const changes = againstCommit ? withoutDownloads(run, listed) : listed
-  if (changes.length === 0) {
-    return []
+/** True when the removed and the added lines differ by more than their line endings. */
+function hasOtherEdits(patch: string): boolean {
+  const linesOf = (sign: string): string =>
+    patch
+      .split('\n')
+      .filter((line) => line.startsWith(sign))
+      .map((line) => line.slice(1).replace(/\r$/, ''))
+      .join('\n')
+  return linesOf('-') !== linesOf('+')
+}
+
+function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: boolean): DiffFile[] {
+  const listed = listChanges(comparison)
+  const [converted, exact] = [true, false].map((wanted) => listed.filter(({ againstCommit }) => againstCommit === wanted))
+  const skipsPermissions = converted!.length > 0 && ignoresPermissions(run)
+  const isOnlyPermissions = ({ before, after, sameContent }: RawChange): boolean =>
+    isRegular(before) && isRegular(after) && (before.oid === after.oid || sameContent === true)
+  const compared = (comparison.isNow ? withoutDownloads(run, converted!) : converted!).filter(
+    (change) => !skipsPermissions || !isOnlyPermissions(change)
+  )
+
+  const space = hideWhitespace ? ['--ignore-all-space'] : []
+  const patches = readPatches(run, compared, ['--ignore-cr-at-eol', ...space])
+  if (!hideWhitespace) {
+    addLastNewlines(run, compared, patches)
   }
-  const args = [
-    '-c',
-    // Names in other scripts stay readable, and match the names in the list.
-    'core.quotePath=false',
-    'diff-tree',
-    '-r',
-    '-p',
-    '--no-renames',
-    '--no-color',
-    // The project can name commands for these.
-    '--no-ext-diff',
-    '--no-textconv',
-    '--src-prefix=a/',
-    '--dst-prefix=b/',
-    // Git can convert line endings for a commit, and the files here are compared as they are on the disk.
-    ...(againstCommit ? ['--ignore-cr-at-eol'] : []),
-    ...(hideWhitespace ? ['--ignore-all-space'] : [])
-  ]
-  const sections = patchSections(read(run, [...args, from, to], 'The changes could not be read.', gitUntrimmed))
+  readPatches(run, exact!, space).forEach((patch, path) => patches.set(path, patch))
+
+  const kept = new Map([...compared, ...exact!].map((change) => [change.path, change]))
   let total = 0
-  return changes.flatMap((change) => {
-    const shown = shownPath(run.prefix, change.path)
-    const section = sections.get(headerOf(change.path))
-    const file = describeFile(change, shown, section, hideWhitespace || againstCommit)
+  return listed.flatMap(({ path }) => {
+    const change = kept.get(path)
+    const patch = patches.get(path)
+    if (!change || !patch) {
+      return []
+    }
+    const isIgnoredMode = change.againstCommit && skipsPermissions && hunksOf(patch.section) === null
+    const section = isIgnoredMode ? patch.section?.replace(/^old mode .*\nnew mode .*\n/m, '') : patch.section
+    const file = describeFile(change, shownPath(run.prefix, path), { ...patch, section }, hideWhitespace)
     if (!file) {
       return []
     }
@@ -218,25 +345,43 @@ function diffTrees(
 function baseRefs(run: RunWorkspace): string[] {
   return read(run, ['for-each-ref', '--format=%(refname)', 'refs/heads', 'refs/remotes'], 'The branches could not be read.')
     .split('\n')
-    .filter((ref) => ref && !ref.endsWith('/HEAD'))
+    .filter((ref) => ref && !/^refs\/remotes\/.*\/HEAD$/.test(ref))
 }
 
 function shortName(ref: string): string {
   return ref.replace(/^refs\/(heads|remotes)\//, '')
 }
 
-function defaultBase(run: RunWorkspace, bases: string[]): string | null {
+/**
+ * The branches to choose from, each with its full name. A local branch and one of a remote can have the same short name,
+ * and both keep their full one then.
+ */
+function listBases(run: RunWorkspace): Map<string, string> {
+  const refs = baseRefs(run)
+  const isShared = (ref: string): boolean => refs.some((other) => other !== ref && shortName(other) === shortName(ref))
+  return new Map(refs.map((ref) => [isShared(ref) ? ref : shortName(ref), ref]))
+}
+
+function defaultBase(run: RunWorkspace, bases: Map<string, string>): string | null {
   const head = git(run.folder, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'])
-  const named = head.ok ? [head.stdout.replace(/^refs\/remotes\//, '')] : []
-  return [...named, 'origin/main', 'origin/master', 'main', 'master'].find((name) => bases.includes(name)) ?? null
+  const wanted = [
+    ...(head.ok ? [head.stdout] : []),
+    'refs/remotes/origin/main',
+    'refs/remotes/origin/master',
+    'refs/heads/main',
+    'refs/heads/master'
+  ]
+  const names = new Map([...bases].map(([name, ref]) => [ref, name]))
+  const found = wanted.find((ref) => names.has(ref))
+  return found === undefined ? null : names.get(found)!
 }
 
 /** The commit where the worktree left the base branch, so later commits on the base do not count as changes here. */
 function branchPoint(run: RunWorkspace, wanted: string | undefined): string {
-  const refs = baseRefs(run)
-  const base = wanted ?? defaultBase(run, refs.map(shortName))
-  // Git would take a tag before a branch with the same short name.
-  const ref = refs.find((name) => shortName(name) === base)
+  const bases = listBases(run)
+  const base = wanted ?? defaultBase(run, bases)
+  // Git would take a tag before a branch with the same short name, so it always gets the full name.
+  const ref = base === null ? undefined : (bases.get(base) ?? [...bases.values()].find((name) => shortName(name) === base))
   if (base === null || ref === undefined) {
     throw new Error(base === null ? 'Choose a branch to compare with.' : `The branch ${base} no longer exists.`)
   }
@@ -247,21 +392,16 @@ function branchPoint(run: RunWorkspace, wanted: string | undefined): string {
   return point.stdout
 }
 
-function emptyTree(run: RunWorkspace): string {
-  const made = git(run.folder, ['mktree'], TIMEOUT_MS, '')
-  if (!made.ok) {
-    throw new Error(made.stderr || 'The first commit could not be read.')
-  }
-  return made.stdout
-}
-
-function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope): [from: string, to: string] {
+function comparisonFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope): Comparison {
   if (scope.type === 'turn') {
-    const from = checkpoints.commit(run, scope.checkpointId)
-    if (from === null) {
+    const start = checkpoints.commit(run, scope.checkpointId)
+    if (start === null) {
       throw new Error('The checkpoint of this turn no longer exists.')
     }
-    return [from, checkpoints.end(run, scope.checkpointId) ??checkpoints.tree(run, scope.checkpointId)]
+    const end = checkpoints.end(run, scope.checkpointId)
+    const from = readEntries(run, start)
+    const to = readEntries(run, end ?? checkpoints.tree(run, scope.checkpointId))
+    return { from, to, againstCommit: () => false }
   }
   if (run.isolation !== 'worktree') {
     throw new Error(NO_GIT)
@@ -269,10 +409,11 @@ function treesFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope)
   if (scope.type === 'commit') {
     const commit = read(run, ['rev-parse', '--verify', `${scope.commit}^{commit}`], 'That commit no longer exists.')
     const parent = git(run.folder, ['rev-parse', '--verify', '--quiet', `${commit}^1`])
-    return [parent.ok ? parent.stdout : emptyTree(run), commit]
+    const from: Entries = parent.ok ? readEntries(run, parent.stdout) : new Map()
+    return { from, to: readEntries(run, commit), againstCommit: () => false }
   }
-  const from = scope.type === 'branch' ? branchPoint(run, scope.base) : 'HEAD'
-  return [from, checkpoints.tree(run)]
+  const from = readEntries(run, scope.type === 'branch' ? branchPoint(run, scope.base) : 'HEAD')
+  return { from, to: readEntries(run, checkpoints.tree(run)), againstCommit: () => true, isNow: true }
 }
 
 export function readDiff(
@@ -283,10 +424,9 @@ export function readDiff(
 ): WorkspaceResult<'diff'> {
   try {
     refuseHooks(run)
-    const againstCommit = scope.type === 'uncommitted' || scope.type === 'branch'
-    return { ok: true, files: diffTrees(run, treesFor(run, checkpoints, scope), hideWhitespace, againstCommit) }
+    return { ok: true, files: diffEntries(run, comparisonFor(run, checkpoints, scope), hideWhitespace) }
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : 'The changes could not be read.' }
+    return { ok: false, error: error instanceof Error ? error.message : UNREADABLE }
   }
 }
 
@@ -304,8 +444,8 @@ export function readHistory(run: RunWorkspace): WorkspaceResult<'history'> {
         const [id = '', seconds = '', ...title] = line.split('\u001f')
         return { id, title: title.join('\u001f').trim(), at: Number(seconds) * 1000 }
       })
-    const bases = baseRefs(run).map(shortName)
-    return { ok: true, git: true, commits, bases, base: defaultBase(run, bases) }
+    const bases = listBases(run)
+    return { ok: true, git: true, commits, bases: [...bases.keys()], base: defaultBase(run, bases) }
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'The commits could not be read.' }
   }

@@ -16,6 +16,16 @@ import {
 import { join } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
 import {
+  check,
+  objectSizes,
+  privateRepository,
+  READ_BATCH_BYTES,
+  readObjects,
+  repositoryArgs,
+  runGit,
+  writeEntries
+} from './run-entries'
+import {
   copyFile,
   ensureParent,
   entryAt,
@@ -26,14 +36,10 @@ import {
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, gitToFile, localGitFilters, type GitResult } from './run-git'
+import { git, gitToFile, localGitFilters } from './run-git'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
-/** How many files are read from git at once while a checkpoint is restored. */
-const RESTORE_BATCH = 100
-/** How much of them is in memory at once. Git writes a larger file straight to the disk. */
-const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
 const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
 /** Git does not say whether the read or the write failed, and a full disk is what the user can do something about. */
 const UNWRITTEN_FILE = 'A large file of the checkpoint could not be copied. Check that the disk has enough free space.'
@@ -87,11 +93,6 @@ export function endOf(checkpointId: string): string {
   return `${checkpointId}${END}`
 }
 
-/** Arguments that lead git to the repository that holds the checkpoints of a run. */
-export function repositoryArgs(run: RunWorkspace): string[] {
-  return run.isolation === 'worktree' ? [] : [`--git-dir=${privateRepository(run)}`]
-}
-
 function definesHook(folder: string): boolean {
   return localGitFilters(folder).some((entry) => /^\w+\thook\./.test(entry))
 }
@@ -105,11 +106,6 @@ export function refuseHooks(run: RunWorkspace): void {
   if (run.isolation === 'worktree' && definesHook(run.folder)) {
     throw new Error("The project's own git config now defines a hook. Remove its hook entries, then try again.")
   }
-}
-
-/** A project without git gets a repository of its own inside the run folder, which is deleted with the run. */
-function privateRepository(run: RunWorkspace): string {
-  return join(run.runDir, 'checkpoints.git')
 }
 
 /**
@@ -159,13 +155,6 @@ export function quotedPath(path: string): string | null {
     return names[char] ?? (code < 0x20 || code === 0x7f ? `\\${code.toString(8).padStart(3, '0')}` : char)
   })
   return `"${quoted.join('')}"`
-}
-
-function check(result: GitResult, fallback: string): string {
-  if (!result.ok) {
-    throw new Error(result.missing ? 'Git is not installed.' : result.stderr || fallback)
-  }
-  return result.stdout
 }
 
 function reasonOf(error: unknown, fallback: string): string {
@@ -241,10 +230,6 @@ export function createCheckpoints(): Checkpoints {
       known.delete([...known.keys()][0]!)
     }
     return objects
-  }
-
-  function runGit(run: RunWorkspace, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
-    return git(run.folder, [...repositoryArgs(run), ...args], TIMEOUT_MS, input, env)
   }
 
   function prepareRepository(run: RunWorkspace): void {
@@ -330,26 +315,11 @@ export function createCheckpoints(): Checkpoints {
     return entries
   }
 
-  function writeTree(run: RunWorkspace, entries: Map<string, FileEntry>): string {
-    // An index of its own, so the one of the worktree and what is staged there do not change.
-    const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
-    try {
-      const lines = [...entries].map(([path, { mode, oid }]) => `${mode} ${oid}\t${path}\0`)
-      check(
-        runGit(run, ['update-index', '-z', '--index-info'], lines.join(''), env),
-        'The files could not be saved.'
-      )
-      return check(runGit(run, ['write-tree'], undefined, env), 'The files could not be saved.')
-    } finally {
-      rmSync(env.GIT_INDEX_FILE, { force: true })
-    }
-  }
-
   function currentTree(run: RunWorkspace, since: string | null = null): { tree: string; entries: Map<string, FileEntry> } {
     for (let attempt = 0; ; attempt += 1) {
       const entries = readFiles(run, since)
       try {
-        return { tree: writeTree(run, entries), entries }
+        return { tree: writeEntries(run, entries, 'The files could not be saved.'), entries }
       } catch (error) {
         // Git can have cleaned up an object that no checkpoint used, so everything is stored again once.
         known.delete(run.id)
@@ -491,57 +461,20 @@ export function createCheckpoints(): Checkpoints {
     return entries
   }
 
-  function objectSizes(run: RunWorkspace, oids: string[]): Array<{ oid: string; size: number }> {
-    if (oids.length === 0) {
-      return []
-    }
-    const listed = check(runGit(run, ['cat-file', '--batch-check'], `${oids.join('\n')}\n`), UNREADABLE_FILE).split('\n')
-    return oids.map((oid, index) => {
-      const size = /^[0-9a-f]+ blob (\d+)$/.exec(listed[index] ?? '')?.[1]
-      if (size === undefined) {
-        throw new Error(UNREADABLE_FILE)
-      }
-      return { oid, size: Number(size) }
-    })
-  }
-
   /** Writes the objects to a folder first, so a read that fails changes no file of the run. */
   function stageObjects(run: RunWorkspace, oids: string[], folder: string): void {
     mkdirSync(folder, { recursive: true })
-    const batches: string[][] = []
-    let batchBytes = 0
-    for (const { oid, size } of objectSizes(run, oids)) {
-      if (size > RESTORE_BATCH_BYTES) {
-        const file = join(folder, oid)
-        const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
-        if (!written || lstatSync(file).size !== size) {
-          throw new Error(UNWRITTEN_FILE)
-        }
-        continue
-      }
-      const last = batches.at(-1)
-      if (last && last.length < RESTORE_BATCH && batchBytes + size <= RESTORE_BATCH_BYTES) {
-        last.push(oid)
-        batchBytes += size
-      } else {
-        batches.push([oid])
-        batchBytes = size
+    const objects = objectSizes(run, oids, UNREADABLE_FILE)
+    // Git writes a large file straight to the disk, so it is never in memory as a whole.
+    for (const { oid, size } of objects.filter((object) => object.size > READ_BATCH_BYTES)) {
+      const file = join(folder, oid)
+      const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
+      if (!written || lstatSync(file).size !== size) {
+        throw new Error(UNWRITTEN_FILE)
       }
     }
-    for (const batch of batches) {
-      const output = gitBytes(run.folder, [...repositoryArgs(run), 'cat-file', '--batch'], `${batch.join('\n')}\n`)
-      let offset = 0
-      for (const oid of batch) {
-        const headerEnd = output?.indexOf('\n', offset) ?? -1
-        const header = headerEnd < 0 ? '' : output!.toString('utf8', offset, headerEnd)
-        const size = Number(/^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1] ?? NaN)
-        if (!output || Number.isNaN(size)) {
-          throw new Error(UNREADABLE_FILE)
-        }
-        writeFileSync(join(folder, oid), output.subarray(headerEnd + 1, headerEnd + 1 + size))
-        offset = headerEnd + 1 + size + 1
-      }
-    }
+    const small = objects.filter(({ size }) => size <= READ_BATCH_BYTES)
+    readObjects(run, small, UNREADABLE_FILE, (oid, content) => writeFileSync(join(folder, oid), content))
   }
 
   /** The first entry in a folder that a restore would have to delete without having a copy of it. */
