@@ -41,6 +41,8 @@ export type OpenTerminals = {
   answerPaste: (yes: boolean) => void
   finding: boolean
   setFinding: (finding: boolean) => void
+  /** Goes up each time the search should get the keyboard. */
+  findAsked: number
   found: FindResult | null
   /** Goes up each time the terminal should get the keyboard. */
   focusAsked: number
@@ -77,7 +79,14 @@ export function useTerminals(
   const [problem, setProblem] = useState<string | null>(null)
   const [closing, setClosing] = useState<OpenTerminals['closing']>(null)
   const [pasting, setPasting] = useState<OpenTerminals['pasting']>(null)
-  const [finding, setFinding] = useState(false)
+  const [finding, showFind] = useState(false)
+  const [findAsked, setFindAsked] = useState(0)
+  const setFinding = useCallback((next: boolean): void => {
+    showFind(next)
+    if (next) {
+      setFindAsked((count) => count + 1)
+    }
+  }, [])
   const [found, setFound] = useState<FindResult | null>(null)
   const [focusAsked, setFocusAsked] = useState(0)
   /** The same as the state, for answers that arrive before the next render. */
@@ -321,6 +330,7 @@ export function useTerminals(
       },
       finding,
       setFinding,
+      findAsked,
       found,
       focusAsked,
       show: () => {
@@ -330,6 +340,23 @@ export function useTerminals(
         }
       }
     }),
-    [active, askFocus, closing, end, entries, finding, focusAsked, found, pasting, problem, root, start, starting, update]
+    [
+      active,
+      askFocus,
+      closing,
+      end,
+      entries,
+      findAsked,
+      finding,
+      focusAsked,
+      found,
+      pasting,
+      problem,
+      root,
+      setFinding,
+      start,
+      starting,
+      update
+    ]
   )
 }

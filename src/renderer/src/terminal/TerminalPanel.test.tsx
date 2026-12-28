@@ -254,6 +254,31 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
+  it('goes back to the open search with the same key', async () => {
+    render(<Panel />)
+    await add()
+    const pressFind = (): boolean =>
+      fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
+    pressFind()
+    field('shell').focus()
+    expect(field('shell')).toHaveFocus()
+    pressFind()
+    expect(screen.getByRole('searchbox', { name: 'Find in terminal' })).toHaveFocus()
+  })
+
+  it('adds the output of a shell that failed to the chat', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'output', id: 't1', text: 'build failed\r\n' })
+    await waitFor(() => expect(stub.api.shown).toHaveBeenCalled())
+    stub.emit({ type: 'exit', id: 't1', code: 3 })
+    fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
+    await user.type(screen.getByRole('searchbox', { name: 'Find in terminal' }), 'failed')
+    await user.click(await screen.findByRole('button', { name: 'Add to chat' }))
+    expect(onAddToChat).toHaveBeenCalledExactlyOnceWith('failed')
+    expect(screen.getByRole('button', { name: 'Start again' })).toBeInTheDocument()
+  })
+
   it('has no terminals of another project, also not one that was still starting', async () => {
     const { rerender } = render(<Panel />)
     await add()

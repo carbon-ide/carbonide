@@ -40,16 +40,19 @@ function ScreenView({ entry, shown }: { entry: TerminalEntry; shown: boolean }):
 
 function TerminalFind({
   screen,
+  asked,
   found,
   onClose
 }: {
   screen: TerminalScreen
+  /** Goes up each time the field should get the keyboard. */
+  asked: number
   found: FindResult | null
   onClose: () => void
 }): ReactElement {
   const [query, setQuery] = useState('')
   const field = useRef<HTMLDivElement>(null)
-  useEffect(() => field.current?.querySelector('input')?.focus(), [])
+  useEffect(() => field.current?.querySelector('input')?.focus(), [asked])
   useEffect(() => () => screen.endFind(), [screen])
   const count = found?.count ?? 0
 
@@ -199,6 +202,19 @@ export function TerminalPanel({
     }
   }, [focusAsked, screen])
 
+  const selectionButtons = active?.selected ? (
+    <>
+      <Button size="small" kind="ghost" onClick={active.screen.copy}>
+        Copy
+      </Button>
+      {onAddToChat ? (
+        <Button size="small" kind="ghost" onClick={() => onAddToChat(active.screen.selection())}>
+          Add to chat
+        </Button>
+      ) : null}
+    </>
+  ) : null
+
   return (
     <div className="terminal-panel">
       <div className="terminal-panel__screens">
@@ -239,28 +255,23 @@ export function TerminalPanel({
             />
           </div>
         ) : active && active.ended !== null ? (
-          <div role="alert" className="terminal-panel__bar">
-            <span>The shell ended with code {active.ended}.</span>
+          <div className="terminal-panel__bar">
+            <span role="alert">The shell ended with code {active.ended}.</span>
+            {selectionButtons}
             <Button size="small" kind="secondary" disabled={starting} onClick={() => terminals.start(active)}>
               Start again
             </Button>
           </div>
-        ) : active?.selected ? (
+        ) : selectionButtons ? (
           <div className="terminal-panel__bar" role="toolbar" aria-label="Selected output">
-            <Button size="small" kind="ghost" onClick={active.screen.copy}>
-              Copy
-            </Button>
-            {onAddToChat ? (
-              <Button size="small" kind="ghost" onClick={() => onAddToChat(active.screen.selection())}>
-                Add to chat
-              </Button>
-            ) : null}
+            {selectionButtons}
           </div>
         ) : null}
         {terminals.finding && active ? (
           <TerminalFind
             key={active.id}
             screen={active.screen}
+            asked={terminals.findAsked}
             found={terminals.found}
             onClose={() => {
               terminals.setFinding(false)
