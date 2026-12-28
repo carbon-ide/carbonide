@@ -41,8 +41,10 @@ export type Terminals = {
   root: () => string | null
   /** The programs that run in any terminal. */
   running: () => Promise<string[]>
-  /** Ends all terminals, or those of every project but `except`. */
+  /** Ends all terminals, or those of every project but `except`. One that is still starting then does not start. */
   closeAll: (except?: string) => Promise<void>
+  /** How often all terminals were ended, whatever their project. */
+  timesClosed: () => number
 }
 
 type Session = {
@@ -80,7 +82,8 @@ export function createTerminals(options: {
   const { onEvent, titleKey, onNotice, env = () => process.env, load = loadSpawn, list = listPrograms } = options
   const sessions = new Map<string, Session>()
   /** Terminals that are being started, so the limit also counts those. */
-  let starting = 0
+  const starting = new Set<{ root: string; canceled: boolean }>()
+  let timesClosed = 0
   let lookTimer: NodeJS.Timeout | undefined
   let lookedAt = 0
 
@@ -132,8 +135,8 @@ export function createTerminals(options: {
     return session?.endedAt === undefined && !session?.closing ? session : undefined
   }
 
-  async function start(root: string, size: TerminalSize): Promise<TerminalStart> {
-    if (sessions.size + starting > MAX_TERMINALS) {
+  async function start(root: string, size: TerminalSize, isCanceled: () => boolean): Promise<TerminalStart> {
+    if (sessions.size + starting.size > MAX_TERMINALS) {
       return { ok: false, error: `There are already ${MAX_TERMINALS} terminals. Close one first.` }
     }
     const problem = folderProblem(root)
@@ -151,6 +154,9 @@ export function createTerminals(options: {
     } catch (error) {
       console.error(error)
       return { ok: false, error: 'The part of Carbonide that runs terminals is missing for this system. Install it again.' }
+    }
+    if (isCanceled()) {
+      return { ok: false, error: 'The project or the window was closed before the terminal started.' }
     }
     const { shell } = found
     let pty: IPty
@@ -272,11 +278,12 @@ export function createTerminals(options: {
 
   return {
     open: async (root, size) => {
-      starting += 1
+      const pending = { root, canceled: false }
+      starting.add(pending)
       try {
-        return await start(root, size)
+        return await start(root, size, () => pending.canceled)
       } finally {
-        starting -= 1
+        starting.delete(pending)
       }
     },
     write: (id, text) => {
@@ -314,7 +321,14 @@ export function createTerminals(options: {
     root: () => [...sessions.values()].at(-1)?.root ?? null,
     running: async () =>
       sessions.size === 0 ? [] : [...new Set(runningIn(await list(), [...sessions.values()]))],
+    timesClosed: () => timesClosed,
     closeAll: async (except) => {
+      if (except === undefined) {
+        timesClosed += 1
+      }
+      for (const pending of starting) {
+        pending.canceled ||= pending.root !== except
+      }
       const others = [...sessions.values()].filter(({ root }) => root !== except)
       if (others.length > 0) {
         const all = await list()

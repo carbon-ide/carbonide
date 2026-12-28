@@ -222,6 +222,26 @@ describe('a terminal that cannot start', () => {
     })
   })
 
+  it.skipIf(process.platform === 'win32')('does not start once its page or its project is closed', async () => {
+    const spawn = vi.fn<Spawn>(
+      () => ({ pid: 2 ** 30, onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() }) as unknown as ReturnType<Spawn>
+    )
+    let loaded: (spawn: Spawn) => void = () => undefined
+    create({ load: () => new Promise((resolve) => (loaded = resolve)), list: async () => [] })
+    for (const except of [undefined, '/another']) {
+      const starting = terminals.open(folder, SIZE)
+      await terminals.closeAll(except)
+      loaded(spawn)
+      expect(await starting).toMatchObject({ ok: false })
+    }
+    expect(spawn).not.toHaveBeenCalled()
+
+    const starting = terminals.open(folder, SIZE)
+    await terminals.closeAll(folder)
+    loaded(spawn)
+    expect(await starting).toMatchObject({ ok: true })
+  })
+
   it.skipIf(process.platform === 'win32')('refuses more terminals than the limit', async () => {
     const spawn: Spawn = () =>
       ({ pid: 2 ** 30, onData: vi.fn(), onExit: vi.fn(), kill: vi.fn() }) as unknown as ReturnType<Spawn>

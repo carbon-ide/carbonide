@@ -28,7 +28,8 @@ const terminals = {
   count: vi.fn(() => 1),
   root: vi.fn(() => '/project'),
   running: vi.fn(async (): Promise<string[]> => []),
-  closeAll: vi.fn(async () => undefined)
+  closeAll: vi.fn(async () => undefined),
+  timesClosed: vi.fn(() => 0)
 }
 const getProject = vi.fn(async (): Promise<ProjectSnapshot> => ({ root: '/project' }))
 const openExternal = vi.fn(async () => undefined)
@@ -61,6 +62,12 @@ describe('terminal messages', () => {
       expect(await send(IPC_CHANNELS.terminalOpen, root, size)).toMatchObject({ ok: false })
     }
     expect(terminals.open).toHaveBeenCalledOnce()
+  })
+
+  it('starts nothing when the page closed while the project was checked', async () => {
+    terminals.timesClosed.mockReturnValueOnce(0).mockReturnValueOnce(1)
+    expect(await send(IPC_CHANNELS.terminalOpen, '/project', SIZE)).toMatchObject({ ok: false })
+    expect(terminals.open).not.toHaveBeenCalled()
   })
 
   it('refuses every message that does not come from the page of the window', async () => {

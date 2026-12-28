@@ -45,6 +45,7 @@ export function registerTerminalIpc({
     if (typeof root !== 'string' || root.length === 0 || !isTerminalSize(size)) {
       return notStarted
     }
+    const closedBefore = terminals.timesClosed()
     let project: ProjectSnapshot
     try {
       project = await getProject()
@@ -53,6 +54,9 @@ export function registerTerminalIpc({
     }
     if (project.root !== root) {
       return { ok: false, error: 'That project is not open.' }
+    }
+    if (terminals.timesClosed() !== closedBefore) {
+      return { ok: false, error: 'The window was closed before the terminal started.' }
     }
     return terminals.open(root, size)
   })
