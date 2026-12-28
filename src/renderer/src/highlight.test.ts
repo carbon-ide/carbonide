@@ -97,6 +97,30 @@ it('colors JSON and styles', () => {
   expect(languageOf('Makefile')).toBe('plain')
 })
 
+it.each([
+  ['many words', 'a '.repeat(50_000)],
+  ['one long word', 'a'.repeat(3_000)],
+  ['many spaces', ' '.repeat(100_000)]
+])('reads a CSS value of %s quickly', (_name, value) => {
+  const started = performance.now()
+  highlightLines(`.card { background: ${value}`, 'css')
+  // Far above what it takes, so only a cost that grows with the square of the length fails here.
+  expect(performance.now() - started).toBeLessThan(500)
+})
+
+it('tells the names in styles from the values', () => {
+  expect(toned('a:hover, .b { --x: red; /* { */ color : blue }\n&-c { top: 1px; left: 0 }', 'css')).toEqual([
+    'function a',
+    'function hover',
+    'function .b',
+    'keyword --x',
+    'comment /* { */',
+    'function &-c',
+    'keyword top',
+    'keyword left'
+  ])
+})
+
 it.each(['src/renderer/src/ProductWindow.tsx', 'src/host/checkpoints.ts', 'src/renderer/src/styles.css', 'package.json'])(
   'loses no letter of %s',
   (path) => {

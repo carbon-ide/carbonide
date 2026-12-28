@@ -217,7 +217,40 @@ function readPattern(text: string, pattern: RegExp, toneOf: (groups: Record<stri
 const JSON_PARTS =
   /(?<comment>\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(?<name>"(?:\\.|[^"\\\n])*"(?=\s*:))|(?<string>"(?:\\.|[^"\\\n])*")|(?<word>\b(?:true|false|null)\b)/g
 const CSS_PARTS =
-  /(?<comment>\/\*[\s\S]*?\*\/)|(?<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<word>@[\w-]+|![\w-]+)|(?<property>(?<=[{;]\s*)[\w-]+(?=\s*:[^{}]*[;}]))|(?<name>[.#&]?[\w-]+(?=[^{};]*\{))/g
+  /(?<comment>\/\*[\s\S]*?\*\/)|(?<string>"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(?<word>@[\w-]+|![\w-]+)|(?<name>[.#&]?[\w-]+)/g
+const CSS_COLON = /\s*:/y
+
+/**
+ * A name before a `{` is a selector, and one between a `{` or `;` and a colon is a property. The next bracket or `;` is
+ * looked up once for all names before it, because a lookup for each name would block the window on a very long value.
+ */
+function readCss(text: string, add: Add): void {
+  let end = 0
+  let stop = -1
+  for (const match of text.matchAll(CSS_PARTS)) {
+    const [part] = match
+    const { comment, string, word } = match.groups ?? {}
+    const between = text.slice(end, match.index)
+    add(between, 'plain')
+    end = match.index + part.length
+    while (stop < end && stop < text.length) {
+      stop += 1
+      while (stop < text.length && !'{};'.includes(text[stop]!)) {
+        stop += 1
+      }
+    }
+    if (comment || string || word) {
+      add(part, comment ? 'comment' : string ? 'string' : 'keyword')
+    } else if (text[stop] === '{') {
+      add(part, 'function')
+    } else {
+      const isFirst = /[{;]/.test(between.trimEnd().at(-1) ?? '') && /^[\w-]/.test(part)
+      const isProperty = stop < text.length && isFirst && matchAt(CSS_COLON, text, end) !== null
+      add(part, isProperty ? 'keyword' : 'plain')
+    }
+  }
+  add(text.slice(end), 'plain')
+}
 
 /**
  * Splits code into lines of parts with a tone each. This only reads what a color needs, so code that it does not know
@@ -244,12 +277,7 @@ export function highlightLines(text: string, language: Language): CodePart[][] {
   } else if (language === 'json') {
     readPattern(text, JSON_PARTS, ({ comment, name, string }) => (comment ? 'comment' : name ? 'function' : string ? 'string' : 'keyword'), add)
   } else if (language === 'css') {
-    readPattern(
-      text,
-      CSS_PARTS,
-      ({ comment, string, name }) => (comment ? 'comment' : string ? 'string' : name ? 'function' : 'keyword'),
-      add
-    )
+    readCss(text, add)
   } else {
     add(text, 'plain')
   }
