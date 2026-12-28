@@ -181,6 +181,13 @@ describe('the map of a large project', () => {
     expect(board(mixed, { scope: { folder: 'app', direct: true } }).cards).toHaveLength(20)
   })
 
+  it('has folder cards also when no folder is inside another', () => {
+    const flat = largeGraph(['app', 'lib'], 40)
+    expect(ids(board(flat))).toEqual(['app', 'lib'])
+    expect(board(flat, { scope: { folder: 'app', direct: false } }).cards).toHaveLength(40)
+    expect(scopeOfFile(flat.nodes.map(({ file }) => file!), 'lib/file3.ts')).toEqual({ folder: 'lib', direct: false })
+  })
+
   it('goes on with folders inside a folder that is still too large', () => {
     const deep = largeGraph(['app/shop/cart', 'app/shop/pay', 'lib/db'], 40)
     expect(ids(board(deep))).toEqual(['app/shop', 'lib/db'])

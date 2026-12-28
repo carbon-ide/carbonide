@@ -66,7 +66,8 @@ export function foldersIn(paths: string[], scope: Scope): Folder[] | null {
   }
   const deepest = Math.max(...paths.map((path) => path.split('/').length - 1))
   const start = scope.folder === '' ? 2 : scope.folder.split('/').length + 1
-  for (let depth = start; depth <= deepest; depth += 1) {
+  // Without folders that deep, the ones that there are still stand for their files.
+  for (let depth = Math.min(start, deepest); depth <= deepest; depth += 1) {
     const folders = groupAt(paths, (path) => (scope.folder === '' && path.startsWith('src/') ? depth + 1 : depth))
     if (folders.length > 1) {
       return folders.sort((a, b) => (scopeId(a) < scopeId(b) ? -1 : 1))
