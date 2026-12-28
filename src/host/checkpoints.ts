@@ -18,6 +18,7 @@ import type { RunWorkspace } from './agent-runs'
 import {
   copyFile,
   ensureParent,
+  entryAt,
   exactEntry,
   hashFile,
   removeEmptyParents,
@@ -168,18 +169,6 @@ function reasonOf(error: unknown, fallback: string): string {
 /** Git refuses these names, so one such file must not stop the checkpoint of all the others. */
 function isGitName(path: string): boolean {
   return path.split('/').some((part) => ['.git', 'git~1'].includes(part.toLowerCase()))
-}
-
-/** Undefined when nothing is there, also when a file is in the place of a parent folder. */
-function entryAt(path: string): Stats | undefined {
-  try {
-    return lstatSync(path)
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-      return undefined
-    }
-    throw error
-  }
 }
 
 /** True also when that cannot be read. */
