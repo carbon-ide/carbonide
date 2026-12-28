@@ -15,6 +15,8 @@ export type Program = {
   foreground: number | null
   /** Its output goes into a pipe. Only looked up for a program with the name of its parent, and not on Windows. */
   piped?: boolean
+  /** The number of the shell whose session it belongs to, also after that shell has ended. Only known on Linux. */
+  session?: number
 }
 
 /** They belong to the prompt and run for as long as the shell does, or to the Windows console itself. */
@@ -42,7 +44,8 @@ function listFromProc(): Program[] {
           name: Buffer.from(stat.slice(stat.indexOf('(') + 1, nameEnd), 'latin1').toString('utf8'),
           started: fields[19] ?? '',
           tty: fields[4] === '0' ? null : (fields[4] ?? null),
-          foreground: Number(fields[5])
+          foreground: Number(fields[5]),
+          session: Number(fields[3])
         }
       ]
     } catch {
@@ -184,8 +187,28 @@ export function programsBelow(all: Program[], shell: number): Program[] {
   return all.filter((program) => program.pid !== shell && (roots.has(program.pid) || below.includes(program)))
 }
 
-/** The names of the programs that the person started, with the one that has the keyboard first. */
-export function runningPrograms(all: Program[], shell: number, shellNames: string[]): string[] {
+/**
+ * What still runs of the programs that a shell left when it ended, with everything they started since. `known` is what an
+ * earlier list showed. `justEnded` says that no other shell can have the number of this one yet.
+ */
+export function programsLeft(all: Program[], shell: number, known: Program[], justEnded: boolean): Program[] {
+  const alive = all.filter(({ pid, started }) => known.some((one) => one.pid === pid && one.started === started))
+  // The system gives the number of a session to nobody else while a program is in it.
+  const isSame = justEnded || alive.some(({ session }) => session === shell)
+  const roots = new Set([...alive, ...all.filter(({ session }) => isSame && session === shell)].map(({ pid }) => pid))
+  const below = childrenOf(all, roots)
+  return all.filter(
+    (program) =>
+      program.pid !== shell && !HELPERS.test(plainName(program.name)) && (roots.has(program.pid) || below.includes(program))
+  )
+}
+
+export function namesOf(programs: Program[]): string[] {
+  return programs.map(({ name }) => plainName(name) || 'program')
+}
+
+/** The programs that the person started, with the one that has the keyboard first. */
+export function startedPrograms(all: Program[], shell: number, shellNames: string[]): Program[] {
   const own = all.find(({ pid }) => pid === shell)
   const names = shellNames.map(plainName)
   const isShell = ({ name }: Program): boolean => names.includes(plainName(name))
@@ -206,7 +229,12 @@ export function runningPrograms(all: Program[], shell: number, shellNames: strin
   // `exec vim` puts the program in the place of the shell.
   const replaced = own && !isShell(own) ? [own] : []
   const rank = (program: Program): number => (program.pid === inFront ? 0 : program.parent === shell ? 1 : 2)
-  return [...replaced, ...started.sort((a, b) => rank(a) - rank(b))].map(({ name }) => plainName(name) || 'program')
+  return [...replaced, ...started.sort((a, b) => rank(a) - rank(b))]
+}
+
+/** The names of `startedPrograms`. */
+export function runningPrograms(all: Program[], shell: number, shellNames: string[]): string[] {
+  return namesOf(startedPrograms(all, shell, shellNames))
 }
 
 export function asRoot({ pid, started }: Program): ProcessRoot {

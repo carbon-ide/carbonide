@@ -130,6 +130,56 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     expect(await terminals.running()).toEqual([])
   })
 
+  it('asks before it closes a terminal with a shell that works in the background', async () => {
+    create()
+    const id = await open()
+    const job = Number(await run(id, 'mkfifo wait; (read line < wait) & echo "job:$!:"', /job:(\d+):/))
+    expect(await terminals.close(id, false)).toEqual({ closed: false, programs: ['sh'] })
+    expect(await terminals.close(id, true)).toEqual({ closed: true, left: [] })
+    expect(alive(job)).toBe(false)
+  })
+
+  it('does not count a copy of the shell that writes into a pipe, as the prompt keeps one', async () => {
+    create()
+    const id = await open()
+    await run(id, 'mkfifo wait out; (read line < wait) > out & exec 3< out; echo "ready $((1 + 1))"', /ready 2/)
+    expect(await terminals.close(id, false)).toEqual({ closed: true, left: [] })
+  })
+
+  it('knows what a shell left in the background until that ends', async () => {
+    create()
+    const id = await open()
+    const jobs = await run(id, 'sleep 304 & a=$!; sleep 305 & echo "jobs:$a $!:"', /jobs:(\d+ \d+):/)
+    const [one = 0, two = 0] = jobs.split(' ').map(Number)
+    terminals.write(id, 'exit\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id, code: 0 }), WAIT)
+    expect([one, two].every(alive)).toBe(true)
+    expect(terminals.count()).toBe(1)
+    expect(terminals.root()).toBe(folder)
+    expect(await terminals.running()).toEqual(['sleep'])
+
+    process.kill(one)
+    await vi.waitFor(() => expect(alive(one)).toBe(false), WAIT)
+    await terminals.closeAll(folder)
+    expect(alive(two)).toBe(true)
+    await terminals.closeAll()
+    expect(alive(two)).toBe(false)
+    expect(terminals.count()).toBe(0)
+    expect(terminals.root()).toBeNull()
+  })
+
+  it('forgets what a shell left once it has ended by itself', async () => {
+    create()
+    const id = await open()
+    const left = Number(await run(id, 'sleep 306 & echo "left:$!:"', /left:(\d+):/))
+    terminals.write(id, 'exit\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id, code: 0 }), WAIT)
+    process.kill(left)
+    await vi.waitFor(() => expect(alive(left)).toBe(false), WAIT)
+    expect(await terminals.running()).toEqual([])
+    expect(terminals.count()).toBe(0)
+  })
+
   it('closes a shell that only waits without a question', async () => {
     create()
     const id = await open()

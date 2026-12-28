@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { listPrograms, parsePiped, parsePrograms, programsBelow, runningPrograms, type Program } from './terminal-programs'
+import {
+  listPrograms,
+  parsePiped,
+  parsePrograms,
+  programsBelow,
+  programsLeft,
+  runningPrograms,
+  type Program
+} from './terminal-programs'
 import { findShell, shellEnvironment } from './terminal-shell'
 
 const program = (pid: number, parent: number, name: string, fields: Partial<Program> = {}): Program => ({
@@ -41,6 +49,20 @@ describe('runningPrograms', () => {
     const others = [program(20, 1, 'node'), program(21, 20, 'esbuild', { tty: null }), program(30, 1, 'top', { tty: 'ttys002' })]
     const all = [program(10, 1, 'zsh'), ...others]
     expect(programsBelow(all, 10).map(({ pid }) => pid)).toEqual([20, 21])
+  })
+
+  it('follows what an ended shell left, and never a later program with the same number', () => {
+    const known = [program(11, 10, 'node')]
+    const child = program(12, 11, 'esbuild', { tty: null })
+    const numbers = (all: Program[], justEnded = false): number[] =>
+      programsLeft(all, 10, known, justEnded).map(({ pid }) => pid)
+    expect(numbers([program(11, 1, 'node', { tty: null }), child])).toEqual([11, 12])
+    expect(numbers([program(11, 1, 'node', { started: 'later' }), child])).toEqual([])
+    // Only the session still says where a program belongs that was never listed before.
+    const unseen = program(13, 1, 'sleep', { tty: null, session: 10 })
+    expect(numbers([unseen], true)).toEqual([13])
+    expect(numbers([unseen])).toEqual([])
+    expect(numbers([program(11, 1, 'node', { session: 10 }), unseen])).toEqual([11, 13])
   })
 
   it('lets no control characters of a name through', () => {
