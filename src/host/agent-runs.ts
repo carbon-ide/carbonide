@@ -128,9 +128,9 @@ export type AgentRunHost = {
   foldersOf: (projectRoot: string) => string[]
   /**
    * Null when the run is not listed or its copy is gone. With the open folder, git also works after a move, as in `stop`.
-   * Only a restore can work without the opened subfolder, because it can put that folder back.
+   * The opened subfolder can be missing in the copy, because an agent can rename or delete it. A restore puts it back.
    */
-  workspace: (runId: string, openRoot?: string | null, forRestore?: boolean) => RunWorkspace | null
+  workspace: (runId: string, openRoot?: string | null) => RunWorkspace | null
   /** Why the run waits until going back to a message with its files works, or null. */
   unfinishedRestore: (runId: string) => string | null
   /** Reads the edits again after the user put back the files of a run that is ready for review. */
@@ -182,6 +182,8 @@ type RunRecord = {
   keptCopy: keyof typeof KEPT_COPY | null
   /** The name of the checkpoint refs that stayed in the user's repository. The run is listed until the user read that. */
   keptRefs: string | null
+  /** Set when the user read that. The run is not listed any more, but each start tries to delete the refs again. */
+  dismissed: boolean
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
@@ -1458,6 +1460,7 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
       keptCopy: raw.keptCopy === 'newer' || raw.keptCopy === 'unchecked' ? raw.keptCopy : null,
       keptRefs: typeof raw.keptRefs === 'string' ? raw.keptRefs : null,
+      dismissed: raw.dismissed === true,
       trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
         ? raw.trackedIgnoredAtStart
         : [],
@@ -1512,7 +1515,10 @@ function removeLeftover(runsDir: string, name: string): void {
     if (entry !== null && entryBelongsTo(entry, tree)) {
       // The entry is in the `worktrees` folder of the repository's own git folder.
       const repository = dirname(dirname(entry))
-      removeCheckpointRefs(repository, name)
+      if (removeCheckpointRefs(repository, name) !== null) {
+        // Only the copy still knows the repository, so it stays for the next launch.
+        return
+      }
       removeRegisteredWorktree(repository, tree)
     }
     rmSync(runDir, { recursive: true, force: true })
@@ -1652,7 +1658,7 @@ function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyL
   const keptCopy = keptCopyText(record)
   const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
   const refsText = record.keptRefs
-    ? ` Git could not remove the hidden references of this run, ${record.keptRefs}, from the repository ${record.gitRoot}. Carbonide does not remove them later.`
+    ? ` Git could not remove the hidden references of this run, ${record.keptRefs}, from the repository ${record.gitRoot}. Carbonide tries again when it starts, and when you dismiss this message.`
     : ''
   if (record.settled === 'accepted') {
     warning = `The edits were applied.${copyText}${refsText}`
@@ -1955,26 +1961,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         rmSync(backups, { recursive: true, force: true })
       }
     }
-    // Only a dismissal after the run said that refs stay takes it out of the list.
-    const isRead = dismissed && record.keptRefs !== null
-    if (record.keptRefs === null && record.isolation === 'worktree' && record.gitRoot) {
+    if (record.isolation === 'worktree' && record.gitRoot) {
+      // Only a dismissal after the run said that refs stay takes it out of the list.
+      const isRead = dismissed && record.keptRefs !== null
       record.keptRefs = removeCheckpointRefs(record.gitRoot, record.id)
       if (record.keptRefs !== null) {
-        try {
-          persist(record)
-        } catch {
-          // The run still says it until the next launch.
-        }
+        record.dismissed ||= isRead
+        // Without this record, nothing would know the repository once the copy is gone, so a failure here keeps the copy.
+        persist(record)
       }
     }
-    const hasBackups = record.settled === 'accepted' && !dismissed && Boolean(record.accept?.backups.length)
-    const keep = hasBackups || (record.keptRefs !== null && !isRead)
+    const hasBackups =
+      record.settled === 'accepted' && !dismissed && !record.dismissed && Boolean(record.accept?.backups.length)
+    const keep = hasBackups || record.keptRefs !== null
     removeWorktree(runsDir, record, keep)
     copiesLeft.delete(record.id)
     if (record.settled === 'discarded') {
       record.accept = null
     }
-    if (!keep) {
+    if (!keep || record.dismissed) {
       runs.delete(record.id)
     }
   }
@@ -2154,6 +2159,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         settled: null,
         keptCopy: null,
         keptRefs: null,
+        dismissed: false,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,
@@ -2331,9 +2337,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
-    workspace: (runId, openRoot = null, forRestore = false) => {
+    workspace: (runId, openRoot = null) => {
       const record = runs.get(runId)
-      if (!record || !existsSync(forRestore ? copyFolder(record) : record.cwd)) {
+      if (!record || !existsSync(copyFolder(record))) {
         return null
       }
       repairLink(record, openRoot)

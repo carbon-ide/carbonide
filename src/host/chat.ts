@@ -944,9 +944,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!runId || !checkpointId) {
       return failed('The files were not saved before this message, so they cannot be reverted.')
     }
-    const run = belongsTo(root, runId) ? agentRuns.workspace(runId, root, true) : null
+    const isKnown = belongsTo(root, runId)
+    const run = isKnown ? agentRuns.workspace(runId, root) : null
     if (!run) {
-      return failed('The edits of this message were already accepted or discarded, so its files cannot be reverted.')
+      return failed(
+        isKnown
+          ? 'The isolated copy of this run no longer exists, so its files cannot be reverted.'
+          : 'The edits of this message were already accepted or discarded, so its files cannot be reverted.'
+      )
     }
     if (run.locked) {
       return failed(run.locked)

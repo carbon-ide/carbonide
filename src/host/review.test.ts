@@ -298,12 +298,24 @@ describe('a checkpoint', () => {
     writeNextFiles(join(repo, 'apps/web'), 'one')
     commitAll(repo)
     const agent = steps(({ cwd }) => renameSync(cwd, join(cwd, '../site')))
-    const { turn, send, call, request, rewind, runs, cwd } = await openReview(agent, join(repo, 'apps/web'))
+    const { turn, send, call, diff, request, rewind, runs, cwd } = await openReview(agent, join(repo, 'apps/web'))
     const { runId, checkpointId } = await turn('Rename the folder')
     const copy = await cwd()
     expect(existsSync(copy)).toBe(false)
-    const scope = { type: 'turn', checkpointId: checkpointId! } as const
-    expect(await call('diff', { runId, scope, hideWhitespace: false })).toMatchObject({ ok: false })
+    // The changes can still be viewed, also the ones of the turn, and nothing calls the run accepted or discarded.
+    for (const scope of [{ type: 'turn', checkpointId: checkpointId! }, { type: 'uncommitted' }] as const) {
+      const files = await diff(runId, scope)
+      expect(files.map(({ path, status }) => `${status} ${path}`)).toEqual([
+        'added ../site/app/page.tsx',
+        'added ../site/package.json',
+        `deleted ${PAGE}`,
+        'deleted package.json'
+      ])
+    }
+    expect(await call('history', { runId })).toMatchObject({ ok: true, commits: [{ title: 'init' }] })
+    expect(await call('read', { runId, path: `../site/${PAGE}` })).toMatchObject({ ok: true, file: { text: page('one') } })
+    expect(await call('files', { runId })).toEqual({ ok: false, error: expect.stringContaining('is missing') })
+    expect(git(repo, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${checkpointId}-end`)
     expect(await send('Go on', { runId })).toMatchObject({ ok: false, error: expect.stringContaining('is missing') })
     expect(await request({ type: 'agent-run.accept', runId })).toMatchObject({ type: 'agent-run.rejected' })
 
