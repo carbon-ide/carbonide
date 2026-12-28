@@ -16,6 +16,7 @@ import {
 } from './run-entries'
 import { hashRegularFile } from './run-files'
 import { git, gitUntrimmed } from './run-git'
+import { withoutPulled } from './run-pulls'
 import { asCommitted, readStartDifferences } from './start-differences'
 
 const TIMEOUT_MS = 60_000
@@ -402,7 +403,11 @@ function comparisonFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffS
     const end = checkpoints.end(run, scope.checkpointId)
     const from = readEntries(run, start)
     const to = readEntries(run, end ?? checkpoints.tree(run, scope.checkpointId))
-    return { from, to, againstCommit: () => false }
+    if (run.isolation !== 'worktree') {
+      return { from, to, againstCommit: () => false }
+    }
+    const { paths, ...entries } = withoutPulled(run, [start, end], [from, to], readStartDifferences(run))
+    return { ...entries, againstCommit: (path) => paths.has(path) }
   }
   if (run.isolation !== 'worktree') {
     throw new Error(NO_GIT)

@@ -348,8 +348,11 @@ export function createCheckpoints(): Checkpoints {
       refuseHooks(run)
       const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
       const { tree, entries } = currentTree(run, since)
+      // The parent tells later which commits the agent pulled during a turn, and keeps git from deleting them.
+      const head = run.isolation === 'worktree' ? runGit(run, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : null
+      const parent = head?.ok ? ['-p', head.stdout] : []
       commit = check(
-        runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
+        runGit(run, ['commit-tree', tree, ...parent, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
         'The checkpoint could not be saved.'
       )
       const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
