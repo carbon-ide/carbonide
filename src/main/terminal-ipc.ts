@@ -1,4 +1,11 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainInvokeEvent, type MessageBoxOptions } from 'electron'
+import {
+  dialog,
+  ipcMain,
+  type App,
+  type BrowserWindow,
+  type IpcMainInvokeEvent,
+  type MessageBoxOptions
+} from 'electron'
 import { IPC_CHANNELS, type ProjectSnapshot } from '../shared/ipc'
 import { APP_NAME } from '../shared/shell'
 import {
@@ -15,10 +22,17 @@ export type TerminalIpcContext = {
   getWindow: () => BrowserWindow | null
   getProject: () => Promise<ProjectSnapshot>
   openExternal: (url: string) => Promise<void>
+  screenReader: () => boolean
 }
 
 /** Answers only the page of the window itself. A page of an agent and any other frame get nothing. */
-export function registerTerminalIpc({ terminals, getWindow, getProject, openExternal }: TerminalIpcContext): void {
+export function registerTerminalIpc({
+  terminals,
+  getWindow,
+  getProject,
+  openExternal,
+  screenReader
+}: TerminalIpcContext): void {
   const fromWindow = ({ senderFrame }: IpcMainInvokeEvent): boolean => {
     const page = getWindow()?.webContents.mainFrame
     return page !== undefined && senderFrame === page
@@ -77,6 +91,18 @@ export function registerTerminalIpc({ terminals, getWindow, getProject, openExte
       return false
     }
   })
+  handle(IPC_CHANNELS.terminalScreenReader, false, screenReader)
+}
+
+/**
+ * Whether a screen reader is in use. Other tools, such as those for dictation, can turn on parts of the accessibility
+ * support too, and they need the terminal without the mode for screen readers. Linux cannot tell.
+ */
+export function usesScreenReader(
+  app: Pick<App, 'getAccessibilitySupportFeatures'>,
+  platform: string = process.platform
+): boolean {
+  return (platform === 'darwin' || platform === 'win32') && app.getAccessibilitySupportFeatures().includes('screenReader')
 }
 
 /**

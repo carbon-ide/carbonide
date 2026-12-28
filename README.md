@@ -88,6 +88,7 @@ A terminal runs your own shell in the project folder. The list at the right of t
 - **Copy, paste and search.** Ctrl+Shift+C, Ctrl+Shift+V and Ctrl+Shift+F, or Cmd+C, Cmd+V and Cmd+F on macOS. On Windows, Ctrl+V pastes too, and Ctrl+C copies when something is selected. Carbonide asks before it pastes several lines, unless the program takes them as one text.
 - **Links.** Ctrl+click, or Cmd+click on macOS, opens a link in the browser. Only `http` and `https` links open.
 - **Closing.** Programs go on while the panel is hidden or shows another tab. When a program still runs, closing the terminal, the project or the app asks first and then stops the program with everything it started. Reloading the window ends all terminals. On Windows, a background program is not found once the program that started it has exited.
+- **Screen readers.** On Windows and macOS, the terminal is read to a screen reader while one is in use. Linux does not tell Carbonide about one, so turn on **Read the terminal to a screen reader** in **Settings** there. While the terminal is read, text from the emoji panel and from dictation does not reach the shell.
 - **Agents.** Agents cannot read a terminal or type in it. Select a part of the output and choose **Add to chat** to attach it to your message.
 - **Secrets.** API keys that Carbonide uses for agents or thread titles are not in the environment of the shell.
 - **Limits.** A terminal keeps the last 10,000 lines. The output is not saved to disk.

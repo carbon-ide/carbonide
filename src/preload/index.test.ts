@@ -91,6 +91,8 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalWrite, 't1', 'ls')
     await terminal.close('t1', false)
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalClose, 't1', false)
+    await terminal.screenReader()
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalScreenReader)
 
     const listener = vi.fn()
     const stop = terminal.onEvent(listener)

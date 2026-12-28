@@ -9,7 +9,13 @@ export function stubDisplay(): void {
 }
 
 /** Terminals called t1, t2 and so on, without a shell behind them. */
-export function stubTerminalApi(): { api: Mocked<TerminalApi>; emit: (event: TerminalEvent) => void } {
+export function stubTerminalApi(): {
+  api: Mocked<TerminalApi>
+  emit: (event: TerminalEvent) => void
+  /** The system says that a screen reader started or ended. */
+  tellScreenReader: (used: boolean) => void
+} {
+  const readerListeners = new Set<(used: boolean) => void>()
   const listeners = new Set<(event: TerminalEvent) => void>()
   let count = 0
   return {
@@ -26,8 +32,14 @@ export function stubTerminalApi(): { api: Mocked<TerminalApi>; emit: (event: Ter
       onEvent: vi.fn((listener) => {
         listeners.add(listener)
         return () => void listeners.delete(listener)
+      }),
+      screenReader: vi.fn(async () => false),
+      onScreenReader: vi.fn((listener) => {
+        readerListeners.add(listener)
+        return () => void readerListeners.delete(listener)
       })
     },
+    tellScreenReader: (used) => act(() => readerListeners.forEach((listener) => listener(used))),
     emit: (event) => act(() => listeners.forEach((listener) => listener(event)))
   }
 }

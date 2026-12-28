@@ -67,6 +67,8 @@ export function useTerminals(
   api: CarbonideApi | undefined,
   root: string | null,
   theme: Theme,
+  /** The person asked for a terminal that a screen reader can read. */
+  screenReaderAsked: boolean,
   notice: (text: string) => void
 ): OpenTerminals {
   const [entries, setEntries] = useState<TerminalEntry[]>([])
@@ -80,8 +82,10 @@ export function useTerminals(
   const [focusAsked, setFocusAsked] = useState(0)
   /** The same as the state, for answers that arrive before the next render. */
   const current = useRef<TerminalEntry[]>([])
-  const latest = useRef({ root, theme })
-  latest.current = { root, theme }
+  const [screenReaderFound, setScreenReaderFound] = useState(false)
+  const screenReader = screenReaderAsked || screenReaderFound
+  const latest = useRef({ root, theme, screenReader })
+  latest.current = { root, theme, screenReader }
   const isStarting = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
@@ -147,6 +151,30 @@ export function useTerminals(
 
   useEffect(() => terminal?.onEvent(take), [take, terminal])
 
+  useEffect(() => {
+    if (!terminal) {
+      return
+    }
+    // A change that arrives before the first answer is newer than it.
+    let answered = false
+    const stop = terminal.onScreenReader((used) => {
+      answered = true
+      setScreenReaderFound(used)
+    })
+    void terminal
+      .screenReader()
+      .then((used) => {
+        if (!answered) {
+          setScreenReaderFound(used)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      answered = true
+      stop()
+    }
+  }, [terminal])
+
   // Another project has terminals of its own. The main process ended these when it opened, after it asked.
   useEffect(
     () => () => {
@@ -166,6 +194,7 @@ export function useTerminals(
   )
 
   useEffect(() => current.current.forEach(({ screen }) => screen.setTheme(theme)), [theme])
+  useEffect(() => current.current.forEach(({ screen }) => screen.setScreenReader(screenReader)), [screenReader])
 
   const start = useCallback(
     (replaces?: TerminalEntry): void => {
@@ -191,6 +220,7 @@ export function useTerminals(
           platform: api.platform,
           theme: latest.current.theme,
           size: size.current,
+          screenReader: latest.current.screenReader,
           events: {
             onInput: (text) => void api.terminal.write(id, text),
             onSize: (next) => {

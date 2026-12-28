@@ -66,7 +66,12 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
-import type { TerminalApi } from './terminal'
+import {
+  DEFAULT_TERMINAL_PREFERENCES,
+  readTerminalPreferences,
+  type TerminalApi,
+  type TerminalPreferences
+} from './terminal'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 
@@ -186,7 +191,9 @@ export const IPC_CHANNELS = {
   terminalShown: 'carbonide:terminal:shown',
   terminalClose: 'carbonide:terminal:close',
   terminalLink: 'carbonide:terminal:link',
-  terminalEvent: 'carbonide:terminal:event'
+  terminalEvent: 'carbonide:terminal:event',
+  terminalScreenReader: 'carbonide:terminal:screen-reader',
+  terminalScreenReaderEvent: 'carbonide:terminal:screen-reader-changed'
 } as const
 
 export type HeartbeatPayload = {
@@ -266,6 +273,7 @@ export type CarbonideSettings = {
   windowBounds: WindowBounds | null
   chat: ChatPreferences
   chatView: ChatViewPreferences
+  terminal: TerminalPreferences
   /**
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
    * repository cannot give an agent more access.
@@ -295,6 +303,8 @@ export type SettingsPatch = {
   chat?: ChatPreferences
   /** Changes only the fields it has. */
   chatView?: Partial<ChatViewPreferences>
+  /** Changes only the fields it has. */
+  terminal?: Partial<TerminalPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
   /** Null takes the approval of the project back. */
   delegateApproval?: { root: string; folder: FolderIdentity | null }
@@ -537,6 +547,7 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
+  terminal: DEFAULT_TERMINAL_PREFERENCES,
   permissionModes: {},
   delegateApprovals: {},
   panels: {},
@@ -786,6 +797,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
+    terminal: { ...DEFAULT_TERMINAL_PREFERENCES, ...readTerminalPreferences(raw.terminal) },
     permissionModes: readPermissionModes(raw.permissionModes),
     delegateApprovals: readDelegateApprovals(raw.delegateApprovals),
     panels: parsePanels(raw.panels),

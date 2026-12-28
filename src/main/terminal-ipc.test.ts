@@ -2,7 +2,7 @@ import { dialog, type BrowserWindow } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { IPC_CHANNELS, type ProjectSnapshot } from '../shared/ipc'
 import { MAX_TERMINAL_INPUT } from '../shared/terminal'
-import { mayCloseTerminals, registerTerminalIpc } from './terminal-ipc'
+import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
 
 const { handlers } = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
@@ -38,7 +38,7 @@ const send = (channel: string, ...args: unknown[]): unknown => handlers.get(chan
 beforeEach(() => {
   vi.clearAllMocks()
   handlers.clear()
-  registerTerminalIpc({ terminals, getWindow: () => window, getProject, openExternal })
+  registerTerminalIpc({ terminals, getWindow: () => window, getProject, openExternal, screenReader: () => true })
 })
 
 describe('terminal messages', () => {
@@ -70,7 +70,8 @@ describe('terminal messages', () => {
       [IPC_CHANNELS.terminalResize, 't1', SIZE],
       [IPC_CHANNELS.terminalShown, 't1', 1],
       [IPC_CHANNELS.terminalClose, 't1', true],
-      [IPC_CHANNELS.terminalLink, 'https://example.com']
+      [IPC_CHANNELS.terminalLink, 'https://example.com'],
+      [IPC_CHANNELS.terminalScreenReader]
     ]
     for (const senderFrame of [{ name: 'the page of an agent' }, null, undefined]) {
       for (const [channel, ...args] of messages) {
@@ -84,7 +85,7 @@ describe('terminal messages', () => {
     expect(openExternal).not.toHaveBeenCalled()
 
     handlers.clear()
-    registerTerminalIpc({ terminals, getWindow: () => null, getProject, openExternal })
+    registerTerminalIpc({ terminals, getWindow: () => null, getProject, openExternal, screenReader: () => true })
     expect(await handlers.get(IPC_CHANNELS.terminalWrite)?.({ senderFrame: undefined }, 't1', 'x')).toBe(false)
   })
 
@@ -137,6 +138,21 @@ describe('terminal messages', () => {
       expect(await send(IPC_CHANNELS.terminalLink, url)).toBe(false)
     }
     expect(openExternal).not.toHaveBeenCalled()
+  })
+})
+
+describe('usesScreenReader', () => {
+  it('tells a screen reader from other tools, and asks only a system that knows', async () => {
+    const getAccessibilitySupportFeatures = vi.fn(() => ['nativeAPIs', 'webContents'])
+    const app = { getAccessibilitySupportFeatures }
+    expect(usesScreenReader(app, 'win32')).toBe(false)
+    getAccessibilitySupportFeatures.mockReturnValue(['nativeAPIs', 'webContents', 'screenReader'])
+    expect(usesScreenReader(app, 'win32')).toBe(true)
+    expect(usesScreenReader(app, 'darwin')).toBe(true)
+    getAccessibilitySupportFeatures.mockClear()
+    expect(usesScreenReader(app, 'linux')).toBe(false)
+    expect(getAccessibilitySupportFeatures).not.toHaveBeenCalled()
+    expect(await send(IPC_CHANNELS.terminalScreenReader)).toBe(true)
   })
 })
 

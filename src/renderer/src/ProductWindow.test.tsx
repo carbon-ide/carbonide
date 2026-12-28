@@ -199,7 +199,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
-        const { theme, chat, chatView, permissionMode, delegateApproval, panels } = patch
+        const { theme, chat, chatView, terminal, permissionMode, delegateApproval, panels } = patch
         const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
@@ -210,6 +210,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
           theme: { ...settings.theme, ...theme },
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
+          terminal: { ...settings.terminal, ...terminal },
           permissionModes: permissionMode
             ? {
                 ...settings.permissionModes,
@@ -2602,6 +2603,20 @@ describe('ProductWindow', () => {
       expect(api.open).toHaveBeenCalledOnce()
       expect(api.close).not.toHaveBeenCalled()
       expect(api.write).not.toHaveBeenCalled()
+    })
+
+    it('is read to a screen reader once the person asks for it in the settings', async () => {
+      const { user } = await openWindow()
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await waitFor(() => expect(field()).toHaveFocus())
+      expect(document.querySelector('.xterm-accessibility')).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await openSettings(user)
+      const box = screen.getByRole('checkbox', { name: 'Read the terminal to a screen reader' })
+      expect(box).not.toBeChecked()
+      await user.click(box)
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ terminal: { screenReader: true } })
+      expect(document.querySelector('.xterm-accessibility')).not.toBeNull()
     })
 
     it('keeps the keys that the shell needs from the window', async () => {

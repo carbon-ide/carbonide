@@ -51,6 +51,7 @@ export function updateSettings(
     windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
     chat: patch.chat ?? current.chat,
     chatView: { ...current.chatView, ...patch.chatView },
+    terminal: { ...current.terminal, ...patch.terminal },
     permissionModes: permissionMode
       ? {
           ...current.permissionModes,

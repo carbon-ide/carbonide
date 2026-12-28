@@ -139,7 +139,9 @@ export function createCarbonideApi(): CarbonideApi {
       shown: (id, characters) => ipcRenderer.invoke(IPC_CHANNELS.terminalShown, id, characters),
       close: (id, force) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, id, force),
       openLink: (url) => ipcRenderer.invoke(IPC_CHANNELS.terminalLink, url),
-      onEvent: (listener) => subscribe<TerminalEvent>(IPC_CHANNELS.terminalEvent, listener)
+      onEvent: (listener) => subscribe<TerminalEvent>(IPC_CHANNELS.terminalEvent, listener),
+      screenReader: () => ipcRenderer.invoke(IPC_CHANNELS.terminalScreenReader),
+      onScreenReader: (listener) => subscribe<boolean>(IPC_CHANNELS.terminalScreenReaderEvent, listener)
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

@@ -37,11 +37,13 @@ function open(platform = 'linux'): void {
     requestPaste: vi.fn()
   }
   element = document.body.appendChild(document.createElement('div'))
-  screen = createScreen({ platform, theme: CARBONIDE_DARK, size: DEFAULT_TERMINAL_SIZE, events })
+  screen = createScreen({ platform, theme: CARBONIDE_DARK, size: DEFAULT_TERMINAL_SIZE, screenReader: false, events })
   screen.attach(element)
 }
 
 const write = (text: string): Promise<void> => new Promise((done) => screen.write(text, done))
+/** xterm reads some text from its field only after the event. */
+const timersOfXterm = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 20))
 const field = (): HTMLTextAreaElement => element.querySelector('textarea') as HTMLTextAreaElement
 const paste = (text: string): boolean => fireEvent.paste(field(), { clipboardData: { getData: () => text } })
 
@@ -75,7 +77,32 @@ describe('terminal screen', () => {
     expect(events.onInput).toHaveBeenCalledTimes(3)
   })
 
-  it('asks before several lines are pasted, unless the program takes them as one text', async () => {
+  it('sends text that comes without a key once, as from the emoji panel and dictation', async () => {
+    for (const text of ['😀', 'list all files']) {
+      events.onInput.mockClear()
+      field().value += text
+      fireEvent(field(), new InputEvent('input', { data: text, inputType: 'insertText', bubbles: true, composed: true }))
+      await timersOfXterm()
+      expect(events.onInput.mock.calls).toEqual([[text]])
+    }
+  })
+
+  it('sends composed text once', async () => {
+    const text = '你好'
+    fireEvent.compositionStart(field())
+    fireEvent.keyDown(field(), { key: 'Process', code: 'KeyN', keyCode: 229 })
+    fireEvent.compositionUpdate(field(), { data: text })
+    field().value += text
+    const inserted = { data: text, inputType: 'insertCompositionText', bubbles: true, composed: true }
+    fireEvent(field(), new InputEvent('input', inserted))
+    await timersOfXterm()
+    expect(events.onInput).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(field(), { data: text })
+    await timersOfXterm()
+    expect(events.onInput.mock.calls).toEqual([[text]])
+  })
+
+  it('asks before several lines are pasted,unless the program takes them as one text', async () => {
     paste('ls')
     expect(events.onInput).toHaveBeenLastCalledWith('ls')
     paste('make\nrm -r build\n')

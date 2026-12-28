@@ -38,6 +38,7 @@ export type TerminalScreen = {
   find: (text: string, direction: 'next' | 'previous' | 'typing') => void
   endFind: () => void
   setTheme: (theme: Theme) => void
+  setScreenReader: (used: boolean) => void
   dispose: () => void
 }
 
@@ -77,8 +78,14 @@ export function safePaste(text: string): string {
   return text.replace(/[\x1b\x9b]/g, '')
 }
 
-export function createScreen(options: { platform: string; theme: Theme; size: TerminalSize; events: ScreenEvents }): TerminalScreen {
-  const { platform, size, events } = options
+export function createScreen(options: {
+  platform: string
+  theme: Theme
+  size: TerminalSize
+  screenReader: boolean
+  events: ScreenEvents
+}): TerminalScreen {
+  const { platform, size, screenReader, events } = options
   let { theme } = options
   let element: HTMLElement | null = null
   const linkKey = platform === 'darwin' ? 'Cmd' : 'Ctrl'
@@ -107,8 +114,9 @@ export function createScreen(options: { platform: string; theme: Theme; size: Te
     lineHeight: 1.35,
     scrollback: TERMINAL_SCROLLBACK,
     minimumContrastRatio: 4.5,
-    // Keeps the visible lines as text next to the drawn ones, and announces new output.
-    screenReaderMode: true,
+    // Keeps the visible lines as text next to the drawn ones, and announces new output. With it, xterm drops text that
+    // comes without a key, such as from the emoji panel or dictation, so it is on only for a screen reader.
+    screenReaderMode: screenReader,
     linkHandler: link,
     theme: xtermTheme(theme)
   })
@@ -204,6 +212,9 @@ export function createScreen(options: { platform: string; theme: Theme; size: Te
     setTheme: (next) => {
       theme = next
       terminal.options.theme = xtermTheme(next)
+    },
+    setScreenReader: (used) => {
+      terminal.options.screenReaderMode = used
     },
     dispose: () => {
       element?.removeEventListener('keydown', onKeyDown)

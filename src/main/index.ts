@@ -21,7 +21,7 @@ import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
 import { reopenWindowOnSecondInstance } from './second-instance'
-import { mayCloseTerminals, registerTerminalIpc } from './terminal-ipc'
+import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
 import { createTerminals } from './terminals'
 import { createThemes, type Themes } from './themes'
 import { createMainWindowOptions } from './window'
@@ -301,7 +301,11 @@ app.whenReady().then(() => {
     terminals,
     getWindow: () => mainWindow,
     getProject: () => host.getProject(),
-    openExternal: (url) => shell.openExternal(url)
+    openExternal: (url) => shell.openExternal(url),
+    screenReader: () => usesScreenReader(app)
+  })
+  app.on('accessibility-support-changed', () => {
+    broadcastToWindows(IPC_CHANNELS.terminalScreenReaderEvent, usesScreenReader(app))
   })
 
   createWindow()

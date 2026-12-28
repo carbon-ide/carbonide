@@ -200,6 +200,7 @@ describe('theme and settings', () => {
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', titleStatus: 'yes' },
+      terminal: { screenReader: 'yes' },
       permissionModes: {
         '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
@@ -217,6 +218,7 @@ describe('theme and settings', () => {
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { ...DEFAULT_SETTINGS.chat, lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
+      terminal: { screenReader: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
       delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
       panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } },

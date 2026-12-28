@@ -48,6 +48,7 @@ import {
   type SkillsRefusal,
   type SkillsResult
 } from '../shared/skills'
+import { readTerminalPreferences } from '../shared/terminal'
 import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { describeFiles, describePicked, removeOldAttachments, saveAttachment } from './attachments'
@@ -293,6 +294,7 @@ export function registerIpc(context: IpcContext): void {
     const { theme, chat, chatView, permissionMode, delegateApproval, hiddenSkills } = raw
     nextPatch.theme = parseThemeSettings(theme)
     nextPatch.composer = parseChatSettings(raw.composer)
+    nextPatch.terminal = readTerminalPreferences(raw.terminal)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       nextPatch.chat = parseChatPreferences(chat)

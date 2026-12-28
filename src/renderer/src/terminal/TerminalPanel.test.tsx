@@ -15,8 +15,8 @@ let stub: ReturnType<typeof stubTerminalApi>
 let api: CarbonideApi
 let user: UserEvent
 
-function Panel({ root = '/tmp/shop' }: { root?: string | null }): ReactElement {
-  const terminals = useTerminals(api, root, CARBONIDE_DARK, notice)
+function Panel({ root = '/tmp/shop', asked = false }: { root?: string | null; asked?: boolean }): ReactElement {
+  const terminals = useTerminals(api, root, CARBONIDE_DARK, asked, notice)
   return (
     <>
       <button type="button" onClick={() => terminals.start()}>
@@ -201,7 +201,29 @@ describe('terminal panel', () => {
     expect(stub.api.write).toHaveBeenCalledExactlyOnceWith('t1', 'make\rrm -r build\r')
   })
 
-  it('finds text in the output, and adds a selection to the chat only when asked', async () => {
+  it('has the text for a screen reader only while one is in use or the person asks for it', async () => {
+    const readable = (): number => document.querySelectorAll('.xterm-accessibility').length
+    const { rerender } = render(<Panel />)
+    await add()
+    expect(readable()).toBe(0)
+    stub.tellScreenReader(true)
+    expect(readable()).toBe(1)
+    await add()
+    expect(readable()).toBe(2)
+    stub.tellScreenReader(false)
+    expect(readable()).toBe(0)
+    rerender(<Panel asked />)
+    expect(readable()).toBe(2)
+  })
+
+  it('has the text for a screen reader that ran before the window opened', async () => {
+    stub.api.screenReader.mockResolvedValueOnce(true)
+    render(<Panel />)
+    await add()
+    expect(document.querySelectorAll('.xterm-accessibility')).toHaveLength(1)
+  })
+
+  it('finds text in the output,and adds a selection to the chat only when asked', async () => {
     render(<Panel />)
     await add()
     stub.emit({ type: 'output', id: 't1', text: 'build failed\r\n' })

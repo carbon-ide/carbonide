@@ -24,6 +24,19 @@ export type TerminalEvent =
   | { type: 'program'; id: string; program: string | null }
   | { type: 'exit'; id: string; code: number }
 
+export type TerminalPreferences = {
+  /** Reads the terminal to a screen reader also when the system does not say that one is in use, as on Linux. */
+  screenReader: boolean
+}
+
+export const DEFAULT_TERMINAL_PREFERENCES: TerminalPreferences = { screenReader: false }
+
+/** Keeps the fields that are valid. */
+export function readTerminalPreferences(value: unknown): Partial<TerminalPreferences> {
+  const { screenReader } = (value && typeof value === 'object' ? value : {}) as Partial<TerminalPreferences>
+  return typeof screenReader === 'boolean' ? { screenReader } : {}
+}
+
 export type TerminalApi = {
   /** Starts the shell of the person in the open project. */
   open: (root: string, size: TerminalSize) => Promise<TerminalStart>
@@ -37,6 +50,9 @@ export type TerminalApi = {
   /** Opens a page in the browser. False for anything but http and https. */
   openLink: (url: string) => Promise<boolean>
   onEvent: (listener: (event: TerminalEvent) => void) => () => void
+  /** Whether the system says that a screen reader is in use. Linux never says so. */
+  screenReader: () => Promise<boolean>
+  onScreenReader: (listener: (used: boolean) => void) => () => void
 }
 
 function isCells(value: unknown): value is number {

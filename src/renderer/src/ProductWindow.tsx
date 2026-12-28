@@ -667,7 +667,13 @@ export function ProductWindow(): ReactElement {
   const toStop = threads && manager ? threadToStop(threads.state) : null
   const showChat = (): void => openPanel('right', true)
 
-  const terminals = useTerminals(api, projectRoot, themes?.active ?? CARBONIDE_DARK, pushLine)
+  const terminals = useTerminals(
+    api,
+    projectRoot,
+    themes?.active ?? CARBONIDE_DARK,
+    settings.terminal.screenReader,
+    pushLine
+  )
   const terminalShown = bottom.open && bottomTab === 'terminal'
   /** Where the keyboard was before the terminal took it. */
   const beforeTerminal = useRef<Element | null>(null)
@@ -1244,6 +1250,12 @@ export function ProductWindow(): ReactElement {
             onChange={(event) => saveSettings({ chatView: { announceSteps: event.target.checked } })}
           >
             Read the current step to a screen reader
+          </Checkbox>
+          <Checkbox
+            checked={settings.terminal.screenReader}
+            onChange={(event) => saveSettings({ terminal: { screenReader: event.target.checked } })}
+          >
+            Read the terminal to a screen reader
           </Checkbox>
           <Checkbox
             checked={settings.chatView.titleStatus}
