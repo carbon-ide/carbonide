@@ -1,6 +1,7 @@
 import { fireEvent } from '@testing-library/react'
+import { FitAddon } from '@xterm/addon-fit'
 import { afterEach, beforeEach, describe, expect, it, vi, type Mocked } from 'vitest'
-import { DEFAULT_TERMINAL_SIZE, MAX_TERMINAL_INPUT } from '../../../shared/terminal'
+import { DEFAULT_TERMINAL_SIZE, isTerminalSize, MAX_TERMINAL_INPUT } from '../../../shared/terminal'
 import { CARBONIDE_DARK, CARBONIDE_LIGHT } from '../../../shared/themes'
 import { createScreen, hasSeveralLines, safePaste, type ScreenEvents, type TerminalScreen } from './screen'
 import { stubDisplay } from './terminal.fixtures'
@@ -133,6 +134,23 @@ describe('terminal screen', () => {
   it('sends a long paste in parts that the main process takes', () => {
     screen.paste('x'.repeat(MAX_TERMINAL_INPUT + 5))
     expect(events.onInput.mock.calls.map(([text]) => text.length)).toEqual([MAX_TERMINAL_INPUT, 5])
+  })
+
+  it('does not split an emoji between two parts of a long paste', () => {
+    const text = `${'x'.repeat(MAX_TERMINAL_INPUT - 1)}😀y`
+    screen.paste(text)
+    const parts = events.onInput.mock.calls.map(([part]) => part)
+    expect(parts.map((part) => part.length)).toEqual([MAX_TERMINAL_INPUT - 1, 3])
+    expect(parts.join('')).toBe(text)
+  })
+
+  it('never takes a size that the main process refuses', () => {
+    const wanted = vi.spyOn(FitAddon.prototype, 'proposeDimensions').mockReturnValue({ cols: 1400, rows: 30 })
+    Object.defineProperties(element, { clientWidth: { value: 9000 }, clientHeight: { value: 500 } })
+    screen.fit()
+    wanted.mockRestore()
+    expect(events.onSize).toHaveBeenCalledExactlyOnceWith({ cols: 1000, rows: 30 })
+    expect(isTerminalSize(events.onSize.mock.lastCall?.[0])).toBe(true)
   })
 
   it('takes the colors of another theme and the font that the page has by then', () => {

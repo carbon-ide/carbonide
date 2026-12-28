@@ -10,7 +10,8 @@ export const TERMINAL_SCROLLBACK = 10_000
 export const MAX_TERMINALS = 20
 /** The most characters that one message can type. The window splits a longer paste. */
 export const MAX_TERMINAL_INPUT = 64 * 1024
-const MAX_CELLS = 1000
+/** The most columns, and the most rows, that a terminal can have. */
+export const MAX_CELLS = 1000
 const MAX_LINK_LENGTH = 8192
 
 export type TerminalStart = { ok: true; id: string } | { ok: false; error: string }

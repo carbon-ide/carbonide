@@ -3,7 +3,13 @@ import { SearchAddon, type ISearchOptions } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Terminal, type ITheme } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import { MAX_TERMINAL_INPUT, TERMINAL_SCROLLBACK, webLink, type TerminalSize } from '../../../shared/terminal'
+import {
+  MAX_CELLS,
+  MAX_TERMINAL_INPUT,
+  TERMINAL_SCROLLBACK,
+  webLink,
+  type TerminalSize
+} from '../../../shared/terminal'
 import { TERMINAL_COLORS, terminalColors, type Theme } from '../../../shared/themes'
 import { keyOwner } from './keys'
 
@@ -160,8 +166,15 @@ export function createScreen(options: {
     return false
   })
   terminal.onData((text) => {
-    for (let start = 0; start < text.length; start += MAX_TERMINAL_INPUT) {
-      events.onInput(text.slice(start, start + MAX_TERMINAL_INPUT))
+    let start = 0
+    while (start < text.length) {
+      let end = start + MAX_TERMINAL_INPUT
+      // An emoji is two characters here, and half of one cannot be sent.
+      if (end < text.length && /[\uD800-\uDBFF]/.test(text.charAt(end - 1))) {
+        end -= 1
+      }
+      events.onInput(text.slice(start, end))
+      start = end
     }
   })
   terminal.onResize(({ cols, rows }) => events.onSize({ cols, rows }))
@@ -188,7 +201,8 @@ export function createScreen(options: {
   const fit = (): void => {
     const wanted = element && element.clientWidth > 0 && element.clientHeight > 0 ? fitter.proposeDimensions() : undefined
     if (wanted && Number.isFinite(wanted.cols) && Number.isFinite(wanted.rows)) {
-      fitter.fit()
+      // The main process refuses a larger size.
+      terminal.resize(Math.min(wanted.cols, MAX_CELLS), Math.min(wanted.rows, MAX_CELLS))
     }
   }
 
