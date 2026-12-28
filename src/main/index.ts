@@ -20,6 +20,8 @@ import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } 
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { readSettings, updateSettings } from './persist'
+import { createQuit } from './quit'
+import { createRunningPrograms } from './running-programs'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
 import { createTerminals } from './terminals'
@@ -54,14 +56,29 @@ function themes(): Themes {
   return openThemes
 }
 
-let quitting = false
+const runningPrograms = createRunningPrograms({
+  terminals: { count: () => terminals.count(), closeAll: () => terminals.closeAll() },
+  ask: () => mayCloseTerminals(terminals, mainWindow, APP_NAME),
+  isQuitting: () => quit.isQuitting(),
+  endsWithWindow: shouldQuitOnAllWindowsClosed(process.platform),
+  quit: () => app.quit()
+})
+const quit = createQuit({
+  mayQuit: runningPrograms.mayQuit,
+  stop: () => {
+    void openThemes?.close()
+    return Promise.allSettled([host.stop(), terminals.closeAll()])
+  },
+  quit: () => app.quit()
+})
+
 let relaunching = false
 
 function reopenWindow(): void {
   reopenWindowOnSecondInstance({
     getWindow: () => mainWindow,
     createWindow,
-    isQuitting: () => quitting,
+    isQuitting: quit.isQuitting,
     relaunch: () => {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
@@ -93,23 +110,6 @@ const terminals = createTerminals({
   onNotice: (text) => broadcastToWindows(IPC_CHANNELS.hostNotice, text),
   titleKey: () => readSettings(app.getPath('userData')).chat.titles.keyVariable
 })
-
-let asking: Promise<boolean> | null = null
-
-/** Asks about running programs, and closes the terminals after a yes. One question answers all who ask meanwhile. */
-function closeTerminals(): Promise<boolean> {
-  asking ??= mayCloseTerminals(terminals, mainWindow, APP_NAME)
-    .then(async (allowed) => {
-      if (allowed) {
-        await terminals.closeAll()
-      }
-      return allowed
-    })
-    .finally(() => {
-      asking = null
-    })
-  return asking
-}
 
 const cipher: SecretCipher = {
   // Without a keychain, Electron on Linux uses a password that everybody knows.
@@ -200,16 +200,8 @@ function createWindow(): void {
 
   const window = mainWindow
   mainWindow.on('close', (event) => {
-    if (terminals.count() > 0) {
-      event.preventDefault()
-      void closeTerminals().then((closed) => {
-        if (closed && !window.isDestroyed()) {
-          window.close()
-        }
-      })
-      return
-    }
-    if (mainWindow) {
+    runningPrograms.onClose(event, window)
+    if (mainWindow && !event.defaultPrevented) {
       persistBounds(mainWindow)
     }
   })
@@ -324,28 +316,4 @@ app.on('window-all-closed', () => {
   }
 })
 
-let hostStopped = false
-
-app.on('before-quit', (event) => {
-  if (terminals.count() > 0) {
-    // This comes before anything is stopped, because the answer can be no.
-    event.preventDefault()
-    void closeTerminals().then((closed) => {
-      if (closed) {
-        app.quit()
-      }
-    })
-    return
-  }
-  quitting = true
-  if (hostStopped) {
-    return
-  }
-  // Wait for the host, so an agent does not keep editing after the app is gone.
-  event.preventDefault()
-  void openThemes?.close()
-  void host.stop().finally(() => {
-    hostStopped = true
-    app.quit()
-  })
-})
+app.on('before-quit', quit.beforeQuit)
