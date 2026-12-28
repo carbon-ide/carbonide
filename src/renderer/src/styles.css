@@ -4245,6 +4245,7 @@ body,
 .map-card--open .map-card__brief {
   display: flex;
   gap: 8px;
+  box-sizing: border-box;
   height: 27px;
   padding-right: 32px;
 }

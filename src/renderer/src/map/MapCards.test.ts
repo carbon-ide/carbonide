@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { openHeight } from './MapCards'
 
@@ -10,6 +13,18 @@ describe('the height of an open card', () => {
       expect(roomForRows(openHeight(rows, false, false))).toBeGreaterThanOrEqual(rows * 24 + 15)
     }
     expect(roomForRows(openHeight(5, false, true))).toBeGreaterThanOrEqual(6 * 24 + 15)
+  })
+
+  it('counts the brief together with the space above its text', () => {
+    const style = document.createElement('style')
+    // The tests run from the root of the repository.
+    style.textContent = readFileSync(join(process.cwd(), 'src/renderer/src/styles.css'), 'utf8').replace(/@import[^;]*;/, '')
+    document.head.append(style)
+    document.body.innerHTML = '<article class="map-card map-card--open"><div class="map-card__brief"></div></article>'
+    const { boxSizing, height } = getComputedStyle(document.querySelector('.map-card__brief')!)
+    style.remove()
+    document.body.innerHTML = ''
+    expect([boxSizing, height]).toEqual(['border-box', '27px'])
   })
 
   it('stops growing at the limit, so a longer diff scrolls', () => {
