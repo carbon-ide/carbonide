@@ -1,14 +1,15 @@
 import { createHash } from 'node:crypto'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { devNull } from 'node:os'
-import { join, posix } from 'node:path'
+import { basename, join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import { startCopyRoot } from './accept'
 import type { RunWorkspace } from './agent-runs'
 import { endOf, quotedPath, refuseHooks, repositoryArgs, type Checkpoints } from './checkpoints'
-import { probeContainedFile } from './contained-file'
+import { readContainedBytes, type ContainedBytes } from './contained-file'
 import { hashRegularFile, RUN_SKIP_DIRS } from './run-files'
-import { git, gitUntrimmed } from './run-git'
+import { git, gitUntrimmed, type GitResult } from './run-git'
 
 const TIMEOUT_MS = 60_000
 const MAX_COMMITS = 50
@@ -260,12 +261,45 @@ function emptyTree(run: RunWorkspace): string {
   return made.stdout
 }
 
+/** Compares copies of what was read, because git would open the paths again and they can lead somewhere else by then. */
+function diffCopies(run: RunWorkspace, name: string, sides: ContainedBytes[], hideWhitespace: boolean): GitResult {
+  const folder = mkdtempSync(join(run.runDir, 'diff-'))
+  try {
+    const files = sides.map((side, index) => {
+      if (side.status !== 'ok') {
+        return devNull
+      }
+      mkdirSync(join(folder, String(index)))
+      // The name stays, because the user's own settings for git can depend on it.
+      const file = join(folder, String(index), name)
+      // Git only looks at whether the owner can run the file.
+      writeFileSync(file, side.bytes, { flag: 'wx', mode: side.mode & 0o100 ? 0o700 : 0o600 })
+      return file
+    })
+    return gitUntrimmed(
+      // Outside the project, so its settings for git do not count.
+      run.runDir,
+      [
+        'diff',
+        '--no-index',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        ...(hideWhitespace ? ['--ignore-all-space'] : []),
+        '--',
+        ...files
+      ],
+      TIMEOUT_MS
+    )
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
 /** Compares one file with the copy that was made of it when the run started. Accept compares with the same copy. */
 function diffFile(run: RunWorkspace, path: string, hideWhitespace: boolean): DiffFile[] {
-  const side = (root: string) => {
-    const file = join(root, path)
-    return { file, status: probeContainedFile(root, file, { maxBytes: MAX_FILE_BYTES, refuseLink: true }).status }
-  }
+  const side = (root: string): ContainedBytes =>
+    readContainedBytes(root, join(root, path), { maxBytes: MAX_FILE_BYTES, refuseLink: true })
   const start = side(startCopyRoot(run.runDir))
   const now = side(run.cwd)
   if (start.status === 'missing' && now.status === 'missing') {
@@ -279,22 +313,7 @@ function diffFile(run: RunWorkspace, path: string, hideWhitespace: boolean): Dif
   if (start.status === 'unreadable' || now.status === 'unreadable') {
     return [{ ...file, note: 'This file cannot be compared.' }]
   }
-  const compared = gitUntrimmed(
-    // Outside the project, so its settings for git do not count.
-    run.runDir,
-    [
-      'diff',
-      '--no-index',
-      '--no-color',
-      '--no-ext-diff',
-      '--no-textconv',
-      ...(hideWhitespace ? ['--ignore-all-space'] : []),
-      '--',
-      start.status === 'ok' ? start.file : devNull,
-      now.status === 'ok' ? now.file : devNull
-    ],
-    TIMEOUT_MS
-  )
+  const compared = diffCopies(run, basename(path), [start, now], hideWhitespace)
   // Git ends with 1 when the files differ.
   if (compared.status !== 0 && compared.status !== 1) {
     throw new Error(compared.stderr || 'The changes could not be read.')
