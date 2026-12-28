@@ -225,7 +225,7 @@ export function linesText(from: number, to: number): string {
   return from === to ? `line ${from}` : `lines ${from} to ${to}`
 }
 
-/** More code than this is only named, because the agent can read the file itself. */
+/** More code than this is only named, because the agent can read the file itself. It may not find the version of a run. */
 const MAX_QUOTED_CODE = 10_000
 
 /** Some lines of a file, with their code as the user sees it. `version` says which one it is, if it is not the project's. */
@@ -234,12 +234,15 @@ export function linesChip(path: string, from: number, code: string[], version?: 
   const lines = linesText(from, to)
   const about = `About ${lines} of ${path}${version ? ` in the version of ${version}` : ''}`
   const quoted = code.map((line, index) => `${from + index}: ${line}`).join('\n')
+  const leftOut = version
+    ? ' The lines are too long for this message and were left out. The file that you can read may be another version.'
+    : ''
   return {
     id: `lines:${path}:${from}-${to}`,
     kind: 'file',
     label: `${path.split('/').at(-1)} ${lines}`,
     path,
-    text: quoted.length > MAX_QUOTED_CODE ? `${about}.` : `${about}:\n${quoted}`
+    text: quoted.length > MAX_QUOTED_CODE ? `${about}.${leftOut}` : `${about}:\n${quoted}`
   }
 }
 
