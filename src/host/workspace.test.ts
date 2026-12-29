@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { WorkspaceCall, WorkspaceMethod, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
 import { canCreateSymlink, initGitProject, writeNextFiles } from './agent-runs.fixtures'
@@ -112,6 +112,39 @@ describe.skipIf(!canCreateSymlink())('a link in the copy of a run', () => {
     ] as const) {
       expect(call('read', { runId, path })).toMatchObject({ ok: true, file: { path, text } })
     }
+  })
+
+  it('with .. behind another link leads to the same file as on the disk', () => {
+    const { runId, cwd, call } = openWorkspace(initGitProject('one'))
+    mkdirSync(join(cwd, 'deep/inner'), { recursive: true })
+    writeFileSync(join(cwd, 'target.txt'), 'wrong\n')
+    writeFileSync(join(cwd, 'deep/target.txt'), 'right\n')
+    symlinkSync('deep/inner', join(cwd, 'd'))
+    symlinkSync('d/../target.txt', join(cwd, 'relative.txt'))
+    symlinkSync(`${cwd}/d/../target.txt`, join(cwd, 'absolute.txt'))
+    symlinkSync('d/../../package.json', join(cwd, 'up.json'))
+    symlinkSync('app/page.tsx/../page.tsx', join(cwd, 'behind-file.tsx'))
+    symlinkSync('d/../../../../outside.txt', join(cwd, 'outside.txt'))
+    for (const path of ['relative.txt', 'absolute.txt', 'up.json']) {
+      const text = readFileSync(join(cwd, path), 'utf8')
+      expect(call('read', { runId, path })).toMatchObject({ ok: true, file: { path, text } })
+    }
+    expect(readFileSync(join(cwd, 'relative.txt'), 'utf8')).toBe('right\n')
+    expect(call('read', { runId, path: 'behind-file.tsx' })).toMatchObject({ ok: false, missing: true })
+    expect(call('read', { runId, path: 'outside.txt' })).toMatchObject({
+      error: expect.stringContaining('outside the workspace')
+    })
+  })
+
+  it('that leaves the copy and comes back is followed only while each step is known', () => {
+    const { runId, cwd, call } = openWorkspace(initGitProject('one'))
+    symlinkSync(`../../${runId}/${basename(cwd)}/package.json`, join(cwd, 'back.json'))
+    // Nothing looks outside, so nobody knows where a step back from this folder leads.
+    symlinkSync(`../../elsewhere/../${runId}/${basename(cwd)}/package.json`, join(cwd, 'unknown.json'))
+    expect(call('read', { runId, path: 'back.json' })).toMatchObject({ ok: true, file: { path: 'back.json' } })
+    expect(call('read', { runId, path: 'unknown.json' })).toMatchObject({
+      error: expect.stringContaining('outside the workspace')
+    })
   })
 
   it('that leads to itself is refused, and one to a missing file says so', () => {

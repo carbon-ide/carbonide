@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useLayoutEffect, useState } from 'react'
 import { act, createEvent, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -73,10 +73,15 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
   const onOpenRecent = vi.fn(async (_path: string) => undefined)
   const onRecents = vi.fn()
   let preferences = OPUS
+  let firstFocus: Element | null = null
   function Window() {
     const [chatPreferences, setPreferences] = useState(OPUS)
     const [error, setError] = useState<string | null>(null)
     preferences = chatPreferences
+    // Runs in the commit that puts the screen on the page, before any useEffect.
+    useLayoutEffect(() => {
+      firstFocus = document.activeElement
+    }, [])
     const agents = useAgentList(chat, true)
     // Stays the same between renders, as in the window.
     const [showOpened] = useState(() => async (result: ProjectOpenResult, first?: unknown): Promise<void> => {
@@ -113,6 +118,7 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
     onOpenRecent,
     onRecents,
     preferences: () => preferences,
+    firstFocus: () => firstFocus,
     user: userEvent.setup()
   }
 }
@@ -124,6 +130,11 @@ const button = (name: string): HTMLElement => screen.getByRole('button', { name 
 afterEach(() => vi.useRealTimers())
 
 describe('a new project', () => {
+  it('has the focus in the message field as soon as the field is on the page', () => {
+    const { firstFocus } = setup()
+    expect(firstFocus()).toBe(message())
+  })
+
   it('shows the exact folder first, and then creates it with the message and the choice', async () => {
     const { user, start, onOpened } = setup()
     expect(message()).toHaveFocus()

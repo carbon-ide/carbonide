@@ -47,6 +47,16 @@ describe('createBriefMarks', () => {
     expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
   })
 
+  it.each([-3_600_000, 3_600_000])('waits as long when the clock of the computer is moved by %i ms', (shift) => {
+    marked([place('a.ts', 'current')])
+    marks.filesChanged(['a.ts'])
+    marked([place('a.ts', 'stale')])
+    vi.setSystemTime(Date.now() + shift)
+    expect(marks.update([place('a.ts', 'stale')], GIT)).toEqual({ marked: new Set(), wait: QUIET })
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
+  })
+
   it('leaves briefs alone that were missing all along, until something happens to them', () => {
     const missing = ['edited.ts', 'untouched.ts'].map((path) => place(path, 'missing'))
     expect(marks.update(missing, GIT).wait).toBeNull()

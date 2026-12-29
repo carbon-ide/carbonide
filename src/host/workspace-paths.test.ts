@@ -111,7 +111,9 @@ describe('a path on Windows', () => {
       ['the whole copy', RUN, '//host/share'],
       ['a folder on another drive', `${RUN}\\app`, 'D:\\host'],
       ['a folder next to the copy', `${RUN}\\app`, '..\\..\\host'],
-      ['a folder that has the copy in it', `${RUN}\\app`, '..\\..']
+      ['a folder that has the copy in it', `${RUN}\\app`, '..\\..'],
+      ['a folder behind a step back', `${RUN}\\app`, 'lib\\..\\..\\..\\host\\..\\host'],
+      ['a folder on another drive without its root', `${RUN}\\app`, 'D:host']
     ])('is refused without a look at the target: %s', (_name, link, target) => {
       links.set(link, target)
       expect(readInRun()).toMatchObject({ ok: false, error: expect.stringContaining('link') })

@@ -3,10 +3,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { DiffScope } from '../shared/workspace'
 import { canCreateSymlink, git, initGitProject } from './agent-runs.fixtures'
 import { createCheckpoints, endOf } from './checkpoints'
-import { openCheckpoints } from './checkpoints.fixtures'
+import { changesIn, commitFiles, openCheckpoints } from './checkpoints.fixtures'
 import { readDiff, readHistory } from './run-diffs'
 import { hashRegularFile } from './run-files'
 
@@ -30,12 +29,6 @@ describe('the changes of a turn', () => {
     expect([changed('first'), changed('second'), changed('third')]).toEqual([['one.txt'], ['two.txt'], ['three.txt']])
   })
 })
-
-/** The kind and the path of each change in one comparison. */
-function changesIn({ workspace, checkpoints }: ReturnType<typeof openCheckpoints>, scope: DiffScope): string[] {
-  const diff = readDiff(workspace(), checkpoints, scope)
-  return diff.ok ? diff.files.map(({ path, status }) => `${status} ${path}`) : [diff.error]
-}
 
 describe('the changes of one file since the run started', () => {
   it.each(['a git project', 'a folder without git'])('are what Accept takes in %s', (kind) => {
@@ -70,14 +63,50 @@ describe('the changes of one file since the run started', () => {
   })
 })
 
-function commitFiles(project: string, files: Record<string, string>): void {
-  for (const [path, text] of Object.entries(files)) {
-    mkdirSync(join(project, path, '..'), { recursive: true })
-    writeFileSync(join(project, path), text)
+describe('a turn whose end could not be saved', () => {
+  const turn = { type: 'turn', checkpointId: 'first' } as const
+
+  /** A run after its first turn, and the lock that keeps git from writing the end of that turn. */
+  function openTurn() {
+    const project = initGitProject('one')
+    const opened = openCheckpoints(project)
+    const { id, cwd, workspace, checkpoints } = opened
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    writeFileSync(join(cwd, 'mine.txt'), 'x\n')
+    const lock = join(project, `.git/refs/carbonide/checkpoints/${id}/${endOf('first')}.lock`)
+    return { ...opened, project, lock }
   }
-  git(project, ['add', '.'])
-  git(project, ['commit', '--quiet', '-m', 'files'])
-}
+
+  it('still ends where it did when git could not write the reference', () => {
+    const opened = openTurn()
+    const { cwd, workspace, checkpoints, lock } = opened
+    writeFileSync(lock, '')
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    writeFileSync(join(cwd, 'later.txt'), 'x\n')
+    expect(changesIn(opened, turn)).toEqual(['added mine.txt'])
+    // The next message does not become its end, and neither does a restart.
+    const restarted = { ...opened, checkpoints: createCheckpoints() }
+    expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(changesIn(restarted, turn)).toEqual(['added mine.txt'])
+    rmSync(lock)
+    expect(changesIn(restarted, turn)).toEqual(['added mine.txt'])
+    expect(checkpoints.commit(workspace(), endOf('first'))).not.toBeNull()
+  })
+
+  it('says so when nothing of the end could be saved', () => {
+    const opened = openTurn()
+    const { project, cwd, workspace, checkpoints } = opened
+    git(project, ['config', 'hook.demo.event', 'post-index-change'])
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    git(project, ['config', '--remove-section', 'hook.demo'])
+    writeFileSync(join(cwd, 'later.txt'), 'x\n')
+    const lost = [expect.stringContaining('The end of this turn could not be saved')]
+    expect(changesIn(opened, turn)).toEqual(lost)
+    const restarted = { ...opened, checkpoints: createCheckpoints() }
+    expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(changesIn(restarted, turn)).toEqual(lost)
+  })
+})
 
 describe('a new rule that ignores files', () => {
   it('does not make the ones that are still there look deleted', () => {
@@ -172,6 +201,112 @@ describe('the changes since a commit', () => {
     expect(changesIn(opened, { type: 'branch', base: 'main' })).toEqual(['added new.txt'])
   })
 
+  it('start at the branch that was picked when a remote has one with the same short name', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    git(project, ['update-ref', 'refs/remotes/origin/main', 'HEAD'])
+    commitFiles(project, { 'later.txt': 'x\n' })
+    git(project, ['update-ref', 'refs/heads/origin/main', 'HEAD'])
+    const opened = openCheckpoints(project)
+    const history = readHistory(opened.workspace())
+    const names = ['refs/heads/origin/main', 'refs/remotes/origin/main']
+    expect(history).toMatchObject({ bases: expect.arrayContaining(['main', ...names]), base: names[1] })
+    expect(changesIn(opened, { type: 'branch', base: names[0] })).toEqual([])
+    expect(changesIn(opened, { type: 'branch', base: names[1] })).toEqual(['added later.txt'])
+    expect(changesIn(opened, { type: 'branch' })).toEqual(['added later.txt'])
+
+    // The short name of this branch is the full name of another one.
+    git(project, ['update-ref', 'refs/heads/refs/heads/origin/main', 'HEAD^'])
+    const more = readHistory(opened.workspace())
+    expect(more).toMatchObject({ bases: expect.arrayContaining([...names, 'refs/heads/refs/heads/origin/main']) })
+    expect(changesIn(opened, { type: 'branch', base: names[0] })).toEqual([])
+  })
+
+  it('have the files where only the newline at the end changed', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'cut.txt': 'a\nb\n', 'grown.txt': 'a\nb', 'tool.sh': 'a\nb', 'windows.txt': 'a\nb\n' })
+    const opened = openCheckpoints(project)
+    writeFileSync(join(opened.cwd, 'cut.txt'), 'a\nb')
+    writeFileSync(join(opened.cwd, 'grown.txt'), 'a\nb\n')
+    writeFileSync(join(opened.cwd, 'tool.sh'), 'a\nb\n')
+    chmodSync(join(opened.cwd, 'tool.sh'), 0o755)
+    writeFileSync(join(opened.cwd, 'windows.txt'), 'a\r\nb')
+    for (const scope of [{ type: 'uncommitted' }, { type: 'branch', base: 'main' }] as const) {
+      const diff = readDiff(opened.workspace(), opened.checkpoints, scope)
+      const hunk = (end: string[]): string => ['@@ -1,2 +1,2 @@', ' a', ...end].join('\n')
+      const noNewline = '\\ No newline at end of file'
+      const grown = { added: 1, removed: 1, patch: hunk(['-b', noNewline, '+b']) }
+      expect(diff.ok && diff.files).toMatchObject([
+        { path: 'cut.txt', patch: hunk(['-b', '+b', noNewline]) },
+        { path: 'grown.txt', ...grown },
+        { path: 'tool.sh', ...grown },
+        { path: 'windows.txt', patch: null, note: 'Only the newline at the end of the file changed.' }
+      ])
+    }
+  })
+
+  it('have the lines that moved when the newline at the end changed too', () => {
+    const project = initGitProject('one')
+    commitFiles(project, { 'moved.txt': 'a\nb\n' })
+    const opened = openCheckpoints(project)
+    writeFileSync(join(opened.cwd, 'moved.txt'), 'b\r\na')
+    const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+    expect(diff.ok && diff.files).toMatchObject([{ path: 'moved.txt', added: 1, removed: 1, note: null }])
+  })
+
+  it('have the permissions that were committed when git ignores the ones on the disk', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'tool.sh': 'a\n', 'other.sh': 'a\n' })
+    git(project, ['config', 'core.fileMode', 'false'])
+    const opened = openCheckpoints(project)
+    git(opened.cwd, ['update-index', '--chmod=+x', 'tool.sh'])
+    git(opened.cwd, ['commit', '--quiet', '-m', 'mode'])
+    chmodSync(join(opened.cwd, 'other.sh'), 0o755)
+    for (const mode of [0o644, 0o755]) {
+      chmodSync(join(opened.cwd, 'tool.sh'), mode)
+      expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
+      const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'branch', base: 'main' })
+      expect(diff.ok && diff.files).toMatchObject([{ path: 'tool.sh', note: 'Only the permissions changed.' }])
+    }
+  })
+
+  it('leave out only the text that is too large', { timeout: 120_000 }, () => {
+    const opened = openCheckpoints(initGitProject('one'))
+    const megabyte = `${'x'.repeat(1023)}\n`.repeat(1024)
+    // Git's output for the first one alone would be larger than what is read from it.
+    writeFileSync(join(opened.cwd, 'huge.txt'), Buffer.alloc(260 * megabyte.length, megabyte))
+    writeFileSync(join(opened.cwd, 'large-1.txt'), Buffer.alloc(40 * megabyte.length, megabyte))
+    writeFileSync(join(opened.cwd, 'large-2.txt'), Buffer.alloc(40 * megabyte.length, megabyte))
+    writeFileSync(join(opened.cwd, 'small.txt'), 'x\n')
+    const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+    const tooLarge = { patch: null, note: 'This change is too large to show.' }
+    expect(diff.ok && diff.files).toMatchObject([
+      { path: 'huge.txt', ...tooLarge },
+      { path: 'large-1.txt', ...tooLarge },
+      { path: 'large-2.txt', ...tooLarge },
+      { path: 'small.txt', patch: '@@ -0,0 +1 @@\n+x' }
+    ])
+  })
+
+  it('show patches only up to a total length, and still count the lines of the other files', () => {
+    const opened = openCheckpoints(initGitProject('one'))
+    const names = Array.from({ length: 24 }, (_, index) => `file-${String(index).padStart(2, '0')}.txt`)
+    for (const name of names) {
+      writeFileSync(join(opened.cwd, name), `${'x'.repeat(899)}\n`.repeat(1000))
+    }
+    writeFileSync(join(opened.cwd, 'last.txt'), 'x\n')
+    const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+    const files = diff.ok ? diff.files : []
+    expect(files.map(({ path, added }) => [path, added])).toEqual([...names.map((name) => [name, 1000]), ['last.txt', 1]])
+    // Each patch has a little more than 900,000 characters, and all of them together can have 20 million.
+    expect(files.map(({ patch }) => patch !== null)).toEqual(files.map((_, index) => index < 22))
+    expect(new Set(files.slice(22).map(({ note }) => note))).toEqual(
+      new Set(['There are too many changes to show this one.'])
+    )
+  })
+
   it('do not have a change of only line endings, and the changes of the turn do', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
@@ -210,6 +345,24 @@ describe('the changes since a commit', () => {
     // Git does run the filter for a plain command, so the test proves something.
     git(opened.cwd, ['hash-object', 'app/page.tsx'])
     expect(existsSync(ran)).toBe(true)
+  })
+
+  it.skipIf(process.platform === 'win32')('say that only the permissions of a large git-lfs file changed', () => {
+    const project = initGitProject('one')
+    const content = Buffer.alloc(65 * 1024 * 1024, 'x')
+    const hash = createHash('sha256').update(content).digest('hex')
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+    writeFileSync(join(project, '.gitattributes'), '*.bin filter=lfs -text\n')
+    writeFileSync(join(project, 'large.bin'), pointer)
+    // Without git-lfs, git commits the pointer as it is.
+    const off = ['process=', 'clean=', 'smudge=', 'required=false'].flatMap((setting) => ['-c', `filter.lfs.${setting}`])
+    git(project, [...off, 'add', '.'])
+    git(project, [...off, 'commit', '--quiet', '-m', 'large'])
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    writeFileSync(join(cwd, 'large.bin'), content)
+    chmodSync(join(cwd, 'large.bin'), 0o755)
+    const diff = readDiff(workspace(), checkpoints, { type: 'uncommitted' })
+    expect(diff.ok && diff.files).toMatchObject([{ path: 'large.bin', note: 'Only the permissions changed.' }])
   })
 
   it('have a downloaded git-lfs file only when its content or its permissions changed', () => {

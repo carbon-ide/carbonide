@@ -114,10 +114,13 @@ export function parseCsv(text: string, maxRows = Infinity): string[][] {
   let row: string[] = []
   let field = ''
   let quoted = false
+  /** Also set by a quoted field without text, so the row is there although it looks empty. */
+  let started = false
   const endRow = (): void => {
     rows.push([...row, field])
     row = []
     field = ''
+    started = false
   }
   for (let at = 0; at < text.length && rows.length < maxRows; at += 1) {
     const char = text[at]
@@ -132,6 +135,7 @@ export function parseCsv(text: string, maxRows = Infinity): string[][] {
       }
     } else if (char === '"' && field === '') {
       quoted = true
+      started = true
     } else if (char === ',') {
       row.push(field)
       field = ''
@@ -141,7 +145,7 @@ export function parseCsv(text: string, maxRows = Infinity): string[][] {
       field += char
     }
   }
-  if (rows.length < maxRows && (field !== '' || row.length > 0)) {
+  if (rows.length < maxRows && (started || field !== '' || row.length > 0)) {
     endRow()
   }
   return rows
