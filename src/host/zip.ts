@@ -7,6 +7,8 @@ const ENTRY_LENGTH = 46
 const MAX_COMMENT = 0xffff
 const UTF8_FLAG = 0x0800
 export const MAX_ZIP_ENTRIES = 5000
+/** A made-up archive can have thousands of end records, and each one can lead to a directory that breaks off late. */
+const MAX_READ_ENTRIES = 10 * MAX_ZIP_ENTRIES
 
 /** The upper half of CP437, which ZIP uses for every name without the UTF-8 flag. The lower half is ASCII. */
 const CP437 =
@@ -30,8 +32,9 @@ export function readZipEntries(zip: Buffer): ZipEntry[] | null {
   // The comment is the last thing in an archive, and it can have the bytes of an end record in it. The real record comes
   // before it and has its exact length. Without such a record, there are other bytes after the archive.
   const exact = ends.filter((end) => end + END_LENGTH + zip.readUInt16LE(end + 20) === zip.length)
-  for (const end of [...exact, ...ends.reverse()]) {
-    const entries = readDirectory(zip, end)
+  const budget = { entries: MAX_READ_ENTRIES }
+  for (const end of new Set([...exact, ...ends.reverse()])) {
+    const entries = readDirectory(zip, end, budget)
     if (entries) {
       return entries
     }
@@ -39,7 +42,8 @@ export function readZipEntries(zip: Buffer): ZipEntry[] | null {
   return null
 }
 
-function readDirectory(zip: Buffer, end: number): ZipEntry[] | null {
+/** Null when there is no whole directory for this end record, or when the budget is used up. */
+function readDirectory(zip: Buffer, end: number, budget: { entries: number }): ZipEntry[] | null {
   const count = zip.readUInt16LE(end + 10)
   const size = zip.readUInt32LE(end + 12)
   let offset = zip.readUInt32LE(end + 16)
@@ -51,9 +55,10 @@ function readDirectory(zip: Buffer, end: number): ZipEntry[] | null {
   }
   const entries: ZipEntry[] = []
   for (let index = 0; index < count && entries.length < MAX_ZIP_ENTRIES; index += 1) {
-    if (offset + ENTRY_LENGTH > limit || zip.readUInt32LE(offset) !== ENTRY_SIGNATURE) {
+    if (budget.entries === 0 || offset + ENTRY_LENGTH > limit || zip.readUInt32LE(offset) !== ENTRY_SIGNATURE) {
       return null
     }
+    budget.entries -= 1
     const nameStart = offset + ENTRY_LENGTH
     const nameEnd = nameStart + zip.readUInt16LE(offset + 28)
     const next = nameEnd + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32)

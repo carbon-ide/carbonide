@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { readZipEntries } from './zip'
+import { describe, expect, it, vi } from 'vitest'
+import { MAX_ZIP_ENTRIES, readZipEntries } from './zip'
 
 type Entry = { name: Buffer; flags?: number; extraLength?: number }
 
@@ -67,6 +67,15 @@ describe('readZipEntries', () => {
     // The comment of the stored record would reach the end of the archive.
     stored.writeUInt16LE(directory.length + end.length, 20)
     expect(paths(Buffer.concat([header, stored, directory, end]))).toEqual(['a.txt'])
+  })
+
+  it('does not read a broken directory again for each of many end records', () => {
+    const directory = directoryOf(Array.from({ length: MAX_ZIP_ENTRIES - 1 }, () => named('a')))
+    const ends = Array.from({ length: 100 }, () => endOf(MAX_ZIP_ENTRIES, directory.length))
+    const zip = Buffer.concat([directory, ...ends])
+    const read = vi.spyOn(zip, 'subarray')
+    expect(readZipEntries(zip)).toBeNull()
+    expect(read.mock.calls.length).toBeLessThanOrEqual(10 * MAX_ZIP_ENTRIES)
   })
 
   it('still reads an archive with other bytes after its end', () => {
