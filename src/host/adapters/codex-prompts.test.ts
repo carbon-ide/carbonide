@@ -189,7 +189,8 @@ describe('createCodexPrompts', () => {
     expect(subject()).toEqual({
       kind: 'edit',
       text: 'a.ts\nb.ts',
-      rest: 'Allow writing in /lib\nCreate a.ts\n+one\nDelete b.ts\n-two\n\\ No newline at end of file'
+      rest: 'Allow writing in /lib\nCreate a.ts\n+one\nDelete b.ts\n-two\n\\ No newline at end of file',
+      grant: '/lib'
     })
     prompts.receive(5, 'item/fileChange/requestApproval', { itemId: 'unknown' })
     expect(subject()).toBeUndefined()
@@ -235,6 +236,31 @@ describe('createCodexPrompts', () => {
     expect(details[1]).toBe(details[0])
     expect(events[2]).toMatchObject({ detail: `npm test\n${rest}`, subject: { text: 'npm test', rest } })
     expect(new Set(details).size).toBe(3)
+  })
+
+  it('tells extra access apart from a reason with the same text', () => {
+    const { events, prompts } = setup()
+    const subjects = (method: string, requests: object[]) => {
+      requests.forEach((request) => prompts.receive(1, method, request))
+      return events.splice(0).map((event) => (event.type === 'permission' ? event.subject : undefined))
+    }
+    const command = { command: 'npm test', cwd: '/w' }
+    const extra = { network: { enabled: true } }
+    const [real, text] = subjects('item/commandExecution/requestApproval', [
+      { ...command, additionalPermissions: extra },
+      { ...command, reason: `Extra permissions: ${JSON.stringify(extra)}` }
+    ])
+    expect(real?.rest).toBe(text?.rest)
+    expect([real?.grant, text?.grant]).toEqual([JSON.stringify(extra), undefined])
+
+    const changes = [{ path: 'a.ts', kind: { type: 'add' }, diff: 'one\n' }]
+    prompts.noteItem({ type: 'fileChange', id: 'i', changes })
+    const [root, reason] = subjects('item/fileChange/requestApproval', [
+      { itemId: 'i', grantRoot: '/lib' },
+      { itemId: 'i', reason: 'Allow writing in /lib' }
+    ])
+    expect(root?.rest).toBe(reason?.rest)
+    expect([root?.grant, reason?.grant]).toEqual(['/lib', undefined])
   })
 
   it('tells different changes to the same file apart', () => {

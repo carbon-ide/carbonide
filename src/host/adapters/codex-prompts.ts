@@ -269,7 +269,15 @@ export function createCodexPrompts(options: {
           endsTurn: refusal === 'cancel',
           // Without the folder it cannot be always allowed, as a later request could run in another one.
           ...(!host && params.command
-            ? { subject: { kind: 'command', text: params.command, rest, ...(params.cwd ? {} : { cut: true }) } }
+            ? {
+                subject: {
+                  kind: 'command',
+                  text: params.command,
+                  rest,
+                  ...(extra ? { grant: JSON.stringify(extra) } : {}),
+                  ...(params.cwd ? {} : { cut: true })
+                }
+              }
             : {})
         }
       )
@@ -302,6 +310,7 @@ export function createCodexPrompts(options: {
                 kind: changes.deletes ? 'delete' : 'edit',
                 text: paths.join('\n'),
                 rest,
+                ...(params.grantRoot ? { grant: params.grantRoot } : {}),
                 ...(cut ? { cut: true } : {})
               }
             }

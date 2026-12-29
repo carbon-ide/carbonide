@@ -45,8 +45,11 @@ export function permissionEffect({ subject, delegate }: PermissionAsk): string {
 
 /**
  * What names a request that Always allow can cover, so that only the very same request matches. Null when the request
- * does not say exactly what it is for, or does not show all of it.
+ * does not say exactly what it is for, or does not show all of it. The command and the extra access count on their own
+ * too, because `detail` is one text, in which the reason of the agent can look like a part of them.
  */
 export function permissionKey({ tool, detail, subject, delegate, app }: PermissionAsk): string | null {
-  return subject && !subject.cut && !delegate && !app ? JSON.stringify([tool, detail]) : null
+  return subject && !subject.cut && !delegate && !app
+    ? JSON.stringify([tool, detail, subject.text, subject.grant])
+    : null
 }

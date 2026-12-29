@@ -65,6 +65,11 @@ describe('the title and the key of a request', () => {
     expect(key).toBe(permissionKey(ask({ subject, requestId: 'other' })))
     expect(key).not.toBe(permissionKey(ask({ subject, detail: 'ls\nrun_in_background: true' })))
     expect(key).not.toBe(permissionKey(ask({ subject, tool: 'Shell' })))
+    const withSubject = (change: Partial<PermissionSubject>) =>
+      permissionKey(ask({ subject: { kind: 'command', text: 'ls', rest: '', ...change } }))
+    expect(withSubject({})).toBe(key)
+    expect(withSubject({ grant: '{"network":true}' })).not.toBe(key)
+    expect(withSubject({ text: 'ls\nin /w' })).not.toBe(key)
     expect(permissionKey(ask({ detail: 'Change files' }))).toBeNull()
     expect(permissionKey(ask({ subject, app: 'use a tool' }))).toBeNull()
     expect(permissionKey(ask({ subject, delegate: true }))).toBeNull()

@@ -606,17 +606,24 @@ export type PermissionSubject = {
   text: string
   /** Everything else that the user approves. Empty when that is all. */
   rest: string
+  /**
+   * The access that the request itself asks for on top of that. `rest` shows it too, but next to a reason that the agent
+   * wrote, which can look just like it.
+   */
+  grant?: string
   /** `rest` does not show everything, so a later request that looks the same can differ. */
   cut?: true
 }
 
 function isPermissionSubject(value: unknown): value is PermissionSubject {
-  const { kind, text, rest, cut } = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
+  const subject = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
+  const { kind, text, rest, grant, cut } = subject
   return (
     kind !== undefined &&
     SUBJECT_KINDS.includes(kind) &&
     isNonEmptyString(text) &&
     typeof rest === 'string' &&
+    (grant === undefined || typeof grant === 'string') &&
     (cut === undefined || cut === true)
   )
 }
