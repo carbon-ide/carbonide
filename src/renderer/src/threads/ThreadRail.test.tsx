@@ -103,6 +103,10 @@ describe('the thread list', () => {
       expect(section('Pinned').getByText('Alpha')).toBeInTheDocument()
       expect(section('Done').getByText('Beta')).toBeInTheDocument()
       expect(section('Snoozed').getByText('Gamma')).toBeInTheDocument()
+      // Done also has the finished threads that are not settled.
+      await user.click(list().getByRole('button', { name: 'Actions for Beta' }))
+      expect(list().getByRole('button', { name: 'Reopen' })).toBeInTheDocument()
+      expect(list().queryByRole('button', { name: 'Settle' })).not.toBeInTheDocument()
       await user.type(screen.getByLabelText('Search threads'), 'delta reply')
       expect(section('Archived').getByText('The Delta reply')).toBeInTheDocument()
       expect(list().queryByText('Alpha')).not.toBeInTheDocument()
