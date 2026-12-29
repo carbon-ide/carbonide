@@ -1342,6 +1342,24 @@ describe('closing the project', () => {
     expect(await nextLaunch()).toEqual([])
   })
 
+  it('keeps a project for the next launch that opens while the terminals of the closed one still end', async () => {
+    const { other, context, nextLaunch, call } = await openTwo()
+    let ended: () => void = () => undefined
+    const closeAll = vi.fn(async () => undefined)
+    closeAll.mockImplementationOnce(() => new Promise((resolve) => (ended = () => resolve(undefined))))
+    context.terminals = { ...context.terminals, closeAll }
+
+    const closing = call(IPC_CHANNELS.projectClose)
+    await vi.waitFor(() => expect(closeAll).toHaveBeenCalledOnce())
+    const launchedMeanwhile = await nextLaunch()
+
+    await openProjectPath(context, other)
+    ended()
+    expect(await closing).toEqual({ ok: true })
+    expect(await nextLaunch()).toEqual([other])
+    expect(launchedMeanwhile).toEqual([])
+  })
+
   it('warns that the next launch may open the closed project when the settings cannot be saved', async () => {
     const { dir, root, context, nextLaunch, call } = await openTwo()
     context.host.closeProject = vi.fn(async () => undefined)

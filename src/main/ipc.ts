@@ -223,11 +223,20 @@ export function registerIpc(context: IpcContext): void {
     const { terminals } = context
     // The answer only covers what runs now, so nothing new may start until the project has closed or stays.
     const release = terminals.hold()
+    let warning: string | undefined
     try {
       if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
         return { ok: false, canceled: true }
       }
       await context.host.closeProject()
+      // Not after the terminals, which can take seconds to end. A project that opens in the meantime must be saved last.
+      try {
+        updateSettings(context.userDataDir, { lastProjectPath: null })
+      } catch (error) {
+        // The host already closed the project, so this is not a failed close.
+        const reason = error instanceof Error ? error.message : 'The settings could not be written.'
+        warning = `The project was closed, but this could not be saved, so the next launch may open it again. ${reason}`
+      }
       // Not before the project is closed, because it stays open when the host fails.
       await terminals.closeAll()
     } catch (error) {
@@ -236,17 +245,7 @@ export function registerIpc(context: IpcContext): void {
     } finally {
       release()
     }
-    try {
-      updateSettings(context.userDataDir, { lastProjectPath: null })
-    } catch (error) {
-      // The host already closed the project, so this is not a failed close.
-      const reason = error instanceof Error ? error.message : 'The settings could not be written.'
-      return {
-        ok: true,
-        warning: `The project was closed, but this could not be saved, so the next launch may open it again. ${reason}`
-      }
-    }
-    return { ok: true }
+    return warning === undefined ? { ok: true } : { ok: true, warning }
   })
 
   ipcMain.handle(IPC_CHANNELS.startRecents, () => recentProjects(context.userDataDir))
