@@ -422,6 +422,8 @@ export type PreviewRequest = {
    * folder that it does not know as a project or a run.
    */
   bases: string[]
+  /** Names this read, so `stopPreview` can end it. */
+  id?: string
 }
 
 export type FilePreview = { path: string; name: string; outside: boolean } & (
@@ -444,6 +446,8 @@ export type FilesApi = {
   /** Asks the user where to save a file from the page of an MCP server. `data` is Base64. */
   export: (name: string, data: string) => Promise<ChatResult>
   preview: (request: PreviewRequest) => Promise<PreviewResult>
+  /** Ends the read with this id, because nobody needs it any more. Its `preview` still answers. */
+  stopPreview: (id: string) => Promise<void>
   /**
    * Removes old saved files that nothing names any more. `stashed` is the text of every stash, which only the window can
    * read. Null when one could not be read, and then nothing is removed.
@@ -749,7 +753,12 @@ export function isPreviewRequest(value: unknown): value is PreviewRequest {
     return false
   }
   const request = value as PreviewRequest
-  return isNonEmptyString(request.path) && Array.isArray(request.bases) && request.bases.every(isAbsoluteAttachmentPath)
+  return (
+    isNonEmptyString(request.path) &&
+    Array.isArray(request.bases) &&
+    request.bases.every(isAbsoluteAttachmentPath) &&
+    (request.id === undefined || typeof request.id === 'string')
+  )
 }
 
 function isChatAgentEvent(event: Partial<ChatAgentEvent>): boolean {

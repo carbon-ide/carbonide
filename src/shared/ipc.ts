@@ -210,6 +210,7 @@ export const IPC_CHANNELS = {
   filesPick: 'carbonide:files:pick',
   filesExport: 'carbonide:files:export',
   filesPreview: 'carbonide:files:preview',
+  filesStopPreview: 'carbonide:files:stop-preview',
   filesRemoveOld: 'carbonide:files:remove-old',
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',

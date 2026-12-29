@@ -159,6 +159,7 @@ export function createCarbonideApi(): CarbonideApi {
       pick: (what) => ipcRenderer.invoke(IPC_CHANNELS.filesPick, what),
       export: (name: string, data: string) => ipcRenderer.invoke(IPC_CHANNELS.filesExport, name, data),
       preview: (request) => ipcRenderer.invoke(IPC_CHANNELS.filesPreview, request),
+      stopPreview: (id) => ipcRenderer.invoke(IPC_CHANNELS.filesStopPreview, id),
       removeOld: (stashed) => ipcRenderer.invoke(IPC_CHANNELS.filesRemoveOld, stashed)
     },
     threads: {

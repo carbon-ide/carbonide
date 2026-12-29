@@ -25,6 +25,7 @@ import { ChatTranscript } from './ChatRail'
 import { Composer } from './Composer'
 import { FilePreviewDialog } from './FilePreview'
 import { Markdown } from './markdown'
+import { MAX_MEDIA_BYTES, MAX_MEDIA_READS } from './mediaStore'
 import { memoryStore } from './threads/rail.fixture'
 import { useThreadChat } from './threads/useThreadChat'
 import { useThreads } from './threads/useThreads'
@@ -2425,6 +2426,97 @@ describe('the thread', () => {
     expect(dialog).toHaveTextContent('Outside the project, read-only.')
     expect(within(dialog).getByRole('heading', { name: 'Notes' })).toBeInTheDocument()
     expect(within(dialog).getByRole('listitem')).toHaveTextContent('one')
+  })
+
+  it('opens a chat with 200 large pictures without reading them all, and stays within the memory limit', async () => {
+    const SIZE = 12 * 1024 * 1024
+    const PICTURES = 200
+    /** How many pictures are on screen. */
+    const SCREEN = 5
+    type Observer = { margin: number; elements: Element[]; report: IntersectionObserverCallback }
+    const observers = new Set<Observer>()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        own: Observer
+        constructor(report: IntersectionObserverCallback, { scrollMargin = '0%' }: { scrollMargin?: string } = {}) {
+          this.own = { margin: Number.parseInt(scrollMargin) / 100, elements: [], report }
+          observers.add(this.own)
+        }
+        observe(element: Element): void {
+          this.own.elements.push(element)
+        }
+        unobserve(element: Element): void {
+          this.own.elements = this.own.elements.filter((other) => other !== element)
+        }
+        disconnect(): void {
+          observers.delete(this.own)
+        }
+      }
+    )
+    try {
+      const { files, begin, emit } = await setup()
+      /** The pictures that take memory now, and the most there ever were. */
+      const live = new Set<string>()
+      const most = { live: 0, reads: 0 }
+      let reads = 0
+      let made = 0
+      URL.createObjectURL = vi.fn(() => {
+        const url = `blob:${(made += 1)}`
+        live.add(url)
+        most.live = Math.max(most.live, live.size)
+        return url
+      })
+      URL.revokeObjectURL = vi.fn((url: string) => void live.delete(url))
+      // Only its size counts here, so the test does not take the memory itself.
+      const data = { byteLength: SIZE } as Uint8Array<ArrayBuffer>
+      files.preview.mockImplementation(async ({ path }) => {
+        reads += 1
+        most.reads = Math.max(most.reads, reads)
+        await Promise.resolve()
+        reads -= 1
+        return { ok: true, preview: { kind: 'image', path, name: path, outside: false, mimeType: 'image/png', data } }
+      })
+      await begin()
+      for (let index = 0; index < PICTURES; index += 1) {
+        emit({ type: 'media', path: `${index}.png` })
+      }
+      const boxes = [...log().querySelectorAll('.chat-media')]
+      expect(boxes).toHaveLength(PICTURES)
+
+      /** Shows the pictures from `first` on, as the browser would report it. */
+      const scrollTo = (first: number): Promise<void> =>
+        act(async () => {
+          for (const { margin, elements, report } of observers) {
+            const isNear = (at: number): boolean => at >= first - margin * SCREEN && at < first + (1 + margin) * SCREEN
+            const changes = elements.map((target) => ({ target, isIntersecting: isNear(boxes.indexOf(target)) }))
+            report(changes as IntersectionObserverEntry[], {} as IntersectionObserver)
+          }
+        })
+      const visible = (first: number): Array<string | null> =>
+        boxes.slice(first, first + SCREEN).map((box) => box.querySelector('img')?.getAttribute('alt') ?? null)
+      const names = (first: number): string[] => Array.from({ length: SCREEN }, (_, at) => `${first + at}.png`)
+
+      await scrollTo(0)
+      await waitFor(() => expect(visible(0)).toEqual(names(0)))
+      // The screen itself, and one more below it.
+      expect(files.preview).toHaveBeenCalledTimes(2 * SCREEN)
+
+      for (let first = SCREEN; first < PICTURES; first += SCREEN) {
+        await scrollTo(first)
+        await waitFor(() => expect(visible(first)).toEqual(names(first)))
+      }
+      expect(most.reads).toBeLessThanOrEqual(MAX_MEDIA_READS)
+      expect(most.live * SIZE).toBeLessThanOrEqual(MAX_MEDIA_BYTES)
+      expect(visible(0)).toEqual(Array(SCREEN).fill(null))
+      // The first ones went away, and come back when the user goes back to them.
+      await scrollTo(0)
+      await waitFor(() => expect(visible(0)).toEqual(names(0)))
+      // Each picture has the same box all along.
+      expect([...log().querySelectorAll('.chat-media')]).toEqual(boxes)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('previews an HTML page in a sandbox that allows nothing', async () => {

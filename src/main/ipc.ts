@@ -804,10 +804,31 @@ export function registerIpc(context: IpcContext): void {
     return folders.filter((folder) => known.includes(folder))
   }
 
+  /** The reads that the window can still stop, by their id. */
+  const previews = new Map<string, AbortController>()
+
   ipcMain.handle(IPC_CHANNELS.filesPreview, async (_event, request: unknown): Promise<PreviewResult> => {
-    return isPreviewRequest(request)
-      ? readPreview({ path: request.path, bases: await openedFolders(request.bases) })
-      : { ok: false, error: 'That file could not be opened.' }
+    if (!isPreviewRequest(request)) {
+      return { ok: false, error: 'That file could not be opened.' }
+    }
+    const { path, id } = request
+    const stop = new AbortController()
+    if (id !== undefined) {
+      previews.set(id, stop)
+    }
+    try {
+      return await readPreview({ path, bases: await openedFolders(request.bases) }, stop.signal)
+    } finally {
+      if (id !== undefined) {
+        previews.delete(id)
+      }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.filesStopPreview, (_event, id: unknown): void => {
+    if (typeof id === 'string') {
+      previews.get(id)?.abort()
+    }
   })
 
   // Only the window can read the stashes, so it asks for this when it starts.

@@ -989,6 +989,19 @@ describe('settings IPC', () => {
     await expect(call(IPC_CHANNELS.filesPreview, { path, bases: ['relative'] })).resolves.toMatchObject({ ok: false })
   })
 
+  it('stops the preview that the window names, and no other one', async () => {
+    const { dir, call } = setup()
+    const path = join(dir, 'large.png')
+    writeFileSync(path, Buffer.alloc(4 * 1024 * 1024))
+    const [stopped, other] = ['one', 'two'].map((id) => call(IPC_CHANNELS.filesPreview, { path, bases: [], id }))
+    await call(IPC_CHANNELS.filesStopPreview, 'one')
+    await call(IPC_CHANNELS.filesStopPreview, 7)
+    await expect(stopped).resolves.toMatchObject({ ok: false })
+    await expect(other).resolves.toMatchObject({ ok: true })
+    // The id is free again.
+    await expect(call(IPC_CHANNELS.filesPreview, { path, bases: [], id: 'one' })).resolves.toMatchObject({ ok: true })
+  })
+
   it('removes old attachments only when the window could read every stash', async () => {
     const { dir, call } = setup()
     const { files } = (await call(IPC_CHANNELS.filesSave, 'paste.txt', new Uint8Array([1]))) as FilesResult
