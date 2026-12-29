@@ -95,7 +95,8 @@ describe('the chat rail', () => {
     const rules = [...css.matchAll(/\n\.chat-rail__subject[^{]*\{([^}]*)\}/g)].map(([, rule]) => rule).join('')
     expect(rules).toContain('white-space: pre-wrap')
     expect(rules).not.toMatch(/max-height|overflow:|ellipsis|line-clamp/)
-    expect(within(card).getByText('run_in_background: true')).toBeInTheDocument()
+    expect(within(card).getByText('run_in_background: true')).toHaveClass('chat-rail__detail--whole')
+    expect(css).toMatch(/\n\.chat-rail__detail--whole \{[^}]*max-height: none;/)
     expect(within(card).getByText('Carbonide cannot tell what this command changes')).toBeInTheDocument()
     expect(within(card).getAllByRole('button').map((button) => button.textContent)).toEqual([
       'Deny',

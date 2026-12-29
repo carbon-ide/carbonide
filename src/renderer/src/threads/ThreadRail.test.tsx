@@ -127,6 +127,10 @@ describe('the thread list', () => {
     await rail.user.click(screen.getByRole('button', { name: 'Undo' }))
     expect(section('Done').getByText('Beta')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Undo' })).not.toBeInTheDocument()
+    // A settled thread is in Done too, but only one that is not settled can be settled.
+    await rail.user.click(list().getByRole('button', { name: 'Actions for Beta' }))
+    expect(list().getByRole('button', { name: 'Settle' })).toBeInTheDocument()
+    expect(list().queryByRole('button', { name: 'Reopen' })).not.toBeInTheDocument()
   })
 
   it('takes files that are dropped on a row, and pinned threads in a new order', async () => {
