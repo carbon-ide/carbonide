@@ -1816,14 +1816,15 @@ describe('createHostRuntime', () => {
       try {
         const { runtime, ports } = startHost()
         const settled = vi.fn()
-        const result = runtime.confirmBrief('/tmp/mini-next', 'cap:pages', 'Every page', 3).finally(settled)
+        const result = runtime.confirmBrief('/tmp/mini-next', 'cap:pages', 'Every page', 3, 'host').finally(settled)
         expect((ports[0]?.sent.at(-1) as Sent).request).toEqual({
           id: expect.any(String),
           type: 'briefs.confirm',
           root: '/tmp/mini-next',
           node: 'cap:pages',
           line: 'Every page',
-          revision: 3
+          revision: 3,
+          hostId: 'host'
         })
         await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
         expect(settled).not.toHaveBeenCalled()

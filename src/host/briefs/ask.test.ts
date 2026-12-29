@@ -192,8 +192,9 @@ describe('asking an agent for briefs', () => {
 
     // Newer briefs can still arrive after the Accept, and then the answer is to look again.
     await vi.waitFor(async () => {
-      const revision = project.briefs()?.revision ?? 0
-      const confirmed = await project.request({ type: 'briefs.confirm', root, node: HI, line: 'My own words', revision })
+      const { revision = 0, hostId = '' } = project.briefs() ?? {}
+      const brief = { root, node: HI, line: 'My own words', revision, hostId }
+      const confirmed = await project.request({ type: 'briefs.confirm', ...brief })
       expect(confirmed).toMatchObject({ type: 'briefs.confirmed', result: { ok: true } })
     }, 10_000)
     await waitFor(() => Object.values(project.briefs()?.briefs ?? {}).every(({ status }) => status === 'current'))

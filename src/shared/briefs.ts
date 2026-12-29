@@ -27,6 +27,11 @@ export type BriefSnapshot = {
   hostId: string
   /** False while git is in the middle of a merge, rebase or cherry-pick. The marks can still change. */
   settled: boolean
+  /**
+   * Git could not tell every file that it ignores, so `ignored` can be missing. No agent is asked until a later check
+   * works.
+   */
+  ignoredUnknown?: true
   /** Keyed by node id and group id. */
   briefs: Record<string, NodeBrief>
   /** Ids from `briefs` whose cards say that the brief is out of date or missing. */
@@ -71,6 +76,7 @@ export function isBriefSnapshot(value: unknown): value is BriefSnapshot {
     typeof snapshot.hostId === 'string' &&
     snapshot.hostId.length > 0 &&
     typeof snapshot.settled === 'boolean' &&
+    (snapshot.ignoredUnknown === undefined || snapshot.ignoredUnknown === true) &&
     !!snapshot.briefs &&
     typeof snapshot.briefs === 'object' &&
     !Array.isArray(snapshot.briefs) &&

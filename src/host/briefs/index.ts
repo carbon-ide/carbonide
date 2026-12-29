@@ -169,6 +169,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
   let retryTimer: ReturnType<typeof setTimeout> | undefined
   /** Git failed to answer something since the newest pass began. */
   let gitFailed = false
+  /** The last time that git was asked which files a run leaves out, it did not answer for all of them. */
+  let ignoredUnknown = false
 
   let signature = ''
   let signatureMoved = false
@@ -308,7 +310,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     ]
     // When git ignores all briefs, the skills check already says so.
     const briefFiles = ignored ? [] : targets.map(briefFileOf)
-    const leftOut = gitDir ? await leftOutOfRuns([...files, ...briefFiles]) : new Set<string>()
+    const { leftOut, failed: leftOutFailed } = gitDir
+      ? await leftOutOfRuns([...files, ...briefFiles])
+      : { leftOut: new Set<string>(), failed: false }
+    ignoredUnknown = leftOutFailed
+    gitFailed ||= leftOutFailed
     const readSource = sourceReader(root)
     let stored = readAllBriefs(root)
     const old = await loadOldVersions(stored, readSource)
@@ -409,7 +415,15 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     settled: boolean,
     notices: string[]
   ): void {
-    const next = { root, hostId: options.hostId, settled, briefs, marks: markedIds, notices }
+    const next = {
+      root,
+      hostId: options.hostId,
+      settled,
+      ...(ignoredUnknown ? { ignoredUnknown: true as const } : {}),
+      briefs,
+      marks: markedIds,
+      notices
+    }
     // Changed code needs a new revision, also when every brief looks the same, or `confirm` would refuse it for good.
     const text = JSON.stringify([next, [...codes].sort()])
     if (closed || text === latestText) {
@@ -426,13 +440,17 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * The files that git ignores or that belong to another repository, when agent runs use a worktree. The copy does not
    * have such a source file, and Accept would leave out such a brief file.
    */
-  async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
+  async function leftOutOfRuns(
+    paths: readonly string[]
+  ): Promise<{ leftOut: ReadonlySet<string>; failed: boolean }> {
     const { ignored, failed: ignoredFailed } = await gitIgnoredPaths(root, paths)
     const { nested, failed: nestedFailed } = await gitNestedPaths(root, paths)
     const missing = [...ignored, ...nested]
     const useWorktree = missing.length > 0 && (await gitRunsUseWorktree(root))
-    gitFailed ||= ignoredFailed || nestedFailed || useWorktree === null
-    return new Set(useWorktree ? missing : [])
+    return {
+      leftOut: new Set(useWorktree ? missing : []),
+      failed: ignoredFailed || nestedFailed || useWorktree === null
+    }
   }
 
   /** Hashes of the committed versions that briefs in changed files were written for. */

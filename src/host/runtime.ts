@@ -1084,7 +1084,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     node: string
     line: string
     revision: number
+    hostId: string
   }): Promise<BriefConfirmResult> {
+    if (request.hostId !== hostId) {
+      // The revisions start again with each host, so this one can have other briefs with the same revision.
+      return { ok: false, error: 'The background process was restarted, so the briefs were read again. Look at the brief again first.' }
+    }
     try {
       // An open or an Accept that was asked for before this request has to finish first.
       const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
@@ -1326,7 +1331,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     if (request.type === 'briefs.confirm') {
       return (
-        [request.root, request.node, request.line].every((text) => typeof text === 'string') &&
+        [request.root, request.node, request.line, request.hostId].every((text) => typeof text === 'string') &&
         typeof request.revision === 'number'
       )
     }
