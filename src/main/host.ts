@@ -98,9 +98,10 @@ export type HostRuntime = {
    * at all, the end of the host itself has to do. Resolves after that.
    *
    * `restartToken` comes from the action that offered the restart. If its host has been replaced since then, the agent
-   * went with it, so the host that runs now goes on with its work.
+   * went with it, so the host that runs now goes on with its work. Resolves with false then, because an agent of that
+   * host can still hold back the run.
    */
-  restart: (restartToken: string) => Promise<void>
+  restart: (restartToken: string) => Promise<boolean>
   heartbeat: () => Promise<HeartbeatPayload>
   /**
    * `onTimeout` runs before the open rejects because the Host took too long. The Host can still finish it: `late` gives
@@ -176,6 +177,8 @@ const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
 const STOPPED = 'The turn was stopped before the agent started.'
 const HOST_RESTART_TRIES = 3
+/** How long the crash file may hold up the next host. */
+const CRASH_FILE_WAIT_MS = 2000
 /** How long a restart waits before it looks again for processes that are left. */
 const RESTART_PAUSE_MS = 1000
 const RESTART_WAITS =
@@ -246,6 +249,8 @@ export function createHostRuntime(options: {
   let stopping: Promise<void> = Promise.resolve()
   /** Set after a crash, while the agents of the last host are ended and before the next host starts. */
   let restarting: Promise<void> | null = null
+  /** The last restart that the user asked for. */
+  let askedRestart: { token: string; work: Promise<void> } | null = null
   let processes: HostProcesses = { tag: '', host: null, agents: [], runs: new Set(), released: false, tree: null }
   /**
    * Earlier hosts with agents that can still write, and how long the next look for them may take. The running host
@@ -526,12 +531,24 @@ export function createHostRuntime(options: {
     }
   }
 
-  /** Saves why the host crashed. Resolves with the line for the console, and never fails. */
+  /**
+   * Saves why the host crashed. Resolves with the line for the console, and never fails. The next host waits for this,
+   * so a slow folder gets only a short time. The line then names no file, although it can still be written.
+   */
   async function reportCrash(code: number, output: HostOutput, fatal: FatalError | null): Promise<string> {
     const at = new Date()
     await output.finish()
     const text = [...(fatal ? [`${fatal.details}\n\n`] : []), output.text()].join('')
-    const path = options.logsDir ? writeCrashFile(options.logsDir, { at, code, output: text }) : null
+    let path = null as string | null
+    if (options.logsDir) {
+      const written = writeCrashFile(options.logsDir, { at, code, output: text })
+      await atMost(
+        CRASH_FILE_WAIT_MS,
+        written.then((file) => {
+          path = file
+        })
+      )
+    }
     return crashLine(code, fatal?.message ?? output.lastError(), path)
   }
 
@@ -547,7 +564,7 @@ export function createHostRuntime(options: {
     noteForgottenChats()
   }
 
-  function restart(restartToken: string): Promise<void> {
+  function restart(restartToken: string): Promise<boolean> {
     if (child && !stopped && restartToken === processes.tag) {
       const [ending, left] = [child, processes]
       release()
@@ -571,8 +588,12 @@ export function createHostRuntime(options: {
         noteWriters(left, result === 'gone', CRASH_END_MS)
         startNext()
       })
+      askedRestart = { token: restartToken, work: restarting }
+      return restarting.then(() => !stopped)
     }
-    return restarting ?? Promise.resolve()
+    // The same question can be confirmed twice while its restart runs.
+    const isAsked = askedRestart?.token === restartToken && askedRestart.work === restarting
+    return (restarting ?? Promise.resolve()).then(() => isAsked && !stopped)
   }
 
   function startNext(): void {
@@ -651,15 +672,34 @@ export function createHostRuntime(options: {
   async function stopHost(ending: HostChild, left: HostProcesses): Promise<EndResult> {
     // The host ends the agents first. If it then hangs before it reports what is left, nothing connects that to an agent
     // any more, so it is looked for while the agents still run.
+    const deadline = Date.now() + HOST_STOP_TIMEOUT_MS
     const remembered = atMost(HOST_STOP_TIMEOUT_MS, left.tree?.remember().catch(() => undefined) ?? Promise.resolve())
-    const code = await new Promise<number | null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), HOST_STOP_TIMEOUT_MS)
+    let hasExited = false
+    const exited = new Promise<number>((resolve) => {
       ending.on('exit', (exitCode) => {
-        clearTimeout(timer)
+        hasExited = true
         resolve(exitCode)
       })
-      ending.postMessage({ type: HOST_MESSAGE.shutdown })
     })
+    if (process.platform === 'darwin') {
+      // `ps` reads the processes one after the other there, so an agent that ends in the meantime can be missing in the
+      // list. The host is therefore only told once the list is complete. Both have to fit into the same time.
+      await Promise.race([remembered, exited])
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      const timeLeft = deadline - Date.now()
+      if (timeLeft > 0) {
+        timer = setTimeout(() => resolve(null), timeLeft)
+      } else {
+        resolve(null)
+      }
+    })
+    if (!hasExited) {
+      ending.postMessage({ type: HOST_MESSAGE.shutdown })
+    }
+    const code = await Promise.race([exited, late])
+    clearTimeout(timer)
     if (code !== 0) {
       await remembered
     }

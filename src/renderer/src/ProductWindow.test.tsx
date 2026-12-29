@@ -188,7 +188,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         return () => undefined
       }),
       onNotice: vi.fn().mockReturnValue(() => undefined),
-      restart: vi.fn().mockResolvedValue(undefined)
+      restart: vi.fn().mockResolvedValue(true)
     },
     project: {
       open: vi.fn().mockImplementation(async () => {
@@ -4064,8 +4064,16 @@ describe('ProductWindow', () => {
       expect(within(review).getByText(error)).toBeInTheDocument()
       expect(restart).not.toHaveBeenCalled()
 
+      // Another host has replaced it since, so the run can still be held back.
+      vi.mocked(restart).mockResolvedValueOnce(false)
+      await userEvent.click(stop())
+      await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Restart' }))
+      await waitFor(() => expect(stop()).toBeEnabled())
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      vi.mocked(restart).mockClear()
+
       let finish = (): void => undefined
-      vi.mocked(restart).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      vi.mocked(restart).mockReturnValue(new Promise((resolve) => (finish = () => resolve(true))))
       await userEvent.click(stop())
       await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Restart' }))
       expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')

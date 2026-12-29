@@ -193,7 +193,7 @@ export function registerIpc(context: IpcContext): void {
     if (typeof restartToken !== 'string') {
       throw new Error('A restart must name the background process.')
     }
-    await context.host.restart(restartToken)
+    return context.host.restart(restartToken)
   })
 
   ipcMain.handle(IPC_CHANNELS.projectOpen, async () => {

@@ -409,9 +409,9 @@ export type CarbonideApi = {
     onNotice: (listener: (text: string) => void) => () => void
     /**
      * Ends the background process that `restartToken` names with every agent, and starts a new one once all of them are
-     * gone. Ends nothing when another one has replaced it already.
+     * gone. Ends nothing, and resolves with false, when another one has replaced it already.
      */
-    restart: (restartToken: string) => Promise<void>
+    restart: (restartToken: string) => Promise<boolean>
   }
   project: {
     open: () => Promise<ProjectOpenResult>

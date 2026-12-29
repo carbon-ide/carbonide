@@ -994,7 +994,14 @@ export function ProductWindow(): ReactElement {
     setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
     void api?.host
       .restart(restartToken)
-      .then(() => clearRunError(run.id))
+      .then((restarted) => {
+        if (restarted) {
+          clearRunError(run.id)
+        } else {
+          // An agent of the old process can still hold back the run, so its error stays.
+          pushLine('The background process was replaced before, so Carbonide did not restart it again.')
+        }
+      })
       .catch(() => pushLine('The background process could not be restarted.'))
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== run.id)))
   }

@@ -78,7 +78,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       openedFolder: () => null,
       onHeartbeat: () => undefined,
       onNotice: () => undefined,
-      restart: async () => undefined,
+      restart: async () => true,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
       onGraphUpdated: () => undefined,
@@ -301,7 +301,7 @@ describe('host IPC', () => {
   it('restarts only the host that the window names, and refuses a restart without a token', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-host-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
-    const restart = vi.fn(async () => undefined)
+    const restart = vi.fn(async (token: string) => token === 'host-1')
     context.host.restart = restart
     handlers.clear()
     registerIpc(context)
@@ -313,8 +313,10 @@ describe('host IPC', () => {
     }
     expect(restart).not.toHaveBeenCalled()
 
-    await handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')
+    // The window hears whether it was that host that was restarted.
+    await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')).resolves.toBe(true)
     expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')
+    await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-0')).resolves.toBe(false)
   })
 })
 

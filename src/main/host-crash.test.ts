@@ -225,23 +225,26 @@ describe('the output of a host', () => {
 })
 
 describe('crash files', () => {
-  it('removes the oldest one when the eleventh is written, and no other file', () => {
+  it('removes the oldest one when the eleventh is written, and no other file', async () => {
     const folder = tempDir()
     writeFileSync(join(folder, 'notes.txt'), 'mine')
-    const paths = Array.from({ length: MAX_CRASH_FILES + 1 }, (_, day) =>
-      writeCrashFile(folder, { at: new Date(Date.UTC(2026, 0, day + 1)), code: 1, output: `crash ${day}` })
-    )
+    const paths: Array<string | null> = []
+    for (let day = 0; day <= MAX_CRASH_FILES; day += 1) {
+      paths.push(
+        await writeCrashFile(folder, { at: new Date(Date.UTC(2026, 0, day + 1)), code: 1, output: `crash ${day}` })
+      )
+    }
     const left = readdirSync(folder).map((name) => join(folder, name))
     expect(left.sort()).toEqual([...paths.slice(1), join(folder, 'notes.txt')].sort())
     expect(MAX_CRASH_FILES).toBe(10)
   })
 
-  it('keeps the new file when the clock was set back', () => {
+  it('keeps the new file when the clock was set back', async () => {
     const folder = tempDir()
     for (let day = 2; day <= MAX_CRASH_FILES + 1; day += 1) {
-      writeCrashFile(folder, { at: new Date(Date.UTC(2026, 0, day)), code: 1, output: '' })
+      await writeCrashFile(folder, { at: new Date(Date.UTC(2026, 0, day)), code: 1, output: '' })
     }
-    const path = writeCrashFile(folder, { at: new Date(Date.UTC(2025, 0, 1)), code: 1, output: 'new' })
+    const path = await writeCrashFile(folder, { at: new Date(Date.UTC(2025, 0, 1)), code: 1, output: 'new' })
     expect(readFileSync(path ?? '', 'utf8')).toContain('new')
     expect(readdirSync(folder)).toHaveLength(MAX_CRASH_FILES)
   })

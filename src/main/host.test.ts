@@ -13,6 +13,12 @@ import {
 } from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
 import { createHostRuntime, type HostChild } from './host'
+import { writeCrashFile } from './host-crash'
+
+vi.mock('./host-crash', async (original) => ({
+  ...(await original<typeof import('./host-crash')>()),
+  writeCrashFile: vi.fn()
+}))
 
 class FakePort extends EventEmitter {
   readonly sent: unknown[] = []
@@ -417,7 +423,7 @@ describe('createHostRuntime', () => {
       })
     }
 
-    function setup() {
+    function setup(logsDir?: string) {
       const children: FakeChild[] = []
       const ports: FakePort[] = []
       const tags: string[] = []
@@ -435,7 +441,9 @@ describe('createHostRuntime', () => {
             finishers.push(resolve)
           })
       )
+      const remember = vi.fn(async (): Promise<void> => undefined)
       const runtime = createHostRuntime({
+        logsDir,
         fork: (tag) => {
           tags.push(tag)
           const child = new FakeChild()
@@ -450,7 +458,7 @@ describe('createHostRuntime', () => {
         processTree: (target) => {
           targets.push(target)
           return {
-            remember: async () => undefined,
+            remember,
             end: (timeoutMs, { later } = {}) => endProcesses(target(), timeoutMs, later),
             left: () => left,
             shown: () => list.shown
@@ -468,6 +476,7 @@ describe('createHostRuntime', () => {
         targets,
         left,
         list,
+        remember,
         endProcesses,
         /** Answers the last call, or the one with this index. */
         finish: (result: EndResult, call = -1) => finishers.at(call)?.(result)
@@ -904,6 +913,95 @@ describe('createHostRuntime', () => {
       expect(children[0]?.killed).toBe(false)
     })
 
+    describe('and the process list of a stop is slow', () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform') as PropertyDescriptor
+
+      /** `list` completes the list, and `posted` says whether the host was asked to end. */
+      function slowList(name: NodeJS.Platform) {
+        vi.useFakeTimers()
+        const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+        Object.defineProperty(process, 'platform', { ...platform, value: name })
+        onTestFinished(() => {
+          Object.defineProperty(process, 'platform', platform)
+          report.mockRestore()
+          vi.useRealTimers()
+        })
+        const started = setup()
+        let complete = (): void => undefined
+        started.remember.mockReturnValue(new Promise((resolve) => (complete = resolve)))
+        const posted = (): boolean =>
+          started.children[0]?.posted.some(
+            ({ message }) => (message as { type: string }).type === HOST_MESSAGE.shutdown
+          ) ?? false
+        return { ...started, posted, completeList: () => complete() }
+      }
+
+      it('waits for it before it looks for the agents of a host that exits with an error', async () => {
+        const { runtime, children, endProcesses, finish, completeList } = slowList('linux')
+        const stopping = runtime.stop()
+        children[0]?.emit('exit', 1)
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS - 1)
+        expect(endProcesses).not.toHaveBeenCalled()
+        completeList()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(endProcesses).toHaveBeenCalledOnce()
+        finish('gone')
+        await stopping
+      })
+
+      it.each(['linux', 'darwin'] as const)('still closes in time when it never comes, on %s', async (name) => {
+        const { runtime, children, endProcesses, finish, posted } = slowList(name)
+        const begun = Date.now()
+        const stopping = runtime.stop()
+        if (name === 'linux') {
+          children[0]?.emit('exit', 1)
+        }
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(posted()).toBe(true)
+        // The rest of the time is for the end of the agents.
+        const timeoutMs = endProcesses.mock.calls[0]?.[1] ?? Infinity
+        expect(Date.now() - begun + timeoutMs).toBeLessThanOrEqual(CLOSE_LIMIT_MS)
+        finish('gone')
+        await stopping
+      })
+
+      it('asks the host to end only once the list is there on macOS, and within the same time', async () => {
+        const { runtime, children, endProcesses, finish, posted, completeList } = slowList('darwin')
+        const stopping = runtime.stop()
+        await vi.advanceTimersByTimeAsync(1000)
+        expect(posted()).toBe(false)
+        completeList()
+        await vi.advanceTimersByTimeAsync(0)
+        expect(posted()).toBe(true)
+        await vi.advanceTimersByTimeAsync(HOST_STOP_TIMEOUT_MS - 1001)
+        expect(endProcesses).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+        expect(endProcesses).toHaveBeenCalledOnce()
+        finish('gone')
+        await stopping
+        expect(children[0]?.killed).toBe(true)
+      })
+    })
+
+    it('starts the next host after a short time when the crash file cannot be written yet', async () => {
+      vi.useFakeTimers()
+      onTestFinished(() => void vi.useRealTimers())
+      // A folder on a lost drive.
+      vi.mocked(writeCrashFile).mockReturnValue(new Promise(() => undefined))
+      const { runtime, children, finish } = setup('/mnt/lost')
+      const notices: string[] = []
+      runtime.onNotice((text) => notices.push(text))
+      children[0]?.emit('exit', 1)
+      finish('gone')
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(writeCrashFile).toHaveBeenCalledOnce()
+      expect(children).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(children).toHaveLength(2)
+      expect(notices).toEqual(['The background process stopped and was restarted (exit code 1).'])
+    })
+
     it('starts the next host after a restart only once every process is known to be gone', async () => {
       vi.useFakeTimers()
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
@@ -911,8 +1009,10 @@ describe('createHostRuntime', () => {
         const { runtime, children, tags, targets, endProcesses, finish } = setup()
         const notices: string[] = []
         runtime.onNotice((text) => notices.push(text))
-        const restarted = vi.fn()
+        const [restarted, again] = [vi.fn(), vi.fn()]
         void runtime.restart(tags[0] ?? '').then(restarted)
+        // The user confirms the same question once more while it runs.
+        void runtime.restart(tags[0] ?? '').then(again)
         expect(children[0]?.posted.at(-1)?.message).toEqual({ type: HOST_MESSAGE.shutdown })
         children[0]?.emit('exit', 1)
         for (const round of [1, 2, 3]) {
@@ -925,7 +1025,8 @@ describe('createHostRuntime', () => {
           await vi.advanceTimersByTimeAsync(0)
         }
         expect(children).toHaveLength(2)
-        expect(restarted).toHaveBeenCalledOnce()
+        expect(restarted).toHaveBeenCalledExactlyOnceWith(true)
+        expect(again).toHaveBeenCalledExactlyOnceWith(true)
         // It is not a crash, so the only line says why the restart takes long.
         expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')])
       } finally {
@@ -1065,12 +1166,13 @@ describe('createHostRuntime', () => {
     it('gives up a restart when the app closes', async () => {
       const report = vi.spyOn(console, 'error').mockImplementation(() => undefined)
       const { runtime, children, tags, finish } = setup()
-      void runtime.restart(tags[0] ?? '')
+      const restarting = runtime.restart(tags[0] ?? '')
       children[0]?.emit('exit', 1)
       await new Promise((resolve) => setTimeout(resolve, 0))
       const stopping = runtime.stop()
       finish('running')
       await stopping
+      await expect(restarting).resolves.toBe(false)
       expect(children).toHaveLength(1)
       report.mockRestore()
     })
@@ -1086,9 +1188,10 @@ describe('createHostRuntime', () => {
       expect(restarted).not.toHaveBeenCalled()
       finish('gone')
       await restarting
+      expect(restarted).toHaveBeenCalledExactlyOnceWith(false)
       expect(children).toHaveLength(2)
 
-      await runtime.restart(offered)
+      await expect(runtime.restart(offered)).resolves.toBe(false)
       expect(children).toHaveLength(2)
       expect(children[1]?.posted.map(({ message }) => message)).not.toContainEqual({ type: HOST_MESSAGE.shutdown })
     })
