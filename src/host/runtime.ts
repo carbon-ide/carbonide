@@ -735,12 +735,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
 
     if (request.type === 'project.close') {
-      chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       const ending = releasedRoot ? endProjectSessions(releasedRoot) : null
       await closeWatcher()
       await ending
+      // As when another project opens, the chats go last, so their threads still get the end of the turn.
+      chat.releaseOthers(null)
       send({ id: request.id, type: 'project.closed' })
+      publishRuns()
       return
     }
 
