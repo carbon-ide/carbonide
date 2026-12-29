@@ -167,7 +167,7 @@ function OpenFile({
   if (visible) {
     seen.current = now
   }
-  const { value: result } = useLoaded(
+  const { value: result, isCurrent } = useLoaded(
     () =>
       api.workspace
         .read({ runId, path })
@@ -175,6 +175,11 @@ function OpenFile({
     JSON.stringify([root, runId, path]),
     seen.current
   )
+  // A new target waits for the file as it is now, because its line can be another one in the text from before.
+  const [shownTarget, setShownTarget] = useState<typeof target>(undefined)
+  if (isCurrent && shownTarget !== target) {
+    setShownTarget(target)
+  }
   const file = result?.ok ? result.file : null
   const [showsPreview, setShowsPreview] = useState(false)
   const body = useMemo(() => (file ? preview(file) : null), [file])
@@ -220,7 +225,7 @@ function OpenFile({
       key={runId ?? ''}
       path={path}
       text={file.text}
-      target={runId === null ? target : undefined}
+      target={runId === null ? shownTarget : undefined}
       onAsk={onAsk && ((from, code) => onAsk(linesChip(path, from, code, runId ? runName(runId) : undefined)))}
     />
   ) : (
