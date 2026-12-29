@@ -65,8 +65,7 @@ export type GraphEdge = {
 
 /**
  * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
- * the matching capability id. The canvas drills and restores layouts from these ids.
- */
+ * the matching capability id. */
 export type GraphGroup = {
   id: string
   kind: GroupKind

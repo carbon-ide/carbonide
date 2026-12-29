@@ -20,7 +20,6 @@ import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
-import { Scene } from './scene'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { startTheme } from './theme'
@@ -43,15 +42,16 @@ vi.mock('./GraphCanvas', () => ({
     layoutEpoch?: number
     onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
   }) => {
-    const scene = new Scene(snapshot.graph)
     const [resetOutcome, setResetOutcome] = useState('')
     return (
       <div>
-        {scene.visibleIds().map((id) => (
-          <button key={id} type="button">
-            {scene.groupInfo(id)?.label ?? scene.node(id)?.label ?? id}
-          </button>
-        ))}
+        {snapshot.graph.groups
+          .filter(({ kind }) => kind === 'cap')
+          .map(({ id, label }) => (
+            <button key={id} type="button">
+              {label}
+            </button>
+          ))}
         <button
           type="button"
           onClick={() => {
@@ -271,6 +271,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
 }
 
 afterEach(() => {
+  // The open files of a project are kept here.
+  localStorage.clear()
   delete (window as { carbonide?: unknown }).carbonide
 })
 
@@ -2203,16 +2205,16 @@ describe('ProductWindow', () => {
     })
 
     it('lists the files with their changes, opens one, and reads the list again after a change', async () => {
-      let changed: () => void = () => undefined
-      const files = stubFilesApi()
+      const listeners = new Set<Parameters<Window['carbonide']['project']['onChanged']>[0]>()
+      const changed = (): void =>
+        listeners.forEach((listener) => listener({ root: '/tmp/mini-next', paths: ['lib/new.ts'] } as never))
       const { user } = await openWindow(() => {
         const { api } = stubChatApi()
         api.catalog.mockResolvedValue({ files: ['app/', 'lib/', 'app/page.tsx', 'lib/greet.ts'], skills: [] })
         window.carbonide.chat = api
-        window.carbonide.files = files
         window.carbonide.project.onChanged = (listener) => {
-          changed = () => listener({ root: '/tmp/mini-next', paths: ['lib/new.ts'] } as never)
-          return () => undefined
+          listeners.add(listener)
+          return () => listeners.delete(listener)
         }
         window.carbonide.agentRun.list = vi.fn().mockResolvedValue({
           runs: [
@@ -2241,11 +2243,8 @@ describe('ProductWindow', () => {
       expect(screen.getByText('1 change to review')).toBeInTheDocument()
 
       await user.click(tree.getByRole('treeitem', { name: /greet/ }))
-      expect(files.preview).toHaveBeenCalledExactlyOnceWith({
-        path: 'lib/greet.ts',
-        bases: ['/runs/1']
-      })
-      await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' }))
+      expect(screen.getByRole('tab', { name: 'greet.ts, changed' })).toHaveAttribute('aria-selected', 'true')
+      expect(window.carbonide.workspace.read).toHaveBeenCalledExactlyOnceWith({ runId: 'run-1', path: 'lib/greet.ts' })
       await user.click(tree.getByRole('treeitem', { name: /lib/ }))
       expect(tree.getByRole('treeitem', { name: /lib/ })).toHaveTextContent('has changes')
       expect(tree.queryByRole('treeitem', { name: /greet/ })).not.toBeInTheDocument()

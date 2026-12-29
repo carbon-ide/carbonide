@@ -9,6 +9,8 @@ export type DiffScope =
   /** The worktree against the commit where it left `base`. Without a base, the default branch. */
   | { type: 'branch'; base?: string }
   | { type: 'commit'; commit: string }
+  /** One file since the run started, which is what Accept takes. Works for every run, also without git. */
+  | { type: 'run'; path: string }
 
 export type WorkspaceCommit = { id: string; title: string; /** In milliseconds. */ at: number }
 
@@ -89,6 +91,7 @@ function isDiffScope(value: unknown): value is DiffScope {
   return (
     scope.type === 'uncommitted' ||
     (scope.type === 'turn' && isCheckpointId(scope.checkpointId)) ||
+    (scope.type === 'run' && isPath(scope.path)) ||
     (scope.type === 'branch' && (scope.base === undefined || isText(scope.base))) ||
     // Only the id of a commit, so nothing can be read as an option of git.
     (scope.type === 'commit' && typeof scope.commit === 'string' && /^[0-9a-f]{40,64}$/.test(scope.commit))

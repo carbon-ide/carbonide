@@ -10,6 +10,8 @@ export type ChangedFile = {
   cwd: string
   /** That copy does not have the file any more. */
   deleted?: boolean
+  /** The review of the run that found this change. */
+  reviewId?: string
 }
 
 /** The changes to each file by its path, one for each run. Accept takes the change of one run, so they are not added up. */
@@ -48,7 +50,7 @@ export function changesToReview(runs: AgentRunSnapshot[], root: string | null): 
       continue
     }
     for (const { path, kind, lines } of run.changes) {
-      const change = { runId: run.id, cwd: run.cwd, deleted: kind === 'deleted', lines }
+      const change = { runId: run.id, cwd: run.cwd, deleted: kind === 'deleted', lines, reviewId: run.reviewId }
       changed.set(path, [...(changed.get(path) ?? []), change])
     }
   }

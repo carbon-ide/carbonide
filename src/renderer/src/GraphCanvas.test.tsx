@@ -1,150 +1,551 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ReactElement } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { StrictMode, type ComponentProps, type ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { OnNodeDrag } from '@xyflow/react'
+import type { Edge, OnNodeDrag } from '@xyflow/react'
 import type { NodeBrief } from '../../shared/briefs'
-import type { BriefSnapshot, GraphSnapshot, LayoutFile } from '../../shared/ipc'
+import type { AgentRunSnapshot, BriefSnapshot, GraphSnapshot, LayoutFile } from '../../shared/ipc'
+import type { Graph } from '../../shared/graph'
+import type { WorkspaceApi } from '../../shared/workspace'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
-import type { CarbonFlowNode } from './CarbonNode'
+import type { MapNode } from './map/MapCards'
+import { largeGraph, moduleNode, smallGraph } from './map/map.fixtures'
+import type { RunControls } from './runRules'
+import { changesToReview } from './shell/fileTree'
 
-let dragStop: OnNodeDrag<CarbonFlowNode> | undefined
-let flowNodes: CarbonFlowNode[] | undefined
-const { fitView } = vi.hoisted(() => ({ fitView: vi.fn(async () => true) }))
+let dragStop: OnNodeDrag<MapNode> | undefined
+let flowNodes: MapNode[] = []
+let flowEdges: Edge[] = []
+const { fitView, setCenter } = vi.hoisted(() => ({ fitView: vi.fn(async () => true), setCenter: vi.fn(async () => true) }))
 
 vi.mock('@xyflow/react', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@xyflow/react')>()
   return {
     ...actual,
-    useReactFlow: () => ({ ...actual.useReactFlow(), fitView }),
-    ReactFlow: (props: Parameters<typeof actual.ReactFlow>[0]) => {
-      dragStop = props.onNodeDragStop as OnNodeDrag<CarbonFlowNode> | undefined
-      flowNodes = props.nodes as CarbonFlowNode[] | undefined
+    useReactFlow: () => ({ ...actual.useReactFlow(), fitView, setCenter }),
+    ReactFlow: (props: ComponentProps<typeof actual.ReactFlow>) => {
+      dragStop = props.onNodeDragStop as unknown as OnNodeDrag<MapNode>
+      flowNodes = props.nodes as MapNode[]
+      flowEdges = props.edges ?? []
       return <actual.ReactFlow {...props} />
     }
   }
 })
 
-const SNAPSHOT: GraphSnapshot = {
-  root: '/tmp/mini-next',
-  generation: 1,
-  hostId: 'host-a',
-  graph: {
-    nodes: [
-      {
-        id: 'layout:app/layout.tsx',
-        kind: 'layout',
-        role: '',
-        label: 'layout /',
-        file: 'app/layout.tsx',
-        snippet: '',
-        badges: ['server'],
-        parent: null,
-        showOnApp: true,
-        group: 'feat:pages:(root)',
-        doc: null,
-        symbol: null
-      },
-      {
-        id: 'route:/',
-        kind: 'route',
-        role: '',
-        label: '/',
-        file: 'app/page.tsx',
-        snippet: '',
-        badges: ['server'],
-        parent: null,
-        showOnApp: true,
-        group: 'feat:pages:(root)',
-        doc: null,
-        symbol: null
-      },
-      {
-        id: 'endpoint:/api/hello',
-        kind: 'endpoint',
-        role: '',
-        label: '/api/hello',
-        file: 'app/api/hello/route.ts',
-        snippet: '',
-        badges: ['GET'],
-        parent: null,
-        showOnApp: true,
-        group: 'feat:api:hello',
-        doc: null,
-        symbol: null
-      },
-      {
-        id: 'file:lib/greet.ts',
-        kind: 'module',
-        role: '',
-        label: 'greet.ts',
-        file: 'lib/greet.ts',
-        snippet: '',
-        badges: ['server'],
-        parent: null,
-        showOnApp: true,
-        group: 'feat:shared:lib',
-        doc: null,
-        symbol: null
-      },
-      {
-        id: 'fn:app/page.tsx::Page:0',
-        kind: 'function',
-        role: '',
-        label: 'Page',
-        file: 'app/page.tsx',
-        snippet: 'export default function Page()',
-        badges: [],
-        parent: 'file:app/page.tsx',
-        showOnApp: false,
-        group: null,
-        doc: null,
-        symbol: 'Page'
-      }
-    ],
-    edges: [],
-    groups: [
-      { id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null },
-      { id: 'feat:pages:(root)', kind: 'feat', label: '(root)', parent: 'cap:pages' },
-      { id: 'cap:api', kind: 'cap', label: 'API', parent: null },
-      { id: 'feat:api:hello', kind: 'feat', label: 'hello', parent: 'cap:api' },
-      { id: 'cap:shared', kind: 'cap', label: 'Shared', parent: null },
-      { id: 'feat:shared:lib', kind: 'feat', label: 'lib', parent: 'cap:shared' }
-    ]
-  },
-  unreadable: []
+const ROOT = '/work/mini-next'
+const LAYOUT: LayoutFile = { version: 4, canvases: {} }
+const GREET = 'lib/greet.ts'
+
+function snapshot(graph: Graph = smallGraph(), change: Partial<GraphSnapshot> = {}): GraphSnapshot {
+  return { root: ROOT, generation: 1, hostId: 'host-a', graph, unreadable: [], ...change }
 }
 
-const LAYOUT: LayoutFile = { version: 4, canvases: {} }
+function runOf(id: string, paths: string[], change: Partial<AgentRunSnapshot> = {}): AgentRunSnapshot {
+  return {
+    id,
+    projectRoot: ROOT,
+    canonicalRoot: ROOT,
+    cwd: `/copies/${id}`,
+    isolation: 'worktree',
+    warning: null,
+    status: 'review',
+    changed: paths,
+    changes: paths.map((path) => ({ path, kind: 'edited', lines: { added: 2, removed: 1 } })),
+    settled: null,
+    copyLeft: false,
+    backups: [],
+    projectMissing: false,
+    ...change
+  }
+}
 
-describe('GraphCanvas', () => {
-  beforeEach(() => {
-    dragStop = undefined
-    flowNodes = undefined
+const PATCH =
+  '@@ -1,3 +1,4 @@\n export function greet(name: string) {\n-  return `Hi ${name}`\n+  const who = name.trim()\n+  return `Hello, ${who}`\n }'
+
+function workspace(): { diff: ReturnType<typeof vi.fn<WorkspaceApi['diff']>> } {
+  return {
+    diff: vi.fn<WorkspaceApi['diff']>(async ({ scope }) => ({
+      ok: true,
+      files: [
+        {
+          path: scope.type === 'run' ? scope.path : '',
+          status: 'edited',
+          added: 2,
+          removed: 1,
+          patch: PATCH,
+          note: null
+        }
+      ]
+    }))
+  }
+}
+
+type Props = ComponentProps<typeof GraphCanvas>
+
+/** The map with the runs that wait for a review. */
+function canvas(props: Partial<Props> = {}, runs: AgentRunSnapshot[] = [], review: Partial<RunControls> = {}): ReactElement {
+  return (
+    <GraphCanvas
+      snapshot={snapshot()}
+      layout={LAYOUT}
+      changes={changesToReview(runs, ROOT)}
+      review={{
+        runs,
+        busyRunIds: [],
+        errors: {},
+        canAccept: true,
+        onAction: () => undefined,
+        onHideError: () => undefined,
+        ...review
+      }}
+      onLayoutChange={() => undefined}
+      {...props}
+    />
+  )
+}
+
+const card = (id: string): HTMLElement => {
+  const found = [...document.querySelectorAll<HTMLElement>('[data-card]')].find(({ dataset }) => dataset.card === id)
+  if (!found) {
+    throw new Error(`No card for ${id}`)
+  }
+  return found
+}
+const cardIds = (): string[] =>
+  [...document.querySelectorAll<HTMLElement>('[data-card]')].map(({ dataset }) => dataset.card!).sort()
+const article = (id: string): HTMLElement => card(id).closest('article')!
+const frames = async (count = 5): Promise<void> => {
+  for (let at = 0; at < count; at += 1) {
+    await act(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
+  }
+}
+const drag = (id: string, x: number, y: number): void =>
+  act(() => dragStop?.({} as never, { id, position: { x, y } } as MapNode, []))
+const position = (id: string): unknown => flowNodes.find((node) => node.id === id)?.position
+
+/** Without a mouse button, because the drags of the map need a window that these events do not have. */
+const click = (id: string): boolean => fireEvent.click(card(id))
+
+// The labels of links measure themselves, which this DOM cannot do.
+Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
+
+beforeEach(() => {
+  fitView.mockClear()
+  setCenter.mockClear()
+})
+
+describe('the cards of files', () => {
+  it('show their code and their file name, and open the file', async () => {
+    const onOpenFile = vi.fn()
+    render(<StrictMode>{canvas({ onOpenFile }, [runOf('run-1', [GREET])])}</StrictMode>)
+    expect(article('app/api/hello/route.ts')).toHaveTextContent('GET "/api/hello"route.ts')
+    expect(article(GREET)).toHaveTextContent('greet(name)greet.ts')
+    for (const label of ['pages', 'api', 'before every request', 'shared']) {
+      expect(screen.getByText(label)).toBeInTheDocument()
+    }
+    const user = userEvent.setup()
+    click(GREET)
+    act(() => card('app/page.tsx').focus())
+    await user.keyboard('{Enter}')
+    // A changed file opens in the version that its card shows.
+    expect(onOpenFile.mock.calls).toEqual([
+      [GREET, 'run-1'],
+      ['app/page.tsx', undefined]
+    ])
   })
 
-  it('keeps the next stop on the canvas after a capability click', async () => {
+  it('shorten a long name on the card and keep it whole for a screen reader and the pointer', () => {
+    const path = `lib/${'recommendation'.repeat(4)}.ts`
+    render(canvas({ snapshot: snapshot({ nodes: [moduleNode(path)], edges: [], groups: [] }) }))
+    expect(card(path).textContent).toMatch(/^rec.*…rec.*…\.ts$/)
+    expect(card(path)).toHaveAccessibleName(expect.stringContaining(path))
+    expect(card(path)).toHaveAttribute('title', path)
+  })
+
+  it('say when a file has no brief or an old one, once the briefs are read', () => {
+    const briefs: BriefSnapshot = {
+      root: ROOT,
+      hostId: 'host-a',
+      settled: true,
+      briefs: { [`file:${GREET}`]: { status: 'stale', line: '<b>Builds</b> the text' } },
+      marks: [`file:${GREET}`],
+      revision: 1,
+      notices: []
+    }
+    const { rerender } = render(canvas())
+    expect(screen.queryByText(/No brief yet/)).not.toBeInTheDocument()
+    const before = flowNodes
+    rerender(canvas({ briefs }))
+    expect(article('app/page.tsx')).toHaveTextContent('// No brief yet')
+    expect(article('components/Button.tsx')).toHaveTextContent('// The one button we use')
+    // Markup in a brief is only text.
+    expect(article(GREET)).toHaveTextContent('// <b>Builds</b> the text')
+    expect(article(GREET)).toHaveTextContent('Brief out of date')
+    expect(card(GREET)).toHaveAccessibleName(/Brief out of date/)
+    expect(flowNodes.map(({ position }) => position)).toEqual(before.map(({ position }) => position))
+  })
+
+  it('say how many files use them, and mark links to the change with more than a color', () => {
+    render(canvas({}, [runOf('run-1', [GREET])]))
+    expect(card(GREET)).toHaveAccessibleName(/Changed, \+2 -1\. 2 files use this\. Uses 0 files/)
+    const arrows = flowEdges.map(({ source, target, markerEnd }) => [source, target, markerEnd !== undefined])
+    expect(arrows).toContainEqual(['app/page.tsx', GREET, true])
+    expect(arrows).toContainEqual(['app/page.tsx', 'components/Button.tsx', false])
+  })
+})
+
+describe('a changed file on the map', () => {
+  it('is open with its diff, its line numbers and the files that use it', async () => {
+    const api = workspace()
+    render(canvas({ workspace: api }, [runOf('run-1', [GREET])]))
+    const changes = await screen.findByRole('region', { name: `Changes to ${GREET}` })
+    await waitFor(() => expect(changes).toHaveTextContent('const who = name.trim()'))
+    expect(api.diff).toHaveBeenCalledWith({ runId: 'run-1', scope: { type: 'run', path: GREET } })
+    const rows = [...changes.querySelectorAll('.map-diff__row')].map((row) => row.textContent)
+    expect(rows.slice(1, 4)).toEqual(['2-  return `Hi ${name}`', '2+  const who = name.trim()', '3+  return `Hello, ${who}`'])
+    expect(article(GREET)).toHaveTextContent('2 files use this')
+  })
+
+  it('has the same Accept and Discard as the chat, without opening the file', async () => {
+    const [onAction, onOpenFile] = [vi.fn(), vi.fn()]
+    const run = runOf('run-1', [GREET])
+    const user = userEvent.setup()
+    const { rerender } = render(canvas({ workspace: workspace(), onOpenFile }, [run], { onAction }))
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onAction.mock.calls).toEqual([
+      [run, 'accept'],
+      [run, 'discard']
+    ])
+    expect(onOpenFile).not.toHaveBeenCalled()
+
+    rerender(canvas({}, [run], { busyRunIds: ['run-1'] }))
+    expect(screen.getByRole('button', { name: 'Accept' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeDisabled()
+
+    const onHideError = vi.fn()
+    rerender(canvas({}, [run], { errors: { 'run-1': { text: 'greet.ts changed in the project.' } }, onHideError }))
+    expect(article(GREET)).toHaveTextContent('greet.ts changed in the project.')
+    await user.click(screen.getByRole('button', { name: 'Hide error' }))
+    expect(onHideError).toHaveBeenCalledWith('run-1')
+
+    rerender(canvas({}, [{ ...run, acceptUnreadable: true }]))
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
+  })
+
+  it('holds back Accept after a new review until its edits are shown', async () => {
+    const api = workspace()
+    const run = runOf('run-1', [GREET], { reviewId: 'first' })
+    const accept = (): HTMLElement => screen.getByRole('button', { name: 'Accept' })
+    const { rerender } = render(canvas({ workspace: api }, [run]))
+    await waitFor(() => expect(accept()).toBeEnabled())
+
+    const answers: Array<() => void> = []
+    const answer = api.diff.getMockImplementation()!
+    api.diff.mockImplementation(async (request) => {
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return answer(request)
+    })
+    // The second review comes while the edits of the first one are still read again.
+    rerender(canvas({ workspace: api }, [{ ...run }]))
+    expect(accept()).toBeEnabled()
+    rerender(canvas({ workspace: api }, [{ ...run, reviewId: 'second' }]))
+    expect(accept()).toBeDisabled()
+    await act(async () => answers[0]!())
+    expect(accept()).toBeDisabled()
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await act(async () => answers[1]!())
+    await waitFor(() => expect(accept()).toBeEnabled())
+  })
+
+  it('holds back Accept on all cards of a run until each of them shows the new review', async () => {
+    const api = workspace()
+    const PAGE = 'app/page.tsx'
+    const run = runOf('run-1', [GREET, PAGE], { reviewId: 'first' })
+    const other = runOf('run-2', ['middleware.ts'], { reviewId: 'other' })
+    const accept = (path: string): HTMLElement => within(article(path)).getByRole('button', { name: /^Accept/ })
+    const { rerender } = render(canvas({ workspace: api }, [run, other]))
+    await waitFor(() => {
+      for (const path of [GREET, PAGE, 'middleware.ts']) {
+        expect(accept(path)).toBeEnabled()
+      }
+    })
+
+    const answers = new Map<string, () => void>()
+    const answer = api.diff.getMockImplementation()!
+    api.diff.mockImplementation(async (request) => {
+      const path = request.scope.type === 'run' ? request.scope.path : ''
+      await new Promise<void>((resolve) => answers.set(path, resolve))
+      return answer(request)
+    })
+    rerender(canvas({ workspace: api }, [{ ...run, reviewId: 'second' }, other]))
+    expect(accept(GREET)).toBeDisabled()
+    expect(accept(PAGE)).toBeDisabled()
+    await act(async () => answers.get(GREET)!())
+    expect(accept(GREET)).toBeDisabled()
+    expect(accept(PAGE)).toBeDisabled()
+    // Another run does not wait for this one.
+    expect(accept('middleware.ts')).toBeEnabled()
+    await act(async () => answers.get(PAGE)!())
+    await waitFor(() => expect(accept(GREET)).toBeEnabled())
+    expect(accept(PAGE)).toBeEnabled()
+  })
+
+  it('says which edits an unfinished Accept goes on with', () => {
+    render(canvas({}, [runOf('run-1', [GREET], { acceptStarted: true, warning: 'Accept is not finished.' })]))
+    expect(article(GREET)).toHaveTextContent('Accept finishes with the edits that were reviewed when it started.')
+  })
+
+  it('says that Accept takes the whole run when it has more files', () => {
+    render(canvas({}, [runOf('run-1', [GREET, 'app/page.tsx'])]))
+    const accept = screen.getAllByRole('button', { name: 'Accept all 2 files of Run run-1' })
+    expect(accept).toHaveLength(2)
+    expect(accept[0]).toHaveTextContent('Accept all 2')
+  })
+
+  it('shows one run at a time when several changed the file', async () => {
+    const onAction = vi.fn()
+    const runs = [runOf('run-1', [GREET]), runOf('run-2', [GREET])]
+    render(canvas({ workspace: workspace() }, runs, { onAction }))
+    expect(article(GREET)).toHaveTextContent('Run run-1, 1 of 2')
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    expect(article(GREET)).toHaveTextContent('Run run-2, 2 of 2')
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(onAction).toHaveBeenCalledExactlyOnceWith(runs[1], 'accept')
+  })
+
+  it('stays on the chosen run when an earlier one is discarded', async () => {
+    const onAction = vi.fn()
+    const runs = [runOf('run-1', [GREET]), runOf('run-2', [GREET]), runOf('run-3', [GREET])]
+    const user = userEvent.setup()
+    const { rerender } = render(canvas({}, runs, { onAction }))
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    rerender(canvas({}, runs.slice(1), { onAction }))
+    expect(article(GREET)).toHaveTextContent('Run run-2, 1 of 2')
+    await user.click(screen.getByRole('button', { name: 'Discard' }))
+    expect(onAction).toHaveBeenCalledExactlyOnceWith(runs[1], 'discard')
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    expect(article(GREET)).toHaveTextContent('Run run-3, 2 of 2')
+    await user.click(screen.getByRole('button', { name: 'Next run' }))
+    expect(article(GREET)).toHaveTextContent('Run run-2, 1 of 2')
+  })
+
+  it('works for a file with the name of something that every object has', async () => {
+    const paths = [GREET, 'app/page.tsx', 'app/layout.tsx', 'middleware.ts', 'constructor']
+    const user = userEvent.setup()
+    render(canvas({}, [runOf('run-1', paths), runOf('run-2', ['constructor'])]))
+    // It is past the first few, so it starts closed.
+    await user.click(screen.getByRole('button', { name: 'Show the changes to constructor' }))
+    expect(article('constructor')).toHaveTextContent('Run run-1, 1 of 2')
+    await user.click(within(article('constructor')).getByRole('button', { name: 'Next run' }))
+    expect(article('constructor')).toHaveTextContent('Run run-2, 2 of 2')
+  })
+
+  it('can be closed and opened, and only the first few start open', async () => {
+    const paths = [GREET, 'app/page.tsx', 'app/layout.tsx', 'middleware.ts', 'components/Button.tsx', 'lib/new.ts']
+    render(canvas({}, [runOf('run-1', paths)]))
+    expect(screen.getAllByRole('region')).toHaveLength(4)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Show the changes to lib/new.ts' }))
+    expect(screen.getByRole('region', { name: 'Changes to lib/new.ts' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Hide the changes to lib/new.ts' }))
+    expect(screen.queryByRole('region', { name: 'Changes to lib/new.ts' })).not.toBeInTheDocument()
+  })
+
+  it('says why its changes cannot be shown', async () => {
+    const diff = vi.fn<WorkspaceApi['diff']>(async () => ({ ok: false, error: 'This run is not available any more.' }))
+    render(canvas({ workspace: { diff } }, [runOf('run-1', [GREET])]))
+    expect(await screen.findByText('This run is not available any more.')).toBeInTheDocument()
+  })
+})
+
+describe('This change', () => {
+  it('hides what the change does not touch, and is off without a change', async () => {
+    const user = userEvent.setup()
+    const { rerender } = render(canvas())
+    expect(screen.getByRole('radio', { name: 'This change' })).toBeDisabled()
+    rerender(canvas({}, [runOf('run-1', [GREET])]))
+    await user.click(screen.getByRole('radio', { name: 'This change' }))
+    expect(cardIds()).toEqual(['app/api/hello/route.ts', 'app/page.tsx', GREET])
+    // After Accept there is no change left, so everything is there again.
+    rerender(canvas())
+    expect(screen.getByRole('radio', { name: 'All files' })).toBeChecked()
+    expect(cardIds()).toHaveLength(7)
+  })
+})
+
+describe('a large project', () => {
+  const large = snapshot(largeGraph(['app/shop', 'components/cart', 'lib/orders'], 30))
+
+  it('shows folders with their files, and leads into one and back with the keyboard', async () => {
+    const user = userEvent.setup()
+    render(canvas({ snapshot: large }, [runOf('run-1', ['lib/orders/file7.ts'])]))
+    expect(cardIds()).toEqual(['app/shop', 'components/cart', 'lib/orders'])
+    const orders = article('lib/orders')
+    expect(within(orders).getAllByRole('listitem').map((item) => item.textContent)).toEqual(['file7changed', 'file0', 'file1'])
+    expect(orders).toHaveTextContent('and 27 more')
+    expect(orders).toHaveClass('map-card--changed')
+    expect(card('lib/orders')).toHaveAccessibleName('Open lib/orders, 30 files, 1 changed')
+    expect(flowEdges.map(({ label }) => label)).toEqual(['30', '30'])
+
+    act(() => card('lib/orders').focus())
+    await user.keyboard('{Enter}')
+    expect(cardIds()).toHaveLength(30)
+    await frames()
+    // The changed file comes first.
+    expect(card('lib/orders/file7.ts')).toHaveFocus()
+    const crumbs = screen.getByRole('navigation')
+    expect(crumbs).toHaveTextContent('mini-next' + 'lib' + 'orders')
+    await user.click(within(crumbs).getByRole('button', { name: 'mini-next' }))
+    expect(cardIds()).toHaveLength(3)
+  })
+
+  it('goes to a file inside a folder that is not open', async () => {
+    const { rerender } = render(canvas({ snapshot: large }))
+    rerender(canvas({ snapshot: large, target: { path: 'components/cart/file4.ts' } }))
+    await waitFor(() => expect(card('components/cart/file4.ts')).toHaveFocus())
+    expect(setCenter).toHaveBeenCalledOnce()
+    expect(article('components/cart/file4.ts')).toHaveClass('map-card--found')
+  })
+
+  it('goes back to the whole project when the open folder is gone', () => {
+    const { rerender } = render(canvas({ snapshot: large }))
+    click('lib/orders')
+    rerender(canvas({ snapshot: snapshot(largeGraph(['app/shop', 'components/cart'], 40), { generation: 2 }) }))
+    expect(cardIds()).toEqual(['app/shop', 'components/cart'])
+  })
+
+  it('draws only what is on screen when there are very many cards', () => {
+    const flat = largeGraph(['lib'], 2000)
+    const started = performance.now()
+    render(canvas({ snapshot: snapshot(flat) }))
+    expect(flowNodes).toHaveLength(2001)
+    // Without a size, nothing is on screen in this test.
+    expect(cardIds().length).toBeLessThan(200)
+    expect(performance.now() - started).toBeLessThan(3000)
+  })
+})
+
+describe('find on the map', () => {
+  it('goes from match to match with Enter, and gives the last one the keyboard', async () => {
+    const user = userEvent.setup()
+    render(canvas())
+    await user.click(screen.getByRole('button', { name: 'Find on the map' }))
+    const field = screen.getByRole('searchbox', { name: 'Find on the map' })
+    expect(field).toHaveFocus()
+    await user.type(field, 'hello')
+    expect(screen.getByRole('status')).toHaveTextContent('1 found')
+    await user.clear(field)
+    await user.type(field, 'page.tsx{Enter}')
+    expect(screen.getByRole('status')).toHaveTextContent('1 of 2')
+    await user.keyboard('{Enter}')
+    expect(screen.getByRole('status')).toHaveTextContent('2 of 2')
+    expect(article('app/page.tsx')).toHaveClass('map-card--found')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(card('app/page.tsx')).toHaveFocus())
+    expect(article('app/page.tsx')).not.toHaveClass('map-card--found')
+  })
+
+  it('says when nothing was found, and gives the keyboard back to its button', async () => {
+    const user = userEvent.setup()
+    render(canvas())
+    await user.click(screen.getByRole('button', { name: 'Find on the map' }))
+    await user.keyboard('zzz{Enter}')
+    expect(screen.getByRole('status')).toHaveTextContent('Nothing found')
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Find on the map' })).toHaveFocus())
+  })
+})
+
+describe('the keyboard', () => {
+  it('goes from card to card, moves a card, and zooms', async () => {
     const onLayoutChange = vi.fn()
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
-      </div>
-    )
+    const user = userEvent.setup()
+    render(canvas({ onLayoutChange }))
+    act(() => card('app/layout.tsx').focus())
+    await user.keyboard('{ArrowDown}')
+    expect(card('app/about/page.tsx')).toHaveFocus()
+    await user.keyboard('{ArrowRight}')
+    expect(card('middleware.ts')).toHaveFocus()
+    const { x, y } = position('middleware.ts') as { x: number; y: number }
+    await user.keyboard('{Shift>}{ArrowDown}{/Shift}')
+    await waitFor(() => expect(onLayoutChange).toHaveBeenCalledWith('files', { 'middleware.ts': [x, y + 20] }))
+    await frames()
+    fitView.mockClear()
+    await user.keyboard('0')
+    await waitFor(() => expect(fitView).toHaveBeenCalledOnce())
+  })
+})
 
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    expect(screen.getByText('API')).toBeInTheDocument()
-    expect(screen.getByText('Shared')).toBeInTheDocument()
+describe('saved positions', () => {
+  const saved = (positions: Record<string, [number, number]>): LayoutFile => ({ version: 4, canvases: { files: positions } })
 
-    fireEvent.click(screen.getByText('Pages'))
-
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-    expect(screen.queryByText('Pages')).toBeInTheDocument()
-    expect(screen.queryByText('API')).not.toBeInTheDocument()
+  it('are saved for the cards of one drag, as whole numbers and above the others', async () => {
+    const onLayoutChange = vi.fn()
+    render(canvas({ onLayoutChange }))
     expect(onLayoutChange).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Reset layout' })).not.toBeInTheDocument()
+    drag(GREET, 40.6, 80.2)
+    await waitFor(() => expect(onLayoutChange).toHaveBeenCalledExactlyOnceWith('files', { [GREET]: [41, 80] }))
+    expect(position(GREET)).toEqual({ x: 41, y: 80 })
+    expect(flowNodes.at(-1)).toMatchObject({ id: GREET, zIndex: 1000 })
+  })
+
+  it('go away with Reset layout, and come back when that cannot be saved', async () => {
+    const onLayoutChange = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValue(new Error('Not saved.'))
+    const user = userEvent.setup()
+    const { rerender } = render(canvas({ layout: saved({ [GREET]: [5, 7] }), onLayoutChange }))
+    expect(position(GREET)).toEqual({ x: 5, y: 7 })
+    await user.click(screen.getByRole('button', { name: 'Reset layout' }))
+    expect(onLayoutChange).toHaveBeenCalledWith('files', {})
+    expect(position(GREET)).not.toEqual({ x: 5, y: 7 })
+    expect(screen.queryByRole('button', { name: 'Reset layout' })).not.toBeInTheDocument()
+
+    rerender(canvas({ layout: saved({ [GREET]: [5, 7] }), layoutEpoch: 1, onLayoutChange }))
+    await user.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => expect(position(GREET)).toEqual({ x: 5, y: 7 }))
+  })
+
+  it('keep a drag that was made while Reset layout was still saving', async () => {
+    let refuse: (error: Error) => void = () => undefined
+    const onLayoutChange = vi
+      .fn()
+      .mockImplementationOnce(() => new Promise((_resolve, reject) => (refuse = reject)))
+      .mockResolvedValue(undefined)
+    render(canvas({ layout: saved({ [GREET]: [5, 7] }), onLayoutChange }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
+    await waitFor(() => expect(onLayoutChange).toHaveBeenCalledOnce())
+    drag(GREET, 12, 24)
+    await act(async () => refuse(new Error('Not saved.')))
+    expect(position(GREET)).toEqual({ x: 12, y: 24 })
+  })
+
+  it('are read again only for a new epoch', () => {
+    const { rerender } = render(canvas())
+    const before = position(GREET)
+    rerender(canvas({ layout: saved({ [GREET]: [5, 7] }) }))
+    expect(position(GREET)).toEqual(before)
+    rerender(canvas({ layout: saved({ [GREET]: [5, 7] }), layoutEpoch: 1 }))
+    expect(position(GREET)).toEqual({ x: 5, y: 7 })
+  })
+})
+
+describe('the view', () => {
+  it('waits until its tab is shown before it fits, and then stays as the user left it', async () => {
+    const { rerender } = render(canvas({ visible: false }))
+    await frames()
+    expect(fitView).not.toHaveBeenCalled()
+    rerender(canvas())
+    // In pixels, because a number below 1 would leave no space at all.
+    const padding = { top: 32, right: 32, bottom: 32, left: 32 }
+    await waitFor(() => expect(fitView).toHaveBeenCalledExactlyOnceWith({ padding, maxZoom: 1 }))
+    rerender(canvas({ visible: false }))
+    rerender(canvas())
+    rerender(canvas({ snapshot: snapshot(smallGraph(), { generation: 2 }) }))
+    await frames()
+    expect(fitView).toHaveBeenCalledOnce()
   })
 
   it('keeps showing the same part of the map when the center changes size', async () => {
@@ -161,8 +562,7 @@ describe('GraphCanvas', () => {
       }
     )
     try {
-      const { container } = render(<GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />)
-      await screen.findByText('Pages')
+      const { container } = render(canvas())
       const flow = container.querySelector('.graph-canvas__flow')!
       const resize = (width: number): void => {
         Object.defineProperty(flow, 'clientWidth', { configurable: true, value: width })
@@ -182,566 +582,144 @@ describe('GraphCanvas', () => {
     }
   })
 
-  it('waits until its tab is shown before it fits the view', async () => {
-    const frames = async (): Promise<void> => {
-      for (let count = 0; count < 4; count += 1) {
-        await act(() => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve())))
-      }
-    }
-    const canvas = (visible: boolean): ReactElement => (
-      <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} visible={visible} onLayoutChange={vi.fn()} />
-    )
-    fitView.mockClear()
-    const { rerender } = render(canvas(false))
-    await screen.findByText('Pages')
-    await frames()
-    expect(fitView).not.toHaveBeenCalled()
-
-    rerender(canvas(true))
-    await waitFor(() => expect(fitView).toHaveBeenCalledOnce())
-    // A view that was fitted stays as the user left it.
-    rerender(canvas(false))
-    rerender(canvas(true))
-    await frames()
-    expect(fitView).toHaveBeenCalledOnce()
-  })
-
-  it('returns to capabilities from the App breadcrumb', async () => {
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Pages'))
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: 'App' }))
-    await waitFor(() => {
-      expect(screen.getByText('API')).toBeInTheDocument()
-    })
-    expect(screen.getByText('Shared')).toBeInTheDocument()
-    expect(screen.queryByText('(root)')).not.toBeInTheDocument()
-  })
-
-  it('does not save layout on open, drill, jump, or a plain refresh of the same graph', async () => {
-    const onLayoutChange = vi.fn()
-    const { rerender } = render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Pages'))
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'App' }))
-    await waitFor(() => {
-      expect(screen.getByText('API')).toBeInTheDocument()
-    })
-    rerender(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={{ ...SNAPSHOT, generation: 2 }}
-          layout={LAYOUT}
-          onLayoutChange={onLayoutChange}
-        />
-      </div>
-    )
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    expect(onLayoutChange).not.toHaveBeenCalled()
-  })
-
-  it('jumps back to Pages features from the Pages breadcrumb', async () => {
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('Pages'))
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-    fireEvent.click(screen.getByText('(root)'))
-    await waitFor(() => {
-      expect(screen.getByText('/')).toBeInTheDocument()
-    })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Pages' }))
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-    expect(screen.queryByText('/')).not.toBeInTheDocument()
-    expect(screen.queryByText('layout /')).not.toBeInTheDocument()
-  })
-
-  it('drills on Enter from a focused node card', async () => {
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    const pages = screen.getByRole('button', { name: /Pages/ })
-    pages.focus()
-    fireEvent.keyDown(pages, { key: 'Enter' })
-    await waitFor(() => {
-      expect(screen.getByText('(root)')).toBeInTheDocument()
-    })
-    expect(screen.queryByText('API')).not.toBeInTheDocument()
-  })
-
-  it('saves only the dragged card and rounds a fractional drop', async () => {
-    const onLayoutChange = vi.fn()
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    expect(dragStop).toBeTypeOf('function')
-    act(() => {
-      dragStop?.(
-        {} as never,
-        { id: 'cap:pages', position: { x: 40.6, y: 80.2 } } as CarbonFlowNode,
-        []
-      )
-    })
-
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', { 'cap:pages': [41, 80] })
-    })
-    expect(onLayoutChange).toHaveBeenCalledTimes(1)
-  })
-
-  it('saves every card moved by one drag', async () => {
-    const onLayoutChange = vi.fn()
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={onLayoutChange} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-    const pages = { id: 'cap:pages', position: { x: 40, y: 80 } } as CarbonFlowNode
-    const api = { id: 'cap:api', position: { x: 12.4, y: 24.6 } } as CarbonFlowNode
-    act(() => {
-      dragStop?.({} as never, pages, [pages, api])
-    })
-
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', {
-        'cap:pages': [40, 80],
-        'cap:api': [12, 25]
-      })
-    })
-    expect(onLayoutChange).toHaveBeenCalledTimes(1)
-  })
-
-  it('keeps a drag made while Reset layout is still saving', async () => {
-    const pending: Array<(error: Error) => void> = []
-    const onLayoutChange = vi.fn().mockImplementation(
-      () =>
-        new Promise((_resolve, reject) => {
-          pending.push(reject)
-        })
-    )
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={SNAPSHOT}
-          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
-          onLayoutChange={onLayoutChange}
-        />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
-    })
-
-    act(() => {
-      dragStop?.(
-        {} as never,
-        { id: 'cap:pages', position: { x: 12, y: 24 } } as CarbonFlowNode,
-        []
-      )
-    })
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', { 'cap:pages': [12, 24] })
-    })
-
-    pending[0]?.(new Error('The layout could not be saved.'))
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
-    })
-    const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
-    expect(pages?.getAttribute('style') ?? '').toContain('translate(12px,24px)')
-  })
-
-  it('puts moved cards back on their defaults when Reset layout is saved', async () => {
-    const onLayoutChange = vi.fn().mockResolvedValue(undefined)
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={SNAPSHOT}
-          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
-          onLayoutChange={onLayoutChange}
-        />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
-    })
-    const moved = document.querySelector('.react-flow__node[data-id="cap:pages"]')
-    expect(moved?.getAttribute('style') ?? '').toContain('translate(40px,80px)')
-
-    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
-    })
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeDisabled()
-    })
-    const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
-    expect(pages?.getAttribute('style') ?? '').toContain('translate(0px,130px)')
-  })
-
-  it('draws a moved card above the card whose default slot it covers', async () => {
-    const layout: LayoutFile = { version: 4, canvases: { app: { 'cap:api': [0, 130] } } }
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={layout} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('API')).toBeInTheDocument()
-    })
-    const ids = flowNodes?.map((node) => node.id) ?? []
-    const api = flowNodes?.find((node) => node.id === 'cap:api')
-    const pages = flowNodes?.find((node) => node.id === 'cap:pages')
-    expect(ids.at(-1)).toBe('cap:api')
-    expect(api?.zIndex).toBeGreaterThan(pages?.zIndex ?? 0)
-    expect(api?.position).toEqual({ x: 0, y: 130 })
-    expect(pages?.position).toEqual({ x: 0, y: 130 })
-  })
-
-  it('reloads saved positions only when the layout epoch changes', async () => {
-    const saved: LayoutFile = { version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }
-    const canvas = (layout: LayoutFile, layoutEpoch: number) => (
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={SNAPSHOT}
-          layout={layout}
-          layoutEpoch={layoutEpoch}
-          onLayoutChange={vi.fn()}
-        />
-      </div>
-    )
-    const pagesStyle = () =>
-      document.querySelector('.react-flow__node[data-id="cap:pages"]')?.getAttribute('style') ?? ''
-
-    const { rerender } = render(canvas(LAYOUT, 1))
-    await waitFor(() => {
-      expect(pagesStyle()).toContain('translate(0px,130px)')
-    })
-
-    rerender(canvas(saved, 1))
-    expect(pagesStyle()).toContain('translate(0px,130px)')
-
-    rerender(canvas(saved, 2))
-    await waitFor(() => {
-      expect(pagesStyle()).toContain('translate(40px,80px)')
-    })
-  })
-
-  it('puts moved cards back when Reset layout cannot be saved', async () => {
-    const onLayoutChange = vi.fn().mockRejectedValue(new Error('The layout could not be saved.'))
-    render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={SNAPSHOT}
-          layout={{ version: 4, canvases: { app: { 'cap:pages': [40, 80] } } }}
-          onLayoutChange={onLayoutChange}
-        />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
-    })
-    fireEvent.click(screen.getByRole('button', { name: 'Reset layout' }))
-    await waitFor(() => {
-      expect(onLayoutChange).toHaveBeenCalledWith('app', {})
-    })
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Reset layout' })).toBeEnabled()
-    })
-    await waitFor(() => {
-      const pages = document.querySelector('.react-flow__node[data-id="cap:pages"]')
-      expect(pages?.getAttribute('style') ?? '').toContain('translate(40px,80px)')
-    })
-  })
-
-  it('adopts a replacement graph when the host lifetime changes at the same generation', async () => {
-    const { rerender } = render(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={SNAPSHOT} layout={LAYOUT} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.getByText('Pages')).toBeInTheDocument()
-    })
-
-    const replacement: GraphSnapshot = {
-      ...SNAPSHOT,
-      hostId: 'host-b',
-      graph: {
-        nodes: SNAPSHOT.graph.nodes.filter((node) => node.kind !== 'endpoint'),
-        edges: [],
-        groups: SNAPSHOT.graph.groups
-      }
-    }
-    rerender(
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas snapshot={replacement} layout={LAYOUT} onLayoutChange={vi.fn()} />
-      </div>
-    )
-
-    await waitFor(() => {
-      expect(screen.queryByText('API')).not.toBeInTheDocument()
-    })
-    expect(screen.getByText('Pages')).toBeInTheDocument()
+  it('takes a new graph, and starts anew for another project', async () => {
+    const user = userEvent.setup()
+    const run = runOf('run-1', [GREET])
+    const { rerender } = render(canvas({}, [run]))
+    await user.click(screen.getByRole('radio', { name: 'This change' }))
+    const other = snapshot({ nodes: [moduleNode('lib/other.ts')], edges: [], groups: [] }, { root: '/work/other' })
+    rerender(canvas({ snapshot: other }))
+    expect(cardIds()).toEqual(['lib/other.ts'])
+    expect(screen.getByRole('radio', { name: 'All files' })).toBeChecked()
+    expect(screen.getByRole('navigation')).toHaveTextContent('other')
   })
 })
 
-describe('briefs on cards', () => {
-  const PAGE = 'fn:app/page.tsx::Page:0'
-
-  function briefsOf(briefs: Record<string, NodeBrief>, marks: string[] = []): BriefSnapshot {
-    return { root: SNAPSHOT.root, hostId: 'host-a', settled: true, briefs, marks, revision: 1, notices: [] }
-  }
-
-  function graphWithDoc(doc: string | null): GraphSnapshot {
-    const nodes = SNAPSHOT.graph.nodes.map((node) => (node.id === PAGE ? { ...node, doc } : node))
-    nodes.push({ ...nodes[1]!, id: 'file:app/page.tsx', kind: 'module', label: 'page.tsx', showOnApp: false, group: null })
-    return { ...SNAPSHOT, graph: { ...SNAPSHOT.graph, nodes } }
-  }
-
-  const canvas = (briefs: BriefSnapshot | null, snapshot = SNAPSHOT, onLayoutChange = vi.fn()) => (
-    <div style={{ width: 800, height: 600 }}>
-      <GraphCanvas snapshot={snapshot} briefs={briefs} layout={LAYOUT} onLayoutChange={onLayoutChange} />
-    </div>
-  )
-  const card = (id: string): HTMLElement => {
-    const found = document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)
-    if (!found) {
-      throw new Error(`No card for ${id}`)
-    }
-    return found
-  }
-  const line = (id: string): Element | null => card(id).querySelector('.graph-canvas__line')
-
-  /** Goes from the app to the function in `app/page.tsx`. */
-  async function openPageFile(): Promise<void> {
-    for (const label of ['Pages', '(root)', '/']) {
-      fireEvent.click(await screen.findByText(label))
-    }
-    await waitFor(() => expect(card(PAGE)).toBeInTheDocument())
-  }
-
-  it('shows the brief, else the doc comment, else the snippet', async () => {
-    const documented = graphWithDoc('Renders the home page.')
-    const brief = briefsOf({ [PAGE]: { status: 'current', line: 'The home page' } })
-    const missing = briefsOf({ [PAGE]: { status: 'missing', line: null } })
-    const { rerender } = render(canvas(brief, documented))
-    await openPageFile()
-    expect(line(PAGE)).toHaveTextContent('The home page')
-    expect(line(PAGE)).toHaveClass('graph-canvas__line--text')
-    expect(screen.getByTitle('The home page')).toContainElement(line(PAGE) as HTMLElement)
-    expect(card(PAGE)).not.toHaveTextContent('Renders the home page.')
-
-    rerender(canvas(missing, documented))
-    expect(line(PAGE)).toHaveTextContent('Renders the home page.')
-    expect(line(PAGE)).toHaveClass('graph-canvas__line--text')
-    expect(card(PAGE)).not.toHaveTextContent('No brief')
-
-    rerender(canvas(missing, { ...graphWithDoc(null), generation: 2 }))
-    expect(line(PAGE)).toHaveTextContent('export default function Page()')
-    expect(line(PAGE)).toHaveClass('graph-canvas__line--code')
+describe('the actions for briefs', () => {
+  const MISSING: NodeBrief = { status: 'missing', line: null }
+  const FN = `fn:${GREET}::greet:0`
+  const PAGE = 'app/page.tsx'
+  const graph: Graph = { ...smallGraph(), groups: [{ id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null }] }
+  const briefsOf = (briefs: Record<string, NodeBrief>, change: Partial<BriefSnapshot> = {}): BriefSnapshot => ({
+    root: ROOT,
+    hostId: 'host-a',
+    settled: true,
+    briefs,
+    marks: [],
+    revision: 1,
+    notices: [],
+    ...change
   })
+  const actions = (canAsk = true) => ({ canAsk, ask: vi.fn<BriefActions['ask']>(), confirm: vi.fn<BriefActions['confirm']>() })
+  const withActions = (
+    briefs: BriefSnapshot,
+    briefActions: BriefActions,
+    props: Partial<Props> = {},
+    runs: AgentRunSnapshot[] = []
+  ): ReactElement => canvas({ snapshot: snapshot(graph), briefs, briefActions, ...props }, runs)
+  const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
 
-  it('draws the map first, then changes only the affected card and no position', async () => {
-    const onLayoutChange = vi.fn()
-    const { rerender } = render(canvas(null, SNAPSHOT, onLayoutChange))
-    await waitFor(() => expect(line('cap:pages')).toHaveTextContent('2 items'))
-    const before = new Map(flowNodes?.map((node) => [node.id, node]))
-    const styles = [...document.querySelectorAll('.react-flow__node')].map((node) => node.getAttribute('style'))
-
-    const brief: NodeBrief = { status: 'stale', line: 'Every page' }
-    for (const marks of [[], ['cap:pages']]) {
-      rerender(canvas(briefsOf({ 'cap:pages': brief, 'cap:api': { status: 'missing', line: null } }, marks), SNAPSHOT, onLayoutChange))
-      expect(line('cap:pages')).toHaveTextContent('Every page')
-      expect(card('cap:pages').textContent?.includes('Brief out of date')).toBe(marks.length > 0)
-      for (const node of flowNodes ?? []) {
-        expect(node === before.get(node.id)).toBe(node.id !== 'cap:pages')
-        expect(node.position).toEqual(before.get(node.id)?.position)
-      }
-    }
-    expect([...document.querySelectorAll('.react-flow__node')].map((node) => node.getAttribute('style'))).toEqual(styles)
-    expect(onLayoutChange).not.toHaveBeenCalled()
-  })
-
-  it('names the mark on the card that takes keyboard focus, and drops it with the update', async () => {
-    const stale = briefsOf(
-      { 'cap:pages': { status: 'stale', line: 'Every page' }, 'cap:api': { status: 'missing', line: null } },
-      ['cap:api', 'cap:pages']
+  it('count the whole project, and ask for the one brief of the current card', () => {
+    const does = actions()
+    const page = { 'route:/': MISSING, [`file:${PAGE}`]: MISSING }
+    const { rerender } = render(
+      withActions(briefsOf({ ...page, 'cap:pages': MISSING, [`file:${GREET}`]: MISSING, [FN]: MISSING }), does)
     )
-    const { rerender } = render(canvas(stale))
-    const pages = await screen.findByRole('button', { name: /Pages.*Every page Brief out of date$/ })
-    expect(pages).toHaveAttribute('tabindex', '0')
-    expect(screen.getByRole('button', { name: /API.*1 item No brief$/ })).toHaveAttribute('tabindex', '0')
+    // The route and its file have one brief.
+    fireEvent.click(button('Ask agent to update 4 briefs'))
+    expect(does.ask).toHaveBeenLastCalledWith(expect.arrayContaining(['cap:pages', FN]))
+    expect(screen.queryByRole('button', { name: /this brief/ })).not.toBeInTheDocument()
 
-    rerender(canvas(briefsOf({ 'cap:pages': { status: 'current', line: 'All the pages' } })))
-    expect(screen.getByRole('button', { name: /Pages.*All the pages$/ })).toBeInTheDocument()
-    expect(screen.queryByText('Brief out of date')).not.toBeInTheDocument()
-    expect(screen.queryByText('No brief')).not.toBeInTheDocument()
+    click(GREET)
+    fireEvent.click(button('Ask agent for this brief'))
+    expect(does.ask).toHaveBeenLastCalledWith([`file:${GREET}`])
+
+    rerender(withActions(briefsOf({}), does))
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
   })
 
-  it('shows markup in a brief as characters', async () => {
-    const markup = '<img src=x onerror=alert(1)> & <b>bold</b>'
-    render(canvas(briefsOf({ 'cap:pages': { status: 'current', line: markup } })))
-    await waitFor(() => expect(line('cap:pages')?.textContent).toBe(markup))
-    expect(card('cap:pages').querySelector('img, b')).toBeNull()
+  it('count only what is in the open folder', () => {
+    const does = actions()
+    const files = ['app/shop/file1.ts', 'lib/orders/file1.ts', 'lib/orders/file2.ts']
+    const briefs = briefsOf(Object.fromEntries(files.map((path) => [`file:${path}`, MISSING])))
+    const large = snapshot(largeGraph(['app/shop', 'components/cart', 'lib/orders'], 30))
+    render(withActions(briefs, does, { snapshot: large }))
+    expect(button('Ask agent to update 3 briefs')).toBeInTheDocument()
+    click('lib/orders')
+    fireEvent.click(button('Ask agent to update 2 briefs'))
+    expect(does.ask.mock.lastCall?.[0]).not.toContain('file:app/shop/file1.ts')
   })
 
-  describe('actions', () => {
-    const MISSING: NodeBrief = { status: 'missing', line: null }
-    const actions = (canAsk = true) => ({ canAsk, ask: vi.fn<BriefActions['ask']>(), confirm: vi.fn<BriefActions['confirm']>() })
-    const withActions = (briefs: BriefSnapshot, briefActions: BriefActions, waiting?: ReadonlySet<string>) => (
-      <div style={{ width: 800, height: 600 }}>
-        <GraphCanvas
-          snapshot={graphWithDoc(null)}
-          briefs={briefs}
-          waitingBriefs={waiting}
-          briefActions={briefActions}
-          layout={LAYOUT}
-          onLayoutChange={vi.fn()}
-        />
-      </div>
-    )
-
-    it('counts the whole project on the app canvas, and only what is there on another one', async () => {
-      const does = actions()
-      const page = { 'route:/': MISSING, 'file:app/page.tsx': MISSING, [PAGE]: MISSING }
-      const { rerender } = render(withActions(briefsOf({ ...page, 'cap:api': MISSING, 'file:lib/greet.ts': MISSING }), does))
-      // The route and its file have one brief.
-      fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 4 briefs' }))
-      expect(does.ask).toHaveBeenLastCalledWith(expect.arrayContaining(['cap:api', PAGE]))
-      expect(screen.queryByRole('button', { name: /this brief/ })).not.toBeInTheDocument()
-
-      await openPageFile()
-      expect(screen.getByRole('button', { name: 'Ask agent to update 2 briefs' })).toBeInTheDocument()
-      fireEvent.click(screen.getByRole('button', { name: 'Ask agent for this brief' }))
-      expect(does.ask).toHaveBeenLastCalledWith(['file:app/page.tsx'])
-
-      rerender(withActions(briefsOf({}), does))
-      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
-    })
-
-    it('puts the focused card first', async () => {
-      const does = actions()
-      render(withActions(briefsOf({ [PAGE]: MISSING }), does))
-      await openPageFile()
-      fireEvent.click(screen.getByText('Page'))
-      fireEvent.click(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' }))
-      expect(does.ask.mock.lastCall?.[0][0]).toBe(PAGE)
-    })
-
-    it('counts only what does not wait for Accept, and says when all of it does', async () => {
-      const briefs = briefsOf({ 'cap:pages': MISSING, 'file:lib/greet.ts': MISSING })
-      const does = actions()
-      const pages = '.carbon/briefs/groups/cap/pages.json'
-      const { rerender } = render(withActions(briefs, does, new Set([pages])))
-      expect(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' })).toBeInTheDocument()
-      expect(screen.queryByText('Briefs wait for Accept')).not.toBeInTheDocument()
-
-      rerender(withActions(briefs, does, new Set([pages, '.carbon/briefs/files/lib/greet.ts.json'])))
-      expect(screen.getByText('Briefs wait for Accept')).toBeInTheDocument()
-      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
-
-      rerender(withActions(briefs, does))
-      expect(screen.getByRole('button', { name: 'Ask agent to update 2 briefs' })).toBeInTheDocument()
-    })
-
-    it("offers Still correct for a stale line, also a person's and without an agent, but asks for neither", async () => {
-      const does = actions(false)
-      const mine: NodeBrief = { status: 'stale', line: 'My words', edited: true }
-      const { rerender } = render(withActions(briefsOf({ 'file:app/page.tsx': mine }), does))
-      await openPageFile()
-      fireEvent.click(screen.getByRole('button', { name: 'Still correct' }))
-      expect(does.confirm).toHaveBeenCalledExactlyOnceWith('file:app/page.tsx', 'My words')
-      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
-
-      rerender(withActions(briefsOf({ 'file:app/page.tsx': mine }), actions()))
-      expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
-      rerender(withActions(briefsOf({ 'file:app/page.tsx': { ...mine, edited: undefined } }), actions()))
-      expect(screen.getByRole('button', { name: 'Ask agent to update this brief' })).toBeEnabled()
-    })
-
-    it('waits while git changes the files', async () => {
-      render(withActions({ ...briefsOf({ 'cap:pages': MISSING }), settled: false }, actions()))
-      expect(await screen.findByRole('button', { name: 'Ask agent to update 1 brief' })).toBeDisabled()
-    })
+  it('count only what This change shows', async () => {
+    const briefs = briefsOf({ 'cap:pages': MISSING, 'route:/about': MISSING, [FN]: MISSING })
+    render(withActions(briefs, actions(), {}, [runOf('run-1', [GREET])]))
+    expect(button('Ask agent to update 3 briefs')).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('radio', { name: 'This change' }))
+    expect(button('Ask agent to update 1 brief')).toBeInTheDocument()
   })
 
-  it('adds no strip and no longer text for a focused node', async () => {
-    const briefs = briefsOf({
-      'route:/': { status: 'current', line: 'The home page' },
-      'file:app/page.tsx': { status: 'current', line: 'The home page' },
-      [PAGE]: { status: 'current', line: 'Draws the home page' }
-    })
-    render(canvas(briefs, graphWithDoc('Renders the home page and everything on it.')))
-    await openPageFile()
-    fireEvent.click(screen.getByText('Page'))
-    await waitFor(() => expect(screen.getByRole('navigation')).toHaveTextContent(/Page$/))
+  it('put the current card first, also when the keyboard went there', async () => {
+    const does = actions()
+    const user = userEvent.setup()
+    const missing = ['route:/', `file:${GREET}`, 'middleware:middleware.ts']
+    render(withActions(briefsOf(Object.fromEntries(missing.map((id) => [id, MISSING]))), does))
+    click(GREET)
+    fireEvent.click(button('Ask agent to update 3 briefs'))
+    expect(does.ask.mock.lastCall?.[0][0]).toBe(`file:${GREET}`)
 
-    const areas = [...(document.querySelector('.graph-canvas')?.children ?? [])].map((area) => area.className)
-    expect(areas).toEqual(['graph-canvas__crumbs', 'graph-canvas__flow'])
-    expect(document.querySelector('.graph-canvas__crumbs')).not.toHaveTextContent(/home page/)
-    expect(screen.queryByText(/everything on it/)).not.toBeInTheDocument()
-    for (const shown of screen.queryAllByText(/home page/)) {
-      expect(shown).toHaveClass('graph-canvas__line')
+    act(() => card('app/about/page.tsx').focus())
+    await user.keyboard('{ArrowRight}')
+    expect(card('middleware.ts')).toHaveFocus()
+    // The keyboard leaves the card on its way to the button.
+    act(() => button('Ask agent to update 3 briefs').focus())
+    await user.keyboard('{Enter}')
+    expect(does.ask.mock.lastCall?.[0][0]).toBe('middleware:middleware.ts')
+  })
+
+  it('know the card that Tab went to', async () => {
+    const user = userEvent.setup()
+    render(withActions(briefsOf({ [`file:${GREET}`]: MISSING }), actions()))
+    for (let count = 0; count < 30 && document.activeElement !== card(GREET); count += 1) {
+      await user.tab()
     }
+    expect(card(GREET)).toHaveFocus()
+    expect(button('Ask agent for this brief')).toBeInTheDocument()
+  })
+
+  it('count only what does not wait for Accept, and say when all of it does', () => {
+    const briefs = briefsOf({ 'cap:pages': MISSING, [`file:${GREET}`]: MISSING })
+    const does = actions()
+    const pages = '.carbon/briefs/groups/cap/pages.json'
+    const { rerender } = render(withActions(briefs, does, { waitingBriefs: new Set([pages]) }))
+    expect(button('Ask agent to update 1 brief')).toBeInTheDocument()
+    expect(screen.queryByText('Briefs wait for Accept')).not.toBeInTheDocument()
+
+    rerender(withActions(briefs, does, { waitingBriefs: new Set([pages, `.carbon/briefs/files/${GREET}.json`]) }))
+    expect(screen.getByText('Briefs wait for Accept')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    rerender(withActions(briefs, does))
+    expect(button('Ask agent to update 2 briefs')).toBeInTheDocument()
+  })
+
+  it("offer Still correct for a stale line, also a person's and without an agent, but ask for neither", () => {
+    const does = actions(false)
+    const id = `file:${PAGE}`
+    const mine: NodeBrief = { status: 'stale', line: 'My words', edited: true }
+    const { rerender } = render(withActions(briefsOf({ [id]: mine }), does))
+    click(PAGE)
+    fireEvent.click(button('Still correct'))
+    expect(does.confirm).toHaveBeenCalledExactlyOnceWith(id, 'My words')
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    rerender(withActions(briefsOf({ [id]: mine }), actions()))
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+    rerender(withActions(briefsOf({ [id]: { ...mine, edited: undefined } }), actions()))
+    expect(button('Ask agent to update this brief')).toBeEnabled()
+  })
+
+  it('wait while git changes the files', () => {
+    render(withActions(briefsOf({ 'cap:pages': MISSING }, { settled: false }), actions()))
+    expect(button('Ask agent to update 1 brief')).toBeDisabled()
   })
 })
