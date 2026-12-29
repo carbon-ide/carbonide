@@ -72,6 +72,7 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
   const onOpenFolder = vi.fn(async () => undefined)
   const onOpenRecent = vi.fn(async (_path: string) => undefined)
   const onRecents = vi.fn()
+  const onCloneDropped = vi.fn()
   let preferences = OPUS
   let firstFocus: Element | null = null
   function Window() {
@@ -103,6 +104,7 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
           onOpenRecent={onOpenRecent}
           onOpened={showOpened}
           onRecents={onRecents}
+          onCloneDropped={onCloneDropped}
         />
         <output>{connectedAgent(agents, chatPreferences)}</output>
       </>
@@ -117,6 +119,7 @@ function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], send
     onOpenFolder,
     onOpenRecent,
     onRecents,
+    onCloneDropped,
     preferences: () => preferences,
     firstFocus: () => firstFocus,
     user: userEvent.setup()
@@ -390,15 +393,24 @@ describe('a clone', () => {
     expect(screen.getByLabelText('Repository address')).toHaveValue(ADDRESS)
   })
 
-  it('is canceled when another project opens from the menu', async () => {
-    const { change } = slowClone()
-    const { user, start, unmount } = setup({ change })
+  it.each([
+    ['is canceled, and says so, when another project opens from the menu', false, { ok: false, canceled: true }, 1],
+    ['says nothing about it when the user canceled it before that', true, { ok: false, canceled: true }, 0],
+    ['says nothing about it when it was complete by then', false, { ok: true, root: '/home/me/projects/shop' }, 0]
+  ] as const)('%s', async (_name, cancels, result, told) => {
+    const { change, finish } = slowClone()
+    const { user, start, unmount, onCloneDropped } = setup({ change })
     await user.click(button('Clone from GitHub'))
     await user.type(screen.getByLabelText('Repository address'), ADDRESS)
     await screen.findByText('/home/me/projects/shop')
     await user.click(button('Clone'))
+    if (cancels) {
+      await user.click(button('Cancel'))
+    }
     unmount()
-    expect(start.cancelClone).toHaveBeenCalledOnce()
+    expect(start.cancelClone).toHaveBeenCalled()
+    await finish(result)
+    expect(onCloneDropped.mock.calls).toEqual(told ? [['shop']] : [])
   })
 })
 
