@@ -109,6 +109,8 @@ export type HostRuntime = {
     path: string,
     onTimeout?: (late: Promise<string | null>) => void
   ) => Promise<HostOpenResult>
+  /** Ends the agents of the open project and closes it. A host that restarts later does not open it again. */
+  closeProject: () => Promise<void>
   getProject: () => Promise<ProjectSnapshot>
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
   openedFolder: (root: string) => string | null
@@ -685,6 +687,7 @@ export function createHostRuntime(options: {
       type.startsWith('agent-run.') ||
       type.startsWith('chat.') ||
       type.startsWith('skills.') ||
+      type === 'project.close' ||
       type === 'workspace'
     ) {
       // The host carries on with these however long they take, so a timeout would report a failure that is not one.
@@ -1005,6 +1008,14 @@ export function createHostRuntime(options: {
     }
   }
 
+  async function closeProject(): Promise<void> {
+    const response = await request({ id: randomUUID(), type: 'project.close' })
+    if (response.type !== 'project.closed') {
+      throw new Error('The host gave an unexpected answer.')
+    }
+    openRoot = null
+  }
+
   return {
     start: () => {
       stopped = false
@@ -1039,6 +1050,7 @@ export function createHostRuntime(options: {
       return response.payload
     },
     openProject,
+    closeProject,
     getProject: readProject,
     openedFolder: (root) => openedFolders.get(root) ?? null,
     onHeartbeat: (listener) => {
