@@ -37,6 +37,7 @@ const MAX_PATCHED_BYTES = 64 * 1024 * 1024
 const MAX_FILE_BYTES = 16 * 1024 * 1024
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
 const TOO_LARGE = 'This change is too large to show.'
+const TOO_MANY = 'There are too many changes to show this one.'
 const UNREADABLE = 'The changes could not be read.'
 
 type RawChange = {
@@ -123,8 +124,16 @@ function headerOf(path: string): string {
   return `diff --git ${name('a')} ${name('b')}`
 }
 
-/** The patch of each file. Git gets only these files, and never more of them at once than its output can hold. */
-function readPatches(run: RunWorkspace, changes: RawChange[], flags: string[]): Map<string, Patch> {
+/**
+ * Gives the patch of each file to `use`. Git gets only these files, and never more of them at once than its output can
+ * hold. Only the patches of one such part are in memory, so `use` must not keep them.
+ */
+function readPatches(
+  run: RunWorkspace,
+  changes: RawChange[],
+  flags: string[],
+  use: (change: RawChange, patch: Patch) => void
+): void {
   const oids = changes.flatMap(({ before, after }) =>
     before?.oid === after?.oid ? [] : [before, after].flatMap((entry) => (entry ? [entry.oid] : []))
   )
@@ -132,13 +141,12 @@ function readPatches(run: RunWorkspace, changes: RawChange[], flags: string[]): 
   const sizeOf = ({ before, after }: RawChange): number =>
     before?.oid === after?.oid ? 0 : (sizes.get(before?.oid ?? '') ?? 0) + (sizes.get(after?.oid ?? '') ?? 0)
 
-  const patches = new Map<string, Patch>()
   const batches: RawChange[][] = []
   let batchBytes = Infinity
   for (const change of changes) {
     const size = sizeOf(change)
     if (size > MAX_PATCHED_BYTES) {
-      patches.set(change.path, { section: undefined, tooLarge: true })
+      use(change, { section: undefined, tooLarge: true })
       continue
     }
     batchBytes += size
@@ -173,11 +181,10 @@ function readPatches(run: RunWorkspace, changes: RawChange[], flags: string[]): 
       return writeEntries(run, entries, UNREADABLE, true)
     }) as [string, string]
     const sections = patchSections(read(run, [...args, from, to], UNREADABLE, gitUntrimmed))
-    for (const { path } of batch) {
-      patches.set(path, { section: sections.get(headerOf(path)) })
+    for (const change of batch) {
+      use(change, { section: sections.get(headerOf(change.path)) })
     }
   }
-  return patches
 }
 
 function countLines(patch: string): { added: number; removed: number } {
@@ -220,21 +227,10 @@ function changesLastNewline(section: string | undefined): boolean {
   return ends['-'] !== ends['+']
 }
 
-/**
- * When git ignores the line endings, it also ignores whether the last line has one. The files where it found nothing are
- * read again without that, and the ones where only the last newline changed get that patch.
- */
-function addLastNewlines(run: RunWorkspace, changes: RawChange[], patches: Map<string, Patch>): void {
-  const unexplained = changes.filter(({ path, before, after, sameContent }) => {
-    const { section, tooLarge } = patches.get(path) ?? { section: undefined }
-    const isEdit = isRegular(before) && isRegular(after) && before.oid !== after.oid
-    return isEdit && !sameContent && !tooLarge && hunksOf(section) === null && !isBinary(section)
-  })
-  for (const [path, patch] of readPatches(run, unexplained, [])) {
-    if (changesLastNewline(patch.section)) {
-      patches.set(path, patch)
-    }
-  }
+/** True for an edit where git found nothing, although the content differs. */
+function isUnexplained({ before, after, sameContent }: RawChange, { section, tooLarge }: Patch): boolean {
+  const isEdit = isRegular(before) && isRegular(after) && before.oid !== after.oid
+  return isEdit && !sameContent && !tooLarge && hunksOf(section) === null && !isBinary(section)
 }
 
 /** Null when only something changed that the comparison ignores. Git then prints no section for the file. */
@@ -259,7 +255,11 @@ function describeFile(
       return { ...file, note: 'Only the newline at the end of the file changed.' }
     }
     const counts = countLines(patch)
-    return patch.length > MAX_FILE_PATCH ? { ...file, ...counts, note: TOO_LARGE } : { ...file, ...counts, patch }
+    if (patch.length > MAX_FILE_PATCH) {
+      return { ...file, ...counts, note: TOO_LARGE }
+    }
+    // A part of a string keeps the whole string in memory, which here is the output of git for many files.
+    return { ...file, ...counts, patch: Buffer.from(patch).toString() }
   }
   if (isBinary(section)) {
     return { ...file, note: 'A binary file.' }
@@ -289,27 +289,40 @@ function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: 
   const [converted, exact] = [true, false].map((wanted) => listed.filter(({ againstCommit }) => againstCommit === wanted))
   const compared = withoutDownloads(run, comparison.to, converted!)
 
-  const space = hideWhitespace ? ['--ignore-all-space'] : []
-  const patches = readPatches(run, compared, ['--ignore-cr-at-eol', ...space])
-  if (!hideWhitespace) {
-    addLastNewlines(run, compared, patches)
+  const files = new Map<string, DiffFile>()
+  const describe = (changes: RawChange[], flags: string[], wants: (change: RawChange, patch: Patch) => boolean): void => {
+    let length = 0
+    readPatches(run, changes, flags, (change, patch) => {
+      const file = wants(change, patch) && describeFile(change, shownPath(run.prefix, change.path), patch, hideWhitespace)
+      if (file) {
+        // The files before this one are also before it in the whole list, so it could not be shown there either.
+        files.set(change.path, length > MAX_PATCH ? { ...file, patch: null, note: TOO_MANY } : file)
+        length += file.patch?.length ?? 0
+      }
+    })
   }
-  readPatches(run, exact!, space).forEach((patch, path) => patches.set(path, patch))
 
-  const kept = new Map([...compared, ...exact!].map((change) => [change.path, change]))
+  const space = hideWhitespace ? ['--ignore-all-space'] : []
+  const unexplained: RawChange[] = []
+  describe(compared, ['--ignore-cr-at-eol', ...space], (change, patch) => {
+    if (!hideWhitespace && isUnexplained(change, patch)) {
+      unexplained.push(change)
+    }
+    return true
+  })
+  // When git ignores the line endings, it also ignores whether the last line has one. The files where it found nothing
+  // are read again without that, and the ones where only the last newline changed get that patch.
+  describe(unexplained, [], (_change, { section }) => changesLastNewline(section))
+  describe(exact!, space, () => true)
+
   let total = 0
   return listed.flatMap(({ path }) => {
-    const change = kept.get(path)
-    const patch = patches.get(path)
-    if (!change || !patch) {
-      return []
-    }
-    const file = describeFile(change, shownPath(run.prefix, path), patch, hideWhitespace)
+    const file = files.get(path)
     if (!file) {
       return []
     }
     total += file.patch?.length ?? 0
-    return [total > MAX_PATCH ? { ...file, patch: null, note: 'There are too many changes to show this one.' } : file]
+    return [total > MAX_PATCH ? { ...file, patch: null, note: TOO_MANY } : file]
   })
 }
 

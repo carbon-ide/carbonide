@@ -290,6 +290,23 @@ describe('the changes since a commit', () => {
     ])
   })
 
+  it('show patches only up to a total length, and still count the lines of the other files', () => {
+    const opened = openCheckpoints(initGitProject('one'))
+    const names = Array.from({ length: 24 }, (_, index) => `file-${String(index).padStart(2, '0')}.txt`)
+    for (const name of names) {
+      writeFileSync(join(opened.cwd, name), `${'x'.repeat(899)}\n`.repeat(1000))
+    }
+    writeFileSync(join(opened.cwd, 'last.txt'), 'x\n')
+    const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+    const files = diff.ok ? diff.files : []
+    expect(files.map(({ path, added }) => [path, added])).toEqual([...names.map((name) => [name, 1000]), ['last.txt', 1]])
+    // Each patch has a little more than 900,000 characters, and all of them together can have 20 million.
+    expect(files.map(({ patch }) => patch !== null)).toEqual(files.map((_, index) => index < 22))
+    expect(new Set(files.slice(22).map(({ note }) => note))).toEqual(
+      new Set(['There are too many changes to show this one.'])
+    )
+  })
+
   it('do not have a change of only line endings, and the changes of the turn do', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])
