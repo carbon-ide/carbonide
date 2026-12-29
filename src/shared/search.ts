@@ -59,6 +59,8 @@ export function isSearchRequest(value: unknown): value is SearchRequest {
     typeof text === 'string' &&
     text.length > 0 &&
     text.length <= MAX_SEARCH_TEXT &&
+    // A result is one line, so a text with a line break has none.
+    !/[\r\n]/.test(text) &&
     typeof matchCase === 'boolean' &&
     typeof wholeWord === 'boolean'
   )
