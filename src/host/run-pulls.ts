@@ -189,17 +189,23 @@ function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, pa
       edited.push(path)
     }
   }
-  const contents = readContents(
-    run,
-    edited.flatMap((path) => [from, old, pulled].map((entries) => entries.get(path)).filter(isRegular))
-  )
   // An earlier pull can have downloaded a git-lfs file, and the commits have only its pointer.
   const pointers = lfsPointers(run, from, edited)
+  const isDownload = (path: string): boolean => {
+    const pointer = pointers.get(path)
+    return pointer !== undefined && [old, pulled].some((entries) => entries.get(path)?.oid === pointer)
+  }
+  // The downloaded files can be large, and only the other ones need their content.
+  const contents = readContents(
+    run,
+    edited
+      .filter((path) => !isDownload(path))
+      .flatMap((path) => [from, old, pulled].map((entries) => entries.get(path)).filter(isRegular))
+  )
   for (const path of edited) {
     const mine = from.get(path)!
     const theirs = withMergedMode(mine, old.get(path), pulled.get(path))
-    const pointer = pointers.get(path)
-    if (pointer !== undefined && [old, pulled].some((entries) => entries.get(path)?.oid === pointer)) {
+    if (isDownload(path)) {
       take(path, theirs)
       continue
     }
