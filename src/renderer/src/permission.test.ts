@@ -19,8 +19,10 @@ describe('what a request changes', () => {
     'pnpm add react@^19.0.0',
     'yarn remove left-pad',
     'bun add --exact zod'
-  ])('is package.json for "%s"', (command) => {
-    expect(permissionEffect(about('command', command))).toBe('Changes package.json')
+  ])('is package.json and the packages for "%s"', (command) => {
+    expect(permissionEffect(about('command', command))).toBe(
+      'Changes package.json and the installed packages, and can run their scripts'
+    )
   })
 
   it.each([
@@ -32,6 +34,9 @@ describe('what a request changes', () => {
     'npm install zod; ls',
     'npm install zod\nrm a.ts',
     'npm install $(cat list)',
+    'npm install someone/repo',
+    'npm install zod@someone/repo',
+    'npm install @types/node/other',
     'sudo npm install zod'
   ])('is not known for "%s"', (command) => {
     expect(permissionEffect(about('command', command))).toBe('Carbonide cannot tell what this command changes')

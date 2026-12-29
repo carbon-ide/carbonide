@@ -116,7 +116,7 @@ describe('the chat rail', () => {
         subject: { kind: 'command', text, rest: '' }
       })
     ask('p1', 'npm install date-fns')
-    expect(screen.getByText('Changes package.json')).toBeInTheDocument()
+    expect(screen.getByText(/^Changes package\.json and .* can run their scripts$/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Always allow' }))
     expect(api.answer).toHaveBeenLastCalledWith({ chatId, requestId: 'p1', decision: 'allow' })
     ask('p2', 'npm install date-fns')

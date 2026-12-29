@@ -16,10 +16,11 @@ export function permissionTitle({ subject, delegate }: PermissionAsk): string {
 
 /**
  * One package manager that adds or removes packages by name, with only options that do not change where it does that.
- * Anything else in the command, such as a second command, is not known.
+ * Anything else in the command, such as a second command, is not known. A `/` is only part of a scope, because
+ * `someone/repo` is a GitHub repository.
  */
 const PACKAGES =
-  /^(?:npm|pnpm|yarn|bun) (?:install|i|add|remove|rm|uninstall|un)(?: (?:-D|-E|-O|-S|--save|--save-dev|--save-exact|--save-optional|--dev|--exact|--optional))*(?: @?[a-z\d][\w.@/^~-]*)+$/i
+  /^(?:npm|pnpm|yarn|bun) (?:install|i|add|remove|rm|uninstall|un)(?: (?:-D|-E|-O|-S|--save|--save-dev|--save-exact|--save-optional|--dev|--exact|--optional))*(?: (?:@[a-z\d][\w.~-]*\/)?[a-z\d][\w.~-]*(?:@[\w.^~-]+)?)+$/i
 
 /** What an allowed request changes, as far as Carbonide can tell. */
 export function permissionEffect({ subject, delegate }: PermissionAsk): string {
@@ -31,7 +32,7 @@ export function permissionEffect({ subject, delegate }: PermissionAsk): string {
   }
   if (subject.kind === 'command') {
     return PACKAGES.test(subject.text.trim())
-      ? 'Changes package.json'
+      ? 'Changes package.json and the installed packages, and can run their scripts'
       : 'Carbonide cannot tell what this command changes'
   }
   if (subject.kind === 'read') {
