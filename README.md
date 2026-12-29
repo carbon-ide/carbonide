@@ -134,7 +134,7 @@ The shells run in the main process (`src/main/terminals.ts`) through the native 
 
 ### Tests
 
-**Run tests** in the **Tests** tab of the bottom panel runs the `test` script in the `package.json` of the project, with the package manager of the project and your own shell. Nothing else starts it.
+**Run tests** in the **Tests** tab of the bottom panel runs the `test` script in the `package.json` of the project, with the package manager of the project and your own shell. Bash and zsh also read `.bashrc` or `.zshrc` for it, so a package manager that is set up there is found. On Windows it is the command prompt, which does not read a PowerShell profile. Nothing else starts it.
 
 - **Results.** For Vitest and Jest, the tab lists the tests by file. Choose a failure to open its file at the line. Carbonide adds arguments to the script that make the runner also write its results to a temporary file, and these replace the reporters in a Vitest configuration for that run. This works when the runner is the last command of the script, as in `tsc && vitest run`. For any other script, such as `vitest run && eslint .` or `npm run test:unit`, the tab shows the output and whether the script passed.
 - **Name of the tab.** It shows how many tests there are, and in red how many failed.

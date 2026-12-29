@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
+import { Readable } from 'node:stream'
 import { processTree, type ProcessRoot, type ProcessTree } from '../host/process-tree'
 import { projectRelativePath } from '../host/project'
 import {
@@ -76,17 +77,31 @@ function testEnvironment(env: NodeJS.ProcessEnv, titleKey: string, tag: string):
   return { ...rest, TERM: 'dumb', [TEST_TAG]: tag }
 }
 
+/** They read `.bashrc` and `.zshrc`, where many people set up their package manager, only when they are interactive. */
+const NEEDS_INTERACTIVE = new Set(['bash', 'zsh'])
+
 /** Starts the command in the shell of the person, which knows where their programs are. */
 function startCommand(command: string, root: string, variables: NodeJS.ProcessEnv, env: Record<string, string>): ChildProcess {
-  const options = { cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'] as ['ignore', 'pipe', 'pipe'], windowsHide: true }
+  const options = { cwd: root, env, windowsHide: true }
   if (process.platform === 'win32') {
-    return spawn(command, { ...options, shell: true })
+    // The command prompt and not PowerShell, which by default refuses the .ps1 files of the package managers.
+    return spawn(command, { ...options, stdio: ['ignore', 'pipe', 'pipe'], shell: true })
   }
   const found = findShell({ env: variables })
   const { file, args } = 'shell' in found ? found.shell : { file: '/bin/sh', args: [] }
   // Its own process group, by which its programs are found too.
-  return spawn(file, [...args, '-c', command], { ...options, detached: true })
+  const group = { ...options, detached: true }
+  if (!NEEDS_INTERACTIVE.has(basename(file))) {
+    return spawn(file, [...args, '-c', command], { ...group, stdio: ['ignore', 'pipe', 'pipe'] })
+  }
+  // An interactive shell first complains that it has no terminal, and its files can greet the person, so the output
+  // counts only from the command on. The files can also have changed the folder.
+  const line = `exec >&3 2>&4 3>&- 4>&-; builtin cd -- "$1" && ${command}`
+  return spawn(file, [...args, '-i', '-c', line, file, root], { ...group, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
 }
+
+/** Where the command writes. */
+const outputsOf = (child: ChildProcess): Readable[] => child.stdio.filter((stream) => stream instanceof Readable)
 
 async function readResults(file: string, root: string): Promise<TestReport | null> {
   try {
@@ -168,8 +183,7 @@ export function createTests(options: {
     })
     await Promise.race([active.closed, waited])
     clearTimeout(timer)
-    child.stdout?.destroy()
-    child.stderr?.destroy()
+    outputsOf(child).forEach((stream) => stream.destroy())
     const report = active.run.runner && (await readResults(join(folder, 'results.json'), root))
     await rm(folder, { recursive: true, force: true }).catch(() => undefined)
     const isFailed = active.exit?.code !== 0 || (report?.failed ?? 0) + (report?.brokenFiles ?? 0) > 0
@@ -238,10 +252,10 @@ export function createTests(options: {
       isStopped: false,
       closed: new Promise((resolve) => child.once('close', () => resolve()))
     }
-    for (const stream of [child.stdout, child.stderr]) {
-      stream?.setEncoding('utf8')
-      stream?.on('data', (text: string) => write(active, text))
-      stream?.on('error', () => undefined)
+    for (const stream of outputsOf(child)) {
+      stream.setEncoding('utf8')
+      stream.on('data', (text: string) => write(active, text))
+      stream.on('error', () => undefined)
     }
     child.on('error', (error) => {
       // A signal that failed is reported here too, and the script still runs then.

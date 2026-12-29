@@ -11,17 +11,20 @@ const LONG = 90_000
 let root: string
 let runs: TestRun[]
 let tests: Tests
+/** More variables for the environment of the tests. */
+let variables: Record<string, string>
 const allowed = async (): Promise<null> => null
 
 beforeEach(() => {
   root = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-tests-project-')))
   runs = []
+  variables = {}
   // The tests of Carbonide run in Vitest too, and its variables would change the inner run.
   const outer = Object.entries(process.env).filter(([name]) => !/^(?:VITEST|VITE_|TEST$|NODE_ENV$|NODE_OPTIONS$|CI$)/.test(name))
   tests = createTests({
     onUpdate: (_root, run) => runs.push(run),
     titleKey: () => 'MY_TITLE_KEY',
-    env: () => ({ ...Object.fromEntries(outer), CURSOR_API_KEY: 'secret-agent', MY_TITLE_KEY: 'secret-title' })
+    env: () => ({ ...Object.fromEntries(outer), CURSOR_API_KEY: 'secret-agent', MY_TITLE_KEY: 'secret-title', ...variables })
   })
 })
 
@@ -179,6 +182,22 @@ process.exitCode = 1`
 
       project('node -e "process.exit(3)"')
       expect(await finished()).toMatchObject({ status: 'failed', note: 'The script ended with code 3.' })
+    },
+    LONG
+  )
+
+  it.skipIf(!existsSync('/bin/bash'))(
+    'finds a package manager that only .bashrc sets up',
+    async () => {
+      writeFileSync(join(root, 'package.json'), JSON.stringify({ packageManager: 'yarn@1.22.22', scripts: { test: 'node check.js' } }))
+      mkdirSync(join(root, 'tools'))
+      writeFileSync(join(root, 'tools/yarn'), '#!/bin/sh\necho "my yarn $* in $(pwd)"\necho "an error" >&2\nexit 4\n', { mode: 0o755 })
+      // As in the file of many systems, nothing below the first line is read by a shell that is not interactive.
+      writeFileSync(join(root, '.bashrc'), `case $- in *i*) ;; *) return ;; esac\nexport PATH="${root}/tools:$PATH"\necho Welcome\ncd /\n`)
+      variables = { SHELL: '/bin/bash', HOME: root }
+      const run = await finished()
+      expect(run).toMatchObject({ status: 'failed', note: 'The script ended with code 4.' })
+      expect(run.output.trim().split('\n').sort()).toEqual(['an error', `my yarn run test in ${root}`])
     },
     LONG
   )
