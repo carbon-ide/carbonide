@@ -103,3 +103,10 @@ describe('the results of Vitest and Jest', () => {
 it('turns the output of a program into plain text', () => {
   expect(plainText('\u001b[32mok\u001b[0m\r\n10%\r50%\r100%\n\u0007a\tb')).toBe('ok\n100%\na\tb')
 })
+
+it('is quick with a very long line', () => {
+  const line = 'x'.repeat(400_000)
+  const start = performance.now()
+  expect(plainText(`${line}\nold\rnew`) === `${line}\nnew`).toBe(true)
+  expect(performance.now() - start).toBeLessThan(2000)
+})

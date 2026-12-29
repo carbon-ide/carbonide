@@ -17,7 +17,10 @@ const textOf = (value: unknown): string => (typeof value === 'string' ? value : 
 export function plainText(text: string): string {
   return stripVTControlCharacters(text)
     .replace(/\r+\n/g, '\n')
-    .replace(/[^\n]*\r/g, '')
+    .split('\n')
+    // Not with a pattern, which takes very long on a long line without a return.
+    .map((line) => line.slice(line.lastIndexOf('\r') + 1))
+    .join('\n')
     .replace(/[^\P{Cc}\n\t]/gu, '')
 }
 
