@@ -427,11 +427,11 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
    * have such a source file, and Accept would leave out such a brief file.
    */
   async function leftOutOfRuns(paths: readonly string[]): Promise<ReadonlySet<string>> {
-    const { ignored, failed } = await gitIgnoredPaths(root, paths)
-    const nested = await gitNestedPaths(root, paths)
-    const missing = [...ignored, ...(nested ?? [])]
+    const { ignored, failed: ignoredFailed } = await gitIgnoredPaths(root, paths)
+    const { nested, failed: nestedFailed } = await gitNestedPaths(root, paths)
+    const missing = [...ignored, ...nested]
     const useWorktree = missing.length > 0 && (await gitRunsUseWorktree(root))
-    gitFailed ||= failed || nested === null || useWorktree === null
+    gitFailed ||= ignoredFailed || nestedFailed || useWorktree === null
     return new Set(useWorktree ? missing : [])
   }
 

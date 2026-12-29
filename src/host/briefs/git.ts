@@ -364,11 +364,14 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
   return result
 }
 
+/** `failed` means that git did not answer for every folder, so more of the paths can be nested. */
+export type NestedPaths = { nested: string[]; failed: boolean }
+
 /**
  * The paths in other git repositories inside this one or its submodules that are not submodules themselves, such as a
- * cloned library. Git never lists their files, so a worktree does not get them. Null when git could not tell.
+ * cloned library. Git never lists their files, so a worktree does not get them.
  */
-export async function gitNestedPaths(root: string, paths: readonly string[]): Promise<string[] | null> {
+export async function gitNestedPaths(root: string, paths: readonly string[]): Promise<NestedPaths> {
   const folders = new Set<string>()
   for (const path of paths) {
     for (let folder = dirname(path); folder !== '.' && !folders.has(folder); folder = dirname(folder)) {
@@ -377,31 +380,30 @@ export async function gitNestedPaths(root: string, paths: readonly string[]): Pr
   }
   const checkouts = [...folders].filter((folder) => existsSync(join(root, folder, '.git')))
   if (checkouts.length === 0) {
-    return []
+    return { nested: [], failed: false }
   }
   // A folder with a `.git` can also be a submodule, or have files that this repository tracks. Git names only the other
   // ones as a whole, with a slash at the end.
   const { code, output } = await runGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])
   if (code !== 0) {
-    return null
+    return { nested: [], failed: true }
   }
   const others = output.toString('utf8').split('\0').filter((entry) => entry.endsWith('/'))
   const nested = paths.filter((path) => others.some((folder) => path.startsWith(folder)))
   // Git does not look inside submodules here, so each one is asked itself.
   const submodules = await submodulePaths(root)
   if (!submodules) {
-    return null
+    return { nested, failed: true }
   }
+  const result: NestedPaths = { nested, failed: false }
   for (const submodule of submodules.filter((folder) => checkouts.includes(folder))) {
     const prefix = `${submodule}/`
     const files = paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))
     const inside = await gitNestedPaths(join(root, submodule), files)
-    if (!inside) {
-      return null
-    }
-    nested.push(...inside.map((path) => `${prefix}${path}`))
+    result.nested.push(...inside.nested.map((path) => `${prefix}${path}`))
+    result.failed ||= inside.failed
   }
-  return nested
+  return result
 }
 
 /** Whether a `.gitignore` that counts here can be missing on disk. Null when git could not tell. */

@@ -588,6 +588,27 @@ describe('marking briefs', () => {
     host.discard(id)
   })
 
+  it('names files of another repository also when git cannot read one of the submodules', async () => {
+    const library = makeProject({ 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject()
+    commitAll(root)
+    // Git lists the broken one first, so the other one is asked after the failure.
+    for (const folder of ['libs/broken', 'libs/ui']) {
+      git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, folder)
+    }
+    commitAll(root)
+    for (const folder of ['vendor/lib', 'libs/ui/vendor/lib']) {
+      put(root, `${folder}/index.ts`, 'export const lib = 1\n')
+      commitAll(join(root, folder))
+    }
+    put(root, 'libs/broken/.git', `gitdir: ${join(root, 'missing')}\n`)
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/broken/index.ts']).toBeDefined()
+    const ids = ignoredIds(index).filter((id) => id.startsWith('file:'))
+    expect(ids.sort()).toEqual(['file:libs/ui/vendor/lib/index.ts', 'file:vendor/lib/index.ts'])
+  })
+
   it('names ignored files in a folder of the repository, but not when git ignores the whole project', async () => {
     const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
     put(top, '.gitignore', 'next-env.d.ts\nsandbox/\n')
