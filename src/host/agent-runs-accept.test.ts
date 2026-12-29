@@ -911,6 +911,21 @@ describe('the review list', () => {
     expect(run.host.list()[0]?.changes).toEqual([{ path: 'a.txt', kind: 'edited', lines: { added: 1, removed: 0 } }])
   })
 
+  it('has another review id once Accept found newer edits, also with the same list of changes', () => {
+    const project = newProject({ 'a.txt': 'base\n' })
+    const run = startRun(project)
+    change(run.cwd, { 'a.txt': 'first\n' })
+    stopRun(run)
+    const before = run.host.list()[0]!
+    expect(before.reviewId).toEqual(expect.any(String))
+    expect(run.host.list()[0]?.reviewId).toBe(before.reviewId)
+    change(run.cwd, { 'a.txt': 'later\n' })
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: false })
+    const after = run.host.list()[0]!
+    expect(after.changes).toEqual(before.changes)
+    expect(after.reviewId).not.toBe(before.reviewId)
+  })
+
   it('does not count the versions of earlier turns toward the limit', () => {
     // Two turns together change more than the limit of 1,000.
     const paths = Array.from({ length: 501 }, (_, index) => `new/${index}.txt`)

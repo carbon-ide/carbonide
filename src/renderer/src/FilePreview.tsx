@@ -7,26 +7,35 @@ import { Button, Dialog } from './ui'
 const MAX_ROWS = 500
 const MAX_COLUMNS = 100
 
-/** Null while the file is read. */
-function usePreview(files: FilesApi | undefined, path: string | null, bases: string[]): PreviewResult | null {
-  const [result, setResult] = useState<PreviewResult | null>(null)
+/** Null while the file is read. With a new `version` it is read again, and the old one stays on screen until then. */
+function usePreview(
+  files: FilesApi | undefined,
+  path: string | null,
+  bases: string[],
+  version?: unknown
+): PreviewResult | null {
+  const [loaded, setLoaded] = useState<{ key: string; result: PreviewResult } | null>(null)
   const baseKey = bases.join('\0')
+  const key = `${path}\0${baseKey}`
   useEffect(() => {
     let current = true
-    setResult(null)
     if (files && path) {
-      const done = (next: PreviewResult): void => {
+      const done = (result: PreviewResult): void => {
         if (current) {
-          setResult(next)
+          setLoaded({ key, result })
         }
       }
       files.preview({ path, bases: baseKey ? baseKey.split('\0') : [] }).then(done, () => done({ ok: false, error: 'The file could not be read.' }))
     }
     return () => {
       current = false
+      // A dialog that opens the same file again must not show what it read before.
+      if (version === undefined) {
+        setLoaded(null)
+      }
     }
-  }, [baseKey, files, path])
-  return result
+  }, [baseKey, files, key, path, version])
+  return loaded?.key === key ? loaded.result : null
 }
 
 function useBlobUrl(preview: FilePreview | null): string | null {
@@ -176,6 +185,30 @@ export function FilePreviewDialog({
         <p role="status">{result && !result.ok ? result.error : 'Reading the file'}</p>
       )}
     </Dialog>
+  )
+}
+
+/** An image, a video or another file without text, in a place that already says which file it is. */
+export function FileMedia({
+  files,
+  path,
+  base,
+  version
+}: {
+  files: FilesApi
+  path: string
+  /** The folder that has the version to show. */
+  base: string
+  /** Changes when the file can have changed. */
+  version: unknown
+}): ReactElement {
+  const result = usePreview(files, path, [base], version)
+  const preview = result?.ok ? result.preview : null
+  const url = useBlobUrl(preview)
+  return preview ? (
+    <PreviewBody preview={preview} url={url} />
+  ) : (
+    <p role="status">{result && !result.ok ? result.error : 'Reading the file'}</p>
   )
 }
 

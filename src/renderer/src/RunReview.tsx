@@ -2,9 +2,8 @@ import { useState, type ReactElement } from 'react'
 import { pathProblem } from '../../shared/chat'
 import type { AgentRunSnapshot } from '../../shared/ipc'
 import { CommentForm } from './CommentForm'
+import { keptForBackups as isKeptForBackups, keptForRefs as isKeptForRefs, runChoices, type RunAction } from './runRules'
 import { Button } from './ui'
-
-export type RunAction = 'stop' | 'accept' | 'discard'
 
 /** What the host answered to an action on a run. The run is kept to name it while its review is not on screen. */
 export type RunMessage = { run: AgentRunSnapshot; text: string }
@@ -65,9 +64,9 @@ export function RunReview({
   /** The changed file that the user is commenting on. */
   const [commenting, setCommenting] = useState<string | null>(null)
   const copyQuestion = run.copyKept ? question : undefined
-  const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
-  /** Only the message about the refs is left of the run. */
-  const keptForRefs = run.settled !== null && run.refsKept === true && !run.copyLeft && !keptForBackups
+  const keptForBackups = isKeptForBackups(run)
+  const keptForRefs = isKeptForRefs(run)
+  const choices = runChoices(run, canAccept)
   return (
     <section className="product-shell__run" aria-label="Agent run review">
       {run.warning ? (
@@ -139,22 +138,23 @@ export function RunReview({
             Open changes
           </Button>
         ) : null}
-        {run.settled ? null : run.status === 'running' ? (
+        {choices.stop ? (
           <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
             Stop
           </Button>
-        ) : run.acceptUnreadable || !canAccept ? null : (
+        ) : null}
+        {choices.accept ? (
           <Button kind="primary" size="small" disabled={busy} onClick={() => onAction('accept')}>
             Accept
           </Button>
-        )}
+        ) : null}
         <Button
-          kind={keptForBackups || keptForRefs ? 'secondary' : 'danger'}
+          kind={choices.end === 'Dismiss' ? 'secondary' : 'danger'}
           size="small"
           disabled={busy}
           onClick={() => onAction('discard', copyQuestion !== undefined)}
         >
-          {keptForBackups || keptForRefs ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
+          {choices.end}
         </Button>
       </div>
     </section>

@@ -20,11 +20,15 @@ import {
 import { chatKeys, isPressed } from '../../shared/keys'
 import type { Panel, PanelLayout } from '../../shared/panels'
 import type { Theme, ThemeState } from '../../shared/themes'
-import type { ChatPreferences } from '../../shared/threads'
+import type { ChatPreferences, ContextChip } from '../../shared/threads'
 import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
+import { FileTab } from './files/FileTab'
+import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
 import { GraphCanvas } from './GraphCanvas'
-import { HiddenRunMessage, RunReview, type RunAction, type RunMessage } from './RunReview'
+import { projectFiles, withChanged } from './map/files'
+import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
+import type { RunAction, RunControls } from './runRules'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
@@ -136,6 +140,13 @@ export function ProductWindow(): ReactElement {
   /** The tabs next to the first one, which is always there and has the map or the start screen. */
   const [openTabs, setOpenTabs] = useState<string[]>([])
   const [tab, setTab] = useState(MAP_TAB)
+  /** The project that the open files belong to. */
+  const [tabsRoot, setTabsRoot] = useState<string | null>(null)
+  /** Which version the user chose of a changed file, by path: that of a run, or null for the project. */
+  const [fileVersions, setFileVersions] = useState<Record<string, string | null>>({})
+  /** The file that takes the focus. */
+  const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
+  const [mapTarget, setMapTarget] = useState<{ path: string } | null>(null)
   const [settingsFocus, setSettingsFocus] = useState(0)
   const [addingVsCode, setAddingVsCode] = useState(false)
   /** The themes with a text that is not saved. */
@@ -412,10 +423,55 @@ export function ProductWindow(): ReactElement {
     await loadGraph(Boolean(current))
   }, [api, loadGraph, showProject])
 
-  const openTab = (id: string): void => {
+  const openTab = useCallback((id: string): void => {
     setOpenTabs((current) => (current.includes(id) ? current : [...current, id]))
     setTab(id)
+  }, [])
+
+  // Files belong to a project, so another one brings its own. The other tabs stay.
+  if (projectRoot !== null && tabsRoot !== projectRoot) {
+    const saved = readOpenFiles(projectRoot)
+    setTabsRoot(projectRoot)
+    setFileVersions({})
+    setFileFocus(null)
+    setMapTarget(null)
+    setOpenTabs((current) => [...current.filter((id) => pathOfTab(id) === null), ...saved.open.map(fileTab)])
+    setTab((current) =>
+      current !== MAP_TAB && pathOfTab(current) === null
+        ? current
+        : saved.active === null
+          ? MAP_TAB
+          : fileTab(saved.active)
+    )
   }
+  useEffect(() => {
+    if (projectRoot !== null && tabsRoot === projectRoot) {
+      saveOpenFiles(projectRoot, {
+        open: openTabs.flatMap((id) => pathOfTab(id) ?? []),
+        active: pathOfTab(tab)
+      })
+    }
+  }, [openTabs, projectRoot, tab, tabsRoot])
+
+  /** Opens a file in a tab, in the version of a run when one is given. */
+  const openFile = useCallback(
+    (path: string, runId?: string): void => {
+      if (runId !== undefined) {
+        setFileVersions((current) => ({ ...current, [path]: runId }))
+      }
+      openTab(fileTab(path))
+      setFileFocus((current) => ({ path, count: (current?.count ?? 0) + 1 }))
+    },
+    [openTab]
+  )
+  const chooseVersion = useCallback(
+    (path: string, runId: string | null): void => setFileVersions((current) => ({ ...current, [path]: runId })),
+    []
+  )
+  const showOnMap = useCallback((path: string): void => {
+    setTab(MAP_TAB)
+    setMapTarget({ path })
+  }, [])
   const closeTab = (id: string): void => {
     const all = [MAP_TAB, ...openTabs]
     if (tab === id) {
@@ -423,6 +479,7 @@ export function ProductWindow(): ReactElement {
     }
     setOpenTabs(openTabs.filter((open) => open !== id))
     setUnsavedThemes((current) => current.filter((theme) => theme !== themeOf(id)))
+    setFileVersions((current) => Object.fromEntries(Object.entries(current).filter(([path]) => fileTab(path) !== id)))
   }
   // The window wears the theme that is edited, also on the map. The settings show the chosen one, or a new choice there
   // would not be seen.
@@ -765,6 +822,21 @@ export function ProductWindow(): ReactElement {
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== runId)))
   }
 
+  const latestActions = useRef({ runAction, clearRunError })
+  latestActions.current = { runAction, clearRunError }
+  /** For the map. It stays the same while a reply arrives, or every card would be drawn again for each word. */
+  const review = useMemo<RunControls>(
+    () => ({
+      runs: agentRuns,
+      busyRunIds,
+      errors: runErrors,
+      canAccept: projectRoot !== null,
+      onAction: (run, action) => latestActions.current.runAction(run, action),
+      onHideError: (runId) => latestActions.current.clearRunError(runId)
+    }),
+    [agentRuns, busyRunIds, projectRoot, runErrors]
+  )
+
   /** The errors of runs that are not in the list any more. */
   const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
 
@@ -1013,6 +1085,35 @@ export function ProductWindow(): ReactElement {
     }
   }
 
+  const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
+  const shownBriefs = mapShown && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
+  const shownGraph = mapShown ? graph.graph : null
+  const files = useMemo(
+    () => shownGraph && withChanged(projectFiles(shownGraph), changes.keys()),
+    [changes, shownGraph]
+  )
+  const latestFileActions = useRef({ manager, showChat, closeTab })
+  latestFileActions.current = { manager, showChat, closeTab }
+  /** The same functions for every render, so the open files are not drawn again for each word of a reply. */
+  const fileActions = useMemo(
+    () => ({
+      onAsk: (chip: ContextChip): void => {
+        const { manager, showChat } = latestFileActions.current
+        if (manager?.getState().openId === null) {
+          manager.newThread()
+        }
+        const id = manager?.getState().openId ?? null
+        if (id !== null) {
+          manager?.addChip(id, chip)
+          showChat()
+        }
+      },
+      onClose: (path: string): void => latestFileActions.current.closeTab(fileTab(path))
+    }),
+    []
+  )
+  const labels = fileLabels(openTabs.flatMap((id) => pathOfTab(id) ?? []))
+
   /** The start screen has no tab bar until another tab is open. */
   const startAlone = starting && openTabs.length === 0
   /** The start screen says itself what went wrong. */
@@ -1063,10 +1164,15 @@ export function ProductWindow(): ReactElement {
     ) : mapShown ? (
       <GraphCanvas
         snapshot={graph}
-        briefs={briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null}
+        briefs={shownBriefs}
         layout={layout}
         layoutEpoch={layoutEpoch}
         visible={tab === MAP_TAB}
+        changes={changes}
+        review={review}
+        workspace={api?.workspace}
+        target={mapTarget}
+        onOpenFile={openFile}
         onLayoutChange={saveLayout}
       />
     ) : (
@@ -1107,6 +1213,28 @@ export function ProductWindow(): ReactElement {
   const tabPanel = (id: string): ReactElement | null => {
     if (!api) {
       return null
+    }
+    const path = pathOfTab(id)
+    if (path !== null) {
+      return tabsRoot !== null ? (
+        <FileTab
+          key={tabsRoot}
+          api={api}
+          root={tabsRoot}
+          path={path}
+          changes={changes.get(path)}
+          wanted={fileVersions[path]}
+          visible={tab === id}
+          project={files}
+          briefs={shownBriefs}
+          focusToken={fileFocus?.path === path ? fileFocus.count : 0}
+          onVersion={chooseVersion}
+          onOpen={openFile}
+          onShowOnMap={showOnMap}
+          onAsk={manager ? fileActions.onAsk : undefined}
+          onClose={fileActions.onClose}
+        />
+      ) : null
     }
     const theme = themeOf(id)
     if (theme !== null) {
@@ -1155,7 +1283,6 @@ export function ProductWindow(): ReactElement {
     : error
       ? ({ kind: 'error', text: 'Needs attention' } as const)
       : null
-  const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
   const waitingThreads =
     threads && manager
       ? threads.state.threads.filter((thread) => ['approval', 'input'].includes(statusOf(threads.state, thread))).length
@@ -1206,6 +1333,7 @@ export function ProductWindow(): ReactElement {
                     root={projectRoot}
                     changes={changes}
                     visible={left.open && sidebarTab === 'files'}
+                    onOpen={openFile}
                   />
                 ) : (
                   <p className="sidebar__empty">Open a project to see its files.</p>
@@ -1230,17 +1358,24 @@ export function ProductWindow(): ReactElement {
               label="Open tabs"
               value={tab}
               onValueChange={setTab}
+              onMove={(id, target, after) => setOpenTabs((current) => moveTab(current, id, target, after))}
               keepPanels
               items={[
                 starting
                   ? { id: MAP_TAB, label: 'start', panel: start }
                   : { id: MAP_TAB, label: 'map', icon: <MapIcon size={16} />, panel: map },
-                ...openTabs.map((id) => ({
-                  id,
-                  label: id === SETTINGS_TAB ? 'settings' : `${themeOf(id)}.json`,
-                  panel: tabPanel(id),
-                  onClose: () => askToClose(id)
-                }))
+                ...openTabs.map((id) => {
+                  const path = pathOfTab(id)
+                  return {
+                    id,
+                    label:
+                      path !== null ? (labels.get(path) ?? path) : id === SETTINGS_TAB ? 'settings' : `${themeOf(id)}.json`,
+                    title: path ?? undefined,
+                    changed: path !== null && changes.has(path),
+                    panel: tabPanel(id),
+                    onClose: () => askToClose(id)
+                  }
+                })
               ]}
             />
             {error && !startShown ? <p className="product-shell__error">{error}</p> : null}

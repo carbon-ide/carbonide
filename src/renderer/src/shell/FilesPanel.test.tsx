@@ -8,7 +8,6 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { ChatApi, ChatCatalog } from '../../../shared/chat'
 import { MAX_CATALOG_FILES } from '../../../shared/chat'
 import type { CarbonideApi } from '../../../shared/ipc'
-import { stubFilesApi } from '../chat.fixtures'
 import { FilesPanel } from './FilesPanel'
 import type { ChangedFile } from './fileTree'
 
@@ -20,16 +19,11 @@ beforeEach(() => {
 })
 
 async function setup(first: Partial<ChatCatalog>, changes: Record<string, ChangedFile[]> = {}) {
-  const filesApi = stubFilesApi()
-  filesApi.preview.mockImplementation(async ({ path, bases }) => ({
-    ok: true,
-    preview: { kind: 'text', name: path, path: `${bases[0]}/${path}`, text: '', outside: false, truncated: false }
-  }))
+  const onOpen = vi.fn()
   let catalog = first
   let changed: () => void = () => undefined
   const api = {
     chat: { catalog: async () => ({ files: [], skills: [], ...catalog }), folder: read },
-    files: filesApi,
     project: {
       onChanged: (listener: () => void) => {
         changed = listener
@@ -39,12 +33,12 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
     graph: { onUpdated: () => () => undefined }
   } as unknown as CarbonideApi
   const panel = (made: Record<string, ChangedFile[]>) => (
-    <FilesPanel api={api} root={ROOT} changes={new Map(Object.entries(made))} visible />
+    <FilesPanel api={api} root={ROOT} changes={new Map(Object.entries(made))} visible onOpen={onOpen} />
   )
   const { rerender } = render(panel(changes))
   await act(async () => undefined)
   return {
-    preview: filesApi.preview,
+    onOpen,
     user: userEvent.setup(),
     setChanges: (next: Record<string, ChangedFile[]>) => act(async () => rerender(panel(next))),
     /** Something in the project changes, and the host answers this from now on. */
@@ -59,11 +53,11 @@ async function setup(first: Partial<ChatCatalog>, changes: Record<string, Change
 const rows = (): Array<string | null> => screen.queryAllByRole('treeitem').map((row) => row.textContent)
 
 it('opens a file with the keyboard that took the place of a folder', async () => {
-  const { preview, user } = await setup({ files: ['pkg/', 'pkg/child.ts'] }, { pkg: [{ runId: 'run', cwd: '/copies/1' }] })
+  const { onOpen, user } = await setup({ files: ['pkg/', 'pkg/child.ts'] }, { pkg: [{ runId: 'run', cwd: '/copies/1' }] })
   const [folder, , file] = screen.getAllByRole('treeitem')
   act(() => file?.focus())
   await user.keyboard('{Enter}')
-  expect(preview).toHaveBeenCalledExactlyOnceWith({ path: 'pkg', bases: ['/copies/1'] })
+  expect(onOpen).toHaveBeenCalledExactlyOnceWith('pkg', 'run')
   expect(folder).toHaveAttribute('aria-expanded', 'true')
 })
 
@@ -83,8 +77,8 @@ it('keeps the hidden text of a closed folder in its row, so it cannot make the p
   }
 })
 
-it('has a row for each run that changed a file, and says which version it shows', async () => {
-  const { user } = await setup(
+it('has a row for each run that changed a file, and opens the version of that run', async () => {
+  const { onOpen, user } = await setup(
     { files: ['a.ts'] },
     {
       'a.ts': [
@@ -99,14 +93,12 @@ it('has a row for each run that changed a file, and says which version it shows'
   for (const row of screen.getAllByRole('treeitem')) {
     expect(row).toHaveClass('files-panel__shared')
   }
-  for (const [name, text] of [
-    [/11111111/, 'The version of Run 11111111. /copies/1/a.ts'],
-    [/33333333/, `Run 33333333 deleted this file. This is the version in the project. ${ROOT}/a.ts`]
-  ] as const) {
-    await user.click(screen.getByRole('treeitem', { name }))
-    expect(await screen.findByText(text)).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Close' }))
-  }
+  await user.click(screen.getByRole('treeitem', { name: /11111111/ }))
+  await user.click(screen.getByRole('treeitem', { name: /33333333/ }))
+  expect(onOpen.mock.calls).toEqual([
+    ['a.ts', '11111111-aaaa'],
+    ['a.ts', '33333333-cccc']
+  ])
 })
 
 it('reads a folder that the list does not reach when it is opened, and again after a change', async () => {
