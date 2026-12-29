@@ -58,10 +58,25 @@ export function matchingLines(content: string, query: SearchQuery, limit = Infin
   return found
 }
 
+/** A folder in the list of the walk can be a link by the time the walk gets to it, and so can each folder around it. */
+function isStillFolder(root: string, folder: string): boolean {
+  try {
+    return folder === '' || realFolders(root)(folder)
+  } catch {
+    // Closed to the user by now.
+    return false
+  }
+}
+
 /** The files of a folder that git does not manage, folder by folder. */
-async function* walk(root: string): AsyncGenerator<string> {
+async function* walk(root: string, signal: AbortSignal): AsyncGenerator<string> {
   const folders = ['']
   for (let folder = folders.shift(); folder !== undefined; folder = folders.shift()) {
+    // Folders without files give the search no other moment to stop.
+    signal.throwIfAborted()
+    if (!isStillFolder(root, folder)) {
+      continue
+    }
     const entries = await readdir(join(root, folder), { withFileTypes: true }).catch((error: unknown) => {
       // Another folder can be deleted or closed to the user. Without the project itself, there is no answer at all.
       if (folder === '') {
@@ -89,7 +104,7 @@ async function* filesOf(root: string, signal: AbortSignal): AsyncGenerator<strin
     throw new Error(`Git could not list the files of the project. ${listed.stderr}`.trim())
   }
   if (!listed.ok || isIgnoredFolder(root)) {
-    yield* walk(root)
+    yield* walk(root, signal)
     return
   }
   // Git also lists the tracked files of a folder that is a link by now.

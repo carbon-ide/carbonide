@@ -1,11 +1,26 @@
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MAX_SEARCH_LINES, type SearchResult } from '../shared/search'
 import { canCreateSymlink, commitAll, initGitProject } from './agent-runs.fixtures'
 import { openChat } from './chat.fixtures'
 import { createProjectSearch, matchingLines, type SearchQuery } from './search'
+
+/** Runs after each folder that the search lists, with its path. */
+const afterListing = vi.hoisted(() => ({ run: (_folder: string): void => undefined }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs/promises')>()
+  const readdir = async (...args: unknown[]): Promise<unknown> => {
+    const entries = await (original.readdir as (...all: unknown[]) => Promise<unknown>)(...args)
+    afterListing.run(String(args[0]))
+    return entries
+  }
+  return { ...original, readdir }
+})
+afterEach(() => {
+  afterListing.run = () => undefined
+})
 
 const query = (text: string, options: Partial<SearchQuery> = {}): SearchQuery => ({
   text,
@@ -133,6 +148,37 @@ describe('the search in a project', () => {
     const link = join(outside, 'project')
     symlinkSync(root, link)
     await expect(find(link, 'needle')).resolves.toMatchObject({ ok: false, canceled: false })
+  })
+
+  it.skipIf(!canCreateSymlink())('lists no folder that became a link after it was found', async () => {
+    const outside = tempFolder({ 'deep/secret.txt': 'needle\n' })
+    const root = tempFolder({ 'in.txt': 'needle\n', 'app/deep/page.tsx': 'needle\n', 'lib/a.ts': 'needle\n' })
+    const listed: string[] = []
+    afterListing.run = (folder) => {
+      listed.push(folder)
+      // The walk knows `app/deep` by now, and the folder around it changes.
+      if (folder === join(root, 'app')) {
+        renameSync(join(root, 'app'), join(outside, 'moved'))
+        symlinkSync(outside, join(root, 'app'))
+      }
+    }
+    expect(placesOf(await find(root, 'needle'))).toEqual(['in.txt:1', 'lib/a.ts:1'])
+    expect(listed).toEqual([root, join(root, 'app'), join(root, 'lib')])
+  })
+
+  it('stops in folders without files when it is canceled', async () => {
+    const root = tempFolder()
+    mkdirSync(join(root, 'a/b/c/d'), { recursive: true })
+    const search = createProjectSearch()
+    const listed: string[] = []
+    afterListing.run = (folder) => {
+      listed.push(folder)
+      if (folder === join(root, 'a')) {
+        search.cancel()
+      }
+    }
+    await expect(search.find(root, query('needle'))).resolves.toEqual({ ok: false, canceled: true })
+    expect(listed).toEqual([root, join(root, 'a')])
   })
 
   it('ends at the limit and says that there is more', async () => {
