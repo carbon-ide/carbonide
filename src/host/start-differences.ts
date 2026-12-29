@@ -60,8 +60,9 @@ export function asCommitted(copy: Entries, head: Entries, differences: StartDiff
   const isUntouched = (item: StartDifference | undefined): boolean =>
     item !== undefined &&
     sameEntry(copy.get(item.path), item.copy) &&
-    // A file that was missing from the start says nothing about a commit that the agent pulled since then.
-    (item.copy === null || sameEntry(head.get(item.path), item.commit))
+    // A file that was missing from the start says nothing about a commit that the agent pulled since then. One that is
+    // there by the other case of its name does.
+    ((item.copy === null && item.other === undefined) || sameEntry(head.get(item.path), item.commit))
   const result = new Map(copy)
   let folders: Set<string> | null = null
   for (const item of differences) {

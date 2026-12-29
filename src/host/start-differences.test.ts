@@ -212,6 +212,8 @@ describe('the record of the start', () => {
     expect(asCommitted(edited, commit, record)).toEqual(edited)
     const deleted = entries({ 'a.txt': '1' })
     expect(asCommitted(deleted, commit, record)).toEqual(deleted)
+    // The commit has another version by now, and the file on the disk does not.
+    expect(asCommitted(copy, entries({ 'readme.md': '2', 'a.txt': '1' }), record)).toEqual(copy)
   })
 
   it('leaves out what git lists as changed and what the commit has in another version now', () => {
