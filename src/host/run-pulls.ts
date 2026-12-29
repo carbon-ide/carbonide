@@ -12,6 +12,7 @@ import {
   runGit,
   sameEntry,
   withRecordedModes,
+  writeEntries,
   type Entries,
   type Entry
 } from './run-entries'
@@ -22,8 +23,11 @@ import { asCommitted, type StartDifference } from './start-differences'
 const UNREADABLE = 'The changes could not be read.'
 const OID = /^[0-9a-f]{40,64}$/
 
-/** A commit that came from outside, and the one that its changes are compared with. */
-type Pulled = { base: string | null; tip: string }
+/**
+ * A commit that came from outside, and the ones that its changes are compared with. It has more than one when it merged
+ * commits of the agent that do not lead to each other, and none when it has no commit in common with the worktree.
+ */
+type Pulled = { bases: string[]; tip: string }
 
 /** `title` is the one of the commit, and `subject` says how HEAD came to it. */
 type Move = { oid: string; title: string; subject: string }
@@ -125,9 +129,20 @@ function pulledCommits(run: RunWorkspace, before: string, after: string): Pulled
     ancestors(tip, isForeign).forEach((oid) => covered.add(oid))
     // The agent can have pushed a commit that comes back with later work on it. Only that later work was pulled.
     const earlier = ancestors(tip, (oid) => parents.has(oid))
-    const ownBefore = order.find((oid) => earlier.has(oid) && !isForeign(oid)) ?? before
-    const base = runGit(run, ['merge-base', ownBefore, tip])
-    pulled.unshift({ base: base.ok ? base.stdout : null, tip })
+    const bases: string[] = []
+    const included = new Set<string>()
+    // A commit comes before the ones that lead to it, so only the last commit of each branch is a base.
+    for (const oid of order.filter((commit) => earlier.has(commit) && !isForeign(commit))) {
+      if (!included.has(oid)) {
+        bases.push(oid)
+        ancestors(oid, (commit) => parents.has(commit)).forEach((commit) => included.add(commit))
+      }
+    }
+    if (bases.length === 0) {
+      const base = runGit(run, ['merge-base', before, tip])
+      bases.push(...(base.ok ? [base.stdout] : []))
+    }
+    pulled.unshift({ bases, tip })
   }
   return pulled
 }
@@ -145,8 +160,15 @@ function readContents(run: RunWorkspace, entries: Array<Entry | undefined>): Map
   return contents
 }
 
-/** Puts the pulled lines into a file that already had other edits. Those edits win where both changed the same lines. */
-function mergePulled(run: RunWorkspace, versions: [mine: Buffer, base: Buffer, pulled: Buffer]): string | null {
+/**
+ * Puts the lines that `theirs` changed into a file that already had other edits. Where both changed the same lines, the
+ * result is null, or has the ones of `mine` when `mineWins`.
+ */
+function mergeContents(
+  run: RunWorkspace,
+  versions: [mine: Buffer, base: Buffer, theirs: Buffer],
+  mineWins: boolean
+): string | null {
   const folder = mkdtempSync(join(run.runDir, 'merge-'))
   try {
     const files = versions.map((content, index) => {
@@ -154,12 +176,54 @@ function mergePulled(run: RunWorkspace, versions: [mine: Buffer, base: Buffer, p
       writeFileSync(file, content)
       return file
     })
-    const merged = gitBytes(run.folder, ['merge-file', '-p', '--ours', ...files], '')
+    // Git ends with the number of conflicts, so there is no output then.
+    const merged = gitBytes(run.folder, ['merge-file', '-p', ...(mineWins ? ['--ours'] : []), ...files], '')
     const stored = merged && runGit(run, ['hash-object', '-w', '--stdin', '--no-filters'], merged)
     return stored?.ok ? stored.stdout : null
   } finally {
     rmSync(folder, { recursive: true, force: true })
   }
+}
+
+/**
+ * The files that a pulled commit is compared with. Several commits of the agent are put together here and not with
+ * `git merge-tree`, which would run a merge command that the project names. `unclear` has the files that they changed in
+ * ways that do not fit together. What the pull did with those cannot be told apart from the work of the agent.
+ */
+function readBase(run: RunWorkspace, bases: string[]): { files: Entries; unclear: Set<string> } {
+  const files: Entries = bases[0] === undefined ? new Map() : readEntries(run, bases[0])
+  const unclear = new Set<string>()
+  for (const [index, commit] of bases.entries()) {
+    if (index === 0) {
+      continue
+    }
+    const common = runGit(run, ['merge-base', commit, ...bases.slice(0, index)])
+    const old: Entries = common.ok ? readEntries(run, common.stdout) : new Map()
+    const theirs = readEntries(run, commit)
+    const changed = changedPaths(old, theirs).filter((path) => !sameEntry(files.get(path), theirs.get(path)))
+    const both = new Set(changed.filter((path) => !sameEntry(files.get(path), old.get(path))))
+    const versionsOf = (path: string): Array<Entry | undefined> => [files, old, theirs].map((entries) => entries.get(path))
+    const contents = readContents(run, [...both].flatMap(versionsOf).filter(isRegular))
+    for (const path of changed) {
+      const [mine, before, after] = versionsOf(path)
+      if (!both.has(path)) {
+        if (after) {
+          files.set(path, after)
+        } else {
+          files.delete(path)
+        }
+        continue
+      }
+      const [own, from, to] = [mine, before, after].map((entry) => isRegular(entry) && contents.get(entry.oid))
+      const oid = own && from && to ? mergeContents(run, [own, from, to], false) : null
+      if (oid === null) {
+        unclear.add(path)
+      } else {
+        files.set(path, { mode: mine!.mode === before!.mode ? after!.mode : mine!.mode, oid })
+      }
+    }
+  }
+  return { files, unclear }
 }
 
 /** The pulled file with the permissions that git gives it. The ones from before stay when the pull did not change them. */
@@ -174,14 +238,16 @@ function withMergedMode(mine: Entry, base: Entry | undefined, pulled: Entry | un
  */
 function editedRenames(
   run: RunWorkspace,
-  { base, tip }: Pulled,
-  [mine, old, pulled]: [mine: Entries, old: Entries, pulled: Entries]
+  { bases, tip }: Pulled,
+  [mine, old, pulled]: [mine: Entries, old: Entries, pulled: Entries],
+  unclear: Set<string>
 ): Array<[source: string, target: string]> {
-  const changed = new Set(changedPaths(old, pulled))
+  const changed = new Set(changedPaths(old, pulled).filter((path) => !unclear.has(path)))
   const isEdited = (path: string): boolean => isRegular(mine.get(path)) && !sameEntry(mine.get(path), old.get(path))
-  if (base === null || ![...changed].some((path) => !pulled.has(path) && isEdited(path))) {
+  if (bases[0] === undefined || ![...changed].some((path) => !pulled.has(path) && isEdited(path))) {
     return []
   }
+  const base = bases.length === 1 ? bases[0] : writeEntries(run, old, UNREADABLE, true)
   // This compares contents, which a partial clone can lack. The two paths then count as different files.
   const listed = runGit(run, ['diff-tree', '-r', '-z', '-M', '--diff-filter=R', '--name-status', base, tip])
   const fields = listed.ok ? listed.stdout.split('\0') : []
@@ -206,9 +272,9 @@ function withRenames(entries: Entries, renames: Array<[source: string, target: s
 
 /** The files at the start of a turn as if they already had one pulled commit. Notes the paths that it changed. */
 function applyPulled(run: RunWorkspace, start: Entries, commit: Pulled, paths: Set<string>): Entries {
-  const committed = commit.base === null ? new Map<string, Entry>() : readEntries(run, commit.base)
+  const { files: committed, unclear } = readBase(run, commit.bases)
   const pulled = readEntries(run, commit.tip)
-  const renames = editedRenames(run, commit, [start, committed, pulled])
+  const renames = editedRenames(run, commit, [start, committed, pulled], unclear)
   renames.flat().forEach((path) => paths.add(path))
   const [from, old] = [withRenames(start, renames), withRenames(committed, renames)]
   const result = new Map(from)
@@ -221,7 +287,7 @@ function applyPulled(run: RunWorkspace, start: Entries, commit: Pulled, paths: S
     }
   }
   const edited: string[] = []
-  for (const path of changedPaths(old, pulled)) {
+  for (const path of changedPaths(old, pulled).filter((changed) => !unclear.has(changed))) {
     const mine = from.get(path)
     if (sameEntry(mine, old.get(path)) || sameEntry(mine, pulled.get(path))) {
       take(path, pulled.get(path))
@@ -258,7 +324,7 @@ function applyPulled(run: RunWorkspace, start: Entries, commit: Pulled, paths: S
     if ((before && own.equals(before)) || (after && own.equals(after))) {
       take(path, theirs)
     } else if (theirs && before && after) {
-      const oid = mergePulled(run, [own, before, after])
+      const oid = mergeContents(run, [own, before, after], true)
       if (oid !== null) {
         take(path, { mode: theirs.mode, oid })
       }

@@ -259,6 +259,33 @@ describe('a pull during a turn', () => {
     expect(run.changes()).toEqual(['added mine.txt', 'added side.txt'])
   })
 
+  it('still has every branch of the agent that someone else merged', () => {
+    const run = openPulls({}, { 'both.txt': 'x\n' })
+    const start = git(run.cwd, ['rev-parse', 'HEAD'])
+    const branches = {
+      a: { 'a.txt': 'x\n', 'shared.txt': text({ 1: 'ONE' }), 'both.txt': 'a\n' },
+      b: { 'b.txt': 'x\n', 'shared.txt': text({ 5: 'FIVE' }), 'both.txt': 'b\n' },
+      c: { 'c.txt': 'x\n' }
+    }
+    for (const [name, files] of Object.entries(branches)) {
+      git(run.cwd, ['checkout', '--quiet', '-b', name, start])
+      commitFiles(run.cwd, files)
+      git(run.cwd, ['push', '--quiet', 'origin', name])
+    }
+    git(run.other, ['fetch', '--quiet', 'origin'])
+    git(run.other, ['merge', '--quiet', '--no-ff', '--no-edit', 'origin/a'])
+    // The other person decides for one side where the two branches do not fit together.
+    git(run.other, ['merge', '--quiet', '--no-edit', '-X', 'theirs', 'origin/b'])
+    git(run.other, ['merge', '--quiet', '--no-edit', 'origin/c'])
+    run.push({ 'theirs.txt': 'x\n', 'shared.txt': text({ 1: 'ONE', 5: 'FIVE', 9: 'NINE' }) })
+    git(run.cwd, ['checkout', '--quiet', '--detach', start])
+    run.pull('--ff-only')
+    expect(run.changes()).toEqual(['added a.txt', 'added b.txt', 'edited both.txt', 'added c.txt', 'edited shared.txt'])
+    const diff = readDiff(run.workspace(), run.checkpoints, turn)
+    const patch = (diff.ok && diff.files.find(({ path }) => path === 'shared.txt')?.patch) || ''
+    expect(patch.split('\n').filter((line) => /^[-+]/.test(line))).toEqual(['-one', '+ONE', '-five', '+FIVE'])
+  })
+
   it('still has a commit of the agent that it pushed itself', () => {
     const run = openPulls()
     commitFiles(run.cwd, { 'mine.txt': 'x\n' })
