@@ -5,6 +5,7 @@ import hostModulePath from '../host/index?modulePath'
 import harnessChildPath from '../host/adapters/harness-child?modulePath'
 import { IPC_CHANNELS } from '../shared/ipc'
 import {
+  APP_NAME,
   isAllowedRendererUrl,
   launchTokenMatches,
   rendererLaunchProbeUrl,
@@ -20,8 +21,11 @@ import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { createNewProjects } from './new-projects'
 import { readSettings, updateSettings } from './persist'
-import { createQuit } from './quit'
+import { askInTurn, createQuit } from './quit'
+import { createRunningPrograms } from './running-programs'
 import { reopenWindowOnSecondInstance } from './second-instance'
+import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
+import { createTerminals } from './terminals'
 import { createThemes, type Themes } from './themes'
 import { createUnsavedTheme } from './unsaved-theme'
 import { createMainWindowOptions, keepTextSize } from './window'
@@ -63,11 +67,22 @@ const unsavedTheme = createUnsavedTheme({
     mainWindow ? dialog.showMessageBoxSync(mainWindow, question) : dialog.showMessageBoxSync(question),
   isQuitting: () => quit.isQuitting()
 })
+const runningPrograms = createRunningPrograms({
+  terminals: {
+    count: () => terminals.count(),
+    hasOpen: () => terminals.hasOpen(),
+    closeAll: () => terminals.closeAll()
+  },
+  ask: () => mayCloseTerminals(terminals, mainWindow, APP_NAME),
+  isQuitting: () => quit.isQuitting(),
+  endsWithWindow: shouldQuitOnAllWindowsClosed(process.platform),
+  quit: () => app.quit()
+})
 const quit = createQuit({
-  mayQuit: unsavedTheme.mayQuit,
+  mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
-    return Promise.allSettled([host.stop(), cancelNewProject()])
+    return Promise.allSettled([host.stop(), terminals.closeAll(), cancelNewProject()])
   },
   quit: () => app.quit()
 })
@@ -77,6 +92,8 @@ function pageGone(): void {
   unsavedTheme.set(false)
   host.stopAllChats()
   void cancelNewProject()
+  // Their output was only in the page, so nobody could reach the terminals any more.
+  void terminals.closeAll()
 }
 
 let relaunching = false
@@ -109,6 +126,13 @@ const host = createHostRuntime({
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
       [HOST_TAG]: tag
     })
+})
+
+/** The terminals of the person. The host and its agents know nothing of them. */
+const terminals = createTerminals({
+  onEvent: (event) => broadcastToWindows(IPC_CHANNELS.terminalEvent, event),
+  onNotice: (text) => broadcastToWindows(IPC_CHANNELS.hostNotice, text),
+  titleKey: () => readSettings(app.getPath('userData')).chat.titles.keyVariable
 })
 
 const cipher: SecretCipher = {
@@ -197,8 +221,10 @@ function createWindow(): void {
   mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
   mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
 
-  mainWindow.on('close', () => {
-    if (mainWindow) {
+  const window = mainWindow
+  mainWindow.on('close', (event) => {
+    runningPrograms.onClose(event, window)
+    if (mainWindow && !event.defaultPrevented) {
       persistBounds(mainWindow)
     }
   })
@@ -285,11 +311,22 @@ app.whenReady().then(() => {
     newProjects,
     host,
     themes: themes(),
+    terminals,
     onUnsavedTheme: unsavedTheme.set,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
   }
   registerIpc(context)
+  registerTerminalIpc({
+    terminals,
+    getWindow: () => mainWindow,
+    getProject: () => host.getProject(),
+    openExternal: (url) => shell.openExternal(url),
+    screenReader: () => usesScreenReader(app)
+  })
+  app.on('accessibility-support-changed', () => {
+    broadcastToWindows(IPC_CHANNELS.terminalScreenReaderEvent, usesScreenReader(app))
+  })
 
   createWindow()
   void restoreLastProject(context)

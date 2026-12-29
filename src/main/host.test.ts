@@ -1335,19 +1335,18 @@ describe('createHostRuntime', () => {
           .filter((request) => request.type === 'project.open')
 
       runtime.start()
-      const onRejected = vi.fn()
-      const onLate = vi.fn()
-      const rejected = expect(runtime.openProject('/tmp/broken', onRejected)).rejects.toThrow(
-        'Host request timed out'
-      )
-      const opened = expect(runtime.openProject('/tmp/slow-next', onLate)).rejects.toThrow(
-        'Host request timed out'
-      )
+      const lateRoots: Array<string | null> = []
+      const openLate = (path: string): Promise<void> =>
+        expect(
+          runtime.openProject(path, (late) => void late.then((root) => lateRoots.push(root)))
+        ).rejects.toThrow('Host request timed out')
+      const rejected = openLate('/tmp/broken')
+      const opened = openLate('/tmp/slow-next')
       // Both opens time out, and so does the lookup that follows each of them.
       await vi.advanceTimersByTimeAsync(35000)
       await rejected
       await opened
-      expect(onLate).not.toHaveBeenCalled()
+      expect(lateRoots).toEqual([])
 
       const [broken, slow] = openRequests(ports[0])
       ports[0]?.emit('message', {
@@ -1356,11 +1355,15 @@ describe('createHostRuntime', () => {
       const reply = { data: { id: slow?.id, type: 'project.opened', root: '/tmp/slow-next' } }
       ports[0]?.emit('message', reply)
       ports[0]?.emit('message', reply)
-      expect(onRejected).not.toHaveBeenCalled()
-      expect(onLate).toHaveBeenCalledTimes(1)
-      expect(onLate).toHaveBeenCalledWith('/tmp/slow-next')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(lateRoots).toEqual([null, '/tmp/slow-next'])
 
+      const lost = openLate('/tmp/lost')
+      await vi.advanceTimersByTimeAsync(35000)
+      await lost
       children[0]?.emit('exit', 1)
+      await Promise.resolve()
+      expect(lateRoots).toEqual([null, '/tmp/slow-next', null])
       expect(openRequests(ports[1]).map((request) => request.path)).toEqual(['/tmp/slow-next'])
     } finally {
       vi.useRealTimers()

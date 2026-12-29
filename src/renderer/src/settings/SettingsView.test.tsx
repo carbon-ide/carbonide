@@ -44,7 +44,7 @@ function show(changes: Partial<SettingsViewProps> = {}) {
 describe('SettingsView', () => {
   it('shows one section at a time, and only sections with settings that work now', async () => {
     const { user, sections } = show()
-    expect(sections()).toEqual(['Appearance', 'Chat', 'Threads', 'Shortcuts', 'Tools'])
+    expect(sections()).toEqual(['Appearance', 'Chat', 'Terminal', 'Threads', 'Shortcuts', 'Tools'])
     expect(screen.getByRole('heading', { name: 'Appearance' })).toBeVisible()
     await user.click(screen.getByRole('button', { name: 'Threads' }))
     expect(screen.getByRole('button', { name: 'Threads' })).toHaveAttribute('aria-current', 'true')
@@ -88,9 +88,9 @@ describe('SettingsView', () => {
     expect(screen.queryByRole('combobox', { name: 'Text size' })).not.toBeInTheDocument()
     await user.clear(screen.getByLabelText('Find a setting'))
     await user.type(screen.getByLabelText('Find a setting'), 'screen reader')
-    expect(sections()).toEqual(['Chat'])
-    expect(screen.getAllByRole('checkbox')).toHaveLength(2)
-    expect(screen.getByText('2 settings found')).toBeInTheDocument()
+    expect(sections()).toEqual(['Chat', 'Terminal'])
+    expect(screen.getAllByRole('checkbox')).toHaveLength(3)
+    expect(screen.getByText('3 settings found')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Find a setting'), ' nothing')
     expect(screen.getByText('No setting has these words.')).toBeInTheDocument()
   })

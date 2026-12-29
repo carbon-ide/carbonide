@@ -51,6 +51,7 @@ describe('writeThemeFile', () => {
       type: 'dark',
       extends: 'carbonide-dark',
       colors: CARBONIDE_DARK.colors,
+      terminal: { ansiRed: '#ff0000' },
       source: 'vscode'
     } as const
     const text = writeThemeFile(theme)

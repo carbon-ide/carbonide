@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
@@ -22,6 +22,7 @@ import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
+import { stubDisplay, stubTerminalApi } from './terminal/terminal.fixtures'
 import { startTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
@@ -222,7 +223,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     settings: {
       get: vi.fn().mockImplementation(async () => settings),
       set: vi.fn().mockImplementation(async (patch: SettingsPatch) => {
-        const { theme, appearance, chat, chatView, diffView, permissionMode, delegateApproval, panels } = patch
+        const { theme, appearance, chat, chatView, terminal, diffView } = patch
+        const { permissionMode, delegateApproval, panels } = patch
         const { [delegateApproval?.root ?? '']: _replaced, ...delegateApprovals } = settings.delegateApprovals
         settings = {
           ...settings,
@@ -234,6 +236,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
           appearance: { ...settings.appearance, ...appearance },
           chat: chat ?? settings.chat,
           chatView: { ...settings.chatView, ...chatView },
+          terminal: { ...settings.terminal, ...terminal },
           diffView: { ...settings.diffView, ...diffView },
           permissionModes: permissionMode
             ? {
@@ -246,6 +249,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       })
     },
     theme: stubThemeApi().api,
+    terminal: stubTerminalApi().api,
     agentRun: {
       start: vi.fn(),
       stop: vi.fn().mockResolvedValue({ ok: true, run: null }),
@@ -680,7 +684,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     const reported = (): Array<string | null> =>
-      within(screen.getByRole('region', { name: 'Console' }))
+      within(screen.getByRole('region', { name: 'Bottom panel' }))
         .queryAllByText(/^Left out/)
         .map((line) => line.textContent)
     const once = [
@@ -2133,11 +2137,22 @@ describe('ProductWindow', () => {
     it('stays in the project and says why when it could not be closed', async () => {
       const { user } = await openWindow()
       const error = 'The project could not be closed. Host process exited'
-      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: false, error })
+      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: false, canceled: false, error })
       await choose(user, 'File', 'Close project')
       await waitFor(() => expect(document.querySelector('.product-shell__error')).toHaveTextContent(error))
       expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
       expect(screen.getByLabelText('Message')).toBeEnabled()
+    })
+
+    it('stays in the project without an error when the person keeps what runs in the terminal', async () => {
+      const { user } = await openWindow()
+      const close = vi.fn().mockResolvedValue({ ok: false, canceled: true })
+      window.carbonide.project.close = close
+      await choose(user, 'File', 'Close project')
+      await waitFor(() => expect(close).toHaveBeenCalledOnce())
+      await act(async () => undefined)
+      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
     })
 
     it('shows the start screen with a warning when the close could not be saved', async () => {
@@ -2915,7 +2930,7 @@ describe('ProductWindow', () => {
     // The start screen has no console, so the line waits there for the project.
     await userEvent.click(await screen.findByRole('button', { name: 'Open a folder' }))
     await screen.findByRole('region', { name: 'Canvas' })
-    expect(within(screen.getByRole('region', { name: 'Console' })).getAllByText(line)).toHaveLength(1)
+    expect(within(screen.getByRole('region', { name: 'Bottom panel' })).getAllByText(line)).toHaveLength(1)
   })
 
   it('writes project.changed lines into the debug console', async () => {
@@ -3348,6 +3363,156 @@ describe('ProductWindow', () => {
     expect(review).not.toHaveTextContent('Discard')
     await user.click(screen.getByRole('button', { name: 'Remove copy' }))
     expect(window.carbonide.agentRun.discard).toHaveBeenCalledWith('run-settled', false, undefined)
+  })
+
+  describe('the terminal', () => {
+    afterEach(() => vi.unstubAllGlobals())
+
+    const field = (): HTMLElement => screen.getByRole('textbox', { name: 'Terminal input' })
+    const openWindow = async (): Promise<ReturnType<typeof stubTerminalApi> & { user: UserEvent }> => {
+      stubDisplay()
+      stubApi()
+      window.carbonide.chat = stubChatApi().api
+      const terminal = stubTerminalApi()
+      window.carbonide.terminal = terminal.api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await screen.findByRole('button', { name: 'Pages' })
+      return { ...terminal, user }
+    }
+
+    it('starts and hides with Ctrl and the backtick key, and gives the keyboard back', async () => {
+      const { api, user } = await openWindow()
+      const before = screen.getByRole('button', { name: 'New terminal' })
+      before.focus()
+      // The panel is open on the tab of the terminal, but nothing runs in it yet.
+      expect(screen.getByText('No terminal is open')).toBeInTheDocument()
+      await user.keyboard('{Control>}`{/Control}')
+      await waitFor(() => expect(field()).toHaveFocus())
+      expect(api.open).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next', { cols: 80, rows: 24 })
+
+      await user.keyboard('{Control>}`{/Control}')
+      expect(before.closest('[hidden]')).not.toBeNull()
+      await user.keyboard('{Control>}`{/Control}')
+      expect(field()).toHaveFocus()
+      expect(api.open).toHaveBeenCalledOnce()
+      expect(api.close).not.toHaveBeenCalled()
+      expect(api.write).not.toHaveBeenCalled()
+    })
+
+    it('stays when the project is lost, and ends when the person closes that', async () => {
+      stubDisplay()
+      const { emitHeartbeat } = stubApi()
+      const { api } = stubTerminalApi()
+      window.carbonide.terminal = api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await screen.findByRole('button', { name: 'Pages' })
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await waitFor(() => expect(field()).toHaveFocus())
+
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      await act(async () => emitHeartbeat(3))
+      expect(screen.getByRole('button', { name: 'New terminal' })).toBeDisabled()
+      expect(field()).toBeInTheDocument()
+      expect(api.close).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('menuitem', { name: 'File' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Close project' }))
+      await waitFor(() => expect(api.close).toHaveBeenCalledExactlyOnceWith('t1', true))
+    })
+
+    it('starts a terminal with the key also when the panel was closed, and does nothing on the start screen', async () => {
+      stubDisplay()
+      stubApi()
+      const { api } = stubTerminalApi()
+      window.carbonide.terminal = api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      const openFolder = await screen.findByRole('button', { name: 'Open a folder' })
+      await user.keyboard('{Control>}`{/Control}')
+      expect(screen.queryByRole('tabpanel', { name: 'Terminal' })).not.toBeInTheDocument()
+      expect(api.open).not.toHaveBeenCalled()
+
+      await user.click(openFolder)
+      await screen.findByRole('button', { name: 'Pages' })
+      await user.click(screen.getByRole('button', { name: 'Close bottom panel' }))
+      expect(screen.queryByRole('tabpanel', { name: 'Terminal' })).not.toBeInTheDocument()
+      await user.keyboard('{Control>}`{/Control}')
+      await waitFor(() => expect(field()).toHaveFocus())
+      expect(api.open).toHaveBeenCalledOnce()
+    })
+
+    it('is read to a screen reader once the person asks for it in the settings', async () => {
+      const { user } = await openWindow()
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await waitFor(() => expect(field()).toHaveFocus())
+      expect(document.querySelector('.xterm-accessibility')).toBeNull()
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await openSettings(user, 'Terminal')
+      const box = screen.getByRole('checkbox', { name: 'Read the terminal to a screen reader' })
+      expect(box).not.toBeChecked()
+      await user.click(box)
+      expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ terminal: { screenReader: true } })
+      expect(document.querySelector('.xterm-accessibility')).not.toBeNull()
+    })
+
+    it('keeps the keys that the shell needs from the window', async () => {
+      const { api, user } = await openWindow()
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await waitFor(() => expect(field()).toHaveFocus())
+      for (const [key, keyCode] of [['b', 66], ['j', 74], ['k', 75], ['n', 78], ['f', 70]] as const) {
+        fireEvent.keyDown(field(), { key, keyCode, ctrlKey: true })
+      }
+      expect(api.write.mock.calls.map(([, text]) => text)).toEqual(['\x02', '\n', '\x0b', '\x0e', '\x06'])
+      expect(screen.getByRole('region', { name: 'Sidebar' })).toBeInTheDocument()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(field()).toHaveFocus()
+    })
+
+    it('goes on in the console tab, and is in the View menu and the palette', async () => {
+      const { api, user } = await openWindow()
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await user.click(screen.getByRole('tab', { name: 'Console' }))
+      expect(screen.queryByRole('textbox', { name: 'Terminal input' })).not.toBeInTheDocument()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      expect(screen.getByRole('menuitem', { name: /Find in terminal/ })).toBeInTheDocument()
+      await user.click(screen.getByRole('menuitem', { name: /Show terminal/ }))
+      expect(field()).toHaveFocus()
+      expect(api.open).toHaveBeenCalledOnce()
+      expect(api.close).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('tab', { name: 'Console' }))
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /New terminal/ }))
+      expect(api.open).toHaveBeenCalledTimes(2)
+      await waitFor(() => expect(field()).toHaveFocus())
+    })
+
+    it('gives the keyboard back to where it was before the palette', async () => {
+      const { user } = await openWindow()
+      const before = screen.getByRole('button', { name: 'Pages' })
+      before.focus()
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /New terminal/ }))
+      await waitFor(() => expect(field()).toHaveFocus())
+      await user.keyboard('{Control>}`{/Control}')
+      expect(before).toHaveFocus()
+    })
+
+    it('attaches the selected output to the message', async () => {
+      const { emit, api, user } = await openWindow()
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      emit({ type: 'output', id: 't1', text: 'build failed\r\n' })
+      await waitFor(() => expect(api.shown).toHaveBeenCalled())
+      await user.keyboard('{Control>}{Shift>}F{/Shift}{/Control}')
+      await user.type(screen.getByRole('searchbox', { name: 'Find in terminal' }), 'failed')
+      expect(screen.queryByText('Terminal: failed')).not.toBeInTheDocument()
+      await user.click(await screen.findByRole('button', { name: 'Add to chat' }))
+      expect(await screen.findByText('Terminal: failed')).toBeInTheDocument()
+    })
   })
 
   describe('after an accept', () => {

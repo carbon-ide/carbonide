@@ -1,6 +1,6 @@
 import type { MessageBoxSyncOptions } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
-import { createQuit } from './quit'
+import { askInTurn, createQuit } from './quit'
 import { createUnsavedTheme } from './unsaved-theme'
 
 /** Like Electron: a quit that nothing prevents closes the window, whose page can ask to stay, and then ends the app. */
@@ -101,6 +101,28 @@ describe('quitting', () => {
     const { app, request } = setup(() => Promise.reject(new Error('stuck')))
     request()
     await vi.waitFor(() => expect(app.ended).toBe(true))
+  })
+})
+
+describe('quitting with programs in the terminal and theme text that is not saved', () => {
+  it.each([
+    [true, true, true],
+    [true, false, false],
+    [false, true, false]
+  ])('needs a yes to both questions: %s and %s', async (programs, theme, quits) => {
+    const askTheme = vi.fn(() => theme)
+    const stop = vi.fn(async () => undefined)
+    const quit = createQuit({ mayQuit: askInTurn(async () => programs, askTheme), stop, quit: vi.fn() })
+    quit.beforeQuit({ preventDefault: vi.fn() })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(askTheme).toHaveBeenCalledTimes(programs ? 1 : 0)
+    expect(stop).toHaveBeenCalledTimes(quits ? 1 : 0)
+    expect(quit.isQuitting()).toBe(quits)
+  })
+
+  it('answers at once when no program runs', () => {
+    expect(askInTurn(() => true, () => false)()).toBe(false)
+    expect(askInTurn(() => true, () => true)()).toBe(true)
   })
 })
 

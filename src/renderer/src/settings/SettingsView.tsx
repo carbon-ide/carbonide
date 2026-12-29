@@ -299,6 +299,24 @@ export function SettingsView({
         diff('Start with the files of a diff closed', 'collapsed', 'changes collapsed review')
       ]
     },
+    {
+      id: 'terminal',
+      title: 'Terminal',
+      settings: [
+        {
+          title: 'Read the terminal to a screen reader',
+          words: 'accessibility announce shell',
+          control: (
+            <Checkbox
+              checked={settings.terminal.screenReader}
+              onChange={(event) => void onSave({ terminal: { screenReader: event.target.checked } })}
+            >
+              Read the terminal to a screen reader
+            </Checkbox>
+          )
+        }
+      ]
+    },
     ...(project
       ? [
           {
