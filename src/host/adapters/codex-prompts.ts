@@ -6,7 +6,7 @@ import type {
   PermissionSubject
 } from '../../shared/adapters'
 import type { RpcId } from './codex-connection'
-import { changedPaths, type CodexItem } from './codex-events'
+import { changedPaths, describeChanges, type CodexItem } from './codex-events'
 
 type Waiting =
   | { kind: 'permission'; rpcId: RpcId; answer: (decision: PermissionDecision, feedback?: string) => void }
@@ -29,6 +29,7 @@ type RequestParams = {
   itemId?: string
   reason?: string | null
   command?: string | null
+  cwd?: string | null
   networkApprovalContext?: { host?: string } | null
   availableDecisions?: unknown[] | null
   grantRoot?: string | null
@@ -241,6 +242,8 @@ export function createCodexPrompts(options: {
     if (method === 'item/commandExecution/requestApproval') {
       const host = params.networkApprovalContext?.host
       const subject = host ? `Network access to ${host}` : (params.command ?? 'Run a command')
+      // The same command can do something else in another folder.
+      const rest = [params.cwd && `in ${params.cwd}`, params.reason].filter(Boolean).join('\n')
       // Some approvals offer cancel as the only refusal.
       const offered = params.availableDecisions
       const refusal = offered && !offered.includes('decline') && offered.includes('cancel') ? 'cancel' : 'decline'
@@ -248,27 +251,32 @@ export function createCodexPrompts(options: {
         rpcId,
         params,
         'Run',
-        [subject, params.reason].filter(Boolean).join('\n'),
+        [subject, rest].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal }),
         {
           endsTurn: refusal === 'cancel',
           ...(!host && params.command
-            ? { subject: { kind: 'command', text: params.command, rest: params.reason ?? '' } }
+            ? { subject: { kind: 'command', text: params.command, rest } }
             : {})
         }
       )
       return
     }
     if (method === 'item/fileChange/requestApproval') {
-      const paths = changedPaths(items.get(params.itemId ?? ''))
-      const rest = [params.grantRoot && `Allow writing in ${params.grantRoot}`, params.reason].filter(Boolean).join('\n')
+      const item = items.get(params.itemId ?? '')
+      const paths = changedPaths(item)
+      const changes = describeChanges(item)
+      const rest = [params.grantRoot && `Allow writing in ${params.grantRoot}`, params.reason, changes?.text]
+        .filter(Boolean)
+        .join('\n')
       askPermission(
         rpcId,
         params,
         'Edit',
         [paths.join(', ') || 'Change files', rest].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' }),
-        { subject: { kind: 'edit', text: paths.join('\n'), rest } }
+        // Without a subject the request cannot be always allowed, as a later one could change something else.
+        changes ? { subject: { kind: changes.deletes ? 'delete' : 'edit', text: paths.join('\n'), rest } } : {}
       )
       return
     }

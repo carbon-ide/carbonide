@@ -180,11 +180,63 @@ describe('createCodexPrompts', () => {
     prompts.receive(3, 'item/commandExecution/requestApproval', { command, networkApprovalContext: { host: 'a.com' } })
     expect(subject()).toBeUndefined()
 
-    prompts.noteItem({ type: 'fileChange', id: 'i', changes: [{ path: 'a.ts' }, { path: 'b.ts' }] } as never)
+    const changes = [
+      { path: 'a.ts', kind: { type: 'add' }, diff: 'one\n' },
+      { path: 'b.ts', kind: { type: 'delete' }, diff: 'two' }
+    ]
+    prompts.noteItem({ type: 'fileChange', id: 'i', changes })
     prompts.receive(4, 'item/fileChange/requestApproval', { itemId: 'i', grantRoot: '/lib' })
-    expect(subject()).toEqual({ kind: 'edit', text: 'a.ts\nb.ts', rest: 'Allow writing in /lib' })
+    expect(subject()).toEqual({
+      kind: 'edit',
+      text: 'a.ts\nb.ts',
+      rest: 'Allow writing in /lib\nCreate a.ts\n+one\nDelete b.ts\n-two\n\\ No newline at end of file'
+    })
     prompts.receive(5, 'item/fileChange/requestApproval', { itemId: 'unknown' })
     expect(subject()).toBeUndefined()
+  })
+
+  it('tells the same command in another folder apart', () => {
+    const { events, prompts } = setup()
+    for (const cwd of ['/w/a', '/w/b', '/w/a']) {
+      prompts.receive(1, 'item/commandExecution/requestApproval', { command: 'rm -rf dist', cwd, reason: 'Clean' })
+    }
+    expect(events[0]).toMatchObject({
+      detail: 'rm -rf dist\nin /w/a\nClean',
+      subject: { kind: 'command', text: 'rm -rf dist', rest: 'in /w/a\nClean' }
+    })
+    const [first, other, again] = events.map((event) => (event.type === 'permission' ? event.detail : null))
+    expect(other).not.toBe(first)
+    expect(again).toBe(first)
+  })
+
+  it('tells different changes to the same file apart', () => {
+    const { events, prompts } = setup()
+    const request = (change: object) => {
+      prompts.noteItem({ type: 'fileChange', id: 'i', changes: [{ path: 'a.ts', ...change }] })
+      prompts.receive(1, 'item/fileChange/requestApproval', { itemId: 'i' })
+      const event = events.at(-1)
+      return event?.type === 'permission' ? event : null
+    }
+    const update = { kind: { type: 'update', move_path: null }, diff: '@@ -1 +1 @@\n-one\n+two\n' }
+    const edits = [
+      update,
+      { ...update, diff: '@@ -1 +1 @@\n-one\n+three\n' },
+      { ...update, kind: { type: 'update', move_path: 'b.ts' } },
+      { kind: { type: 'add' }, diff: 'one\n' },
+      { kind: { type: 'add' }, diff: 'one' },
+      { kind: { type: 'add' }, diff: '' }
+    ].map(request)
+    const deletions = [
+      { kind: { type: 'delete' }, diff: 'one\n' },
+      { kind: { type: 'delete' }, diff: '' }
+    ].map(request)
+    expect(new Set([...edits, ...deletions].map((event) => event?.detail)).size).toBe(8)
+    expect(edits.every((event) => event?.subject?.kind === 'edit')).toBe(true)
+    expect(deletions.every((event) => event?.subject?.kind === 'delete')).toBe(true)
+    expect(request(update)?.detail).toBe(edits[0]?.detail)
+    // What such a change does is not known, so it must not be remembered.
+    expect(request({})).toMatchObject({ detail: 'a.ts' })
+    expect(request({})).not.toHaveProperty('subject')
   })
 
   it('names the subagent and sends it the feedback before the refusal', () => {
