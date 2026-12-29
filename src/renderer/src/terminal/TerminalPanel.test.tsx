@@ -108,6 +108,19 @@ describe('terminal panel', () => {
     expect(names()).toEqual(['shell'])
   })
 
+  it.each(['Enter', 'a click elsewhere'])('still follows the program after %s without a new name', async (end) => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'program', id: 't1', program: 'vim' })
+    await user.click(screen.getByRole('button', { name: 'Rename vim' }))
+    // The field keeps its text, so the program can change in the meantime.
+    stub.emit({ type: 'program', id: 't1', program: 'npm' })
+    await (end === 'Enter' ? user.keyboard('{Enter}') : user.click(document.body))
+    expect(names()).toEqual(['npm, running a program'])
+    stub.emit({ type: 'program', id: 't1', program: null })
+    expect(names()).toEqual(['shell'])
+  })
+
   it('does not save a name with the Enter that confirms an input method', async () => {
     render(<Panel />)
     await add()

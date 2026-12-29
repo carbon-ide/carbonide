@@ -102,12 +102,19 @@ function TerminalFind({
 
 function TerminalRow({ entry, terminals }: { entry: TerminalEntry; terminals: OpenTerminals }): ReactElement {
   const [draft, setDraft] = useState<string | null>(null)
+  /** What the field started with. The name can follow another program while the field is open. */
+  const before = useRef('')
   const button = useRef<HTMLButtonElement>(null)
   const { id, program, ended } = entry
   const name = terminalName(entry)
   const isActive = terminals.active?.id === id
+  const edit = (): void => {
+    before.current = name
+    setDraft(name)
+  }
   const finish = (save: boolean): void => {
-    if (save && draft !== null) {
+    // Saving the same text would keep the name of a program after it has ended.
+    if (save && draft !== null && draft !== before.current) {
       terminals.rename(id, draft)
     }
     setDraft(null)
@@ -147,11 +154,11 @@ function TerminalRow({ entry, terminals }: { entry: TerminalEntry; terminals: Op
         aria-current={isActive ? 'true' : undefined}
         title={name}
         onClick={() => terminals.select(id)}
-        onDoubleClick={() => setDraft(name)}
+        onDoubleClick={edit}
         onKeyDown={(event) => {
           if (event.key === 'F2') {
             event.preventDefault()
-            setDraft(name)
+            edit()
           } else if (event.key === 'Delete') {
             event.preventDefault()
             terminals.close(id)
@@ -165,7 +172,7 @@ function TerminalRow({ entry, terminals }: { entry: TerminalEntry; terminals: Op
         ) : null}
       </button>
       <span className="terminal-list__actions">
-        <IconButton label={`Rename ${name}`} onClick={() => setDraft(name)}>
+        <IconButton label={`Rename ${name}`} onClick={edit}>
           <PencilIcon size={12} />
         </IconButton>
         <IconButton label={`Close ${name}`} onClick={() => terminals.close(id)}>
