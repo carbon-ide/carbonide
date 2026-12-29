@@ -1,12 +1,13 @@
 import type { CodePart, CodeTone } from './map/heads'
 
-export type Language = 'script' | 'json' | 'css' | 'plain'
+/** `typescript` has no elements, so a `<` there can start type parameters or a type assertion. */
+export type Language = 'script' | 'typescript' | 'json' | 'css' | 'plain'
 
 const LANGUAGES: Record<string, Language> = {
-  ts: 'script',
+  ts: 'typescript',
   tsx: 'script',
-  mts: 'script',
-  cts: 'script',
+  mts: 'typescript',
+  cts: 'typescript',
   js: 'script',
   jsx: 'script',
   mjs: 'script',
@@ -67,7 +68,7 @@ type Add = (text: string, tone: CodeTone) => void
 /** What the brackets around a position mean. */
 type Place = 'code' | 'template' | 'tag' | 'closing-tag' | 'element'
 
-function readScript(text: string, add: Add): void {
+function readScript(text: string, hasElements: boolean, add: Add): void {
   const places: Place[] = ['code']
   let at = 0
   /** The last text that is neither space nor a comment. */
@@ -142,7 +143,8 @@ function readScript(text: string, add: Add): void {
       }
       continue
     }
-    const tag = char === '<' && (place === 'element' || startsValue()) ? matchAt(TAG, text, at) : null
+    const canBeElement = hasElements && char === '<' && (place === 'element' || startsValue())
+    const tag = canBeElement ? matchAt(TAG, text, at) : null
     // `<T,>` and `<T extends …>` are type parameters, also in a file with elements.
     if (tag && !/^\s*(?:,|extends\b)/.test(text.slice(at + tag.length, at + tag.length + 20))) {
       const closes = tag[1] === '/'
@@ -152,7 +154,7 @@ function readScript(text: string, add: Add): void {
       take(tag.slice(bracket.length), 'function')
       continue
     }
-    if (char === '<' && (next === '>' || (next === '/' && text[at + 2] === '>')) && (place === 'element' || startsValue())) {
+    if (canBeElement && (next === '>' || (next === '/' && text[at + 2] === '>'))) {
       const closes = next === '/'
       if (closes) {
         places.pop()
@@ -272,8 +274,8 @@ export function highlightLines(text: string, language: Language): CodePart[][] {
       }
     })
   }
-  if (language === 'script') {
-    readScript(text, add)
+  if (language === 'script' || language === 'typescript') {
+    readScript(text, language === 'script', add)
   } else if (language === 'json') {
     readPattern(text, JSON_PARTS, ({ comment, name, string }) => (comment ? 'comment' : name ? 'function' : string ? 'string' : 'keyword'), add)
   } else if (language === 'css') {

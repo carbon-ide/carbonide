@@ -83,6 +83,21 @@ it('does not take a regular expression, a comparison or a type for something els
   expect(toned('it.type = set')).toEqual([])
 })
 
+it.each([
+  ['type parameters', 'const id = <T>(value: T): T => value', 'const'],
+  ['a type assertion', 'const id = <Foo>value', 'const'],
+  ['a function type', 'type F = <T>(x: T) => T', 'type']
+])('goes on with the colors after %s in a file without elements', (_name, code, keyword) => {
+  for (const path of ['a.ts', 'a.mts', 'a.cts']) {
+    expect(toned(`${code}\n// next\nconst after = 'text'`, languageOf(path))).toEqual([
+      `keyword ${keyword}`,
+      'comment // next',
+      'keyword const',
+      "string 'text'"
+    ])
+  }
+})
+
 it('colors JSON and styles', () => {
   expect(toned('{ "a": ["b", true, 1] }', 'json')).toEqual(['function "a"', 'string "b"', 'keyword true'])
   expect(toned('.card { color: red; }\n@media print { a { top: 0; } }', 'css')).toEqual([
