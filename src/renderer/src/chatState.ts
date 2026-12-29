@@ -280,16 +280,21 @@ function idsFirst(queue: QueuedMessage[], ids: string[]): QueuedMessage[] {
 }
 
 /** A message from the composer can still come back, and then it goes before the rest of the queue. */
-export function awaitsSteer({ queue, steered }: ChatState): boolean {
+export function awaitsSteer({ queue, steered }: Pick<ChatState, 'queue' | 'steered'>): boolean {
   return steered.some((id) => !queue.some((entry) => entry.id === id))
 }
 
 /**
- * Whether a pause stays when new work starts. Without a message that waits, or that can still come back, there is nothing
- * to resume, and a pause would only hold back later messages. `startedId` names the queued message that the work is for.
+ * Ends a pause that holds nothing back any more, because it would only hold back later messages. It needs a message that
+ * waits, or a steered one that can still come back. The queued message that starts the running turn does not wait.
  */
-export function staysPaused(state: ChatState, startedId?: string): boolean {
-  return state.paused && (state.queue.some(({ id }) => id !== startedId) || awaitsSteer(state))
+export function settlePause<State extends Omit<ChatState, 'items' | 'status'>>(state: State): State {
+  const { paused, queue, sending, starting } = state
+  if (!paused) {
+    return state
+  }
+  const startedId = starting ? sending.find(({ item }) => item === starting)?.id : undefined
+  return queue.some(({ id }) => id !== startedId) || awaitsSteer(state) ? state : { ...state, paused: false }
 }
 
 /** The running turn refused a message from the composer. It goes first, after the messages that were sent now. */
@@ -361,8 +366,7 @@ export function startWork(state: ChatState, request: ChatRequest | null = null):
     step: null,
     outcome: null,
     recovery: null,
-    suggestion: null,
-    paused: staysPaused(state)
+    suggestion: null
   }
 }
 
@@ -381,8 +385,7 @@ export function startTurn(
   return {
     ...startWork(withItem(state, item), { draft, text: wholeText(toMessage(draft)), earlier, goal }),
     starting: item,
-    urgentTurn: queuedId !== undefined && state.urgent.includes(queuedId),
-    paused: staysPaused(state, queuedId)
+    urgentTurn: queuedId !== undefined && state.urgent.includes(queuedId)
   }
 }
 

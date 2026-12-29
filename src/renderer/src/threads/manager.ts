@@ -91,9 +91,9 @@ import {
   removeFile,
   saveEdit,
   sendsUrgent,
+  settlePause,
   startTurn,
   startWork,
-  staysPaused,
   stopCalls,
   taken,
   wholeText,
@@ -757,8 +757,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null }
   }
 
+  /** Every change of a chat goes through here, so a pause never outlives the messages that it holds back. */
+  function withLive(id: string, live: Live): ThreadsState['live'] {
+    return { ...state.live, [id]: settlePause(live) }
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
-    set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
+    set({ live: withLive(id, { ...(state.live[id] ?? NOT_LIVE), ...change }) })
   }
 
   function updateChat(id: string, change: (chat: ChatState) => ChatState, fields: Partial<Thread> = {}): void {
@@ -773,7 +778,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields }, next.began)
           : entry
       ),
-      live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
+      live: withLive(id, liveOf(next, state.live[id]?.hostAgent ?? null))
     })
   }
 
@@ -1340,15 +1345,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else {
       updateChat(
         id,
-        (current) => {
-          const startedId = current.sending.find(({ item }) => item === current.starting)?.id
-          return {
-            ...current,
-            queue: [...current.queue, entry],
-            // A pause that holds nothing back any more must not hold back this message. After Stop, it must.
-            paused: current.status === 'stopping' ? current.paused : staysPaused(current, startedId)
-          }
-        },
+        (current) => ({ ...current, queue: [...current.queue, entry] }),
         broughtBack()
       )
     }
@@ -1510,8 +1507,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...current,
         status: 'running',
         changingGoal: true,
-        request: null,
-        paused: staysPaused(current)
+        request: null
       }))
     }
     // The end of the session can arrive as an event first, and a queued message may have started by then.
@@ -1904,9 +1900,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
    */
   function pauseQueues(id: string): void {
     for (const thread of state.threads.filter((entry) => entry.id === id || entry.parentId === id)) {
-      if (staysPaused({ ...chatState(state, thread), paused: true })) {
-        setLive(thread.id, { paused: true })
-      }
+      setLive(thread.id, { paused: true })
     }
   }
 

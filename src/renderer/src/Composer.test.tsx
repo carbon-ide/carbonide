@@ -1117,6 +1117,75 @@ describe('follow-ups', () => {
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'Print $HOME here']))
   })
 
+  it.each(['sent now', 'removed', 'accepted'] as const)(
+    'ends the pause when the last message from before Stop is %s',
+    async (how) => {
+      const rail = await setup()
+      const { api, user, begin, end, nameTurn } = rail
+      let accept: (result: ChatResult) => void = () => undefined
+      if (how === 'accepted') {
+        // Only a steered message that has no answer yet keeps the pause.
+        await begin()
+        api.steer.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)))
+        await user.type(message(), 'Before{Control>}{Enter}{/Control}')
+        await user.click(button('Stop turn'))
+        end('cancelled')
+        await user.type(message(), 'Direct{Enter}')
+      } else {
+        await startUnnamed(rail, 'Before')
+      }
+      nameTurn('turn-2')
+      if (how === 'sent now') {
+        await sendNow(user, 'Before')
+        await waitFor(() => expect(steered(api)).toEqual(['Before']))
+      } else if (how === 'removed') {
+        await user.click(within(queue()).getByRole('button', { name: 'Remove' }))
+      } else {
+        await act(async () => accept({ ok: true }))
+      }
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+
+      api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+      await user.type(message(), 'Later{Control>}{Enter}{/Control}')
+      await waitFor(() => expect(waiting()).toEqual(['Later']))
+      expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+      end()
+      await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'Later']))
+    }
+  )
+
+  it('keeps a queued message paused after Stop during a goal change', async () => {
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    await user.type(message(), 'Next{Enter}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), '/goal clear{Enter}')
+    await waitFor(() => expect(lines()).toContain('The goal was cleared.'))
+    expect(waiting()).toEqual(['Next'])
+    expect(sent(api)).toEqual(['Work'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Next']))
+  })
+
+  it('lets a steered message wait for Resume when it is refused after Stop and an ordinary message', async () => {
+    const { api, user, begin, end } = await setup()
+    await begin()
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
+    await user.type(message(), 'Before{Control>}{Enter}{/Control}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), 'Direct{Enter}')
+    await act(async () => refuse({ ok: false, error: 'The turn is over.' }))
+    expect(waiting()).toEqual(['Before'])
+    end()
+    expect(sent(api)).toEqual(['Work', 'Direct'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'Before']))
+  })
+
   it('sends a message queued during a goal change by itself after a Stop with an empty queue', async () => {
     const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
     await begin()
@@ -1971,6 +2040,26 @@ describe('commands', () => {
       'The user wrote in that thread:\nExplain pages',
       'The agent wrote in that thread:\nThey are routes.'
     ])
+  })
+
+  it.each([
+    ['/new', 'typed'],
+    ['/reset', 'typed'],
+    ['/ne', 'picked'],
+    ['/res', 'picked']
+  ])('opens an empty thread for %s when it is %s, and sends nothing to the agent', async (command) => {
+    const { api, user, begin, end } = await setup()
+    await begin('Explain pages')
+    await user.type(message(), `${command}{Enter}`)
+    expect(lines().at(-1)).toBe('Wait for the current turn to finish, or stop it first.')
+    end()
+    await user.clear(message())
+    await user.type(message(), `${command}{Enter}`)
+    expect(lines()).toEqual([])
+    expect(message()).toHaveValue('')
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(api.control).not.toHaveBeenCalled()
   })
 
   it('forks the conversation into a new chat', async () => {
