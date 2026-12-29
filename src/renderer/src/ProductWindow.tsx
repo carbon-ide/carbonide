@@ -998,6 +998,7 @@ export function ProductWindow(): ReactElement {
   const terminals = useTerminals(
     api,
     projectRoot,
+    hadProject,
     useShownTheme(themes?.active ?? CARBONIDE_DARK),
     settings.terminal.screenReader,
     pushLine

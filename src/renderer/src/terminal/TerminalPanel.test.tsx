@@ -15,8 +15,10 @@ let stub: ReturnType<typeof stubTerminalApi>
 let api: CarbonideApi
 let user: UserEvent
 
-function Panel({ root = '/tmp/shop', asked = false }: { root?: string | null; asked?: boolean }): ReactElement {
-  const terminals = useTerminals(api, root, CARBONIDE_DARK, asked, notice)
+type PanelProps = { root?: string | null; lost?: boolean; asked?: boolean }
+
+function Panel({ root = '/tmp/shop', lost = false, asked = false }: PanelProps): ReactElement {
+  const terminals = useTerminals(api, root, lost, CARBONIDE_DARK, asked, notice)
   return (
     <>
       <button type="button" onClick={() => terminals.start()}>
@@ -321,6 +323,37 @@ describe('terminal panel', () => {
     await user.click(await screen.findByRole('button', { name: 'Add to chat' }))
     expect(onAddToChat).toHaveBeenCalledExactlyOnceWith('failed')
     expect(screen.getByRole('button', { name: 'Start again' })).toBeInTheDocument()
+  })
+
+  it('keeps the terminals of a lost project, also one that was still starting', async () => {
+    const { rerender } = render(<Panel />)
+    await add()
+    let answer: (start: { ok: true; id: string }) => void = () => undefined
+    stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await add()
+    rerender(<Panel root={null} lost />)
+    answer({ ok: true, id: 'late' })
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    stub.emit({ type: 'exit', id: 'late', code: 3 })
+    expect(screen.getByRole('button', { name: 'Start again' })).toBeDisabled()
+
+    rerender(<Panel />)
+    expect(names()).toEqual(['shell', 'shell 2, ended'])
+    expect(screen.getByRole('button', { name: 'Start again' })).toBeEnabled()
+    expect(stub.api.close).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['is closed', null],
+    ['makes place for another one', '/tmp/other']
+  ])('ends the terminals of a lost project once it %s', async (_what, next) => {
+    const { rerender } = render(<Panel />)
+    await add()
+    rerender(<Panel root={null} lost />)
+    expect(names()).toEqual(['shell'])
+    rerender(<Panel root={next} />)
+    expect(screen.queryByRole('list', { name: 'Terminals' })).not.toBeInTheDocument()
+    expect(stub.api.close).toHaveBeenCalledExactlyOnceWith('t1', true)
   })
 
   it('has no terminals of another project, also not one that was still starting', async () => {

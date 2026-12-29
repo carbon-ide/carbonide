@@ -68,11 +68,19 @@ const NOT_STARTED = 'The terminal could not be started.'
 export function useTerminals(
   api: CarbonideApi | undefined,
   root: string | null,
+  /** Without a `root`: the project went away by itself, as when the host failed, and nobody closed it. */
+  lost: boolean,
   theme: Theme,
   /** The person asked for a terminal that a screen reader can read. */
   screenReaderAsked: boolean,
   notice: (text: string) => void
 ): OpenTerminals {
+  /** The project that the terminals in the list belong to. */
+  const [lastHome, setLastHome] = useState(root)
+  const home = root ?? (lost ? lastHome : null)
+  if (home !== lastHome) {
+    setLastHome(home)
+  }
   const [entries, setEntries] = useState<TerminalEntry[]>([])
   const [activeId, setActiveId] = useState<string | null>(null)
   const [starting, setStarting] = useState(false)
@@ -93,8 +101,8 @@ export function useTerminals(
   const current = useRef<TerminalEntry[]>([])
   const [screenReaderFound, setScreenReaderFound] = useState(false)
   const screenReader = screenReaderAsked || screenReaderFound
-  const latest = useRef({ root, theme, screenReader })
-  latest.current = { root, theme, screenReader }
+  const latest = useRef({ home, theme, screenReader })
+  latest.current = { home, theme, screenReader }
   const isStarting = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
@@ -185,10 +193,11 @@ export function useTerminals(
   }, [terminal])
 
   // Another project has terminals of its own. The main process asked and ended these when it opened or this one closed.
+  // A lost project keeps its terminals, because nobody was asked.
   useEffect(
     () => () => {
       current.current.forEach(({ id, screen }) => {
-        // Also when the window lost the project in another way, no shell may go on without a place in the list.
+        // No shell may go on without a place in the list, also when the main process did not end it.
         void terminal?.close(id, true).catch(() => undefined)
         screen.dispose()
       })
@@ -199,7 +208,7 @@ export function useTerminals(
       setPasting(null)
       setFinding(false)
     },
-    [change, root, terminal]
+    [change, home, terminal]
   )
 
   useEffect(() => current.current.forEach(({ screen }) => screen.setTheme(theme)), [theme])
@@ -214,7 +223,7 @@ export function useTerminals(
       setStarting(true)
       setProblem(null)
       const add = (started: TerminalStart): void => {
-        if (latest.current.root !== root) {
+        if (latest.current.home !== root) {
           if (started.ok) {
             void api.terminal.close(started.id, true)
           }

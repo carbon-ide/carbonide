@@ -235,7 +235,7 @@ export function TerminalPanel({
               description={problem}
               action={
                 <span className="terminal-panel__buttons">
-                  <Button kind="primary" disabled={starting} onClick={() => terminals.start()}>
+                  <Button kind="primary" disabled={root === null || starting} onClick={() => terminals.start()}>
                     Try again
                   </Button>
                   {active ? (
@@ -265,7 +265,12 @@ export function TerminalPanel({
           <div className="terminal-panel__bar">
             <span role="alert">The shell ended with code {active.ended}.</span>
             {selectionButtons}
-            <Button size="small" kind="secondary" disabled={starting} onClick={() => terminals.start(active)}>
+            <Button
+              size="small"
+              kind="secondary"
+              disabled={root === null || starting}
+              onClick={() => terminals.start(active)}
+            >
               Start again
             </Button>
           </div>

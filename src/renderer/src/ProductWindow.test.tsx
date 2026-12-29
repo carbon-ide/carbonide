@@ -3401,6 +3401,29 @@ describe('ProductWindow', () => {
       expect(api.write).not.toHaveBeenCalled()
     })
 
+    it('stays when the project is lost, and ends when the person closes that', async () => {
+      stubDisplay()
+      const { emitHeartbeat } = stubApi()
+      const { api } = stubTerminalApi()
+      window.carbonide.terminal = api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await screen.findByRole('button', { name: 'Pages' })
+      await user.click(screen.getByRole('button', { name: 'New terminal' }))
+      await waitFor(() => expect(field()).toHaveFocus())
+
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      await act(async () => emitHeartbeat(3))
+      expect(screen.getByRole('button', { name: 'New terminal' })).toBeDisabled()
+      expect(field()).toBeInTheDocument()
+      expect(api.close).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('menuitem', { name: 'File' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Close project' }))
+      await waitFor(() => expect(api.close).toHaveBeenCalledExactlyOnceWith('t1', true))
+    })
+
     it('starts a terminal with the key also when the panel was closed, and does nothing on the start screen', async () => {
       stubDisplay()
       stubApi()
