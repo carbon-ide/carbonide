@@ -194,6 +194,8 @@ process.exitCode = 1`
       writeFileSync(join(root, 'tools/yarn'), '#!/bin/sh\necho "my yarn $* in $(pwd)"\necho "an error" >&2\nexit 4\n', { mode: 0o755 })
       // As in the file of many systems, nothing below the first line is read by a shell that is not interactive.
       writeFileSync(join(root, '.bashrc'), `case $- in *i*) ;; *) return ;; esac\nexport PATH="${root}/tools:$PATH"\necho Welcome\ncd /\n`)
+      // On macOS the shell is a login shell, which reads this file and not .bashrc.
+      writeFileSync(join(root, '.bash_profile'), '. "$HOME/.bashrc"\n')
       variables = { SHELL: '/bin/bash', HOME: root }
       const run = await finished()
       expect(run).toMatchObject({ status: 'failed', note: 'The script ended with code 4.' })
