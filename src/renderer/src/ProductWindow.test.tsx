@@ -1735,6 +1735,27 @@ describe('ProductWindow', () => {
       expect(screen.getByRole('menuitem', { name: 'Close project' })).toBeDisabled()
     })
 
+    it('closes a project that was lost, and brings the start screen back', async () => {
+      const { emitHeartbeat } = stubApi()
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+      await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      await act(async () => emitHeartbeat(3))
+      const heading = { name: 'What do you want to build?' }
+      expect(screen.queryByRole('heading', heading)).not.toBeInTheDocument()
+      expect(lines()).toContain('Explain the Pages node')
+
+      await choose(user, 'File', 'Close project')
+      expect(await screen.findByRole('heading', heading)).toBeVisible()
+      expect(window.carbonide.project.close).toHaveBeenCalledOnce()
+      expect(screen.queryByText('Explain the Pages node')).not.toBeInTheDocument()
+      await user.click(screen.getByRole('menuitem', { name: 'File' }))
+      expect(screen.getByRole('menuitem', { name: 'Close project' })).toBeDisabled()
+    })
+
     it('stays in the project and says why when it could not be closed', async () => {
       const { user } = await openWindow()
       const error = 'The project could not be closed. Host process exited'

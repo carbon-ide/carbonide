@@ -571,9 +571,10 @@ export function ProductWindow(): ReactElement {
 
   const closingProject = useRef(false)
   const closeProject = useCallback(async () => {
+    // Null when the project was lost. It can still be closed, which takes its threads off the screen.
     const root = currentProject.current
     // Agents can take a while to end, and a second close could then hit a project that was opened in the meantime.
-    if (!api || root === null || closingProject.current) {
+    if (!api || !hadProject || closingProject.current) {
       return
     }
     closingProject.current = true
@@ -590,12 +591,12 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(null)
       setBranch(null)
       setTab(MAP_TAB)
-      pushLine(`Closed ${root}`)
+      pushLine(`Closed ${root ?? 'the lost project'}`)
       await refreshProject()
     } finally {
       closingProject.current = false
     }
-  }, [api, pushLine, refreshProject, setError, showProject])
+  }, [api, hadProject, pushLine, refreshProject, setError, showProject])
 
   const showCreated = useCallback(
     (result: ProjectOpenResult, first?: FirstMessage) => {
@@ -819,7 +820,7 @@ export function ProductWindow(): ReactElement {
       title: 'Close project',
       group: 'Project',
       menu: 'File',
-      disabled: projectRoot === null,
+      disabled: starting,
       run: () => void closeProject()
     },
     ...(offerTitle && !skillsRunning
