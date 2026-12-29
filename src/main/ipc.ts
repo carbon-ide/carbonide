@@ -130,7 +130,7 @@ export async function openProjectPath(
   return result
 }
 
-const TERMINAL_WAITS = 'The folder can still open, so the terminal keeps what you type until the host answers.'
+const TERMINAL_WAITS = 'The folder can still open, so a terminal keeps what you type until the host answers.'
 
 async function askHostToOpen(context: IpcContext, path: string): Promise<ProjectOpenResult> {
   lastRequested += 1
@@ -140,13 +140,13 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     lastOpened = Math.max(lastOpened, request)
     rememberProject(context, root)
   }
-  let release: (() => void) | undefined
+  const terminalRoot = terminals.root()
+  // The answer only covers what runs now, so nothing new may start until the project has changed or stays. That also
+  // goes for a terminal that is opened in the meantime.
+  const release = terminals.hold(path)
   let late: Promise<string | null> | undefined
   try {
-    const terminalRoot = terminals.root()
     if (terminalRoot !== null && terminalRoot !== path) {
-      // The answer only covers what runs now, so nothing new may start until the project has changed or stays.
-      release = terminals.hold(terminalRoot)
       if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
         return { ok: false, canceled: true }
       }
@@ -163,7 +163,7 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     const reason = error instanceof Error ? error.message : 'The host could not open that folder.'
-    return fail(late && release ? `${reason}. ${TERMINAL_WAITS}` : reason)
+    return fail(late && terminalRoot !== path ? `${reason}. ${TERMINAL_WAITS}` : reason)
   } finally {
     if (late) {
       // The project can still change, and the answer does not cover a program that starts until then.
@@ -177,7 +177,7 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
         .finally(release)
         .catch((error: unknown) => console.error(error))
     } else {
-      release?.()
+      release()
     }
   }
 }

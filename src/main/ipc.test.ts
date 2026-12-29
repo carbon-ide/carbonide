@@ -154,7 +154,7 @@ describe('openProjectPath', () => {
     })
 
     const result = await openProjectPath(context, '/tmp/slow-next')
-    expect(result).toEqual({ ok: false, canceled: false, error: 'Host request timed out' })
+    expect(result).toMatchObject({ ok: false, canceled: false, error: expect.stringMatching(/^Host request timed out/) })
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/previous-next')
 
     finishLate?.('/tmp/slow-next')
@@ -204,25 +204,26 @@ describe('openProjectPath', () => {
         steps.push('look')
         return []
       },
-      hold: (root) => {
-        steps.push(`hold ${root}`)
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
         return () => void steps.push('release')
       },
       closeAll: async () => void steps.push('close')
     }
     await openProjectPath(context, '/tmp/other')
-    expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'open', 'close', 'release'])
+    expect(steps).toEqual(['hold all but /tmp/other', 'look', 'open', 'close', 'release'])
 
     steps.length = 0
     openProject.mockRejectedValueOnce(new Error('Host process is not running'))
     await openProjectPath(context, '/tmp/other')
-    expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'release'])
+    expect(steps).toEqual(['hold all but /tmp/other', 'look', 'release'])
   })
 
   it.each([
-    ['opens the folder', '/tmp/other', ['close', 'release']],
-    ['refuses the folder', null, ['release']]
-  ])('holds the terminals after a timeout until the host %s', async (_name, root, end) => {
+    ['opens the folder', '/tmp/mini-next', '/tmp/other', ['close', 'release']],
+    ['refuses the folder', '/tmp/mini-next', null, ['release']],
+    ['opens the folder, also when no terminal was open', null, '/tmp/other', ['close', 'release']]
+  ])('holds the terminals after a timeout until the host %s', async (_name, terminalRoot, root, end) => {
     const steps: string[] = []
     let finishLate: (root: string | null) => void = () => undefined
     const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async (_path, onTimeout) => {
@@ -230,18 +231,21 @@ describe('openProjectPath', () => {
       throw new Error('Host request timed out')
     })
     context.terminals = {
-      root: () => '/tmp/mini-next',
+      root: () => terminalRoot,
       running: async () => [],
-      hold: () => () => void steps.push('release'),
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
+        return () => void steps.push('release')
+      },
       closeAll: async () => void steps.push('close')
     }
     expect(await openProjectPath(context, '/tmp/other')).toMatchObject({
       error: expect.stringMatching(/^Host request timed out\. .*keeps what you type/)
     })
     await new Promise((resolve) => setTimeout(resolve))
-    expect(steps).toEqual([])
+    expect(steps).toEqual(['hold all but /tmp/other'])
     finishLate(root)
-    await vi.waitFor(() => expect(steps).toEqual(end))
+    await vi.waitFor(() => expect(steps).toEqual(['hold all but /tmp/other', ...end]))
   })
 
   it('still reports a successful open when settings cannot be saved', async () => {

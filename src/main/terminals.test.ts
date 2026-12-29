@@ -287,7 +287,7 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     create()
     const id = await open()
     await run(id, 'echo "ready $((1 + 1))"', /ready 2/)
-    const [release, releaseOther] = [terminals.hold(folder), terminals.hold(folder)]
+    const [release, releaseOther] = [terminals.hold('/another'), terminals.hold('/another')]
     expect(terminals.write(id, 'echo "held ')).toBe(true)
     expect(terminals.write(id, '$((3 + 4))"\r')).toBe(true)
     release()
@@ -295,6 +295,19 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     expect(outputOf(id)).not.toContain('held')
     releaseOther()
     await vi.waitFor(() => expect(outputOf(id)).toContain('held 7'), WAIT)
+  })
+
+  it('holds a terminal that is opened during the hold, but none of the project that opens', async () => {
+    create()
+    const release = terminals.hold('/another')
+    const releaseOwn = terminals.hold(folder)
+    const id = await open()
+    terminals.write(id, 'echo "held $((3 + 4))"\r')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(outputOf(id)).not.toContain('held')
+    release()
+    await vi.waitFor(() => expect(outputOf(id)).toContain('held 7'), WAIT)
+    releaseOwn()
   })
 
   it('closes a shell that only waits without a question', async () => {
