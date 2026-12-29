@@ -230,6 +230,35 @@ export function fileChip(path: string): ContextChip {
   }
 }
 
+/** `line 13`, or `lines 13 to 15`. */
+export function linesText(from: number, to: number): string {
+  return from === to ? `line ${from}` : `lines ${from} to ${to}`
+}
+
+/** More code than this is only named, because the agent can read the file itself. */
+const MAX_QUOTED_CODE = 10_000
+/** The agent may not find the version of a run, so much more of it is sent. */
+const MAX_QUOTED_VERSION = 100_000
+
+/** Some lines of a file, with their code as the user sees it. `version` says which one it is, if it is not the project's. */
+export function linesChip(path: string, from: number, code: string[], version?: string): ContextChip {
+  const to = from + code.length - 1
+  const lines = linesText(from, to)
+  const about = `About ${lines} of ${path}${version ? ` in the version of ${version}` : ''}`
+  const quoted = code.map((line, index) => `${from + index}: ${line}`).join('\n')
+  const leftOut = version
+    ? ' The lines are too long for this message and were left out. The file that you can read may be another version.'
+    : ''
+  return {
+    // The same lines of two versions can go together, to have them compared.
+    id: `lines:${path}:${from}-${to}${version ? `:${version}` : ''}`,
+    kind: 'file',
+    label: `${path.split('/').at(-1)} ${lines}${version ? `, ${version}` : ''}`,
+    path,
+    text: quoted.length > (version ? MAX_QUOTED_VERSION : MAX_QUOTED_CODE) ? `${about}.${leftOut}` : `${about}:\n${quoted}`
+  }
+}
+
 export function projectChip(root: string): ContextChip {
   return {
     id: `project:${root}`,

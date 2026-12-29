@@ -2759,6 +2759,311 @@ body,
   color: var(--color-text);
 }
 
+/* The dot of a changed file stands where the button is, until the pointer or the keyboard is on the tab. */
+.ui-tab-box {
+  position: relative;
+}
+
+.ui-tab-box__dot {
+  position: absolute;
+  right: 11px;
+  pointer-events: none;
+}
+
+.ui-tab-box--changed:hover .ui-tab-box__dot,
+.ui-tab-box--changed:focus-within .ui-tab-box__dot,
+.ui-tab-box--changed:not(:hover, :focus-within) .ui-tab-box__close {
+  opacity: 0;
+}
+
+/* Where a dragged tab goes. */
+.ui-tab-box--before {
+  box-shadow: -2px 0 0 var(--color-function);
+}
+
+.ui-tab-box--after {
+  box-shadow: 2px 0 0 var(--color-function);
+}
+
+.file-tab {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  outline: none;
+  /* The side column goes below the code when the middle is narrow, whatever the size of the window is. */
+  container-type: inline-size;
+}
+
+.file-tab__bar {
+  display: flex;
+  flex-shrink: 0;
+  gap: 10px;
+  align-items: center;
+  box-sizing: border-box;
+  height: 36px;
+  padding: 0 9px 0 13px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.file-tab__bar > .ui-breadcrumbs {
+  flex: 1;
+  min-width: 60px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.file-tab__bar .ui-breadcrumbs__list,
+.file-tab__bar .ui-breadcrumbs__item,
+.file-tab__bar > .ui-button {
+  flex-shrink: 0;
+}
+
+.file-tab__bar > .ui-button {
+  min-height: 26px;
+}
+
+.file-tab__bar > .ui-button--secondary {
+  background: var(--color-card-background);
+}
+
+.file-tab__content > .ui-empty-state {
+  margin: auto;
+}
+
+.file-tab__lock {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 6px;
+  align-items: center;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.file-tab__note {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 7px 13px;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.file-tab__body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.file-tab__content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.file-tab__message {
+  margin: 0;
+  padding: 16px 13px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.file-tab__preview {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px;
+  overflow: auto;
+}
+
+.file-tab__side {
+  box-sizing: border-box;
+  flex-shrink: 0;
+  width: 259px;
+  padding: 15px;
+  overflow-y: auto;
+  border-left: 1px solid var(--color-border);
+  font-size: 12px;
+}
+
+.file-tab__side section + section {
+  margin-top: 28px;
+}
+
+.file-tab__side h3 {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.file-tab__side p {
+  margin: 6px 0 0;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.file-tab__side ul {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 7px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.file-tab__side .file-tab__weak {
+  color: var(--color-text-muted);
+}
+
+@container (max-width: 560px) {
+  .file-tab__body {
+    flex-direction: column;
+  }
+
+  .file-tab__side {
+    width: auto;
+    max-height: 40%;
+    border-top: 1px solid var(--color-border);
+    border-left: 0;
+  }
+}
+
+.file-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 7px 10px 11px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-card-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 18px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.file-entry:hover {
+  border-color: var(--color-map-wire);
+}
+
+.file-entry:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 1px;
+}
+
+.file-entry__name {
+  font-weight: 500;
+  white-space: pre;
+}
+
+.file-entry__name .code--weak {
+  font-weight: 400;
+}
+
+.file-entry__comment {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-style: italic;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.code-view {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  padding: 14px 0 60px;
+  overflow: auto;
+}
+
+.code-view__lines {
+  position: relative;
+  font-size: 12.5px;
+  outline: none;
+  cursor: text;
+}
+
+.code-view:has(.code-view__lines:focus-visible) {
+  outline: 1px solid var(--color-function);
+  outline-offset: -2px;
+}
+
+/* A drag over more lines chooses them, so it does not also mark their text. */
+.code-view__lines--many {
+  user-select: none;
+}
+
+.code-view__row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  height: 24px;
+  line-height: 24px;
+}
+
+.code-view__row--chosen {
+  background: var(--color-raised-background);
+}
+
+.code-view__number {
+  flex-shrink: 0;
+  width: 39px;
+  margin-right: 20px;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  text-align: right;
+  user-select: none;
+}
+
+.code-view__row--chosen .code-view__number {
+  color: var(--color-text);
+  font-weight: 500;
+}
+
+.code-view__code {
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  tab-size: 2;
+  user-select: text;
+  white-space: pre;
+}
+
+.code-view__lines--many .code-view__code {
+  user-select: none;
+}
+
+.code-view__ask {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  /* The padding of the view, and a small gap below the line. */
+  margin-top: 18px;
+  pointer-events: none;
+}
+
+.code-view__ask .ui-button {
+  position: sticky;
+  left: min(400px, 40%);
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 12px;
+  pointer-events: auto;
+}
+
 .settings-view {
   display: flex;
   flex: 1;
@@ -3679,6 +3984,7 @@ body,
 }
 
 .graph-canvas__flow {
+  position: relative;
   flex: 1;
   min-height: 0;
   background: var(--color-map-background);
@@ -3705,74 +4011,502 @@ body,
   --xy-selection-border: 1px dotted var(--color-function);
 }
 
-.graph-canvas__node {
-  width: 200px;
-  height: 100%;
+.graph-canvas__mode {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 
-/* Every card fills the height the layout assumes, so nothing moves when a brief or a mark appears. */
-.graph-canvas__node .ui-node-card {
-  height: 100%;
-  overflow: hidden;
+.graph-canvas__empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   pointer-events: none;
 }
 
-.graph-canvas__node .ui-node-card__header {
-  flex-shrink: 0;
-  max-width: 100%;
-}
-
-.graph-canvas__node .ui-node-card__kind {
-  flex-shrink: 0;
-}
-
-/* A long name is cut, so hovering it has to work even though the card lets the pointer through. */
-.graph-canvas__node .ui-node-card__title {
-  overflow: hidden;
+.graph-canvas__empty > * {
   pointer-events: auto;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
-.graph-canvas__node .ui-node-card__snippet {
+/* The path of a folder or a file reads like a path, so its parts have a slash between them. */
+.graph-canvas__crumbs .ui-breadcrumbs__separator svg,
+.file-tab__bar .ui-breadcrumbs__separator svg {
+  display: none;
+}
+
+.graph-canvas__crumbs .ui-breadcrumbs__separator::before,
+.file-tab__bar .ui-breadcrumbs__separator::before {
+  content: '/';
+  font-size: 12px;
+}
+
+.graph-canvas__crumbs .segmented span {
+  min-width: 100px;
+}
+
+.segmented input:disabled + span {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.map-find {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  align-items: flex-start;
-  max-width: 100%;
+  flex-shrink: 1;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
 }
 
-/* Two lines leave room for the mark below them. */
-.graph-canvas__line {
-  display: -webkit-box;
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+.map-find .ui-search {
+  width: 170px;
+  min-width: 80px;
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
 }
 
-.graph-canvas__line--text {
-  font-family: var(--font-ui);
+.map-find__status {
+  flex-shrink: 0;
+  min-width: 48px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+/* The tones of code, on the map and in an open file. */
+.code--keyword {
+  color: var(--color-keyword);
+}
+
+.code--string {
+  color: var(--color-string);
+}
+
+.code--function {
+  color: var(--color-function);
+}
+
+.code--weak {
+  color: var(--color-text-muted);
+}
+
+.code--comment {
+  color: var(--color-text-muted);
+  font-style: italic;
 }
 
 .graph-canvas .react-flow__node {
   visibility: visible;
 }
 
-.graph-canvas__handle {
-  width: 8px;
-  height: 8px;
-  border: 1px solid var(--color-map-wire);
+.map-label {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+/* Every card fills the size that the layout gives it, so nothing moves when a brief appears. */
+.map-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
   background: var(--color-card-background);
+  color: var(--color-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.map-card:hover {
+  border-color: var(--color-map-wire);
+}
+
+.map-card--changed,
+.map-card--changed:hover {
+  border-color: var(--color-function);
+}
+
+.map-card--found {
+  outline: 2px solid var(--color-needs-you);
+  outline-offset: 2px;
+}
+
+.map-card:has(> .map-card__head:focus-visible) {
+  outline: 2px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.map-card__handle.react-flow__handle {
+  width: 1px;
+  min-width: 0;
+  height: 1px;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
   pointer-events: none;
+}
+
+.map-card__head {
+  display: flex;
+  flex-shrink: 0;
+  gap: 14px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 0;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  color: inherit;
+  font-family: var(--font-ui);
+  text-align: left;
+  cursor: pointer;
+}
+
+.map-card__head:focus-visible {
+  outline: none;
+}
+
+.map-card__name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.map-card__name .code--weak {
+  font-weight: 400;
+}
+
+.map-card__file {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.map-card--open .map-card__file {
+  margin-left: auto;
+}
+
+.map-card__counts {
+  flex-shrink: 0;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.map-card__brief {
+  position: relative;
+  flex-shrink: 0;
+  padding: 7px 11px 0;
+}
+
+.map-card__comment {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  font-style: italic;
+  line-height: 16px;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.map-card__comment--short,
+.map-card--open .map-card__comment {
+  -webkit-line-clamp: 1;
+}
+
+.map-card__stale {
+  margin: 0;
+  color: var(--color-needs-you);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.map-card--open .map-card__brief {
+  display: flex;
+  gap: 8px;
+  box-sizing: border-box;
+  height: 27px;
+  padding-right: 32px;
+}
+
+.map-card__fold {
+  position: absolute;
+  top: 5px;
+  right: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--color-text-muted);
+  cursor: pointer;
+}
+
+.map-card__fold svg {
+  transform: rotate(180deg);
+}
+
+.map-card__fold:hover {
+  background: var(--color-raised-background);
+  color: var(--color-text);
+}
+
+.map-card__fold:focus-visible {
+  outline: 1px solid var(--color-function);
+}
+
+.map-card__foot {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  box-sizing: border-box;
+  height: 30px;
+  margin-top: auto;
+  padding: 0 11px;
+}
+
+.map-card--open .map-card__foot {
+  height: 47px;
+  border-top: 1px solid var(--color-border);
+  cursor: default;
+}
+
+.map-card__users {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.map-card__actions {
+  display: flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.map-card--open .map-card__actions .ui-button {
+  min-height: 26px;
+  padding: 4px 12px;
+}
+
+.map-card--open .map-card__actions .ui-button--secondary {
+  background: var(--color-card-background);
+}
+
+.map-card__files {
+  margin: 0;
+  padding: 5px 11px 0;
+  list-style: none;
+}
+
+.map-card__files li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  height: 21px;
+  font-size: 11.5px;
+}
+
+.map-card__entry {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.map-card__rest {
+  margin: 4px 0 0;
+  padding: 0 11px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.changed-dot {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-needs-you);
+}
+
+.map-diff {
+  flex: 1;
+  min-height: 0;
+  padding: 6px 0;
+  overflow: auto;
+  cursor: text;
+  user-select: text;
+}
+
+.map-diff:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -2px;
+}
+
+.map-diff__rows {
+  width: max-content;
+  min-width: 100%;
+}
+
+.map-diff__row {
+  display: flex;
+  height: 24px;
+  font-size: 12px;
+  line-height: 24px;
+}
+
+.map-diff__row--added {
+  background: var(--diff-added-fill);
+}
+
+.map-diff__row--removed {
+  background: var(--diff-removed-fill);
+}
+
+.map-diff__row--gap {
+  padding-left: 18px;
+  color: var(--color-text-muted);
+}
+
+.map-diff__number {
+  flex: none;
+  width: 25px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  text-align: right;
+  user-select: none;
+}
+
+.map-diff__sign {
+  flex: none;
+  width: 22px;
+  text-align: center;
+  white-space: pre;
+  user-select: none;
+}
+
+.map-diff__row--added .map-diff__sign {
+  color: var(--diff-added);
+}
+
+.map-diff__row--removed .map-diff__sign {
+  color: var(--diff-removed);
+}
+
+.map-diff__code {
+  padding-right: 12px;
+  font: inherit;
+  white-space: pre;
+}
+
+.map-diff__text,
+.map-diff .product-shell__run-warning {
+  margin: 0;
+  padding: 2px 11px 6px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.map-diff__text {
+  color: var(--color-text-muted);
+}
+
+.map-diff .product-shell__error {
+  margin: 0;
+  padding: 2px 11px 6px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.map-diff .product-shell__run-actions {
+  padding: 0 11px 8px;
+}
+
+.map-diff__run {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 24px;
+  padding: 0 4px 0 11px;
+  color: var(--color-text-muted);
+  font-size: 11px;
 }
 
 .graph-canvas .react-flow__edge-path {
   stroke: var(--color-map-wire);
+  stroke-width: 1px;
 }
 
-.graph-canvas .react-flow__edge.selected .react-flow__edge-path {
+.graph-canvas .map-link--change .react-flow__edge-path {
   stroke: var(--color-function);
+}
+
+.graph-canvas .react-flow__edge-textbg {
+  stroke: var(--color-map-wire);
+}
+
+.graph-canvas .react-flow__edge-text {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+}
+
+.graph-canvas .map-link--change .react-flow__edge-textbg {
+  stroke: var(--color-function);
+}
+
+.graph-canvas .map-link--change .react-flow__edge-text {
+  fill: var(--color-function);
+}
+
+.graph-canvas .react-flow__minimap {
+  box-sizing: border-box;
+  margin: 11px;
+  overflow: hidden;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  --xy-minimap-background-color: var(--color-card-background);
+  --xy-minimap-mask-background-color: color-mix(in srgb, var(--color-text) 6%, transparent);
+}
+
+.graph-canvas .map-overview__card {
+  fill: var(--color-border);
+  stroke: none;
+}
+
+.graph-canvas .map-overview__card--changed {
+  fill: var(--color-function);
+}
+
+.graph-canvas .map-overview__label {
+  display: none;
 }
 
 .graph-canvas .react-flow__attribution {

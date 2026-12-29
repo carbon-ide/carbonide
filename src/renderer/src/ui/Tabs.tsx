@@ -3,6 +3,7 @@ import {
   useId,
   useRef,
   useState,
+  type DragEvent,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode
@@ -19,9 +20,18 @@ export type TabItem = {
   panel?: ReactNode
   /** Gives the tab a button that closes it. Delete does the same from the keyboard. */
   onClose?: () => void
+  /** Marks the tab with a dot and the word "changed". */
+  changed?: boolean
+  /** Shown while the pointer is over the tab. */
+  title?: string
 }
 
 export type TabsProps = {
+  /**
+   * Puts a tab before or after `target`. With it, the tabs that can be closed can also be moved: by dragging, and with
+   * Ctrl+Shift and an arrow key.
+   */
+  onMove?: (id: string, target: string, after: boolean) => void
   items: TabItem[]
   value?: string
   defaultValue?: string
@@ -41,6 +51,7 @@ export function Tabs({
   value,
   defaultValue,
   onValueChange,
+  onMove,
   label = 'Tabs',
   keepPanels = false,
   className
@@ -54,13 +65,77 @@ export function Tabs({
 
   // The tab that had the focus is gone after it was closed, so the one that is shown now takes it.
   const closing = useRef<string | null>(null)
+  /** The last panel with the focus. A panel can close its own tab, and the focus is then nowhere. */
+  const focusedPanel = useRef<string | null>(null)
   useEffect(() => {
+    const isPanelGone = focusedPanel.current !== null && !items.some((item) => item.id === focusedPanel.current)
+    if (isPanelGone) {
+      if (document.activeElement === document.body) {
+        closing.current = focusedPanel.current
+      }
+      focusedPanel.current = null
+    }
     // The owner can ask a question first, and keep the tab.
     if (closing.current !== null && !items.some((item) => item.id === closing.current)) {
       closing.current = null
       tabRefs.current[items.findIndex((item) => item.id === selected)]?.focus()
     }
   }, [items, selected])
+
+  // A tab that opens past the end of the bar comes into view.
+  useEffect(() => {
+    tabRefs.current[items.findIndex((item) => item.id === selected)]?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest'
+    })
+    // Only for another tab, because the user can scroll the bar in the meantime.
+  }, [selected])
+
+  const [dragged, setDragged] = useState<string | null>(null)
+  const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
+  /** Says where the tab is after a move with the keyboard. */
+  const [moved, setMoved] = useState('')
+  const movedId = useRef<string | null>(null)
+  useEffect(() => {
+    // Its element was taken out of the page for a moment, so it can have lost the focus.
+    const index = items.findIndex((item) => item.id === movedId.current)
+    if (index >= 0) {
+      movedId.current = null
+      tabRefs.current[index]?.focus()
+      setMoved(`${items[index]?.label} is now tab ${index + 1} of ${items.length}`)
+    }
+  }, [items])
+
+  function moveBy(index: number, direction: 1 | -1): void {
+    const [item, neighbor] = [items[index], items[index + direction]]
+    if (item?.onClose && neighbor?.onClose) {
+      movedId.current = item.id
+      onMove?.(item.id, neighbor.id, direction === 1)
+    }
+  }
+
+  function onDragOver(event: DragEvent<HTMLElement>, item: TabItem): void {
+    if (dragged === null) {
+      return
+    }
+    event.preventDefault()
+    const { left, width } = event.currentTarget.getBoundingClientRect()
+    const after = event.clientX > left + width / 2
+    if (drop?.id !== item.id || drop.after !== after) {
+      setDrop({ id: item.id, after })
+    }
+  }
+
+  function onDrop(event: DragEvent<HTMLElement>): void {
+    if (dragged !== null && drop !== null) {
+      event.preventDefault()
+      if (drop.id !== dragged) {
+        onMove?.(dragged, drop.id, drop.after)
+      }
+    }
+    setDragged(null)
+    setDrop(null)
+  }
 
   function close(item: TabItem): void {
     closing.current = item.id
@@ -94,6 +169,12 @@ export function Tabs({
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number): void {
+    const isArrow = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+    if (onMove && isArrow && event.shiftKey && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault()
+      moveBy(index, event.key === 'ArrowRight' ? 1 : -1)
+      return
+    }
     if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
       event.preventDefault()
       move(index, 1)
@@ -151,10 +232,14 @@ export function Tabs({
               className={['ui-tab', isSelected ? 'ui-tab--selected' : ''].filter(Boolean).join(' ')}
               aria-selected={isSelected}
               aria-controls={item.panel ? panelId : undefined}
-              aria-keyshortcuts={item.onClose ? 'Delete' : undefined}
+              aria-keyshortcuts={
+                item.onClose
+                  ? `Delete${onMove ? ' Control+Shift+ArrowLeft Control+Shift+ArrowRight' : ''}`
+                  : undefined
+              }
               disabled={item.disabled}
               tabIndex={isSelected ? 0 : -1}
-              title={item.iconOnly ? item.label : undefined}
+              title={item.title ?? (item.iconOnly ? item.label : undefined)}
               onClick={() => select(item.id)}
               onKeyDown={(event) => onKeyDown(event, index)}
             >
@@ -164,16 +249,37 @@ export function Tabs({
                 </span>
               ) : null}
               <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
+              {item.changed ? <span className="ui-visually-hidden">, changed</span> : null}
               {isSelected ? <span className="ui-tab__underline" /> : null}
             </button>
           )
           return item.onClose ? (
             <div
               key={item.id}
-              className={isSelected ? 'ui-tab-box ui-tab-box--selected' : 'ui-tab-box'}
+              className={[
+                'ui-tab-box',
+                isSelected && 'ui-tab-box--selected',
+                item.changed && 'ui-tab-box--changed',
+                drop?.id === item.id && dragged !== item.id && `ui-tab-box--${drop.after ? 'after' : 'before'}`
+              ]
+                .filter(Boolean)
+                .join(' ')}
               role="presentation"
+              draggable={onMove !== undefined}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = 'move'
+                event.dataTransfer.setData('text/plain', item.title ?? item.label)
+                setDragged(item.id)
+              }}
+              onDragOver={(event) => onDragOver(event, item)}
+              onDrop={onDrop}
+              onDragEnd={() => {
+                setDragged(null)
+                setDrop(null)
+              }}
             >
               {tab}
+              {item.changed ? <span className="ui-tab-box__dot changed-dot" /> : null}
               <button
                 type="button"
                 className="ui-tab-box__close"
@@ -190,6 +296,11 @@ export function Tabs({
         })}
       </div>
       <div className="ui-tabs__rule" />
+      {onMove ? (
+        <span className="ui-visually-hidden" aria-live="polite">
+          {moved}
+        </span>
+      ) : null}
       {panels.map((item) => (
         <div
           key={item.id}
@@ -198,6 +309,9 @@ export function Tabs({
           id={`${reactId}-panel-${item.id}`}
           aria-labelledby={`${reactId}-tab-${item.id}`}
           hidden={item.id !== selected}
+          onFocus={() => {
+            focusedPanel.current = item.id
+          }}
         >
           {item.panel}
         </div>
