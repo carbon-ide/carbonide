@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { git, initGitProject } from './agent-runs.fixtures'
 import { endOf } from './checkpoints'
 import { changesIn, commitFiles, openCheckpoints } from './checkpoints.fixtures'
@@ -112,6 +113,55 @@ describe('a pull during a turn', () => {
     writeFileSync(join(run.cwd, 'shared.txt'), text())
     writeFileSync(join(run.cwd, 'theirs.txt'), 'mine\n')
     expect(run.changes()).toEqual(['edited shared.txt', 'edited theirs.txt'])
+  })
+
+  describe('with git-lfs files', () => {
+    const pointerOf = (content: string): string => {
+      const hash = createHash('sha256').update(content).digest('hex')
+      return `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+    }
+    /** The tests do without git-lfs, so git commits and checks out the pointers as they are. */
+    function openLfs(files: Record<string, string> = {}) {
+      for (const [index, setting] of ['process=', 'clean=', 'smudge=', 'required=false'].entries()) {
+        const [key, value] = setting.split('=') as [string, string]
+        vi.stubEnv(`GIT_CONFIG_KEY_${index}`, `filter.lfs.${key}`)
+        vi.stubEnv(`GIT_CONFIG_VALUE_${index}`, value)
+      }
+      vi.stubEnv('GIT_CONFIG_COUNT', '4')
+      return openPulls({}, { '.gitattributes': '*.png filter=lfs -text\n', ...files })
+    }
+    afterEach(() => vi.unstubAllEnvs())
+
+    it('does not count the ones that were only downloaded', () => {
+      const run = openLfs({ 'logo.png': pointerOf('old\n') })
+      // The second one is too large to be read at once.
+      const images = { 'logo.png': 'new\n', 'large.png': 'x'.repeat(17 * 1024 * 1024), 'edited.png': 'theirs\n' }
+      run.push(Object.fromEntries(Object.entries(images).map(([path, content]) => [path, pointerOf(content)])))
+      run.pull('--ff-only')
+      for (const [path, content] of Object.entries(images)) {
+        writeFileSync(join(run.cwd, path), content)
+      }
+      writeFileSync(join(run.cwd, 'edited.png'), 'mine\n')
+      expect(run.changes()).toEqual(['edited edited.png'])
+      // A later edit does not belong to the turn that ended.
+      writeFileSync(join(run.cwd, 'logo.png'), 'later\n')
+      expect(changesIn(run, turn)).toEqual(['edited edited.png'])
+    })
+
+    it('does not count one that an earlier turn had pulled already', () => {
+      const run = openLfs()
+      run.push({ 'logo.png': pointerOf('first\n') })
+      run.pull('--ff-only')
+      writeFileSync(join(run.cwd, 'logo.png'), 'first\n')
+      expect(run.changes()).toEqual([])
+      expect(run.checkpoints.save(run.workspace(), 'second')).toEqual({ ok: true })
+      run.push({ 'logo.png': pointerOf('second\n') })
+      // Git without git-lfs takes the downloaded file for an edit and would refuse the pull.
+      git(run.cwd, ['checkout', '--quiet', '--', 'logo.png'])
+      run.pull('--ff-only')
+      writeFileSync(join(run.cwd, 'logo.png'), 'second\n')
+      expect(changesIn(run, { type: 'turn', checkpointId: 'second' })).toEqual([])
+    })
   })
 
   it('leaves commits and merges of the agent alone when nothing was pulled', () => {

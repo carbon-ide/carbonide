@@ -15,6 +15,7 @@ import {
   type Entry
 } from './run-entries'
 import { gitBytes } from './run-git'
+import { lfsPointers } from './run-lfs'
 import { asCommitted, type StartDifference } from './start-differences'
 
 const UNREADABLE = 'The changes could not be read.'
@@ -176,8 +177,18 @@ function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, pa
     run,
     edited.flatMap((path) => [from, old, pulled].map((entries) => entries.get(path)).filter(isRegular))
   )
+  // An earlier pull can have downloaded a git-lfs file, and the commits have only its pointer.
+  const pointers = lfsPointers(
+    run,
+    edited.map((path) => [path, from.get(path)])
+  )
   for (const path of edited) {
     const mine = from.get(path)!
+    const pointer = pointers.get(path)
+    if (pointer !== undefined && [old, pulled].some((entries) => entries.get(path)?.oid === pointer)) {
+      take(path, pulled.get(path))
+      continue
+    }
     const [own, before, after] = [mine, old.get(path), pulled.get(path)].map(
       (entry) => entry && isRegular(entry) && contents.get(entry.oid)
     )

@@ -1,5 +1,4 @@
-import { createHash } from 'node:crypto'
-import { join, posix } from 'node:path'
+import { posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
 import type { RunWorkspace } from './agent-runs'
@@ -14,8 +13,8 @@ import {
   type Entries,
   type Entry
 } from './run-entries'
-import { hashRegularFile } from './run-files'
 import { git, gitUntrimmed } from './run-git'
+import { lfsPointers } from './run-lfs'
 import { withoutPulled } from './run-pulls'
 import { asCommitted, readStartDifferences } from './start-differences'
 
@@ -54,8 +53,6 @@ type Comparison = {
   from: Entries
   to: Entries
   againstCommit: (path: string) => boolean
-  /** Set when `to` has the files as they are now, so they can also be read from the disk. */
-  isNow?: true
 }
 
 function read(run: RunWorkspace, args: string[], fallback: string, runGit = git): string {
@@ -88,38 +85,17 @@ function listChanges({ from, to, againstCommit }: Comparison): RawChange[] {
   })
 }
 
-/** The object of the pointer that git-lfs would commit for a file. Null for a link, and when it cannot be read. */
-function lfsPointerId(file: string, algorithm: 'sha1' | 'sha256'): string | null {
-  const content = hashRegularFile(file)
-  if (content === null) {
-    return null
-  }
-  const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${content.hash}\nsize ${content.size}\n`
-  return createHash(algorithm).update(`blob ${pointer.length}\0${pointer}`).digest('hex')
-}
-
 /**
  * Leaves out the git-lfs files that were only downloaded. The commit has a pointer for them and the isolated copy has the
  * real file, because the filter that turns one into the other is off. A file with other permissions stays in the list.
  */
 function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] {
   const edited = changes.filter(({ status }) => status === 'edited')
-  if (edited.length === 0) {
-    return changes
-  }
-  const names = edited.map(({ path }) => `${path}\0`).join('')
-  const listed = git(run.folder, ['check-attr', '-z', '--stdin', 'filter'], TIMEOUT_MS, names)
-  if (!listed.ok) {
-    throw new Error(listed.stderr || UNREADABLE)
-  }
-  // Three fields for each file: its path, the name of the attribute and the value.
-  const fields = listed.stdout.split('\0')
-  const tracked = new Set(fields.filter((_, index) => index % 3 === 0 && fields[index + 2] === 'lfs'))
-  const isDownload = ({ path, before, status }: RawChange): boolean =>
-    status === 'edited' &&
-    before !== null &&
-    tracked.has(path) &&
-    lfsPointerId(join(run.folder, path), before.oid.length === 64 ? 'sha256' : 'sha1') === before.oid
+  const pointers = lfsPointers(
+    run,
+    edited.map(({ path, after }) => [path, after])
+  )
+  const isDownload = ({ path, before }: RawChange): boolean => before !== null && pointers.get(path) === before.oid
   return changes.flatMap((change) => {
     if (!isDownload(change)) {
       return [change]
@@ -313,9 +289,7 @@ function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: 
   const skipsPermissions = converted!.length > 0 && ignoresPermissions(run)
   const isOnlyPermissions = ({ before, after, sameContent }: RawChange): boolean =>
     isRegular(before) && isRegular(after) && (before.oid === after.oid || sameContent === true)
-  const compared = (comparison.isNow ? withoutDownloads(run, converted!) : converted!).filter(
-    (change) => !skipsPermissions || !isOnlyPermissions(change)
-  )
+  const compared = withoutDownloads(run, converted!).filter((change) => !skipsPermissions || !isOnlyPermissions(change))
 
   const space = hideWhitespace ? ['--ignore-all-space'] : []
   const patches = readPatches(run, compared, ['--ignore-cr-at-eol', ...space])
@@ -421,7 +395,7 @@ function comparisonFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffS
   const head = readEntries(run, 'HEAD')
   const from = scope.type === 'branch' ? readEntries(run, branchPoint(run, scope.base)) : head
   const copy = readEntries(run, checkpoints.tree(run))
-  return { from, to: asCommitted(copy, head, readStartDifferences(run)), againstCommit: () => true, isNow: true }
+  return { from, to: asCommitted(copy, head, readStartDifferences(run)), againstCommit: () => true }
 }
 
 export function readDiff(
