@@ -62,6 +62,17 @@ describe('a pull during a turn', () => {
     expect(run.changes()).toEqual(['added mine.txt'])
   })
 
+  it('does not count as a change after a rename of the branch', () => {
+    const run = openPulls()
+    git(run.cwd, ['checkout', '--quiet', '-b', 'old-name'])
+    run.push({ 'theirs.txt': 'x\n' })
+    run.pull('--ff-only')
+    git(run.cwd, ['branch', '-m', 'new-name'])
+    // Git writes this entry with a capital, unlike its other steps.
+    expect(git(run.cwd, ['reflog', '--format=%gs'])).toMatch(/^Branch: renamed /m)
+    expect(run.changes()).toEqual([])
+  })
+
   it.each([
     ['merge', ['--no-rebase', '--no-edit']],
     ['rebase', ['--rebase']]

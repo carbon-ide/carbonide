@@ -51,8 +51,9 @@ function onlyMoves({ subject }: Move): boolean {
   // with a space. The colon in the address of a remote has none.
   const [step = ''] = subject.split(': ', 1)
   const result = subject.slice(step.length + 2)
+  // Git writes the rename of a branch with a capital.
   return (
-    /^(checkout|reset|clone|branch)\b|^(pull|rebase)\b.*\((start|reset|finish|abort)\)$/.test(step) ||
+    /^(checkout|reset|clone|[Bb]ranch)\b|^(pull|rebase)\b.*\((start|reset|finish|abort)\)$/.test(step) ||
     /^fast-forward$/i.test(result)
   )
 }
