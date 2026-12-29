@@ -50,6 +50,8 @@ const COMMANDS: Command[] = [
     available: ({ agent }) => agent?.capabilities.compact === true
   },
   { command: 'clear', detail: 'Start an empty thread' },
+  { command: 'new', detail: 'Start an empty thread, like /clear' },
+  { command: 'reset', detail: 'Start an empty thread, like /clear' },
   { command: 'fork', detail: 'Go on in a new thread with this conversation' },
   { command: 'side', detail: 'Ask something in a side chat', takesText: true },
   { command: 'context', detail: 'Show what the agent works with' },
@@ -143,10 +145,18 @@ export function menuOptions(
 
 export type TypedCommand = { name: 'compact' | 'clear' | 'fork' | 'context' | 'goal' | 'usage-limits'; text: string }
 
-/** Another word after the slash can be a command of the agent itself, so it is sent like any message. */
+/**
+ * Another word after the slash can be a command of the agent itself, so it is sent like any message. `/new` and `/reset`
+ * are other names for `/clear`, because Claude would clear its conversation inside the thread for them.
+ */
 export function typedCommand(message: string): TypedCommand | null {
-  const match = /^\/(compact|clear|fork|context|goal|usage-limits)(?:\s+([\s\S]*))?$/.exec(message.trim())
-  return match ? { name: match[1] as TypedCommand['name'], text: match[2]?.trim() ?? '' } : null
+  const match = /^\/(compact|clear|new|reset|fork|context|goal|usage-limits)(?:\s+([\s\S]*))?$/.exec(message.trim())
+  if (!match) {
+    return null
+  }
+  const typed = match[1]
+  const name = (typed === 'new' || typed === 'reset' ? 'clear' : typed) as TypedCommand['name']
+  return { name, text: match[2]?.trim() ?? '' }
 }
 
 export function describeContext(
