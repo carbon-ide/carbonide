@@ -52,6 +52,7 @@ import { TestsPanel } from './tests/TestsPanel'
 import { testsMark, useTests } from './tests/useTests'
 import { statusOf, threadSections, threadToStop, type ThreadManager } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
+import { LooseRuns } from './threads/LooseRuns'
 import { ThreadRail } from './threads/ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
 import { useThreads } from './threads/useThreads'
@@ -188,6 +189,8 @@ export function ProductWindow(): ReactElement {
   const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
   const [copyQuestions, setCopyQuestions] = useState<Record<string, RunMessage>>({})
+  /** The run without a thread whose changes the user opened last. */
+  const [reviewRequest, setReviewRequest] = useState<{ runId: string } | null>(null)
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
@@ -978,6 +981,16 @@ export function ProductWindow(): ReactElement {
     [agentRuns, busyRunIds, projectRoot, runErrors]
   )
 
+  /** The runs that the chat and the sidebar show. */
+  const projectRuns = agentRuns.filter(
+    (run) =>
+      !projectRoot ||
+      run.projectRoot === projectRoot ||
+      run.canonicalRoot === projectRoot ||
+      // Its folder cannot be opened, so the run must stay in reach from any project.
+      run.projectMissing
+  )
+
   /** The errors of runs that are not in the list any more. */
   const goneRunErrors = Object.values(runErrors).filter(({ run }) => !agentRuns.some(({ id }) => id === run.id))
 
@@ -1575,7 +1588,24 @@ export function ProductWindow(): ReactElement {
                     runs={agentRuns}
                     notice={pushLine}
                     onOpen={showChat}
-                  />
+                  >
+                    <LooseRuns
+                      open={threads}
+                      runs={projectRuns}
+                      root={projectRoot}
+                      busyRunIds={busyRunIds}
+                      runErrors={runErrors}
+                      copyQuestions={copyQuestions}
+                      onHideRunError={clearRunError}
+                      onRunAction={runAction}
+                      onReview={(runId) => {
+                        showChat()
+                        setReviewRequest({ runId })
+                      }}
+                      mapFiles={mapFiles}
+                      onShowOnMap={showRunOnMap}
+                    />
+                  </ThreadsPanel>
                 )
               }
             ]}
@@ -1673,14 +1703,9 @@ export function ProductWindow(): ReactElement {
             diffView={settings.diffView}
             onDiffViewChange={(diffView) => void saveSettings({ diffView })}
             composer={settings.composer}
-            runs={agentRuns.filter(
-              (run) =>
-                !projectRoot ||
-                run.projectRoot === projectRoot ||
-                run.canonicalRoot === projectRoot ||
-                // Its folder cannot be opened, so the run must stay in reach from any project.
-                run.projectMissing
-            )}
+            runs={projectRuns}
+            looseRunsShown={left.open && sidebarTab === 'threads'}
+            reviewRequest={reviewRequest}
             busyRunIds={busyRunIds}
             runErrors={runErrors}
             copyQuestions={copyQuestions}

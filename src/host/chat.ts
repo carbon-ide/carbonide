@@ -753,7 +753,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return run
     }
     owners.set(run.id, turn)
-    publishRuns()
     const { history: earlier = [], original } = request
     if (chat.history.length === 0) {
       // The conversation can be older than this host or this chat, for example after a restart or in a fork.
@@ -861,6 +860,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         ...(checkpoint.id ? { checkpointId: checkpoint.id } : {})
       }
     })
+    // After the event that names its thread, so the window never shows it as a run without one.
+    publishRuns()
     const note = (text: string): void =>
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
     if (checkpoint.problem && checkpoint.problem !== chat.checkpointProblem) {

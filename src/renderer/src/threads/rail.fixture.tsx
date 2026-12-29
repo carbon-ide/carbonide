@@ -27,6 +27,7 @@ import { stubFilesApi } from '../chat.fixtures'
 import { ChatAnnouncer } from '../ChatRail'
 import { EffortKeyFields } from '../ModelPicker'
 import type { RunMessage } from '../RunReview'
+import { LooseRuns } from './LooseRuns'
 import { ThreadRail } from './ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './ThreadsPanel'
 import { useThreads, type ThreadsOptions } from './useThreads'
@@ -147,12 +148,25 @@ function Rail({
   const [preferences, setPreferences] = useState(initial)
   const [view, setView] = useState(initialView)
   const [diffView, setDiffView] = useState(DEFAULT_DIFF_VIEW)
+  const [reviewRequest, setReviewRequest] = useState<{ runId: string } | null>(null)
   const open = useThreads(api, root, preferences, notice, options)
   onSave(preferences)
   return (
     <>
       {/* The parts of the window that belong to the threads. */}
-      <ThreadsPanel api={api} root={root} open={open} runs={runs} notice={notice} />
+      <ThreadsPanel api={api} root={root} open={open} runs={runs} notice={notice}>
+        <LooseRuns
+          open={open}
+          runs={runs}
+          root={root}
+          busyRunIds={[]}
+          runErrors={runErrors}
+          copyQuestions={copyQuestions}
+          onHideRunError={() => undefined}
+          onRunAction={() => undefined}
+          onReview={(runId) => setReviewRequest({ runId })}
+        />
+      </ThreadsPanel>
       <ChatAnnouncer state={open?.state ?? null} preferences={view} />
       <ThreadUndo open={open} />
       <ThreadRail
@@ -168,6 +182,8 @@ function Rail({
         composer={composer}
         runs={runs}
         busyRunIds={[]}
+        looseRunsShown
+        reviewRequest={reviewRequest}
         runErrors={runErrors}
         copyQuestions={copyQuestions}
         onHideRunError={() => undefined}

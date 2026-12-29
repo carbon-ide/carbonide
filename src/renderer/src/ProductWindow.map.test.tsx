@@ -95,12 +95,17 @@ async function openWindow(runs: AgentRunSnapshot[] = []) {
   render(<ProductWindow />)
   await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
   await waitFor(() => expect(card(GREET)).toBeInTheDocument())
-  return { api, user: userEvent.setup() }
+  const user = userEvent.setup()
+  if (runs.length > 0) {
+    // They have no thread, so their review is in the sidebar.
+    await user.click(screen.getByRole('tab', { name: 'Threads' }))
+  }
+  return { api, user }
 }
 
 const card = (path: string): HTMLElement => document.querySelector<HTMLElement>(`[data-card="${path}"]`)!
 const onMap = () => within(card(GREET).closest('article')!)
-const inChat = () => within(screen.getByRole('region', { name: 'Agent run review' }))
+const inReview = () => within(screen.getByRole('region', { name: 'Agent run review' }))
 const tabs = (): string[] =>
   within(screen.getByRole('tablist', { name: 'Open tabs' }))
     .getAllByRole('tab')
@@ -110,8 +115,8 @@ const selected = (): string | null =>
 /** Not with a mouse button, because the drags of the map need a window that these events do not have. */
 const openCard = (path: string): Promise<void> => act(async () => void fireEvent.click(card(path)))
 
-it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the chat', async (name) => {
-  for (const place of [onMap, inChat]) {
+it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the review', async (name) => {
+  for (const place of [onMap, inReview]) {
     const { api, user } = await openWindow([RUN])
     const call = name === 'Accept' ? api.agentRun.accept : api.agentRun.discard
     let finish: (result: { ok: false; error: string }) => void = () => undefined
@@ -119,12 +124,12 @@ it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from 
     await user.click(place().getByRole('button', { name }))
     expect(vi.mocked(call).mock.calls.map(([id]) => id)).toEqual([RUN.id])
     // Both wait, and both say what went wrong.
-    for (const shown of [onMap(), inChat()]) {
+    for (const shown of [onMap(), inReview()]) {
       expect(shown.getByRole('button', { name: 'Accept' })).toBeDisabled()
       expect(shown.getByRole('button', { name: 'Discard' })).toBeDisabled()
     }
     await act(async () => finish({ ok: false, error: 'The project changed.' }))
-    for (const shown of [onMap(), inChat()]) {
+    for (const shown of [onMap(), inReview()]) {
       expect(shown.getByText(/The project changed\./)).toBeInTheDocument()
       expect(shown.getByRole('button', { name })).toBeEnabled()
     }
@@ -132,7 +137,7 @@ it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from 
   }
 })
 
-it('takes the change away from the map, the tab and the chat once it is accepted', async () => {
+it('takes the change away from the map, the tab and the review once it is accepted', async () => {
   await openWindow([RUN])
   await openCard(GREET)
   expect(tabs()).toEqual(['map', 'greet.ts, changed'])

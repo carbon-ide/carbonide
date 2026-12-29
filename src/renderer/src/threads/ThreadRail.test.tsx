@@ -274,21 +274,30 @@ describe('the message box', () => {
 })
 
 describe('the runs to review', () => {
-  const shown = () => screen.getAllByText(/^Isolated copy: /).map((line) => line.textContent?.split('/').at(-1))
+  const copies = (place: HTMLElement) =>
+    within(place)
+      .queryAllByText(/^Isolated copy: /)
+      .map((line) => line.textContent?.split('/').at(-1))
+  const shown = () => copies(screen.getByRole('complementary', { name: 'Chat' }))
+  const loose = () => copies(screen.getByRole('region', { name: 'Runs without a thread' }))
 
-  it('are not those of threads elsewhere, until the project closes and no other thread can be opened', async () => {
+  it('are only those of the threads on screen, until the project closes and no other thread can be opened', async () => {
     const rail = await setupRail('/tmp/one', memoryStore(), { runs: ['a', 'b', 'side', 'none'].map(run) })
     const start = (chatId: string, runId: string) =>
       rail.publish({ chatId, event: { type: 'chat.started', runId, provider: 'claude', branch: null } })
     start(await finished(rail, 'Alpha'), 'a')
     start(await finished(rail, 'Beta'), 'b')
-    expect(shown()).toEqual(['b', 'side', 'none'])
+    expect(shown()).toEqual(['b'])
+    expect(loose()).toEqual(['side', 'none'])
     start(await rail.send('/side Why?'), 'side')
-    expect(shown()).toEqual(['b', 'none', 'side'])
+    expect(shown()).toEqual(['b', 'side'])
+    // The runs of threads that are not on screen are not here either.
+    expect(loose()).toEqual(['none'])
 
     // The side chat is still on screen, so its run is not listed twice.
     await rail.open(null)
     expect(shown()).toEqual(['a', 'b', 'none', 'side'])
+    expect(screen.queryByRole('region', { name: 'Runs without a thread' })).not.toBeInTheDocument()
   })
 
   it('offer Accept only while a project is open', async () => {

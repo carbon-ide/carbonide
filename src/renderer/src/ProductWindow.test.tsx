@@ -297,6 +297,8 @@ const openSettings = async (user: User, section?: string): Promise<void> => {
     await user.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByText(section))
   }
 }
+/** The runs of these tests have no thread, so the sidebar shows them under the threads. */
+const showLooseRuns = async (): Promise<void> => userEvent.click(await screen.findByRole('tab', { name: 'Threads' }))
 const openFolder = (user: User): Promise<void> => user.keyboard('{Control>}o{/Control}')
 /** The folder of the open project. The sidebar shows its name, with the path as a tooltip. */
 const projectAt = (path: string): HTMLElement | null =>
@@ -684,6 +686,7 @@ describe('ProductWindow', () => {
     const chatId = chat.send.mock.lastCall?.[0].chatId ?? ''
     act(() => {
       for (const listener of listeners) {
+        listener({ chatId, event: { type: 'chat.started', runId: 'run-1', provider: 'claude', branch: null } })
         listener({
           chatId,
           event: { type: 'session.started', sessionId: 's', provider: 'claude', cwd: '/runs/1' }
@@ -2179,6 +2182,7 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Chat panel' }))
       const chat = within(screen.getByRole('complementary', { name: 'Chat' }))
       expect(await chat.findByRole('log', { name: 'Conversation' })).toHaveTextContent('Explain the Pages node')
+      await showLooseRuns()
       expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
     })
 
@@ -3059,6 +3063,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
 
+    await showLooseRuns()
     expect(await screen.findByRole('alert')).toHaveTextContent('not a git repository')
     expect(screen.getByText('/tmp/plain')).toBeInTheDocument()
     expect(screen.getByText('Isolated copy: /tmp/carbonide-runs/run-1/workspace')).toBeInTheDocument()
@@ -3169,6 +3174,7 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
 
+    await showLooseRuns()
     const review = await screen.findByRole('region', { name: 'Agent run review' })
     expect(review).toHaveTextContent('/tmp/mini-next')
     expect(review).toHaveTextContent('Stop')
@@ -3207,6 +3213,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+    await showLooseRuns()
     const review = await screen.findByRole('region', { name: 'Agent run review' })
     expect(review).toHaveTextContent('Stop')
     expect(review).not.toHaveTextContent('Accept')
@@ -3282,6 +3289,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
 
+    await showLooseRuns()
     expect(await screen.findByText('deleted app/page.tsx')).toBeInTheDocument()
     const accept = await screen.findByRole('button', { name: 'Accept' })
     await user.click(accept)
@@ -3323,6 +3331,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+    await showLooseRuns()
     const review = await screen.findByRole('region', { name: 'Agent run review' })
     await user.click(within(review).getByRole('button', { name: 'Stop' }))
     expect(await screen.findByText('The isolated copy could not be read.')).toBeInTheDocument()
@@ -3376,6 +3385,7 @@ describe('ProductWindow', () => {
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
 
+    await showLooseRuns()
     const reviews = await screen.findAllByRole('region', { name: 'Agent run review' })
     const acceptA = within(reviews[0]!).getByRole('button', { name: 'Accept' })
     await user.click(acceptA)
@@ -3412,6 +3422,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+    await showLooseRuns()
     expect(await screen.findByRole('region', { name: 'Agent run review' })).toHaveTextContent('/tmp/linked-app')
   })
 
@@ -3439,6 +3450,7 @@ describe('ProductWindow', () => {
     const user = userEvent.setup()
     render(<ProductWindow />)
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+    await showLooseRuns()
     const review = await screen.findByRole('region', { name: 'Agent run review' })
     expect(review).toHaveTextContent('Remove copy')
     expect(review).not.toHaveTextContent('Accept')
@@ -3682,6 +3694,7 @@ describe('ProductWindow', () => {
       window.carbonide.agentRun.list = vi.fn().mockResolvedValue({ runs })
       render(<ProductWindow />)
       await userEvent.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await showLooseRuns()
       return (next) => act(() => publish?.({ runs: next }))
     }
 
@@ -3714,6 +3727,29 @@ describe('ProductWindow', () => {
       const review = await screen.findByRole('region', { name: 'Agent run review' })
       expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
       expect(within(review).queryByRole('button', { name: 'Show on map' })).not.toBeInTheDocument()
+    })
+
+    it('shows a run without a thread only in the sidebar, and opens its changes in the chat', async () => {
+      await showRuns([run], () => {
+        window.carbonide.chat = stubChatApi().api
+      })
+      const user = userEvent.setup()
+      const chat = within(screen.getByRole('complementary', { name: 'Chat' }))
+      const loose = within(await screen.findByRole('region', { name: 'Runs without a thread' }))
+      expect(loose.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(chat.queryByRole('region', { name: 'Agent run review' })).not.toBeInTheDocument()
+
+      await user.click(loose.getByRole('button', { name: 'Open changes' }))
+      expect(await chat.findByRole('region', { name: 'Changes and files' })).toBeInTheDocument()
+
+      // An error is in one place too: in the chat while the sidebar shows something else.
+      window.carbonide.agentRun.accept = vi.fn().mockResolvedValue({ ok: false, error: 'The disk is full.' })
+      await user.click(loose.getByRole('button', { name: 'Accept' }))
+      expect(await loose.findByText('The disk is full.')).toBeInTheDocument()
+      expect(chat.queryByText('The disk is full.')).not.toBeInTheDocument()
+      // The changes have a tab of this name too.
+      await user.click(within(document.getElementById('sidebar')!).getByRole('tab', { name: 'Files' }))
+      expect(chat.getByText('The disk is full.')).toBeInTheDocument()
     })
 
     it('names the backups until the user dismisses them', async () => {
@@ -3852,6 +3888,7 @@ describe('ProductWindow', () => {
       expect(await screen.findByText(error)).toBeInTheDocument()
       cleanup()
       render(<ProductWindow />)
+      await showLooseRuns()
       await click('Discard')
       expect(discard).toHaveBeenLastCalledWith('run-1', false, undefined)
       expect(await screen.findByText(error)).toBeInTheDocument()
