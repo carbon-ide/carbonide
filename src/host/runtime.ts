@@ -5,6 +5,7 @@ import {
   isAgentRunId,
   isChatHostRequest,
   type AgentRunList,
+  type BriefConfirmResult,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
@@ -729,6 +730,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'briefs.confirm') {
+      send({ id: request.id, type: 'briefs.confirmed', result: await confirmBrief(request) })
+      return
+    }
+
     if (isSkillsHostRequest(request)) {
       send(await handleSkills(request.id, request))
       return
@@ -1058,6 +1064,24 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   /** Always answers, because the window waits without a time limit. */
+  async function confirmBrief(request: {
+    root: string
+    node: string
+    line: string
+    revision: number
+  }): Promise<BriefConfirmResult> {
+    try {
+      // An open or an Accept that was asked for before this request has to finish first.
+      const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
+      return index
+        ? await index.confirm(request.node, request.line, request.revision)
+        : { ok: false, error: 'That project is no longer open.' }
+    } catch {
+      return { ok: false, error: 'The brief could not be saved.' }
+    }
+  }
+
+  /** Always answers, because the window waits without a time limit. */
   async function handleSkills(id: string, request: SkillsHostRequest): Promise<HostResponse> {
     try {
       return await answerSkills(id, request)
@@ -1284,6 +1308,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'agent-run.discard'
     ) {
       return isAgentRunId(request.runId)
+    }
+    if (request.type === 'briefs.confirm') {
+      return (
+        [request.root, request.node, request.line].every((text) => typeof text === 'string') &&
+        typeof request.revision === 'number'
+      )
     }
     if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true

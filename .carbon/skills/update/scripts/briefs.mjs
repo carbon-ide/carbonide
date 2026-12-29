@@ -10,13 +10,23 @@ function briefLineProblem(line) {
 	if (/[\p{Cc}\u2028\u2029]/u.test(line)) return "must be a single line";
 	return [...line].length > 60 ? `is longer than 60 characters` : null;
 }
-// src/host/briefs/format.ts
-/**
-* The brief format, its hashes and its rules. The agents' script is built from this module too,
-* so it must not import Electron, TypeScript, or anything that touches the disk.
-*/
+// src/shared/brief-paths.ts
+/** Where the briefs are in a project. The agents' script and the window use this too, so it must not touch the disk. */
 var CARBON_DIR = ".carbon";
 var BRIEFS_DIR = ".carbon/briefs";
+/** Path below `.carbon/briefs`, or null when the name could lead out of that folder. */
+function briefPath(target) {
+	if (target.kind === "file") return isSafePath(target.path) ? `files/${target.path}.json` : null;
+	return target.id.length > 0 ? `groups/${target.id.split(":").map(encodeSegment).join("/")}.json` : null;
+}
+function isSafePath(path) {
+	return !/[\\\0]|^[a-z]:/i.test(path) && path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
+}
+/** Group ids hold characters that some systems do not allow in a file name, such as `:` and `*`. */
+function encodeSegment(segment) {
+	if (segment === "") return "%";
+	return segment.replace(/[%<>:"/\\|?*\u0000-\u001f]|^\.+$|[. ]$/g, (found) => [...found].map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0")}`).join(""));
+}
 function briefTextHash(line) {
 	return createHash("sha256").update(line).digest("hex");
 }
@@ -228,19 +238,6 @@ function onlyKeys(value, allowed) {
 }
 function targetName(target) {
 	return target.kind === "file" ? target.path : target.id;
-}
-/** Path below `.carbon/briefs`, or null when the name could lead out of that folder. */
-function briefPath(target) {
-	if (target.kind === "file") return isSafePath(target.path) ? `files/${target.path}.json` : null;
-	return target.id.length > 0 ? `groups/${target.id.split(":").map(encodeSegment).join("/")}.json` : null;
-}
-function isSafePath(path) {
-	return !/[\\\0]|^[a-z]:/i.test(path) && path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..");
-}
-/** Group ids hold characters that some systems do not allow in a file name, such as `:` and `*`. */
-function encodeSegment(segment) {
-	if (segment === "") return "%";
-	return segment.replace(/[%<>:"/\\|?*\u0000-\u001f]|^\.+$|[. ]$/g, (found) => [...found].map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, "0")}`).join(""));
 }
 // src/host/project.ts
 var SKIP_DIRS = [

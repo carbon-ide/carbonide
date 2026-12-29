@@ -10,6 +10,7 @@ import {
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -17,12 +18,13 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SkillsResult } from '../../shared/skills'
 import { loadProjectInstructions } from '../adapters/instructions'
+import { createAgentRunHost } from '../agent-runs'
 import { canCreateSymlink } from '../agent-runs.fixtures'
-import { commitAll, git, makeProject, put } from '../briefs/testkit'
+import { commitAll, git, interruptGit, makeProject, put } from '../briefs/testkit'
 import { disk } from '../disk.fixtures'
 import { OWNED_FILES, POINTER_BLOCK, RULE_FILE, SKILLS_VERSION, skillVersion } from './content'
 import * as skills from './index'
@@ -42,6 +44,7 @@ const LINKS = canCreateSymlink()
 const folders: string[] = []
 
 afterEach(() => {
+  vi.unstubAllEnvs()
   disk.before = null
   disk.resolve = null
   for (const folder of folders.splice(0)) {
@@ -116,7 +119,7 @@ describe('the texts', () => {
     expect(
       { version: SKILLS_VERSION, digest },
       'Raise `version` in both SKILL.md files, unless this version was never released. Then update this test.'
-    ).toEqual({ version: 1, digest: 'acb8dc7bb6a071beb10cec057fd3a0d48fb44f102b4c073a681fcf29378590a5' })
+    ).toEqual({ version: 1, digest: '41cd76acc1db5e3e3895c38550a25e990b6b7b8ff6f9a0d86a47e6633fe0b473' })
     for (const path of [UPDATE, INITIALIZE]) {
       expect(skillVersion(readFileSync(resolve(path), 'utf8'))).toBe(SKILLS_VERSION)
     }
@@ -608,6 +611,196 @@ describe('what keeps an agent from seeing the text', () => {
 
     const long = project({ [AGENTS]: `${'x'.repeat(32 * 1024)}\n` })
     expect((await checkSkills(long)).notices).toEqual([expect.stringContaining('32 KiB')])
+  })
+})
+
+describe('why an agent cannot write briefs', () => {
+  it('is that git ignores the skills or the briefs, once runs use a worktree', async () => {
+    const root = project({ '.gitignore': '.carbon/\n' })
+    git(root, 'init', '-q', '-b', 'main')
+    await add(root)
+    // Without commits, a run copies the whole folder.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    commitAll(root)
+    expect((await checkSkills(root)).askRefusal).toContain(`Git ignores ${INITIALIZE}, `)
+
+    put(root, '.gitignore', '.carbon/briefs/\n')
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores .carbon/briefs,')
+    put(root, '.gitignore', '.claude/\n')
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+  })
+
+  it('is that a needed file is missing and Carbonide may not add it', async () => {
+    const root = project()
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    await add(root)
+    putVersion(root, SKILLS_VERSION + 1)
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    unlinkSync(join(root, INITIALIZE))
+    const { askRefusal } = await checkSkills(root)
+    expect(askRefusal).toContain(`An agent needs ${INITIALIZE} to`)
+    expect(askRefusal).toContain('newer Carbonide')
+  })
+
+  it.skipIf(process.platform === 'win32')('is that git could not tell what the copy would have', async () => {
+    const root = project({ '.gitignore': '.carbon/\n' })
+    await add(root)
+    commitAll(root)
+    for (const pattern of ['*"check-ignore -z"*', '*show-prefix*']) {
+      interruptGit(pattern, 1, 'kill -9 $$')
+      expect((await checkSkills(root)).askRefusal).toContain('Git could not tell')
+      expect((await checkSkills(root)).askRefusal).toContain('Git ignores')
+    }
+  })
+
+  it.skipIf(!LINKS)('is that AGENTS.md is a link to a skill that is not there', async () => {
+    const root = project()
+    symlinkSync(UPDATE, join(root, AGENTS))
+    expect((await checkSkills(root)).askRefusal).toContain('Change the link first.')
+  })
+
+  it.skipIf(!LINKS)('is that a link leads to skills outside of what a run copies', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    folders.push(top)
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', '{}')
+    await add(root)
+    renameSync(join(root, '.carbon/skills'), join(top, 'skills'))
+    symlinkSync('../../../skills', join(root, '.carbon/skills'))
+    const refusal = expect.stringContaining(`An agent needs ${INITIALIZE}, ${UPDATE}, ${SCRIPT} to write briefs, but a link`)
+    // Without a repository, a run copies only the project.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    commitAll(top)
+    // A worktree has the other folder too.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+
+    const shared = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shared-')))
+    folders.push(shared)
+    renameSync(join(top, 'skills'), join(shared, 'skills'))
+    unlinkSync(join(root, '.carbon/skills'))
+    symlinkSync(join(shared, 'skills'), join(root, '.carbon/skills'))
+    put(root, '.gitignore', '.claude/\n')
+    git(top, 'rm', '-q', '--cached', 'packages/web/' + RULE_FILE)
+    const state = await checkSkills(root)
+    expect(state.askRefusal).toEqual(refusal)
+    expect(state.notices).toContainEqual(expect.stringContaining(`Git ignores ${RULE_FILE},`))
+  })
+
+  it.skipIf(!LINKS)('is that git ignores the link to the skills, or where it leads', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    folders.push(top)
+    const root = join(top, 'packages/web')
+    put(root, 'package.json', '{}')
+    await add(root)
+    put(top, '.gitignore', 'vendor/\n')
+    mkdirSync(join(root, 'vendor'))
+    renameSync(join(root, '.carbon/skills'), join(root, 'vendor/skills'))
+    symlinkSync('../vendor/skills', join(root, '.carbon/skills'))
+    // Without a repository, a run copies the ignored folder too.
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    commitAll(top)
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores vendor/skills/initialize/SKILL.md, ')
+
+    renameSync(join(root, 'vendor/skills'), join(top, 'skills'))
+    unlinkSync(join(root, '.carbon/skills'))
+    symlinkSync('../../../skills', join(root, '.carbon/skills'))
+    commitAll(top)
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    // The rule does not count for a link that is committed.
+    put(root, '.gitignore', '.carbon/skills\n')
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    git(top, 'rm', '-q', '--cached', 'packages/web/.carbon/skills')
+    expect((await checkSkills(root)).askRefusal).toContain('Git ignores .carbon/skills, so')
+  })
+
+  it.skipIf(!LINKS)('is that the skills are behind another link that the copy does not have', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    const outside = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-shared-')))
+    folders.push(top, outside)
+    const root = join(top, 'packages/web')
+    const link = join(root, '.carbon/skills')
+    const refusalFor = async (target: string, committed: boolean): Promise<string | undefined> => {
+      symlinkSync(target, link)
+      if (committed) {
+        commitAll(top)
+      }
+      const runs = createAgentRunHost({ runsDir: mkdtempSync(join(outside, 'runs-')) })
+      const started = runs.start(root)
+      if (!started.ok) {
+        throw new Error(started.error)
+      }
+      const inCopy = [INITIALIZE, UPDATE, SCRIPT].every((path) => existsSync(join(started.run.cwd, path)))
+      runs.discard(started.run.id)
+      const refusal = (await checkSkills(root)).askRefusal
+      unlinkSync(link)
+      expect(refusal === undefined).toBe(inCopy)
+      return refusal
+    }
+    /** The answer must be the same for a new link and for a committed one. */
+    const askRefusal = async (target: string): Promise<string | undefined> => {
+      commitAll(top)
+      const refusal = await refusalFor(target, false)
+      expect(await refusalFor(target, true)).toBe(refusal)
+      return refusal
+    }
+    put(root, 'package.json', '{}')
+    await add(root)
+    put(top, '.gitignore', 'node_modules\n')
+    renameSync(link, join(top, 'packages/skills'))
+    // Workspaces make such links.
+    mkdirSync(join(top, 'node_modules/@acme'), { recursive: true })
+    symlinkSync('../../packages/skills', join(top, 'node_modules/@acme/skills'))
+    symlinkSync('packages/skills', join(top, 'shared'))
+    symlinkSync(join(top, 'packages/skills'), join(outside, 'skills'))
+
+    // A run makes the link in the project lead right to the real folder, whatever is in between.
+    expect(await askRefusal('../../../node_modules/@acme/skills')).toBeUndefined()
+    expect(await askRefusal('../../../shared')).toBeUndefined()
+    expect(await askRefusal(join(top, 'node_modules/@acme/skills'))).toBeUndefined()
+    expect(await askRefusal(relative(join(root, '.carbon'), join(outside, 'skills')))).toBeUndefined()
+
+    // A committed link outside of the opened project stays as it is.
+    renameSync(join(top, 'packages/skills/update'), join(top, 'packages/update'))
+    symlinkSync('../../packages/update', join(top, 'node_modules/@acme/update'))
+    symlinkSync('../../node_modules/@acme/update', join(top, 'packages/skills/update'))
+    expect(await askRefusal('../../../packages/skills')).toContain('into a folder that belongs to a tool, ')
+  })
+
+  it.skipIf(!LINKS)('is that a link leads into a tool folder, with commits and without', async () => {
+    const root = project()
+    await add(root)
+    mkdirSync(join(root, 'node_modules/@acme'), { recursive: true })
+    renameSync(join(root, '.carbon/skills'), join(root, 'node_modules/@acme/skills'))
+    symlinkSync('../node_modules/@acme/skills', join(root, '.carbon/skills'))
+    const inCopy = (): boolean => {
+      const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
+      folders.push(runsDir)
+      const started = createAgentRunHost({ runsDir }).start(root)
+      if (!started.ok) {
+        throw new Error(started.error)
+      }
+      return existsSync(join(started.run.cwd, UPDATE))
+    }
+    const refusal = expect.stringContaining('into a folder that belongs to a tool, such as node_modules,')
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    expect(inCopy()).toBe(false)
+    git(root, 'init', '-q', '-b', 'main')
+    // Without commits, a run still copies the whole folder.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    git(root, 'add', '.carbon', 'package.json')
+    git(root, 'commit', '-q', '-m', 'Without the tool folder')
+    // Git does not ignore the folder, but a worktree does not get it either.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+    expect(inCopy()).toBe(false)
+    commitAll(root)
+    // Also refused when it is committed, because a run would not get later changes in it.
+    expect((await checkSkills(root)).askRefusal).toEqual(refusal)
+
+    // A link in the tool folder does not matter when the files are really in the project.
+    renameSync(join(root, 'node_modules/@acme/skills'), join(root, 'skills'))
+    symlinkSync('../../skills', join(root, 'node_modules/@acme/skills'))
+    expect((await checkSkills(root)).askRefusal).toBeUndefined()
+    expect(inCopy()).toBe(true)
   })
 })
 

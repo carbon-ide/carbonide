@@ -1705,6 +1705,29 @@ describe('createHostRuntime', () => {
       }
     })
 
+    it('waits for a confirmed brief for as long as the host works on it', async () => {
+      vi.useFakeTimers()
+      try {
+        const { runtime, ports } = startHost()
+        const settled = vi.fn()
+        const result = runtime.confirmBrief('/tmp/mini-next', 'cap:pages', 'Every page', 3).finally(settled)
+        expect((ports[0]?.sent.at(-1) as Sent).request).toEqual({
+          id: expect.any(String),
+          type: 'briefs.confirm',
+          root: '/tmp/mini-next',
+          node: 'cap:pages',
+          line: 'Every page',
+          revision: 3
+        })
+        await vi.advanceTimersByTimeAsync(60 * 60 * 1000)
+        expect(settled).not.toHaveBeenCalled()
+        reply(ports[0], { type: 'briefs.confirmed', result: { ok: true } })
+        await expect(result).resolves.toEqual({ ok: true })
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it.each(['check', 'add', 'remove'] as const)('waits for a skills %s for as long as the host works on it', async (action) => {
       vi.useFakeTimers()
       try {

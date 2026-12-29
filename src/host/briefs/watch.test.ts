@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -286,6 +286,70 @@ describe('watching briefs', () => {
     expect((await ask({ id: 'stop', type: 'agent-run.stop', runId }))?.type).toBe('agent-run.updated')
     expect((await ask({ id: 'accept', type: 'agent-run.accept', runId }))?.type).toBe('agent-run.accepted')
     await waitFor(() => project.latest()?.briefs[HI]?.line === 'Says hi')
+  })
+
+  it('does not confirm a brief right after an Accept that changed its code, until the user saw the new state', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hello"'))
+    commitAll(root)
+    const project = await open(root)
+    expect(project.latest()?.briefs[HI]?.status).toBe('stale')
+    const before = readFileSync(join(root, briefFile(GREET_PATH)), 'utf8')
+    const answer = (id: string): HostResponse | undefined => project.responses.find((response) => response.id === id)
+    await project.host.handleRequest({ id: 'start', type: 'agent-run.start' })
+    const started = answer('start')
+    if (started?.type !== 'agent-run.started') {
+      throw new Error('The run did not start.')
+    }
+    const runId = started.run.id
+    const changed = GREET.replace('"hi"', '"hey"')
+    put(started.run.cwd, GREET_PATH, changed)
+    await project.host.handleRequest({ id: 'stop', type: 'agent-run.stop', runId })
+
+    const confirm = (id: string): Promise<void> => {
+      const revision = project.latest()?.revision ?? 0
+      return project.host.handleRequest({ id, type: 'briefs.confirm', root, node: HI, line: 'Says hi', revision })
+    }
+    await Promise.all([project.host.handleRequest({ id: 'accept', type: 'agent-run.accept', runId }), confirm('early')])
+    await waitFor(() => answer('accept') !== undefined && answer('early') !== undefined)
+    expect(answer('accept')?.type).toBe('agent-run.accepted')
+    expect(readFileSync(join(root, GREET_PATH), 'utf8')).toBe(changed)
+    expect(answer('early')).toMatchObject({
+      type: 'briefs.confirmed',
+      result: { ok: false, error: expect.stringContaining('again first') }
+    })
+    expect(readFileSync(join(root, briefFile(GREET_PATH)), 'utf8')).toBe(before)
+
+    let turn = 0
+    await vi.waitFor(async () => {
+      turn += 1
+      await confirm(`late-${turn}`)
+      expect(answer(`late-${turn}`)).toMatchObject({ type: 'briefs.confirmed', result: { ok: true } })
+    }, 10_000)
+  })
+
+  it('drops the mark of a brief that the user confirms, and only for the open project', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const project = await open(root, { briefMarkDelayMs: 100 })
+    put(root, GREET_PATH, GREET.replace('"hi"', '"hello"'))
+    await waitFor(() => project.latest()?.marks.includes(HI) === true)
+
+    const confirm = async (request: { root: string; line: string }): Promise<HostResponse | undefined> => {
+      const revision = project.latest()?.revision ?? 0
+      await project.host.handleRequest({ id: 'confirm', type: 'briefs.confirm', node: HI, revision, ...request })
+      return project.responses.at(-1)
+    }
+    expect(await confirm({ root: `${root}-other`, line: 'Says hi' })).toMatchObject({
+      type: 'briefs.confirmed',
+      result: { ok: false, error: 'That project is no longer open.' }
+    })
+    expect(await confirm({ root, line: 'Says hi' })).toMatchObject({ type: 'briefs.confirmed', result: { ok: true } })
+    await waitFor(() => project.latest()?.marks.includes(HI) === false)
+    expect(project.latest()?.briefs[HI]).toEqual({ status: 'current', line: 'Says hi' })
   })
 
   it('answers briefs.get with the newest briefs', async () => {

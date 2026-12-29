@@ -4,7 +4,7 @@ import { groupInputHash } from '../briefs/format'
 import { isCode } from './discover'
 import { overloadNameKey, parseFile } from './parse'
 import { listBriefSymbols } from './symbols'
-import type { Graph } from '../../shared/graph'
+import { groupMembers, type Graph } from '../../shared/graph'
 
 /** Longest text that is hashed in the background. A file is hashed in one go, and a few MB would block for seconds. */
 export const HASH_TEXT_LIMIT = 1024 * 1024
@@ -64,26 +64,6 @@ export function hashSourceFile(path: string, source: string): SourceFileHashes {
   // TypeScript keeps the syntax errors of a parsed file here, but leaves them out of its types.
   const parsed = index.sourceFile as { parseDiagnostics?: readonly unknown[] } | null
   return { file, symbols, broken: (parsed?.parseDiagnostics?.length ?? 0) > 0 }
-}
-
-/** The files in each group. A capability holds the files of its features. */
-export function groupMembers(graph: Graph): Map<string, string[]> {
-  const members = new Map<string, string[]>()
-  const parents = new Map(graph.groups.map((group) => [group.id, group.parent]))
-  for (const group of graph.groups) {
-    members.set(group.id, [])
-  }
-  for (const node of graph.nodes) {
-    if (!node.group || !node.file) {
-      continue
-    }
-    members.get(node.group)?.push(node.file)
-    const parent = parents.get(node.group)
-    if (parent) {
-      members.get(parent)?.push(node.file)
-    }
-  }
-  return members
 }
 
 export type SourceHasher = {

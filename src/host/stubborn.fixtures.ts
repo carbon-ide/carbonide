@@ -7,6 +7,9 @@ import { vi } from 'vitest'
 /** Shorter than the limit of a test, so a wait that fails says what it waited for. */
 const READY_MS = 15_000
 
+/** Read before a test changes the platform. */
+const onLinux = process.platform === 'linux'
+
 /**
  * A program that ignores its closed input, every message and SIGTERM. It starts another one like it, in a process group
  * of its own, as agents do for their commands. Both write their numbers into a file. They end by themselves after a
@@ -38,7 +41,7 @@ export function isRunning(pid: number): boolean {
   } catch {
     return false
   }
-  if (process.platform !== 'linux') {
+  if (!onLinux) {
     return true
   }
   try {

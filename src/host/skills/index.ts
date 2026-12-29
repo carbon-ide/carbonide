@@ -4,6 +4,7 @@ import {
   accessSync,
   chmodSync,
   constants,
+  existsSync,
   lstatSync,
   mkdirSync,
   readlinkSync,
@@ -14,9 +15,10 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   GIT_UNREADABLE,
+  NEEDED_SKILL_FILES,
   approvalsOf,
   type SkillApproval,
   type SkillFileChange,
@@ -25,10 +27,20 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../../shared/skills'
-import { gitIgnoredPaths, gitLinkAsFile, type GitLink, type GitLinkAnswer } from '../briefs/git'
+import { BRIEFS_DIR } from '../briefs/format'
+import {
+  gitIgnoredPaths,
+  gitLinkAsFile,
+  gitRunsUseWorktree,
+  gitTopFolder,
+  type GitLink,
+  type GitLinkAnswer,
+  type IgnoredPaths
+} from '../briefs/git'
 import { checkFolders, readSmallFile } from '../briefs/store'
 import { containedPath, readContainedFile } from '../contained-file'
 import { canonicalRoot } from '../project-teardown'
+import { RUN_SKIP_DIRS } from '../run-files'
 import {
   AGENTS_FILE,
   OWNED_FILES,
@@ -51,7 +63,9 @@ const MAX_AGENTS_BYTES = 1024 * 1024
 const CODEX_MAX_BYTES = 32 * 1024
 /** As many links in a row as Linux follows. */
 const MAX_LINKS = 40
-const NEVER_EDITED = ['claude.md', 'claude.local.md']
+/** Stands for any brief when git is asked what it ignores. */
+const BRIEF_PROBE = `${BRIEFS_DIR}/files/probe.ts.json`
+const NEVER_EDITED =['claude.md', 'claude.local.md']
 
 type Agents = {
   /** Below the project root. For a link this is the file it leads to. */
@@ -87,8 +101,11 @@ type Inspection = Omit<SkillsState, 'root' | 'folder' | 'version'> & {
 const NEWER_PROJECT =
   'This project has brief skills from a newer Carbonide, so this version leaves them alone. Update Carbonide.'
 
-const runningLinks = new Map<string, Promise<GitLinkAnswer>>()
-const runningIgnored = new Map<string, Promise<string[]>>()
+const COPY_UNKNOWN =
+  'Git could not tell whether the copy that an agent works in would have the brief skills. Check that git works here, then ask again.'
+
+const runningLinks =new Map<string, Promise<GitLinkAnswer>>()
+const runningIgnored = new Map<string, Promise<IgnoredPaths>>()
 
 /** Joins the same question to git while that still runs, so checks do not pile up processes when git hangs. */
 function joinRunning<T>(running: Map<string, Promise<T>>, key: string, ask: () => Promise<T>): Promise<T> {
@@ -122,23 +139,139 @@ export function checkSkills(root: string, linkInGit: GitLinkAnswer): SkillsState
     return { root, folder, version: SKILLS_VERSION, ...nothing, notices: [GIT_UNREADABLE], gitError: GIT_UNREADABLE }
   }
   const { agents, refusal, addRefusal, notices, ...state } = inspect(root, linkInGit)
-  return { root, folder, version: SKILLS_VERSION, ...state, notices }
+  const absent = NEEDED_SKILL_FILES.filter(
+    (path) => !existsSync(join(root, path)) && !state.changes.some((change) => change.path === path)
+  )
+  const askRefusal =
+    absent.length === 0
+      ? {}
+      : { askRefusal: [`An agent needs ${absent.join(', ')} to write briefs, and Carbonide cannot add that.`, ...notices].join(' ') }
+  return { root, folder, version: SKILLS_VERSION, ...state, notices, ...askRefusal }
 }
 
-/** Asks git in the folder that was checked, also when the project path leads to another one by now. */
+/**
+ * The full paths of the links on the way to the file, as an agent's copy has them, and of the file that they lead to. No
+ * path has a link above it, so git can answer for each of them. Empty when there are no links.
+ */
+function linkedEntries(folder: string, path: string): string[] {
+  const entries: string[] = []
+  const names = path.split('/')
+  let full = folder
+  try {
+    for (let name = names.shift(); name !== undefined; name = names.shift()) {
+      const next = resolve(full, name)
+      if (!lstatSync(next).isSymbolicLink()) {
+        full = next
+        continue
+      }
+      entries.push(next)
+      const target = readlinkSync(next)
+      if (!isOutside(folder, next) || isAbsolute(target) || entries.length > MAX_LINKS) {
+        // A run makes each link in the project, and each absolute one, lead right to the real place, so the links after
+        // it do not count. Other links in the repository stay as they are committed.
+        full = realpathSync(next)
+      } else {
+        names.unshift(...target.split(sep === '/' ? '/' : /[\\/]/))
+      }
+    }
+  } catch {
+    // There is no such file.
+    return []
+  }
+  return entries.length === 0 ? [] : [...entries, full]
+}
+
+/** Whether the path is not below `top`. Does not follow links. */
+function isOutside(top: string, full: string): boolean {
+  const path = relative(top, full)
+  return path === '..' || path.startsWith(`..${sep}`) || isAbsolute(path)
+}
+
+/**
+ * Why the copy that an agent works in would lack the skills, or lose the new briefs. Null when it would not. The second
+ * argument is what git said about the needed files. It always has `failed` set for a project without git, where that is
+ * no problem.
+ */
+async function copyRefusal(folder: string, { ignored, failed }: IgnoredPaths): Promise<string | null> {
+  const lost = ignored
+    .filter((path) => path === BRIEF_PROBE || NEEDED_SKILL_FILES.includes(path))
+    .map((path) => (path === BRIEF_PROBE ? BRIEFS_DIR : path))
+  const links = new Map(NEEDED_SKILL_FILES.map((path) => [path, linkedEntries(folder, path)]))
+  const linked = [...new Set([...links.values()].flat())]
+  if (lost.length === 0 && linked.length === 0 && !failed) {
+    return null
+  }
+  const useWorktree = await gitRunsUseWorktree(folder)
+  if (useWorktree === null) {
+    return COPY_UNKNOWN
+  }
+  let top = folder
+  if (useWorktree && linked.length > 0) {
+    // A worktree has the whole repository, so a link to another folder of it still works there.
+    const found = await gitTopFolder(folder)
+    if (found === null) {
+      return COPY_UNKNOWN
+    }
+    top = canonicalRoot(found)
+  }
+  const behindLink = (isLeftOut: (full: string) => boolean): string[] =>
+    NEEDED_SKILL_FILES.filter((path) => links.get(path)?.some(isLeftOut))
+  const left = behindLink((full) => isOutside(top, full))
+  if (left.length > 0) {
+    return `An agent needs ${left.join(', ')} to write briefs, but a link leads from there out of the project, and the copy that an agent works in leaves out such links. Put the files in the project instead of the link, then ask again.`
+  }
+  // No run copies what is in these folders now. A worktree has what is committed there, but that can be older, so one rule
+  // counts for every kind of copy.
+  const inToolFolder = behindLink((full) => relative(folder, full).split(sep).some((name) => RUN_SKIP_DIRS.has(name)))
+  if (inToolFolder.length > 0) {
+    return `An agent needs ${inToolFolder.join(', ')} to write briefs, but a link leads from there into a folder that belongs to a tool, such as node_modules, and the copy that an agent works in can lack the files in such folders. Put the files in the project instead of the link, then ask again.`
+  }
+  if (!useWorktree) {
+    return null
+  }
+  let linksFailed = false
+  if (linked.length > 0) {
+    // Git does not look below a link, so it is asked about the link itself and about where the files really are.
+    const answer = await gitIgnoredPaths(top, linked.map((full) => relative(top, full).replaceAll(sep, '/')))
+    lost.push(...answer.ignored.map((path) => relative(folder, join(top, path)).replaceAll(sep, '/')))
+    linksFailed = answer.failed
+  }
+  if (lost.length > 0) {
+    // A needed file can be a link itself, and then it is in both answers.
+    return `Git ignores ${[...new Set(lost)].join(', ')}, so the skills or the new briefs would be missing in the copy of the project that an agent works in, or lost when you accept. Change the git ignore rules first, then ask again.`
+  }
+  return failed || linksFailed ? COPY_UNKNOWN : null
+}
+
+/**
+ * Completes the state with what needs git: a notice about ignored files, and the reason why agents cannot write briefs.
+ * Asks git in the folder that was checked, also when the project path leads to another one by now.
+ */
 export async function addIgnoredNotice(state: SkillsState): Promise<SkillsState> {
   const { folder, removals, changes, notices } = state
-  const paths = [...new Set([...removals, ...changes].map(({ path }) => path))]
-  if (paths.length === 0) {
+  if (state.gitError) {
     return state
   }
+  const texts = new Set([...removals, ...changes].map(({ path }) => path))
+  const paths = [...new Set([...texts, ...NEEDED_SKILL_FILES, BRIEF_PROBE])]
   const key = JSON.stringify([folder, ...paths])
-  const ignored = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
-  if (ignored.length === 0) {
-    return state
+  const answer = await joinRunning(runningIgnored, key, () => gitIgnoredPaths(folder, paths))
+  const ignoredTexts = answer.ignored.filter((path) => texts.has(path))
+  const result =
+    ignoredTexts.length === 0
+      ? state
+      : {
+          ...state,
+          notices: [
+            ...notices,
+            `Git ignores ${ignoredTexts.join(', ')}, so teammates and isolated agent runs will not get this text.`
+          ]
+        }
+  if (state.askRefusal) {
+    return result
   }
-  const notice = `Git ignores ${ignored.join(', ')}, so teammates and isolated agent runs will not get this text.`
-  return { ...state, notices: [...notices, notice] }
+  const askRefusal = await copyRefusal(folder, answer)
+  return askRefusal === null ? result : { ...result, askRefusal }
 }
 
 /** Whether the user saw exactly these changes, for files that are still what they were then. */

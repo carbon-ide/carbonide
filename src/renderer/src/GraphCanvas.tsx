@@ -14,8 +14,11 @@ import {
   type OnNodeDrag
 } from '@xyflow/react'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import { MAX_REQUEST_FILES, allBriefsWait, briefRequest, type BriefRequest } from '../../shared/brief-request'
+import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
 import type { WorkspaceApi } from '../../shared/workspace'
+import { boardBriefs } from './briefScope'
 import {
   buildBoard,
   nextCard,
@@ -27,7 +30,7 @@ import {
   type MapFilter
 } from './map/board'
 import { diffKey, useFileDiffs } from './map/fileDiffs'
-import { projectFiles, withChanged } from './map/files'
+import { ownBrief, projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
@@ -61,10 +64,24 @@ const DIRECTIONS: Record<string, Direction> = {
   ArrowDown: 'down'
 }
 
+const NONE_WAIT: ReadonlySet<string> = new Set()
+
+export type BriefActions = {
+  /** False while no agent is ready. The briefs then only keep their marks. */
+  canAsk: boolean
+  /** Asks for the briefs of these cards. */
+  ask: (ids: string[]) => void
+  /** The user says that the out-of-date line still fits. */
+  confirm: (id: string, line: string) => void
+}
+
 type GraphCanvasProps = {
   snapshot: GraphSnapshot
   /** The briefs of the project in `snapshot`, or null until they arrive. */
   briefs?: BriefSnapshot | null
+  /** The brief files that agents wrote and that wait for Accept or Discard. Nobody can ask for them until then. */
+  waitingBriefs?: ReadonlySet<string>
+  briefActions?: BriefActions
   layout: LayoutFile
   layoutEpoch?: number
   /** False while another tab covers the map. */
@@ -197,6 +214,8 @@ function FilterChoice({
 function GraphCanvasInner({
   snapshot,
   briefs = null,
+  waitingBriefs = NONE_WAIT,
+  briefActions,
   layout,
   layoutEpoch = 0,
   visible = true,
@@ -221,6 +240,8 @@ function GraphCanvasInner({
   const [chosenRuns, setChosenRuns] = useState<ReadonlyMap<string, string>>(new Map())
   const [goal, setGoal] = useState<Goal | null>({ type: 'fit' })
   const [foundId, setFoundId] = useState<string | null>(null)
+  /** The card that the user went to last. It stays the current one while the keyboard is on a button above the map. */
+  const [currentId, setCurrentId] = useState<string | null>(null)
 
   // Another project starts anew. A new epoch only brings other saved positions.
   const [loaded, setLoaded] = useState({ root: snapshot.root, epoch: layoutEpoch })
@@ -234,6 +255,7 @@ function GraphCanvasInner({
       setChosen(new Map())
       setChosenRuns(new Map())
       setFoundId(null)
+      setCurrentId(null)
     }
   }
 
@@ -333,6 +355,7 @@ function GraphCanvasInner({
 
   /** A card that was off screen is drawn a moment after the view moved to it. */
   const focusCard = useCallback((id: string): void => {
+    setCurrentId(id)
     const attempt = (left: number): void => {
       const heads = flow.current?.querySelectorAll<HTMLElement>('[data-card]') ?? []
       const head = [...heads].find(({ dataset }) => dataset.card === id)
@@ -394,6 +417,7 @@ function GraphCanvasInner({
       setScope(scopeOfFile([...project.files.keys()], path))
     }
     setFoundId(path)
+    setCurrentId(path)
     setGoal({ type: 'card', id: path, focus })
   }, [])
   useEffect(() => {
@@ -407,6 +431,7 @@ function GraphCanvasInner({
       goToFile(id, false)
     } else {
       setFoundId(id)
+      setCurrentId(id)
       setGoal({ type: 'card', id, focus: false })
     }
   }
@@ -469,6 +494,7 @@ function GraphCanvasInner({
 
   const activate = useCallback(
     (card: Card): void => {
+      setCurrentId(card.id)
       if (card.type === 'folder') {
         const { folder, direct } = card.folder
         openScope({ folder, direct })
@@ -550,6 +576,35 @@ function GraphCanvasInner({
     event.preventDefault()
   }
 
+  /**
+   * Tab reaches a card without the map. A press of the mouse counts only once it is a click, because the buttons above
+   * the map can move it a little, away from the pointer.
+   */
+  const onKeyUp = (event: KeyboardEvent<HTMLDivElement>): void => {
+    const id = (event.target as HTMLElement).dataset.card
+    if (id !== undefined) {
+      setCurrentId(id)
+    }
+  }
+
+  // A drag renders often, and none of this changes then.
+  const pending = useMemo<PendingBriefs | null>(() => {
+    if (!briefs) {
+      return null
+    }
+    const card = board.cards.find(({ id }) => id === currentId)
+    const own = card?.type === 'file' ? ownBrief(card.file, briefs) : undefined
+    const isWholeProject = scopeId(scope) === '' && filter === 'all'
+    const ids = boardBriefs(snapshot.graph, project, board, own?.id ?? null, isWholeProject)
+    return {
+      current: card && own ? { ...own, path: card.id } : null,
+      ids,
+      ofCard: own ? briefRequest(snapshot.graph, briefs.briefs, [own.id], waitingBriefs) : null,
+      ofBoard: briefRequest(snapshot.graph, briefs.briefs, ids, waitingBriefs),
+      allWait: allBriefsWait(snapshot.graph, briefs.briefs, ids, waitingBriefs)
+    }
+  }, [board, briefs, currentId, filter, project, scope, snapshot.graph, waitingBriefs])
+
   const onToggle = useCallback((path: string, open: boolean) => {
     isMoved.current = true
     setChosen((current) => new Map(current).set(path, open))
@@ -606,6 +661,9 @@ function GraphCanvasInner({
             fit()
           }}
         />
+        {briefActions && pending ? (
+          <BriefButtons actions={briefActions} pending={pending} settled={briefs?.settled === true} />
+        ) : null}
         <FindOnMap
           folders={folderCards}
           project={project}
@@ -620,7 +678,14 @@ function GraphCanvasInner({
         {isFolders ? <span className="graph-canvas__mode">folders</span> : null}
         <ZoomButton onFit={fit} />
       </div>
-      <div className="graph-canvas__flow" ref={flow} role="group" aria-label="Map" onKeyDown={onKeyDown}>
+      <div
+        className="graph-canvas__flow"
+        ref={flow}
+        role="group"
+        aria-label="Map"
+        onKeyDown={onKeyDown}
+        onKeyUp={onKeyUp}
+      >
         <MapContext.Provider value={state}>
           <ReactFlow<MapNode>
             nodes={nodes}
@@ -677,6 +742,71 @@ function GraphCanvasInner({
           </div>
         ) : null}
       </div>
+    </div>
+  )
+}
+
+type PendingBriefs = {
+  /** The file that the actions for one brief are about. */
+  current: { id: string; path: string; brief: NodeBrief } | null
+  ids: string[]
+  ofCard: BriefRequest | null
+  ofBoard: BriefRequest | null
+  allWait: boolean
+}
+
+/** `settled` is false while git changes the files, when a brief can look out of date for a moment. */
+function BriefButtons({
+  actions,
+  pending: { current, ids, ofCard, ofBoard, allWait },
+  settled
+}: {
+  actions: BriefActions
+  pending: PendingBriefs
+  settled: boolean
+}): ReactElement {
+  const brief = current?.brief
+  const line = brief?.status === 'stale' && !brief.blocked ? brief.line : null
+  return (
+    <div className="graph-canvas__actions">
+      {current && line !== null ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          title={`Keeps the brief of ${current.path} as it is and drops its mark`}
+          onClick={() => actions.confirm(current.id, line)}
+        >
+          Still correct
+        </Button>
+      ) : null}
+      {actions.canAsk && current && ofCard ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          title={current.path}
+          onClick={() => actions.ask([current.id])}
+        >
+          {brief?.status === 'stale' ? 'Ask agent to update this brief' : 'Ask agent for this brief'}
+        </Button>
+      ) : null}
+      {actions.canAsk && ofBoard ? (
+        <Button
+          kind="ghost"
+          size="small"
+          disabled={!settled}
+          title={
+            ofBoard.covered < ofBoard.count
+              ? `One request covers up to ${MAX_REQUEST_FILES} files. When the agent is done, ask again for the next ones.`
+              : undefined
+          }
+          onClick={() => actions.ask(ids)}
+        >
+          {`Ask agent to update ${ofBoard.count} ${ofBoard.count === 1? 'brief' : 'briefs'}`}
+        </Button>
+      ) : null}
+      {allWait ? <span className="graph-canvas__hint">Briefs wait for Accept</span> : null}
     </div>
   )
 }

@@ -8,7 +8,19 @@ export type BriefStatus = (typeof BRIEF_STATUSES)[number]
 export type NodeBrief = {
   status: BriefStatus
   line: string | null
+  /** A person wrote the line. Agents leave it alone, so it is never in a request to one. */
+  edited?: true
+  /** The brief or its code cannot be read now, so nobody knows whether it needs an agent. */
+  blocked?: true
+  /**
+   * Git ignores the file, or a member of the group, or it belongs to another repository inside the project. So the copy
+   * that an agent works in does not have it. Or git ignores the brief file, so Accept would leave out what the agent
+   * writes.
+   */
+  ignored?: true
 }
+
+export type BriefConfirmResult = { ok: true } | { ok: false; error: string }
 
 export type BriefSnapshot = {
   root: string
@@ -43,7 +55,8 @@ function isNodeBrief(value: unknown): value is NodeBrief {
   const brief = value as NodeBrief
   return (
     (BRIEF_STATUSES as readonly unknown[]).includes(brief.status) &&
-    (brief.status === 'missing' ? brief.line === null : briefLineProblem(brief.line) === null)
+    (brief.status === 'missing' ? brief.line === null : briefLineProblem(brief.line) === null) &&
+    [brief.edited, brief.blocked, brief.ignored].every((flag) => flag === undefined || flag === true)
   )
 }
 

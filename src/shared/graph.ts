@@ -268,6 +268,26 @@ export function groupById(graph: Graph, id: string): GraphGroup | undefined {
   return graph.groups.find((group) => group.id === id)
 }
 
+/** The files in each group. A capability holds the files of its features. */
+export function groupMembers(graph: Graph): Map<string, string[]> {
+  const members = new Map<string, string[]>()
+  const parents = new Map(graph.groups.map((group) => [group.id, group.parent]))
+  for (const group of graph.groups) {
+    members.set(group.id, [])
+  }
+  for (const node of graph.nodes) {
+    if (!node.group || !node.file) {
+      continue
+    }
+    members.get(node.group)?.push(node.file)
+    const parent = parents.get(node.group)
+    if (parent) {
+      members.get(parent)?.push(node.file)
+    }
+  }
+  return members
+}
+
 function capabilityKeyFromId(id: string): string | undefined {
   if (!id.startsWith('cap:') || id.length <= 4) {
     return undefined
