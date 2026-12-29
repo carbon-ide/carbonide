@@ -930,11 +930,15 @@ describe('agent runs in unusual projects', () => {
     expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${id}/first`)
   })
 
-  it('names no checkpoints after discard when the repository is gone', () => {
+  it('names the checkpoints after discard when the repository is gone, until the run is dismissed', () => {
     const project = initGitProject('gone-repository')
     const { host, id, workspace, checkpoints } = openCheckpoints(project)
     expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
     rmSync(project, { recursive: true, force: true })
+    expect(host.discard(id)).toEqual({ ok: true, run: null })
+    expect(host.list()).toMatchObject([
+      { settled: 'discarded', refsKept: true, warning: expect.stringContaining(`refs/carbonide/checkpoints/${id}`) }
+    ])
     expect(host.discard(id)).toEqual({ ok: true, run: null })
     expect(host.list()).toEqual([])
   })
