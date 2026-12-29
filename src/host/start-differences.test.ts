@@ -102,6 +102,29 @@ describe('a file that git calls unchanged', () => {
     expectChanges(opened, ['added docs', 'deleted docs/a.md', 'deleted docs/b.md'])
   })
 
+  it('shows as deleted when the run checked it out, committed it and deleted it', () => {
+    const project = projectWith({ 'docs/a.md': 'a\n' })
+    git(project, ['sparse-checkout', 'set', 'app'])
+    const opened = openClean(project)
+    // A new version of a file that is still left out, as a pull brings it in.
+    writeFileSync(join(opened.runsDir, 'new.md'), 'b\n')
+    const oid = git(opened.cwd, ['hash-object', '-w', join(opened.runsDir, 'new.md')])
+    git(opened.cwd, ['update-index', '--cacheinfo', `100644,${oid},docs/a.md`])
+    git(opened.cwd, ['update-index', '--skip-worktree', 'docs/a.md'])
+    git(opened.cwd, ['commit', '--quiet', '-m', 'pulled'])
+    expect(existsSync(join(opened.cwd, 'docs'))).toBe(false)
+    expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
+
+    git(opened.cwd, ['sparse-checkout', 'disable'])
+    mkdirSync(join(opened.cwd, 'docs'), { recursive: true })
+    writeFileSync(join(opened.cwd, 'docs/a.md'), 'c\n')
+    git(opened.cwd, ['add', 'docs/a.md'])
+    git(opened.cwd, ['commit', '--quiet', '-m', 'mine'])
+    expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
+    rmSync(join(opened.cwd, 'docs/a.md'))
+    expectChanges(opened, ['deleted docs/a.md'])
+  })
+
   it.runIf(canCreateSymlink())('does not show when it is a link that the copy writes another way', () => {
     const project = projectWith({ 'a.txt': 'a\n' })
     symlinkSync('./a.txt', join(project, 'link'))

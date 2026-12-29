@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
-import { changedPaths, parentsOf, readEntries, sameEntry, type Entries, type Entry } from './run-entries'
+import { changedPaths, check, parentsOf, readEntries, runGit, sameEntry, type Entries, type Entry } from './run-entries'
 import { writeJson } from './run-files'
 
 /**
@@ -51,18 +51,35 @@ export function readStartDifferences(run: RunWorkspace): StartDifference[] {
   }
 }
 
+/** The files that git leaves out of the isolated copy now, because they are outside of its sparse checkout. */
+export function readExcluded(run: RunWorkspace, differences: StartDifference[]): Set<string> {
+  if (!differences.some(({ copy }) => copy === null)) {
+    return new Set()
+  }
+  const listed = check(runGit(run, ['ls-files', '-t', '-z']), 'The changes could not be read.')
+  return new Set(listed.split('\0').flatMap((line) => (line.startsWith('S ') ? [line.slice(2)] : [])))
+}
+
 /**
  * The files of the copy, but each one that is still as it was at the start is as the commit `head` has it. A file counts
- * only while both sides are as they were, so every edit of the run and every commit that has the file show.
+ * only while both sides are as they were, so every edit of the run and every commit that has the file show. `excluded`
+ * has the files that git leaves out now. Without it, every file that was missing from the start counts as one of them.
  */
-export function asCommitted(copy: Entries, head: Entries, differences: StartDifference[]): Entries {
+export function asCommitted(
+  copy: Entries,
+  head: Entries,
+  differences: StartDifference[],
+  excluded?: Set<string>
+): Entries {
   const byPath = new Map(differences.map((item) => [item.path, item]))
+  const isLeftOut = (item: StartDifference): boolean =>
+    item.copy === null && item.other === undefined && (excluded === undefined || excluded.has(item.path))
   const isUntouched = (item: StartDifference | undefined): boolean =>
     item !== undefined &&
     sameEntry(copy.get(item.path), item.copy) &&
-    // A file that was missing from the start says nothing about a commit that the agent pulled since then. One that is
-    // there by the other case of its name does.
-    ((item.copy === null && item.other === undefined) || sameEntry(head.get(item.path), item.commit))
+    // A file that git leaves out says nothing about a commit that the agent pulled since then. One that is there by the
+    // other case of its name does, and so does one that the agent checked out and deleted.
+    (isLeftOut(item) || sameEntry(head.get(item.path), item.commit))
   const result = new Map(copy)
   let folders: Set<string> | null = null
   for (const item of differences) {

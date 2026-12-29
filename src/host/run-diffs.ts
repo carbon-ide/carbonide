@@ -21,7 +21,7 @@ import {
 import { git, gitUntrimmed, type GitResult } from './run-git'
 import { lfsPointers } from './run-lfs'
 import { withoutPulled } from './run-pulls'
-import { asCommitted, readStartDifferences } from './start-differences'
+import { asCommitted, readExcluded, readStartDifferences } from './start-differences'
 
 const TIMEOUT_MS = 60_000
 const MAX_COMMITS = 50
@@ -464,7 +464,9 @@ function comparisonFor(
   const head = readEntries(run, 'HEAD')
   const from = scope.type === 'branch' ? readEntries(run, branchPoint(run, scope.base)) : head
   const copy = readEntries(run, checkpoints.tree(run))
-  const to = withRecordedModes(run, asCommitted(copy, head, readStartDifferences(run)), head, from)
+  const differences = readStartDifferences(run)
+  const committed = asCommitted(copy, head, differences, readExcluded(run, differences))
+  const to = withRecordedModes(run, committed, head, from)
   return { from, to, againstCommit: () => true }
 }
 
