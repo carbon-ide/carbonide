@@ -178,10 +178,7 @@ function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, pa
     edited.flatMap((path) => [from, old, pulled].map((entries) => entries.get(path)).filter(isRegular))
   )
   // An earlier pull can have downloaded a git-lfs file, and the commits have only its pointer.
-  const pointers = lfsPointers(
-    run,
-    edited.map((path) => [path, from.get(path)])
-  )
+  const pointers = lfsPointers(run, from, edited)
   for (const path of edited) {
     const mine = from.get(path)!
     const pointer = pointers.get(path)

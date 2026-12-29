@@ -89,11 +89,12 @@ function listChanges({ from, to, againstCommit }: Comparison): RawChange[] {
  * Leaves out the git-lfs files that were only downloaded. The commit has a pointer for them and the isolated copy has the
  * real file, because the filter that turns one into the other is off. A file with other permissions stays in the list.
  */
-function withoutDownloads(run: RunWorkspace, changes: RawChange[]): RawChange[] {
+function withoutDownloads(run: RunWorkspace, to: Entries, changes: RawChange[]): RawChange[] {
   const edited = changes.filter(({ status }) => status === 'edited')
   const pointers = lfsPointers(
     run,
-    edited.map(({ path, after }) => [path, after])
+    to,
+    edited.map(({ path }) => path)
   )
   const isDownload = ({ path, before }: RawChange): boolean => before !== null && pointers.get(path) === before.oid
   return changes.flatMap((change) => {
@@ -289,7 +290,9 @@ function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: 
   const skipsPermissions = converted!.length > 0 && ignoresPermissions(run)
   const isOnlyPermissions = ({ before, after, sameContent }: RawChange): boolean =>
     isRegular(before) && isRegular(after) && (before.oid === after.oid || sameContent === true)
-  const compared = withoutDownloads(run, converted!).filter((change) => !skipsPermissions || !isOnlyPermissions(change))
+  const compared = withoutDownloads(run, comparison.to, converted!).filter(
+    (change) => !skipsPermissions || !isOnlyPermissions(change)
+  )
 
   const space = hideWhitespace ? ['--ignore-all-space'] : []
   const patches = readPatches(run, compared, ['--ignore-cr-at-eol', ...space])

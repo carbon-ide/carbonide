@@ -96,9 +96,26 @@ export function readEntries(run: RunWorkspace, tree: string): Entries {
   return entries
 }
 
+/** Gives git an index of its own with these files, so the one of the worktree and what is staged there do not change. */
+export function withIndex<T>(
+  run: RunWorkspace,
+  entries: Iterable<[string, Entry]>,
+  fallback: string,
+  use: (env: NodeJS.ProcessEnv) => T
+): T {
+  const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
+  try {
+    const lines = [...entries].map(([path, { mode, oid }]) => `${mode} ${oid}\t${path}\0`)
+    check(runGit(run, ['update-index', '-z', '--index-info'], lines.join(''), env), fallback)
+    return use(env)
+  } finally {
+    rmSync(env.GIT_INDEX_FILE, { force: true })
+  }
+}
+
 /**
- * Writes a tree with an index of its own, so the one of the worktree and what is staged there do not change. Fails when
- * git does not have one of the objects. With `mayLack` it does not, because a partial clone lacks some on purpose.
+ * Writes a tree. Fails when git does not have one of the objects. With `mayLack` it does not, because a partial clone
+ * lacks some on purpose.
  */
 export function writeEntries(
   run: RunWorkspace,
@@ -106,14 +123,9 @@ export function writeEntries(
   fallback: string,
   mayLack = false
 ): string {
-  const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
-  try {
-    const lines = [...entries].map(([path, { mode, oid }]) => `${mode} ${oid}\t${path}\0`)
-    check(runGit(run, ['update-index', '-z', '--index-info'], lines.join(''), env), fallback)
-    return check(runGit(run, ['write-tree', ...(mayLack ? ['--missing-ok'] : [])], undefined, env), fallback)
-  } finally {
-    rmSync(env.GIT_INDEX_FILE, { force: true })
-  }
+  return withIndex(run, entries, fallback, (env) =>
+    check(runGit(run, ['write-tree', ...(mayLack ? ['--missing-ok'] : [])], undefined, env), fallback)
+  )
 }
 
 export function objectSizes(run: RunWorkspace, oids: string[], fallback: string): Array<{ oid: string; size: number }> {

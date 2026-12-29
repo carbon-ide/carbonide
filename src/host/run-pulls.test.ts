@@ -146,6 +146,21 @@ describe('a pull during a turn', () => {
       // A later edit does not belong to the turn that ended.
       writeFileSync(join(run.cwd, 'logo.png'), 'later\n')
       expect(changesIn(run, turn)).toEqual(['edited edited.png'])
+      // Neither does a later change of the git-lfs rules.
+      writeFileSync(join(run.cwd, '.gitattributes'), '')
+      expect(changesIn(run, turn)).toEqual(['edited edited.png'])
+    })
+
+    it('does not count one that the pull takes out of git-lfs', () => {
+      const run = openLfs({ 'logo.png': pointerOf('old\n') })
+      writeFileSync(join(run.cwd, 'logo.png'), 'old\n')
+      expect(run.checkpoints.save(run.workspace(), 'second')).toEqual({ ok: true })
+      run.push({ '.gitattributes': '*.png -text\n', 'logo.png': 'new\n' })
+      // Git without git-lfs takes the downloaded file for an edit and would refuse the pull.
+      git(run.cwd, ['checkout', '--quiet', '--', 'logo.png'])
+      run.pull('--ff-only')
+      expect(readFileSync(join(run.cwd, 'logo.png'), 'utf8')).toBe('new\n')
+      expect(changesIn(run, { type: 'turn', checkpointId: 'second' })).toEqual([])
     })
 
     it('does not count one that an earlier turn had pulled already', () => {
