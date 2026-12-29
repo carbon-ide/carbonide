@@ -8,6 +8,7 @@ import { Galleries, shouldShowGalleries } from './Galleries'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubTerminalApi } from './terminal/terminal.fixtures'
+import { stubTestsApi } from './tests/tests.fixtures'
 import { stubThemeApi } from './theme.fixtures'
 import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
@@ -70,6 +71,7 @@ function stubApi(): void {
     workspace: fakeWorkspace(),
     threads: memoryStore(),
     terminal: stubTerminalApi().api,
+    tests: stubTestsApi().api,
     app: {
       about: vi.fn()
     }

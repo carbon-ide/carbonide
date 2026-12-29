@@ -48,6 +48,8 @@ import { connectedAgent, StartScreen, useAgentList, type FirstMessage } from './
 import { isInTerminal } from './terminal/keys'
 import { TerminalPanel } from './terminal/TerminalPanel'
 import { useTerminals } from './terminal/useTerminals'
+import { TestsPanel } from './tests/TestsPanel'
+import { testsMark, useTests } from './tests/useTests'
 import { statusOf, threadSections, threadToStop, type ThreadManager } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
@@ -158,6 +160,8 @@ export function ProductWindow(): ReactElement {
   const [fileVersions, setFileVersions] = useState<Record<string, string | null>>({})
   /** The file that takes the focus. */
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
+  /** The line that a test failed at. It stays the same object until another one is chosen. */
+  const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
   const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
@@ -456,6 +460,7 @@ export function ProductWindow(): ReactElement {
     setTabsRoot(projectRoot)
     setFileVersions({})
     setFileFocus(null)
+    setLineTarget(null)
     setMapTarget(null)
     setOpenTabs((current) => [...current.filter((id) => pathOfTab(id) === null), ...saved.open.map(fileTab)])
     setTab((current) =>
@@ -490,6 +495,12 @@ export function ProductWindow(): ReactElement {
     (path: string, runId: string | null): void => setFileVersions((current) => ({ ...current, [path]: runId })),
     []
   )
+  /** Tests run in the project, so the file opens in that version and not in the one of a run. */
+  const openTest = (path: string, line: number | null): void => {
+    chooseVersion(path, null)
+    setLineTarget(line === null ? null : { path, line })
+    openFile(path)
+  }
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
     setMapTarget({ path })
@@ -1013,6 +1024,7 @@ export function ProductWindow(): ReactElement {
     settings.terminal.screenReader,
     pushLine
   )
+  const tests = useTests(api, projectRoot)
   const terminalShown = bottom.open && bottomTab === 'terminal'
   /** Where the keyboard was before the terminal took it. */
   const beforeTerminal = useRef<Element | null>(null)
@@ -1438,6 +1450,7 @@ export function ProductWindow(): ReactElement {
           project={files}
           briefs={shownBriefs}
           focusToken={fileFocus?.path === path ? fileFocus.count : 0}
+          target={lineTarget?.path === path ? lineTarget : undefined}
           onVersion={chooseVersion}
           onOpen={openFile}
           onShowOnMap={showOnMap}
@@ -1635,6 +1648,10 @@ export function ProductWindow(): ReactElement {
                     <PlusIcon size={16} />
                   </IconButton>
                 )
+              }}
+              tests={{
+                panel: <TestsPanel tests={tests} onOpen={openTest} onAddToChat={manager ? fileActions.onAsk : undefined} />,
+                ...testsMark(tests.run)
               }}
               onClear={() => setLines([])}
               onClose={() => openPanel('bottom', false)}

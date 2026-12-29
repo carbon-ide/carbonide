@@ -53,10 +53,13 @@ function cut(parts: CodePart[]): CodePart[] {
 export function CodeView({
   path,
   text,
+  target,
   onAsk
 }: {
   path: string
   text: string
+  /** A line, from 1, that is chosen and comes into view. A new object does so again. */
+  target?: { line: number }
   /** Asks about lines, the first one with its number. Without it, lines can only be chosen and copied. */
   onAsk?: (from: number, code: string[]) => void
 }): ReactElement {
@@ -121,6 +124,19 @@ export function CodeView({
     }
     measure()
   }
+
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (!target || !box) {
+      return
+    }
+    // The file can be shorter by now.
+    const index = Math.max(0, Math.min(lines.length, target.line) - 1)
+    setChoice({ anchor: index, head: index })
+    box.scrollTop = Math.max(0, index * ROW - box.clientHeight / 3)
+    setView({ top: Math.floor(box.scrollTop / ROW), height: box.clientHeight || FIRST_HEIGHT })
+    // Only for another target, because the file can change while the person reads elsewhere in it.
+  }, [target])
 
   const onKeyDown = (event: KeyboardEvent): void => {
     const page = Math.max(1, Math.floor(view.height / ROW) - 1)
