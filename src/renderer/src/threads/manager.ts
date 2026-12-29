@@ -1959,7 +1959,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return
     }
     const message = messageOf(draft)
-    // A thread at work has nothing for the user yet, and with one that is put away the user is done.
+    // A thread at work has nothing for the user yet, unless a side chat or child thread of it needs an answer. With one
+    // that is put away the user is done.
     const order = threadSections(state)
       .flatMap(({ threads }) => threads)
       .filter(
@@ -1967,7 +1968,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           entry.archivedAt === null &&
           entry.snoozedUntil === null &&
           entry.settledAt === null &&
-          (entry.pinned !== null || listStatusOf(state, entry) !== 'working')
+          (entry.pinned !== null || dotOf(state, entry) === 'needs-you' || listStatusOf(state, entry) !== 'working')
       )
     // A fork that has not sent anything yet is the start of each of the threads.
     const start: Partial<Thread> =

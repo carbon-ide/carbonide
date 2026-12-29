@@ -839,6 +839,23 @@ describe('sending', () => {
     expect(openId()).toBe(next)
   })
 
+  it('goes to the next thread when only its child thread needs an answer, but not while that works', async () => {
+    const { manager, delegate, emit, talk, openId } = await setup()
+    const parent = await talk('Build it', null)
+    const child = delegate(parent)
+    emit(parent, { type: 'session.ended', reason: 'completed' })
+    const sendAndGoOn = (): void => {
+      manager.newThread()
+      manager.setDraft(openId(), { text: 'Something else' })
+      manager.send(openId(), 'next')
+    }
+    sendAndGoOn()
+    expect(openId()).not.toBe(parent)
+    emit(child, { type: 'permission', requestId: 'p', tool: 'Bash', detail: 'npm test' })
+    sendAndGoOn()
+    expect(openId()).toBe(parent)
+  })
+
   it('marks a thread that is not on screen when its turn is refused', async () => {
     const { manager, api, get, status, openId } = await setup()
     api.send.mockResolvedValue({ ok: false, error: 'No agent is ready.' })
