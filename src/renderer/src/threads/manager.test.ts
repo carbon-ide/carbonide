@@ -2689,9 +2689,17 @@ describe('child threads', () => {
         const codex: ChatAgent = { ...CLAUDE, provider: 'codex', label: 'Codex', permissionModes: ['supervised'] }
         manager.follow({ provider: 'codex', agents: [CLAUDE, codex] })
       }
+    ],
+    [
+      'gets an agent without its mode and then the old one',
+      (manager) => {
+        const codex: ChatAgent = { ...CLAUDE, provider: 'codex', label: 'Codex', permissionModes: ['supervised'] }
+        manager.follow({ provider: 'codex', agents: [CLAUDE, codex] })
+        manager.follow({ provider: 'claude', agents: [CLAUDE, codex] })
+      }
     ]
   ])('asks again in a child when its parent %s', async (_, change) => {
-    const { manager, delegate, emit, status, talk } = await setup({ defaultMode: 'full-access' })
+    const { manager, api, delegate, emit, status, talk } = await setup({ defaultMode: 'full-access' })
     const subject = { kind: 'command' as const, text: 'npm test', rest: '' }
     const request = { type: 'permission' as const, sessionId: 's', tool: 'Bash', detail: 'npm test', subject }
     const parent = await talk('Build it', null)
@@ -2700,9 +2708,23 @@ describe('child threads', () => {
     emit(child, { ...request, requestId: 'b' })
     expect(status(child)).toBe('working')
 
+    const answers = api.answer.mock.calls.length
     change(manager, parent)
     emit(child, { ...request, requestId: 'c' })
     expect(status(child)).toBe('approval')
+    expect(api.answer).toHaveBeenCalledTimes(answers)
+  })
+
+  it('does not ask again in a child when its parent gets another agent with the same mode', async () => {
+    const { manager, api, delegate, emit, status, talk } = await setup({ defaultMode: 'full-access' })
+    const subject = { kind: 'command' as const, text: 'npm test', rest: '' }
+    const request = { type: 'permission' as const, sessionId: 's', tool: 'Bash', detail: 'npm test', subject }
+    const child = delegate(await talk('Build it', null), { provider: 'claude', permissionMode: 'full-access' })
+    manager.alwaysAllow(child, { ...request, requestId: 'a' })
+    manager.follow({ provider: 'codex', agents: [CLAUDE, { ...CLAUDE, provider: 'codex', label: 'Codex' }] })
+    emit(child, { ...request, requestId: 'b' })
+    expect(status(child)).toBe('working')
+    expect(api.answer).toHaveBeenLastCalledWith({ chatId: child, requestId: 'b', decision: 'allow' })
   })
 
   it('asks the user when the remembered answer does not arrive', async () => {

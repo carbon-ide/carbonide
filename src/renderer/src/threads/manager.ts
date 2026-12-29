@@ -2424,6 +2424,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
     follow: (target: ChatTarget): void => {
       set({ target })
+      // Another agent can change the mode of a child thread. What was allowed must not come back with the old mode.
+      for (const [id, { mode }] of alwaysAllowed) {
+        const thread = find(id)
+        if (!thread || wantedMode(thread) !== mode) {
+          alwaysAllowed.delete(id)
+        }
+      }
       resumeReset()
     },
 
