@@ -37,8 +37,8 @@ function changed(): void {
 }
 
 /**
- * Reports the agent processes each time one starts, ends or is gone, or its start is read from the process list. The
- * main process needs them if this host crashes.
+ * Reports the agent processes each time one starts, ends or is gone, its start is read from the process list, or
+ * `agentLeftovers` changes. The main process needs both if this host crashes.
  */
 export function onAgentProcesses(listener: (roots: ProcessRoot[]) => void): void {
   listeners.add(listener)
@@ -67,7 +67,7 @@ export function startAgentProcess(
 
   const root: ProcessRoot = { pid: child.pid, startedAt }
   // Only this process holds the child, so the root that is reported to the main process does not say so.
-  const tree = processTree(() => ({ roots: [{ ...root, held: true }], tags: [`${AGENT_TAG}=${tag}`] }))
+  const tree = processTree(() => ({ roots: [{ ...root, held: true }], tags: [`${AGENT_TAG}=${tag}`] }), changed)
   const exited = new Promise<void>((resolve) => {
     child.once('exit', () => {
       root.ended = true

@@ -419,7 +419,8 @@ export type ProcessTree = {
   onlyRefused: () => boolean
 }
 
-export function processTree(target: () => ProcessTarget): ProcessTree {
+/** `onLeft` runs each time a complete list shows other processes of the target than the last one, so `left` changed. */
+export function processTree(target: () => ProcessTarget, onLeft?: () => void): ProcessTree {
   const known = new Map<number, string>()
   /** The processes that got SIGTERM. A second one makes some programs give up their cleanup. */
   const asked = new Set<string>()
@@ -504,7 +505,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       followed = found.map(toRoot)
     }
     sure.forEach(({ pid, started }) => known.set(pid, started))
+    const namesOf = (entries: ProcessEntry[]): string => entries.map(({ pid, started }) => `${pid} ${started}`).join()
+    const isNew = namesOf(found) !== namesOf(leftover)
     leftover = found
+    if (isNew) {
+      onLeft?.()
+    }
     return { found, sure }
   }
 
