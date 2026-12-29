@@ -57,6 +57,25 @@ describe('the thread tabs', () => {
     expect(lines()).toEqual(['Beta'])
   })
 
+  it('are linked to the conversation while it is on screen', async () => {
+    const rail = await setupRail()
+    await finished(rail, 'Alpha')
+    await finished(rail, 'Beta')
+    for (const name of ['Alpha', 'Beta']) {
+      await rail.user.click(tab(name))
+      const pane = screen.getByRole('tabpanel', { name })
+      expect(within(pane).getByRole('log', { name: 'Conversation' })).toHaveTextContent(name)
+      expect(tab(name)).toHaveAttribute('aria-controls', pane.id)
+    }
+    expect(tab('Alpha')).not.toHaveAttribute('aria-controls')
+
+    await rail.user.type(screen.getByLabelText('Message'), '/side Why?{Enter}')
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1)
+    await rail.user.click(button('Open in main view'))
+    expect(screen.queryByRole('tabpanel')).not.toBeInTheDocument()
+    expect(strip().getByRole('tab', { name: /^Beta/ })).not.toHaveAttribute('aria-controls')
+  })
+
   it('say with a dot and in the name which thread works and which one needs the user', async () => {
     const rail = await setupRail()
     const first = await started(rail, 'Alpha')

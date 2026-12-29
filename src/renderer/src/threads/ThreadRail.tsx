@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import {
   DEFAULT_CHAT_SETTINGS,
@@ -20,6 +20,7 @@ import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunMessage } from '../RunReview'
 import type { RunAction } from '../runRules'
+import { tabId } from '../ui'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
 import { ThreadTabs } from './ThreadTabs'
@@ -108,6 +109,8 @@ export function ThreadRail({
   const chat = useThreadChat(manager, state, thread)
   const sideChat = useThreadChat(manager, state, besideThread)
   const rail = useRef<HTMLElement>(null)
+  const tabsId = useId()
+  const paneId = useId()
   useRegionKeys()
   /** The open threads in the order of the list. */
   const listed = (): Thread[] =>
@@ -292,6 +295,8 @@ export function ThreadRail({
         <ThreadTabs
           state={state}
           manager={manager}
+          id={tabsId}
+          paneId={wide ? undefined : paneId}
           toolsOpen={toolsOpen}
           onToggleTools={() => setToolsOpen((open) => !open)}
         />
@@ -300,6 +305,7 @@ export function ThreadRail({
         {wide ? null : (
           <ThreadPane
             {...pane}
+            tab={thread ? { id: tabId(tabsId, thread.id), paneId } : undefined}
             toolsOpen={toolsOpen}
             thread={thread}
             chat={chat}

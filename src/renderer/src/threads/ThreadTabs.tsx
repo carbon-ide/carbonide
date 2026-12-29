@@ -68,12 +68,18 @@ function ThreadHistory({
 export function ThreadTabs({
   state,
   manager,
+  id,
+  paneId,
   toolsOpen,
   onToggleTools
 }: {
   state: ThreadsState
   /** Null while the project is closed. Only the thread on screen can be read then. */
   manager: ThreadManager | null
+  /** Starts the ids of the tabs. */
+  id: string
+  /** The id of the pane with the open thread. Absent while something else is in its place. */
+  paneId?: string
   toolsOpen: boolean
   onToggleTools: () => void
 }): ReactElement {
@@ -106,6 +112,7 @@ export function ThreadTabs({
   return (
     <div ref={strip} className="thread-tabs">
       <Tabs
+        id={id}
         className="thread-tabs__tabs"
         label="Open threads"
         value={openId ?? ''}
@@ -118,6 +125,7 @@ export function ThreadTabs({
           return {
             id: thread.id,
             label: title,
+            ...(thread.id === openId ? { controls: paneId } : {}),
             title: thread.branch ? `${title}\nBranch ${thread.branch}` : title,
             ...(dot ? { note: DOT_NOTES[dot], icon: <span className={`thread-dot thread-dot--${dot}`} /> } : {}),
             ...(canClose ? { onClose: () => manager.closeTab(thread.id) } : {})

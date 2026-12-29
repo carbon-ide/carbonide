@@ -997,6 +997,8 @@ export type ThreadPaneProps = {
   onReview?: (threadId: string, target: ReviewTarget) => void
   /** The side chat takes the place of its parent. */
   wide?: boolean
+  /** The tab of the open thread, and the id of this pane that the tab names. Absent in a side chat. */
+  tab?: { id: string; paneId: string }
   /** Shows the tools for the open thread. A side chat always shows its own. */
   toolsOpen?: boolean
   /** The run reviews of this thread. */
@@ -1024,6 +1026,7 @@ export function ThreadPane({
   runs,
   onReview,
   wide = false,
+  tab,
   toolsOpen = false,
   children
 }: ThreadPaneProps): ReactElement {
@@ -1069,8 +1072,10 @@ export function ThreadPane({
   return (
     <div
       className={isSide && !wide ? 'chat-pane chat-pane--side' : 'chat-pane'}
-      role={isSide ? 'region' : undefined}
+      id={tab?.paneId}
+      role={isSide ? 'region' : tab ? 'tabpanel' : undefined}
       aria-label={isSide ? name : undefined}
+      aria-labelledby={tab?.id}
       onKeyDown={(event) => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault()
