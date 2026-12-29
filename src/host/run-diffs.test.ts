@@ -255,6 +255,23 @@ describe('the changes since a commit', () => {
     expect(diff.ok && diff.files).toMatchObject([{ path: 'moved.txt', added: 1, removed: 1, note: null }])
   })
 
+  it('have the permissions that were committed when git ignores the ones on the disk', () => {
+    const project = initGitProject('one')
+    git(project, ['branch', '-M', 'main'])
+    commitFiles(project, { 'tool.sh': 'a\n', 'other.sh': 'a\n' })
+    git(project, ['config', 'core.fileMode', 'false'])
+    const opened = openCheckpoints(project)
+    git(opened.cwd, ['update-index', '--chmod=+x', 'tool.sh'])
+    git(opened.cwd, ['commit', '--quiet', '-m', 'mode'])
+    chmodSync(join(opened.cwd, 'other.sh'), 0o755)
+    for (const mode of [0o644, 0o755]) {
+      chmodSync(join(opened.cwd, 'tool.sh'), mode)
+      expect(changesIn(opened, { type: 'uncommitted' })).toEqual([])
+      const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'branch', base: 'main' })
+      expect(diff.ok && diff.files).toMatchObject([{ path: 'tool.sh', note: 'Only the permissions changed.' }])
+    }
+  })
+
   it('leave out only the text that is too large', { timeout: 120_000 }, () => {
     const opened = openCheckpoints(initGitProject('one'))
     const megabyte = `${'x'.repeat(1023)}\n`.repeat(1024)

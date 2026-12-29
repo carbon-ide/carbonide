@@ -11,6 +11,7 @@ import {
   readObjects,
   runGit,
   sameEntry,
+  withRecordedModes,
   type Entries,
   type Entry
 } from './run-entries'
@@ -250,11 +251,12 @@ export function withoutPulled(
     return { from, to, paths }
   }
   // A file that git calls unchanged takes the pulled version, also when its bytes differ from the commit.
-  let started = asCommitted(from, readEntries(run, before), differences)
+  const [headBefore, headAfter] = [readEntries(run, before), readEntries(run, after)]
+  let started = withRecordedModes(run, asCommitted(from, headBefore, differences), headBefore)
   for (const commit of commits) {
     started = applyPulled(run, started, commit, paths)
   }
-  const ended = asCommitted(to, readEntries(run, after), differences)
+  const ended = withRecordedModes(run, asCommitted(to, headAfter, differences), headAfter, started)
   const replace = (entries: Entries, source: Entries): Entries => {
     const result = new Map(entries)
     for (const path of paths) {

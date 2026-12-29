@@ -96,6 +96,30 @@ export function readEntries(run: RunWorkspace, tree: string): Entries {
   return entries
 }
 
+/** Windows does not keep whether a file can be run, and the project can tell git to ignore that on every disk. */
+function ignoresPermissions(run: RunWorkspace): boolean {
+  return (
+    process.platform === 'win32' ||
+    git(run.folder, ['config', '--type=bool', '--get', 'core.fileMode']).stdout === 'false'
+  )
+}
+
+/**
+ * The files of the disk with the permissions that git would commit for them. When git ignores the ones on the disk, each
+ * file has those of the first of `recorded` that knows it, so a change of them shows only when it was committed.
+ */
+export function withRecordedModes(run: RunWorkspace, files: Entries, ...recorded: Entries[]): Entries {
+  if (!ignoresPermissions(run)) {
+    return files
+  }
+  return new Map(
+    [...files].map(([path, entry]): [string, Entry] => {
+      const known = isRegular(entry) && recorded.map((entries) => entries.get(path)).find(isRegular)
+      return [path, known ? { mode: known.mode, oid: entry.oid } : entry]
+    })
+  )
+}
+
 /** Gives git an index of its own with these files, so the one of the worktree and what is staged there do not change. */
 export function withIndex<T>(
   run: RunWorkspace,

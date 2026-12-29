@@ -13,6 +13,7 @@ import {
   objectSizes,
   readEntries,
   repositoryArgs,
+  withRecordedModes,
   writeEntries,
   type Entries,
   type Entry
@@ -72,14 +73,6 @@ function read(run: RunWorkspace, args: string[], fallback: string, runGit = git)
 /** A path of the repository as the opened folder names it. */
 function shownPath(prefix: string, path: string): string {
   return prefix ? posix.relative(prefix, path) : path
-}
-
-/** Windows does not keep whether a file can be run, and the project can tell git to ignore that on every disk. */
-function ignoresPermissions(run: RunWorkspace): boolean {
-  return (
-    process.platform === 'win32' ||
-    git(run.folder, ['config', '--type=bool', '--get', 'core.fileMode']).stdout === 'false'
-  )
 }
 
 /** The files that differ. */
@@ -293,12 +286,7 @@ function hasOtherEdits(patch: string): boolean {
 function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: boolean): DiffFile[] {
   const listed = listChanges(comparison)
   const [converted, exact] = [true, false].map((wanted) => listed.filter(({ againstCommit }) => againstCommit === wanted))
-  const skipsPermissions = converted!.length > 0 && ignoresPermissions(run)
-  const isOnlyPermissions = ({ before, after, sameContent }: RawChange): boolean =>
-    isRegular(before) && isRegular(after) && (before.oid === after.oid || sameContent === true)
-  const compared = withoutDownloads(run, comparison.to, converted!).filter(
-    (change) => !skipsPermissions || !isOnlyPermissions(change)
-  )
+  const compared = withoutDownloads(run, comparison.to, converted!)
 
   const space = hideWhitespace ? ['--ignore-all-space'] : []
   const patches = readPatches(run, compared, ['--ignore-cr-at-eol', ...space])
@@ -315,9 +303,7 @@ function diffEntries(run: RunWorkspace, comparison: Comparison, hideWhitespace: 
     if (!change || !patch) {
       return []
     }
-    const isIgnoredMode = change.againstCommit && skipsPermissions && hunksOf(patch.section) === null
-    const section = isIgnoredMode ? patch.section?.replace(/^old mode .*\nnew mode .*\n/m, '') : patch.section
-    const file = describeFile(change, shownPath(run.prefix, path), { ...patch, section }, hideWhitespace)
+    const file = describeFile(change, shownPath(run.prefix, path), patch, hideWhitespace)
     if (!file) {
       return []
     }
@@ -475,7 +461,8 @@ function comparisonFor(
   const head = readEntries(run, 'HEAD')
   const from = scope.type === 'branch' ? readEntries(run, branchPoint(run, scope.base)) : head
   const copy = readEntries(run, checkpoints.tree(run))
-  return { from, to: asCommitted(copy, head, readStartDifferences(run)), againstCommit: () => true }
+  const to = withRecordedModes(run, asCommitted(copy, head, readStartDifferences(run)), head, from)
+  return { from, to, againstCommit: () => true }
 }
 
 export function readDiff(

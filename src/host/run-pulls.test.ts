@@ -152,6 +152,14 @@ describe('a pull during a turn', () => {
     expect(changesIn(run, { type: 'turn', checkpointId: 'second' })).toEqual([])
   })
 
+  it('does not count permissions on the disk that git ignores', () => {
+    const run = openPulls({ 'core.fileMode': 'false' })
+    run.push({ 'shared.txt': text({ 1: 'ONE' }) })
+    run.pull('--ff-only')
+    chmodSync(join(run.cwd, 'shared.txt'), 0o755)
+    expect(run.changes()).toEqual([])
+  })
+
   it('still counts what the agent did with a pulled file', () => {
     const run = openPulls()
     run.push({ 'theirs.txt': 'x\n', 'shared.txt': text({ 1: 'ONE' }) })
