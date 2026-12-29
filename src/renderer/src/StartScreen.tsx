@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -466,7 +467,8 @@ export function StartScreen({
       }),
     [api]
   )
-  useEffect(() => {
+  // Before the field is painted. A later effect leaves a moment in which typed text goes nowhere.
+  useLayoutEffect(() => {
     if (takesFocus) {
       input.current?.focus()
     }

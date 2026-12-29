@@ -450,6 +450,26 @@ describe('ProductWindow', () => {
     expect(card).toBeVisible()
   })
 
+  it('gives the message field of the start screen the focus in the moment it appears', async () => {
+    stubApi()
+    let focused: boolean | null = null
+    // It runs right after the commit that adds the field, before effects that React runs later.
+    const observer = new MutationObserver(() => {
+      const field = document.querySelector('.start-composer__input')
+      if (field && focused === null) {
+        focused = document.activeElement === field
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    try {
+      render(<ProductWindow />)
+      await screen.findByRole('textbox', { name: 'What do you want to build?' })
+      expect(focused).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('opens the settings next to the start screen, and keeps both when a project opens or fails to', async () => {
     const error = 'That folder is not a Next.js app.'
     stubApi()
