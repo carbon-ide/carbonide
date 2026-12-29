@@ -2753,6 +2753,18 @@ describe('child threads', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(status(id)).toBe('approval')
   })
+
+  it('does not ask the user for a request that the agent took back before the remembered answer arrived', async () => {
+    const { api, delegates, emit, status, talk } = await setup()
+    delegates.allowed = true
+    api.answer.mockResolvedValue({ ok: false, error: 'That permission request is not waiting for an answer.' })
+    const id = await talk('Work', null)
+    emit(id, { ...ask, requestId: 'a' })
+    emit(id, { type: 'request.resolved', requestId: 'a' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.answer).toHaveBeenCalledOnce()
+    expect(status(id)).toBe('working')
+  })
 })
 
 describe('usage limits', () => {

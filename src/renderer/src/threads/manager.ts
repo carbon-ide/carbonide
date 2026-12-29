@@ -540,6 +540,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const turns = new Map<string, Turn>()
   /** The keys of the requests that need no new answer in a thread, and the mode that they hold for. They are not saved. */
   const alwaysAllowed = new Map<string, { mode: PermissionMode; keys: Set<string> }>()
+  /** The requests that were answered for the user, while the host has not confirmed it and they still wait. */
+  const autoAnswered = new Set<string>()
   /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
   const rewinding = new Set<string>()
   /**
@@ -1629,17 +1631,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         advance(chatId)
       }
+      if (event.type === 'request.resolved') {
+        autoAnswered.delete(`${chatId} ${event.requestId}`)
+      }
       if (event.type !== 'permission' || !isAllowed(chatId, event)) {
         apply()
         return
       }
       const turn = turns.get(chatId)
-      request(chatId, chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }), () => {
-        // The user can still answer it, unless its turn is over.
-        if (find(chatId)?.running && turns.get(chatId) === turn) {
-          apply()
-        }
-      })
+      const key = `${chatId} ${event.requestId}`
+      autoAnswered.add(key)
+      request(
+        chatId,
+        chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }),
+        () => {
+          // The user can still answer it, unless the agent took it back or its turn is over.
+          if (autoAnswered.delete(key) && find(chatId)?.running && turns.get(chatId) === turn) {
+            apply()
+          }
+        },
+        () => autoAnswered.delete(key)
+      )
     }
   }
 
