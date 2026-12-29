@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type Carbon
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { smallGraph } from './map/map.fixtures'
 import { ProductWindow } from './ProductWindow'
+import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubTestsApi } from './tests/tests.fixtures'
@@ -84,6 +85,7 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     threads: memoryStore(),
     files: stubFilesApi(),
     tests: stubTestsApi().api,
+    search: stubSearchApi(),
     app: { about: vi.fn() }
   }
   window.carbonide = api as unknown as CarbonideApi

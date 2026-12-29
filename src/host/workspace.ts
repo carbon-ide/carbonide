@@ -5,7 +5,7 @@ import type { FileKind, WorkspaceCall, WorkspaceFile, WorkspaceRequest, Workspac
 import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agent-runs'
 import type { Checkpoints } from './checkpoints'
 import { readDiff, readHistory } from './run-diffs'
-import { canonicalPath, followInside, placeInside, RUN_SKIP_DIRS, type LinkRoot } from './run-files'
+import { canonicalPath, followInside, placeInside, realFolders, RUN_SKIP_DIRS, type LinkRoot } from './run-files'
 import { git } from './run-git'
 import { MAX_ZIP_ENTRIES, readZipEntries } from './zip'
 
@@ -75,7 +75,7 @@ function toSlashes(path: string): string {
 }
 
 /** The repository around a folder can ignore it. Git then lists nothing, and a run works in a plain copy. */
-function isIgnoredFolder(root: string): boolean {
+export function isIgnoredFolder(root: string): boolean {
   const top = git(root, ['rev-parse', '--show-toplevel'])
   return top.ok && top.stdout !== '' && folderIgnoredByGit(canonicalPath(top.stdout), canonicalPath(root))
 }
@@ -85,15 +85,7 @@ function listFiles(root: string): string[] {
   const listed = git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], LIST_TIMEOUT_MS)
   if (listed.ok && !isIgnoredFolder(root)) {
     // Git also lists the tracked files of a folder that is a link by now. A look at them would follow that link.
-    const folders = new Map([['.', true]])
-    const isFolder = (path: string): boolean => {
-      const known =
-        folders.get(path) ??
-        (isFolder(posix.dirname(path)) &&
-          lstatSync(join(root, path), { throwIfNoEntry: false })?.isDirectory() === true)
-      folders.set(path, known)
-      return known
-    }
+    const isFolder = realFolders(root)
     return [...new Set(listed.stdout.split('\0').filter(Boolean))]
       .filter((path) => !path.split('/').some((part) => RUN_SKIP_DIRS.has(part)))
       .filter((path) => isFolder(posix.dirname(path)))

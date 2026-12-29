@@ -20,6 +20,7 @@ import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
+import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubDisplay, stubTerminalApi } from './terminal/terminal.fixtures'
@@ -258,6 +259,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     theme: stubThemeApi().api,
     terminal: stubTerminalApi().api,
     tests: stubTestsApi().api,
+    search: stubSearchApi(),
     agentRun: {
       start: vi.fn(),
       stop: vi.fn().mockResolvedValue({ ok: true, run: null }),

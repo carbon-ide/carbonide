@@ -67,6 +67,7 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../shared/skills'
+import type { SearchRequest, SearchResult } from '../shared/search'
 import type { WorkspaceCall, WorkspaceResult } from '../shared/workspace'
 
 export type HostChild = {
@@ -159,6 +160,9 @@ export type HostRuntime = {
   chatAgent: (chatId: string) => Promise<ChatAgentResult>
   rewindChat: (request: ChatRewindRequest) => Promise<ChatRewindResult>
   workspace: (call: WorkspaceCall) => Promise<WorkspaceResult>
+  /** Searches the open project. The answer to a search that another one replaced says that it was canceled. */
+  findText: (request: SearchRequest) => Promise<SearchResult>
+  cancelSearch: () => Promise<void>
   onChatEvent: (listener: (event: ChatEvent) => void) => void
   /** `read` gives the settings to work that the host starts without a message, such as a child thread. */
   provideChatSetup: (read: (root: string) => Promise<ChatSetup>) => void
@@ -689,6 +693,7 @@ export function createHostRuntime(options: {
       type.startsWith('agent-run.') ||
       type.startsWith('chat.') ||
       type.startsWith('skills.') ||
+      type.startsWith('search.') ||
       type === 'briefs.confirm' ||
       type === 'project.close' ||
       type === 'workspace'
@@ -1204,6 +1209,15 @@ export function createHostRuntime(options: {
     workspace: async (call) => {
       const response = await request({ id: randomUUID(), type: 'workspace', call })
       return response.type === 'workspace' ? response.result : { ok: false, error: 'The host could not read the files.' }
+    },
+    findText: async ({ root, text, matchCase, wholeWord }) => {
+      const response = await request({ id: randomUUID(), type: 'search.find', root, text, matchCase, wholeWord })
+      return response.type === 'search.done'
+        ? response.result
+        : { ok: false, canceled: false, error: 'The host could not search the project.' }
+    },
+    cancelSearch: async () => {
+      await request({ id: randomUUID(), type: 'search.cancel' })
     },
     onChatEvent: (listener) => {
       chatListeners.add(listener)
