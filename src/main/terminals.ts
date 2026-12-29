@@ -46,11 +46,11 @@ export type Terminals = {
   shown: (id: string, characters: number) => boolean
   close: (id: string, force: boolean) => Promise<TerminalClose>
   /**
-   * Keeps what is typed in the terminals of every project but `except` until the given function is called, so that no
-   * new program starts between a question about closing them and the close. This includes terminals that are opened
-   * later. The text is lost with a terminal that closes.
+   * Keeps what is typed in all terminals, or those of every project but `except`, until the given function is called,
+   * so that no new program starts between a question about closing them and the close. This includes terminals that are
+   * opened later. The text is lost with a terminal that closes.
    */
-  hold: (except: string) => () => void
+  hold: (except?: string) => () => void
   /** Also counts a closed terminal, or a shell that has ended, while programs of it still run. */
   count: () => number
   /** Whether a terminal is open. A program that is left of a closed one does not count. */
@@ -141,7 +141,7 @@ export function createTerminals(options: {
   const leftovers = new Set<Leftover>()
   /** Terminals that are being started, so the limit also counts those. */
   const starting = new Set<{ root: string; canceled: boolean }>()
-  const holds = new Set<{ except: string }>()
+  const holds = new Set<{ except?: string }>()
   let timesClosed = 0
   let lookTimer: NodeJS.Timeout | undefined
   let looking = false

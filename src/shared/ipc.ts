@@ -245,7 +245,11 @@ export type ProjectOpenResult =
   | { ok: false; canceled: false; error: string }
 
 /** With a `warning`, the project is closed, but the next launch can open it again. */
-export type ProjectCloseResult = { ok: true; warning?: string } | { ok: false; error: string }
+export type ProjectCloseResult =
+  | { ok: true; warning?: string }
+  /** The person chose to keep what runs in the terminal. */
+  | { ok: false; canceled: true }
+  | { ok: false; canceled: false; error: string }
 
 export type ProjectChangedEvent = {
   root: string

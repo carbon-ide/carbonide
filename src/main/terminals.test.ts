@@ -292,7 +292,7 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     create()
     const id = await open()
     await run(id, 'echo "ready $((1 + 1))"', /ready 2/)
-    const [release, releaseOther] = [terminals.hold('/another'), terminals.hold('/another')]
+    const [release, releaseOther] = [terminals.hold('/another'), terminals.hold()]
     expect(terminals.write(id, 'echo "held ')).toBe(true)
     expect(terminals.write(id, '$((3 + 4))"\r')).toBe(true)
     release()

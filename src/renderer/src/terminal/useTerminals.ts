@@ -184,7 +184,7 @@ export function useTerminals(
     }
   }, [terminal])
 
-  // Another project has terminals of its own. The main process ended these when it opened, after it asked.
+  // Another project has terminals of its own. The main process asked and ended these when it opened or this one closed.
   useEffect(
     () => () => {
       current.current.forEach(({ id, screen }) => {

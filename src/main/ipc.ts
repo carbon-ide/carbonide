@@ -220,11 +220,21 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.projectClose, async (): Promise<ProjectCloseResult> => {
+    const { terminals } = context
+    // The answer only covers what runs now, so nothing new may start until the project has closed or stays.
+    const release = terminals.hold()
     try {
+      if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
+        return { ok: false, canceled: true }
+      }
       await context.host.closeProject()
+      // Not before the project is closed, because it stays open when the host fails.
+      await terminals.closeAll()
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'The host did not answer.'
-      return { ok: false, error: `The project could not be closed. ${reason}` }
+      return { ok: false, canceled: false, error: `The project could not be closed. ${reason}` }
+    } finally {
+      release()
     }
     try {
       updateSettings(context.userDataDir, { lastProjectPath: null })

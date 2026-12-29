@@ -1765,11 +1765,22 @@ describe('ProductWindow', () => {
     it('stays in the project and says why when it could not be closed', async () => {
       const { user } = await openWindow()
       const error = 'The project could not be closed. Host process exited'
-      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: false, error })
+      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: false, canceled: false, error })
       await choose(user, 'File', 'Close project')
       await waitFor(() => expect(document.querySelector('.product-shell__error')).toHaveTextContent(error))
       expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
       expect(screen.getByLabelText('Message')).toBeEnabled()
+    })
+
+    it('stays in the project without an error when the person keeps what runs in the terminal', async () => {
+      const { user } = await openWindow()
+      const close = vi.fn().mockResolvedValue({ ok: false, canceled: true })
+      window.carbonide.project.close = close
+      await choose(user, 'File', 'Close project')
+      await waitFor(() => expect(close).toHaveBeenCalledOnce())
+      await act(async () => undefined)
+      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
     })
 
     it('shows the start screen with a warning when the close could not be saved', async () => {

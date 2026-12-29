@@ -645,6 +645,9 @@ export function ProductWindow(): ReactElement {
     try {
       const result = await api.project.close()
       if (!result.ok) {
+        if (result.canceled) {
+          return
+        }
         setError(result.error)
         pushLine(result.error)
         return

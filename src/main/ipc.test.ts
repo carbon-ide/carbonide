@@ -1306,9 +1306,40 @@ describe('closing the project', () => {
     }
     expect(await call(IPC_CHANNELS.projectClose)).toEqual({
       ok: false,
+      canceled: false,
       error: 'The project could not be closed. Host process exited'
     })
     expect(await nextLaunch()).toEqual([root])
+  })
+
+  it('asks before it ends a program in the terminal, and holds the terminals until the project closed or stays', async () => {
+    const { root, context, nextLaunch, call } = await openTwo()
+    const steps: string[] = []
+    const answer = (response: number) => async () => {
+      steps.push('ask')
+      return { response, checkboxChecked: false }
+    }
+    context.terminals = {
+      root: () => root,
+      running: async () => ['npm run dev'],
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
+        return () => void steps.push('release')
+      },
+      closeAll: async (except) => void steps.push(`end all but ${except}`)
+    }
+    context.host.closeProject = async () => void steps.push('close')
+
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(answer(1))
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({ ok: false, canceled: true })
+    expect(steps).toEqual(['hold all but undefined', 'ask', 'release'])
+    expect(await nextLaunch()).toEqual([root])
+
+    steps.length = 0
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(answer(0))
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({ ok: true })
+    expect(steps).toEqual(['hold all but undefined', 'ask', 'close', 'end all but undefined', 'release'])
+    expect(await nextLaunch()).toEqual([])
   })
 
   it('warns that the next launch may open the closed project when the settings cannot be saved', async () => {
