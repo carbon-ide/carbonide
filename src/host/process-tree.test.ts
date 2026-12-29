@@ -227,12 +227,16 @@ describe('ending processes', () => {
 
   it.runIf(process.platform === 'linux')('takes a zombie as gone, although signals still reach it', async () => {
     // sleep takes the place of the shell and never reads the exit code of the process that the shell started.
-    const parent = spawn('/bin/sh', ['-c', 'sleep 0 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    const parent = spawn('/bin/sh', ['-c', 'sleep 30 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
     cleanUp.push(() => parent.kill('SIGKILL'))
     let output = ''
     parent.stdout.on('data', (chunk) => (output += chunk))
     await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: 10_000 })
+    // The shell itself would read the exit code, so the process may only end once sleep has taken its place.
+    const comm = `/proc/${parent.pid}/comm`
+    await vi.waitFor(() => expect(readFileSync(comm, 'utf8')).toBe('sleep\n'), { timeout: 10_000 })
     const pid = Number(output)
+    process.kill(pid, 'SIGKILL')
     await vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: 10_000 })
     expect(process.kill(pid, 0)).toBe(true)
     expect(isRunning(parent.pid ?? 0)).toBe(true)
