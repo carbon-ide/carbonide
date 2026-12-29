@@ -71,8 +71,9 @@ type Session = {
   pty: IPty
   shell: Shell
   startedAt: number
-  /** The start of the shell in the list of processes. */
+  /** The start of the shell in the list of processes. Read again with the next list when it could not be read. */
   started?: string
+  readingStart?: Promise<void>
   endedAt?: number
   /** What the person had started at the last look. */
   programs: Program[]
@@ -163,9 +164,30 @@ export function createTerminals(options: {
     }
   }
 
+  async function readStart(session: Session): Promise<void> {
+    // Windows keeps the number of the shell in use for as long as its console is open.
+    if (process.platform === 'win32' || session.started !== undefined || session.endedAt !== undefined) {
+      return
+    }
+    session.readingStart ??= startOf(session.pty.pid).then((started) => {
+      session.readingStart = undefined
+      // Once the shell has ended, its number can belong to another program.
+      if (session.endedAt === undefined) {
+        session.started = started
+      }
+    })
+    await session.readingStart
+  }
+
+  /** The list, together with every start of a shell that `hasShell` needs and that is not known yet. */
+  async function listWithStarts(): Promise<Program[] | null> {
+    const [all] = await Promise.all([list(), ...[...sessions.values()].map(readStart)])
+    return all
+  }
+
   async function look(): Promise<void> {
     lookedAt = Date.now()
-    const all = await list()
+    const all = await listWithStarts()
     if (!all) {
       return
     }
@@ -280,12 +302,7 @@ export function createTerminals(options: {
       typed: ''
     }
     sessions.set(session.id, session)
-    if (process.platform !== 'win32') {
-      // Windows keeps the number of the shell in use for as long as its console is open.
-      void startOf(pty.pid).then((started) => {
-        session.started = started
-      })
-    }
+    void readStart(session)
     pty.onData((text) => {
       session.waiting += text
       session.timer ??= setTimeout(() => flush(session), OUTPUT_DELAY_MS)
@@ -415,7 +432,7 @@ export function createTerminals(options: {
     if (session.closing) {
       return session.closing
     }
-    const all = await list()
+    const all = await listWithStarts()
     if (session.leftover) {
       // The shell ended while the list was made. Without a yes, what it left goes on.
       return { closed: true, left: force ? await (session.leftover.ending ??= endLeftover(session.leftover)) : [] }
@@ -504,7 +521,7 @@ export function createTerminals(options: {
         return []
       }
       await Promise.all([...leftovers].map(({ first }) => first))
-      const all = await list()
+      const all = await listWithStarts()
       updateLeftovers(all)
       const left = [...leftovers].flatMap(({ programs, unseen }) =>
         programs.length > 0 ? namesOf(programs) : all && !unseen ? [] : [UNSEEN]
@@ -522,7 +539,7 @@ export function createTerminals(options: {
       const others = [...sessions.values()].filter(({ root }) => root !== except)
       const isLeft = ({ root }: Leftover): boolean => root !== except
       if (others.length > 0 || [...leftovers].some(isLeft)) {
-        const all = await list()
+        const all = await listWithStarts()
         updateLeftovers(all)
         await Promise.all([
           // A shell that ended while the list was made is among the leftovers now.

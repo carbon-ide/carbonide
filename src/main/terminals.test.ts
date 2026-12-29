@@ -7,8 +7,11 @@ import { MAX_TERMINALS, type TerminalEvent } from '../shared/terminal'
 import { listPrograms } from './terminal-programs'
 import { createTerminals, type Spawn, type Terminals } from './terminals'
 
-/** With `on`, no program can be ended, as with one of another user. With `unlisted`, none can be listed either. */
-const stuck = vi.hoisted(() => ({ on: false, unlisted: false }))
+/**
+ * With `on`, no program can be ended, as with one of another user. With `unlisted`, none can be listed either. With
+ * `noStart`, the start of a shell cannot be read.
+ */
+const stuck = vi.hoisted(() => ({ on: false, unlisted: false, noStart: false }))
 
 vi.mock('../host/process-tree', async (original) => {
   const actual = await original<typeof import('../host/process-tree')>()
@@ -29,7 +32,8 @@ vi.mock('../host/process-tree', async (original) => {
       }
     }
   }
-  return { ...actual, processTree }
+  const startOf: typeof actual.startOf = async (pid) => (stuck.noStart ? undefined : actual.startOf(pid))
+  return { ...actual, processTree, startOf }
 })
 
 const SIZE = { cols: 80, rows: 24 }
@@ -56,6 +60,7 @@ beforeEach(() => {
 afterEach(async () => {
   stuck.on = false
   stuck.unlisted = false
+  stuck.noStart = false
   await terminals.closeAll()
   rmSync(folder, { recursive: true, force: true })
 })
@@ -315,6 +320,18 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     const id = await open()
     await run(id, 'echo "ready $((1 + 1))"', /ready 2/)
     expect(await terminals.close(id, false)).toEqual({ closed: true, left: [] })
+  })
+
+  it('reads the start of the shell again when it could not be read at first', async () => {
+    create()
+    stuck.noStart = true
+    const [shown, idle] = [await open(), await open()]
+    await run(idle, 'echo "ready $((1 + 1))"', /ready 2/)
+    expect(await terminals.close(idle, false)).toMatchObject({ closed: false })
+    stuck.noStart = false
+    expect(await terminals.close(idle, false)).toEqual({ closed: true, left: [] })
+    terminals.write(shown, 'sleep 309\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'program', id: shown, program: 'sleep' }), WAIT)
   })
 
   it('says when the shell has ended, and closes the terminals of other projects only', async () => {
