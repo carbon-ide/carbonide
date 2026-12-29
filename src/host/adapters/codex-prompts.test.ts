@@ -209,6 +209,25 @@ describe('createCodexPrompts', () => {
     expect(again).toBe(first)
   })
 
+  it('shows the extra access of a command and tells it apart from the same command without it', () => {
+    const { events, prompts } = setup()
+    const write = (path: string) => ({ network: null, fileSystem: { read: null, write: [path] } })
+    for (const additionalPermissions of [undefined, null, write('/etc'), write('/lib')]) {
+      prompts.receive(1, 'item/commandExecution/requestApproval', {
+        command: 'npm test',
+        cwd: '/w',
+        reason: 'Test',
+        additionalPermissions
+      })
+    }
+    const details = events.map((event) => (event.type === 'permission' ? event.detail : null))
+    const rest = 'in /w\nExtra permissions: {"network":null,"fileSystem":{"read":null,"write":["/etc"]}}\nTest'
+    expect(details[0]).toBe('npm test\nin /w\nTest')
+    expect(details[1]).toBe(details[0])
+    expect(events[2]).toMatchObject({ detail: `npm test\n${rest}`, subject: { text: 'npm test', rest } })
+    expect(new Set(details).size).toBe(3)
+  })
+
   it('tells different changes to the same file apart', () => {
     const { events, prompts } = setup()
     const request = (change: object) => {

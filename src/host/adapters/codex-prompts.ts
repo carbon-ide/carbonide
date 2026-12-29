@@ -31,6 +31,8 @@ type RequestParams = {
   command?: string | null
   cwd?: string | null
   networkApprovalContext?: { host?: string } | null
+  /** Access that only this command gets, on top of the sandbox. */
+  additionalPermissions?: unknown
   availableDecisions?: unknown[] | null
   grantRoot?: string | null
   permissions?: { network?: unknown; fileSystem?: unknown }
@@ -242,8 +244,15 @@ export function createCodexPrompts(options: {
     if (method === 'item/commandExecution/requestApproval') {
       const host = params.networkApprovalContext?.host
       const subject = host ? `Network access to ${host}` : (params.command ?? 'Run a command')
-      // The same command can do something else in another folder.
-      const rest = [params.cwd && `in ${params.cwd}`, params.reason].filter(Boolean).join('\n')
+      const extra = params.additionalPermissions
+      // The same command can do something else in another folder, or with more access.
+      const rest = [
+        params.cwd && `in ${params.cwd}`,
+        extra ? `Extra permissions: ${JSON.stringify(extra)}` : null,
+        params.reason
+      ]
+        .filter(Boolean)
+        .join('\n')
       // Some approvals offer cancel as the only refusal.
       const offered = params.availableDecisions
       const refusal = offered && !offered.includes('decline') && offered.includes('cancel') ? 'cancel' : 'decline'
