@@ -131,6 +131,8 @@ type FileTabProps = {
   briefs: BriefSnapshot | null
   /** A new number moves the focus here. */
   focusToken?: number
+  /** A line of the version in the project that comes into view. */
+  target?: { line: number }
   onVersion: (path: string, runId: string | null) => void
   onOpen: (path: string) => void
   onShowOnMap: (path: string) => void
@@ -149,6 +151,7 @@ function OpenFile({
   project,
   briefs,
   focusToken = 0,
+  target,
   onVersion,
   onOpen,
   onShowOnMap,
@@ -217,6 +220,7 @@ function OpenFile({
       key={runId ?? ''}
       path={path}
       text={file.text}
+      target={runId === null ? target : undefined}
       onAsk={onAsk && ((from, code) => onAsk(linesChip(path, from, code, runId ? runName(runId) : undefined)))}
     />
   ) : (

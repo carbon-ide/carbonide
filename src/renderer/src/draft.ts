@@ -210,6 +210,29 @@ export function terminalChip(text: string): ContextChip {
   }
 }
 
+/** A test that failed when the person ran the tests. The same failure is attached only once. */
+export function testChip(path: string, name: string, message: string, line: number | null): ContextChip {
+  return {
+    id: `test:${path}:${name}`,
+    kind: 'quote',
+    label: `Failed test: ${shorten(name)}`,
+    text: `I ran the tests of my project, and this failed in ${path}${line === null ? '' : `, line ${line}`}:\n${quote(`${name}\n${message}`)}`
+  }
+}
+
+/** More output than this is cut at the start, because the reason of a failure is mostly at the end. */
+const MAX_TEST_OUTPUT_QUOTED = 10_000
+
+export function testOutputChip(output: string): ContextChip {
+  const end = output.trim().slice(-MAX_TEST_OUTPUT_QUOTED)
+  return {
+    id: 'test-output',
+    kind: 'quote',
+    label: 'Output of the failed tests',
+    text: `I ran the tests of my project, and they failed. The end of the output:\n${quote(end)}`
+  }
+}
+
 export function reviewChip(path: string, comment: string): ContextChip {
   return {
     id: crypto.randomUUID(),
