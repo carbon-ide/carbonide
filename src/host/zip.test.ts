@@ -57,6 +57,18 @@ describe('readZipEntries', () => {
     expect(paths(zipOf([named('a.txt')], comment))).toEqual(['a.txt'])
   })
 
+  it('does not take an end record inside a stored file', () => {
+    const directory = directoryOf([named('a.txt')])
+    const stored = endOf(0, 0)
+    const end = endOf(1, directory.length)
+    // Every stored file has a header before its content.
+    const header = Buffer.alloc(30)
+    end.writeUInt32LE(header.length + stored.length, 16)
+    // The comment of the stored record would reach the end of the archive.
+    stored.writeUInt16LE(directory.length + end.length, 20)
+    expect(paths(Buffer.concat([header, stored, directory, end]))).toEqual(['a.txt'])
+  })
+
   it('still reads an archive with other bytes after its end', () => {
     expect(paths(Buffer.concat([zipOf([named('a.txt')]), Buffer.from('\n')]))).toEqual(['a.txt'])
     expect(paths(zipOf([]))).toEqual([])

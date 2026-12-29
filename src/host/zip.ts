@@ -45,7 +45,8 @@ function readDirectory(zip: Buffer, end: number): ZipEntry[] | null {
   let offset = zip.readUInt32LE(end + 16)
   // Some tools leave the size out. The directory still ends before the end record then.
   const limit = size > 0 ? offset + size : end
-  if (limit > end) {
+  // The end record of an empty archive points to itself. Others without files are bytes that only look like one.
+  if (limit > end || (count === 0 && offset !== end)) {
     return null
   }
   const entries: ZipEntry[] = []
