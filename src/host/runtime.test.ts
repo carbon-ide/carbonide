@@ -2829,7 +2829,9 @@ describe('a live session in the folder of a run', () => {
     const work = (id: string) =>
       respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
     const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
-    return { root, runId, cwd, runsDir, respond, work, ended }
+    /** How often the host sent the list of runs. */
+    const published = (): number => recorder.runUpdates.length
+    return { root, runId, cwd, runsDir, respond, work, ended, published }
   }
 
   it.each([false, true])('cannot start while the Accept of its run is not finished (git: %s)', async (git) => {
@@ -2971,6 +2973,30 @@ describe('a live session in the folder of a run', () => {
     expect(answer?.type).toBe(kind === 'close' ? 'project.closed' : 'project.opened')
     expect(ended()).toBe(1)
     expect(readFileSync(join(cwd, 'late.txt'), 'utf8')).toBe('late\n')
+  })
+
+  it('keeps a change to review while its project is closed, and accepts it once the project is open again', async () => {
+    const { root, cwd, runId, respond, published } = await startLiveRun(false, true)
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    const before = published()
+    await respond({ id: 'close', type: 'project.close' })
+    expect(await respond({ id: 'project', type: 'project.get' })).toMatchObject({ root: null })
+    // The start screen shows the runs of every project, so it gets the list again.
+    expect(published()).toBe(before + 1)
+    const review = { id: runId, status: 'review', changed: ['reviewed.txt'] }
+    expect(await respond({ id: 'closed-list', type: 'agent-run.list' })).toMatchObject({ runs: [review] })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(false)
+
+    await respond({ id: 'reopen', type: 'project.open', path: root })
+    expect(await respond({ id: 'open-list', type: 'agent-run.list' })).toMatchObject({
+      runs: [{ ...review, projectRoot: root }]
+    })
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      changed: ['reviewed.txt']
+    })
+    expect(readFileSync(join(root, 'reviewed.txt'), 'utf8')).toBe('reviewed\n')
   })
 
   it.each(['close', 'switch'])('does not keep the user in the project on a %s when it never ends', async (kind) => {
