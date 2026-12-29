@@ -101,6 +101,9 @@ export function createTerminals(options: {
   const starting = new Set<{ root: string; canceled: boolean }>()
   let timesClosed = 0
   let lookTimer: NodeJS.Timeout | undefined
+  let looking = false
+  /** Something happened while the list was made, so that list can be out of date already. */
+  let lookAgain = false
   let lookedAt = 0
 
   function flush(session: Session): void {
@@ -136,10 +139,20 @@ export function createTerminals(options: {
 
   /** What a program does shows as input or output of its terminal, so a quiet terminal costs nothing. */
   function lookSoon(): void {
+    if (looking) {
+      lookAgain = true
+      return
+    }
     lookTimer ??= setTimeout(
       () => {
+        lookTimer = undefined
+        looking = true
         void look().finally(() => {
-          lookTimer = undefined
+          looking = false
+          if (lookAgain) {
+            lookAgain = false
+            lookSoon()
+          }
         })
       },
       Math.max(LOOK_AFTER_MS, lookedAt + LOOK_EVERY_MS - Date.now())
@@ -223,7 +236,7 @@ export function createTerminals(options: {
       session.timer ??= setTimeout(() => flush(session), OUTPUT_DELAY_MS)
       lookSoon()
     })
-    pty.onExit(({ exitCode }) => {
+    pty.onExit(({ exitCode, signal }) => {
       session.endedAt = Date.now()
       flush(session)
       if (!session.closing) {
@@ -232,7 +245,9 @@ export function createTerminals(options: {
         leftovers.add(leftover)
         void list().then((all) => updateLeftover(leftover, all, true))
       }
-      onEvent({ type: 'exit', id: session.id, code: exitCode })
+      // The code is 0 after a signal too. A shell that was closed on purpose ended as it should, and any other failed.
+      const code = signal ? 128 + signal : exitCode
+      onEvent({ type: 'exit', id: session.id, code: session.closing ? 0 : code })
     })
     return { ok: true, id: session.id }
   }

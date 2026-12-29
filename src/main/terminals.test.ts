@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_TERMINALS, type TerminalEvent } from '../shared/terminal'
+import { listPrograms } from './terminal-programs'
 import { createTerminals, type Spawn, type Terminals } from './terminals'
 
 const SIZE = { cols: 80, rows: 24 }
@@ -200,6 +201,36 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     expect(terminals.count()).toBe(1)
     await terminals.closeAll('/another')
     expect(terminals.count()).toBe(0)
+  })
+
+  it('says that a shell failed when a signal ended it, but not when it was closed', async () => {
+    create()
+    const killed = await open()
+    terminals.write(killed, 'kill -9 $$\r')
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id: killed, code: 137 }), WAIT)
+    const closed = await open()
+    await run(closed, 'echo "ready $((1 + 1))"', /ready 2/)
+    await terminals.close(closed, true)
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id: closed, code: 0 }), WAIT)
+  })
+
+  it('looks again after a program that ended while a slow list was made', async () => {
+    let id = ''
+    create({
+      list: async () => {
+        const all = await listPrograms()
+        if (all?.some(({ name, tty }) => name === 'sleep' && tty !== null) && !outputOf(id).includes('done 2')) {
+          // The list is out of date once the program has ended.
+          await vi.waitFor(() => expect(outputOf(id)).toContain('done 2'), WAIT)
+          await new Promise((resolve) => setTimeout(resolve, 300))
+        }
+        return all
+      }
+    })
+    id = await open()
+    await run(id, 'sleep 2; echo "done $((1 + 1))"', /done 2/)
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'program', id, program: 'sleep' }), WAIT)
+    await vi.waitFor(() => expect(events.at(-1)).toEqual({ type: 'program', id, program: null }), WAIT)
   })
 
   it('holds a program back while the window is behind, and loses nothing', async () => {
