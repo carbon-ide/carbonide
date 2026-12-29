@@ -279,12 +279,12 @@ function describeFile(
   return hideWhitespace || change.againstCommit ? null : { ...file, note: 'No line changed.' }
 }
 
-/** True when the removed and the added lines differ by more than their line endings. */
+/** True when the two versions differ by more than their line endings. The lines around an edit show whether one moved. */
 function hasOtherEdits(patch: string): boolean {
   const linesOf = (sign: string): string =>
     patch
       .split('\n')
-      .filter((line) => line.startsWith(sign))
+      .filter((line) => line.startsWith(' ') || line.startsWith(sign))
       .map((line) => line.slice(1).replace(/\r$/, ''))
       .join('\n')
   return linesOf('-') !== linesOf('+')

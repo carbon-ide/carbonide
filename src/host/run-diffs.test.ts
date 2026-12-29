@@ -240,6 +240,15 @@ describe('the changes since a commit', () => {
     }
   })
 
+  it('have the lines that moved when the newline at the end changed too', () => {
+    const project = initGitProject('one')
+    commitFiles(project, { 'moved.txt': 'a\nb\n' })
+    const opened = openCheckpoints(project)
+    writeFileSync(join(opened.cwd, 'moved.txt'), 'b\r\na')
+    const diff = readDiff(opened.workspace(), opened.checkpoints, { type: 'uncommitted' })
+    expect(diff.ok && diff.files).toMatchObject([{ path: 'moved.txt', added: 1, removed: 1, note: null }])
+  })
+
   it('leave out only the text that is too large', { timeout: 120_000 }, () => {
     const opened = openCheckpoints(initGitProject('one'))
     const megabyte = `${'x'.repeat(1023)}\n`.repeat(1024)
