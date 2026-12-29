@@ -106,7 +106,10 @@ function readValue(rest: string, body: string[], keyIndent: number): string {
   if (block) {
     const explicit = block[2] ?? block[3]
     const shown = below.find((line) => !isBlank(line)) ?? ''
-    return blockText(below, explicit ? keyIndent + Number(explicit) : indentOf(shown), block[1] === '>')
+    const indent = explicit ? keyIndent + Number(explicit) : indentOf(shown)
+    // With the indentation of the text, the sign would be a part of that text.
+    const end = below.findIndex((line) => line.trimStart().startsWith('#') && indentOf(line) < indent)
+    return blockText(end < 0 ? below : below.slice(0, end), indent, block[1] === '>')
   }
   const source = [first, ...below].join('\n')
   const double = DOUBLE_QUOTED.exec(source)?.[1]
