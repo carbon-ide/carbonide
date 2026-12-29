@@ -161,6 +161,12 @@ function mergePulled(run: RunWorkspace, versions: [mine: Buffer, base: Buffer, p
   }
 }
 
+/** The pulled file with the permissions that git gives it. The ones from before stay when the pull did not change them. */
+function withMergedMode(mine: Entry, base: Entry | undefined, pulled: Entry | undefined): Entry | undefined {
+  const keepsMine = isRegular(mine) && isRegular(base) && isRegular(pulled) && base.mode === pulled.mode
+  return keepsMine ? { mode: mine.mode, oid: pulled.oid } : pulled
+}
+
 /** The files at the start of a turn as if they already had one pulled commit. Notes the paths that it changed. */
 function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, paths: Set<string>): Entries {
   const old = base === null ? new Map<string, Entry>() : readEntries(run, base)
@@ -191,9 +197,10 @@ function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, pa
   const pointers = lfsPointers(run, from, edited)
   for (const path of edited) {
     const mine = from.get(path)!
+    const theirs = withMergedMode(mine, old.get(path), pulled.get(path))
     const pointer = pointers.get(path)
     if (pointer !== undefined && [old, pulled].some((entries) => entries.get(path)?.oid === pointer)) {
-      take(path, pulled.get(path))
+      take(path, theirs)
       continue
     }
     const [own, before, after] = [mine, old.get(path), pulled.get(path)].map(
@@ -203,11 +210,11 @@ function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, pa
       continue
     }
     if ((before && own.equals(before)) || (after && own.equals(after))) {
-      take(path, pulled.get(path))
-    } else if (before && after) {
+      take(path, theirs)
+    } else if (theirs && before && after) {
       const oid = mergePulled(run, [own, before, after])
       if (oid !== null) {
-        take(path, { mode: mine.mode, oid })
+        take(path, { mode: theirs.mode, oid })
       }
     }
   }

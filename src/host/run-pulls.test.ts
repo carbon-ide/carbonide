@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -37,6 +37,7 @@ function openPulls(settings: Record<string, string> = {}, files: Record<string, 
   expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
   return {
     ...opened,
+    other,
     push: (files: Record<string, string>): void => {
       commitFiles(other, files)
       git(other, ['push', '--quiet', 'origin', 'HEAD:main'])
@@ -137,6 +138,18 @@ describe('a pull during a turn', () => {
     expect(changesIn(run, turn)).toEqual([])
     const diff = readDiff(run.workspace(), run.checkpoints, { type: 'uncommitted' })
     expect(diff.ok && diff.files).toMatchObject([{ path: 'shared.txt', added: 1, removed: 1 }])
+  })
+
+  it.skipIf(process.platform === 'win32')('counts neither with permissions that only one side changed', () => {
+    const run = openPulls({}, { 'theirs.sh': text(), 'mine.sh': text() })
+    chmodSync(join(run.cwd, 'mine.sh'), 0o755)
+    commitFiles(run.cwd, { 'theirs.sh': text({ 9: 'NINE' }) })
+    expect(git(run.cwd, ['ls-tree', 'HEAD', 'mine.sh'])).toContain('100755')
+    expect(run.checkpoints.save(run.workspace(), 'second')).toEqual({ ok: true })
+    chmodSync(join(run.other, 'theirs.sh'), 0o755)
+    run.push({ 'theirs.sh': text({ 1: 'ONE' }), 'mine.sh': text({ 1: 'ONE' }) })
+    run.pull('--no-rebase', '--no-edit')
+    expect(changesIn(run, { type: 'turn', checkpointId: 'second' })).toEqual([])
   })
 
   it('still counts what the agent did with a pulled file', () => {
