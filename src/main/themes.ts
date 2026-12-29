@@ -224,13 +224,15 @@ export function createThemes(options: {
         .on('error', (error) => console.error('The themes folder is not watched.', error))
     )
   }
-  let watcher = startWatch()
+  let seesChanges = (): void => undefined
   const watching = new Promise<void>((resolve) => {
-    watcher.once('ready', () => resolve())
+    seesChanges = resolve
   })
+  // One that is closed before it is ready never tells that it is, so the one in its place does.
+  let watcher = startWatch().once('ready', seesChanges)
   const restartWatch = (): void => {
     void watcher.close()
-    watcher = startWatch()
+    watcher = startWatch().once('ready', seesChanges)
   }
   // A watch ends when its folder is deleted, and does not come back with the folder. Only the folder around it tells
   // that something else made it again.

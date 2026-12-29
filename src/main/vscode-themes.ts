@@ -354,8 +354,11 @@ function folderNames(folder: string): string[] {
   }
 }
 
+/** `owner` is the same for all versions of an extension, and `id` is another one for each of its themes. */
+type ExtensionTheme = { owner: string; id: string; theme: Omit<VsCodeTheme, 'key'>; source: VsCodeSource }
+
 /** The themes that the `package.json` of an extension names. No other file of it is opened, except for its texts. */
-function extensionThemes(root: string): Array<{ id: string; theme: Omit<VsCodeTheme, 'key'>; source: VsCodeSource }> {
+function extensionThemes(root: string): ExtensionTheme[] {
   const manifest = readJson(root, join(root, 'package.json'))
   const value = manifest.ok && isRecord(manifest.value) ? manifest.value : {}
   const themes = isRecord(value.contributes) ? value.contributes.themes : undefined
@@ -376,6 +379,7 @@ function extensionThemes(root: string): Array<{ id: string; theme: Omit<VsCodeTh
     return plain(isRecord(found) ? found.message : found)
   }
   const extension = translated(value.displayName) ?? plain(value.name) ?? plain(basename(root)) ?? 'Extension'
+  const owner = JSON.stringify([value.publisher, value.name ?? basename(root)])
   return themes.flatMap((entry: unknown) => {
     if (!isRecord(entry) || typeof entry.path !== 'string' || !/\.jsonc?$/i.test(entry.path)) {
       return []
@@ -386,8 +390,9 @@ function extensionThemes(root: string): Array<{ id: string; theme: Omit<VsCodeTh
     }
     const name = translated(entry.label) ?? plain(entry.id) ?? plain(basename(path, extname(path))) ?? extension
     const type: ThemeType = entry.uiTheme === 'vs' || entry.uiTheme === 'hc-light' ? 'light' : 'dark'
-    const id = JSON.stringify([value.publisher, value.name, name])
-    return [{ id, theme: { name, type, extension }, source: { root, path, name, type } }]
+    // Two themes of an extension can have the same label.
+    const id = plain(entry.id) ?? relative(root, path)
+    return [{ owner, id, theme: { name, type, extension }, source: { root, path, name, type } }]
   })
 }
 
@@ -404,15 +409,19 @@ export function createVsCodeThemes(folders: readonly string[] = extensionFolders
   return {
     list: () => {
       // Two versions of an extension can be there, also in two editors. The later one takes the place of the other.
-      const found = new Map(
-        folders
-          .flatMap((folder) => folderNames(folder).map((name) => ({ folder, name })))
-          .sort((one, other) => byVersion.compare(one.name, other.name))
-          .flatMap(({ folder, name }) => extensionThemes(join(folder, name)))
-          .map((entry) => [entry.id, entry])
-      )
+      const found = new Map<string, Map<string, ExtensionTheme>>()
+      folders
+        .flatMap((folder) => folderNames(folder).map((name) => ({ folder, name })))
+        .sort((one, other) => byVersion.compare(one.name, other.name))
+        .forEach(({ folder, name }) => {
+          const themes = extensionThemes(join(folder, name))
+          if (themes[0]) {
+            found.set(themes[0].owner, new Map(themes.map((entry) => [entry.id, entry])))
+          }
+        })
       sources = new Map()
       return [...found.values()]
+        .flatMap((themes) => [...themes.values()])
         .map(({ theme, source }) => {
           const key = randomUUID()
           sources.set(key, source)

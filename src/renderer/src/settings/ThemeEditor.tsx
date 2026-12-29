@@ -126,7 +126,12 @@ export function ThemeEditor({
 
   useEffect(() => {
     void file.read()
-    return api.onFilesChanged(() => void file.read())
+    const stop = api.onFilesChanged(() => void file.read())
+    return () => {
+      stop()
+      // The user agreed to lose what is not saved, or there is nothing.
+      file.discard()
+    }
   }, [api, file])
 
   const latestUnsaved = useRef(onUnsaved)
