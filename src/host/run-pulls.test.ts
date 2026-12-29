@@ -128,6 +128,21 @@ describe('a pull during a turn', () => {
     expect(patch.split('\n').filter((line) => /^[-+]/.test(line))).toEqual(['-nine', '+NINE'])
   })
 
+  it('takes the earlier edits of a file along when the pull renames it', () => {
+    const run = openPulls()
+    commitFiles(run.cwd, { 'shared.txt': text({ 9: 'NINE' }) })
+    expect(run.checkpoints.save(run.workspace(), 'second')).toEqual({ ok: true })
+    const second = { type: 'turn', checkpointId: 'second' } as const
+    git(run.other, ['mv', 'shared.txt', 'moved.txt'])
+    run.push({ 'moved.txt': text({ 1: 'ONE' }) })
+    run.pull('--no-rebase', '--no-edit')
+    expect(readFileSync(join(run.cwd, 'moved.txt'), 'utf8')).toBe(text({ 1: 'ONE', 9: 'NINE' }))
+    expect(changesIn(run, second)).toEqual([])
+    // The agent takes the earlier edit back, so the file is as in the pulled commit.
+    writeFileSync(join(run.cwd, 'moved.txt'), text({ 1: 'ONE' }))
+    expect(changesIn(run, second)).toEqual(['edited moved.txt'])
+  })
+
   it('counts neither with converted line endings', () => {
     const run = openPulls({ 'core.autocrlf': 'true' })
     run.push({ 'shared.txt': text({ 1: 'ONE' }), 'theirs.txt': 'a\nb\n' })

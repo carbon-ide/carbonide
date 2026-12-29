@@ -168,10 +168,49 @@ function withMergedMode(mine: Entry, base: Entry | undefined, pulled: Entry | un
   return keepsMine ? { mode: mine.mode, oid: pulled.oid } : pulled
 }
 
+/**
+ * The files that a pulled commit renamed although they already had other edits, each as its old and its new path. Git
+ * takes the edits along to the new path.
+ */
+function editedRenames(
+  run: RunWorkspace,
+  { base, tip }: Pulled,
+  [mine, old, pulled]: [mine: Entries, old: Entries, pulled: Entries]
+): Array<[source: string, target: string]> {
+  const changed = new Set(changedPaths(old, pulled))
+  const isEdited = (path: string): boolean => isRegular(mine.get(path)) && !sameEntry(mine.get(path), old.get(path))
+  if (base === null || ![...changed].some((path) => !pulled.has(path) && isEdited(path))) {
+    return []
+  }
+  // This compares contents, which a partial clone can lack. The two paths then count as different files.
+  const listed = runGit(run, ['diff-tree', '-r', '-z', '-M', '--diff-filter=R', '--name-status', base, tip])
+  const fields = listed.ok ? listed.stdout.split('\0') : []
+  const renames: Array<[string, string]> = []
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    const [source = '', target = ''] = fields.slice(index + 1, index + 3)
+    if (changed.has(source) && changed.has(target) && isEdited(source) && !mine.has(target)) {
+      renames.push([source, target])
+    }
+  }
+  return renames
+}
+
+function withRenames(entries: Entries, renames: Array<[source: string, target: string]>): Entries {
+  const result = new Map(entries)
+  for (const [source, target] of renames) {
+    result.set(target, entries.get(source)!)
+    result.delete(source)
+  }
+  return result
+}
+
 /** The files at the start of a turn as if they already had one pulled commit. Notes the paths that it changed. */
-function applyPulled(run: RunWorkspace, from: Entries, { base, tip }: Pulled, paths: Set<string>): Entries {
-  const old = base === null ? new Map<string, Entry>() : readEntries(run, base)
-  const pulled = readEntries(run, tip)
+function applyPulled(run: RunWorkspace, start: Entries, commit: Pulled, paths: Set<string>): Entries {
+  const committed = commit.base === null ? new Map<string, Entry>() : readEntries(run, commit.base)
+  const pulled = readEntries(run, commit.tip)
+  const renames = editedRenames(run, commit, [start, committed, pulled])
+  renames.flat().forEach((path) => paths.add(path))
+  const [from, old] = [withRenames(start, renames), withRenames(committed, renames)]
   const result = new Map(from)
   const take = (path: string, entry: Entry | undefined): void => {
     paths.add(path)
