@@ -651,6 +651,8 @@ type FileChanges = {
   undo: () => { lost: Array<{ path: string; kept: string }>; left: string[] }
   /** Marks the restore as finished, or throws when that fails and it can still be undone. */
   end: () => void
+  /** Makes `forget` leave the folder with its mark, because the mark of an earlier restore that failed is lost. */
+  keepMark: () => void
   /** Deletes what was taken, after the restore ended or was undone. */
   forget: () => void
 }
@@ -697,7 +699,8 @@ function removeMarks(runDir: string, last: FileChanges): void {
       try {
         writeFileSync(mark, text)
       } catch {
-        // The mark that could not be deleted still keeps the run from being accepted.
+        // The undo makes the files incomplete again, so the mark of this restore has to keep the run from being accepted.
+        last.keepMark()
       }
     }
     throw error
@@ -757,6 +760,7 @@ function trackChanges(run: RunWorkspace): FileChanges {
   const taken = join(folder, TAKEN)
   /** `kept` is where the earlier file is, or null for a file that the restore wrote. */
   const steps: Array<{ path: string; kept: string | null }> = []
+  let markNeeded = false
 
   function take(path: string): void {
     const absolute = join(run.folder, path)
@@ -834,7 +838,13 @@ function trackChanges(run: RunWorkspace): FileChanges {
       return { lost, left: [...left] }
     },
     end,
+    keepMark: () => {
+      markNeeded = true
+    },
     forget: () => {
+      if (markNeeded) {
+        return
+      }
       try {
         end()
       } catch {

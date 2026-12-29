@@ -14,6 +14,8 @@ const disk = vi.hoisted(() => ({
   refuses: null as ((to: string) => boolean) | null,
   /** The paths that cannot be deleted. */
   keeps: null as ((path: string) => boolean) | null,
+  /** The files that cannot be written. */
+  unwritable: null as ((path: string) => boolean) | null,
   /** Nothing changes on the disk after the first file was moved out of the copy, as when the app is killed there. */
   diesAfterMove: false,
   dead: false
@@ -52,11 +54,17 @@ vi.mock('node:fs', async (importOriginal) => {
     checkAlive()
     original.copyFileSync(from, to, mode)
   }
-  return { ...original, renameSync, rmSync, unlinkSync, copyFileSync }
+  const writeFileSync: typeof original.writeFileSync = (file, data, options) => {
+    if (disk.unwritable?.(String(file))) {
+      throw new Error('The disk is full.')
+    }
+    original.writeFileSync(file, data, options)
+  }
+  return { ...original, renameSync, rmSync, unlinkSync, copyFileSync, writeFileSync }
 })
 
 function freeDisk(): void {
-  Object.assign(disk, { refuses: null, keeps: null, diesAfterMove: false, dead: false })
+  Object.assign(disk, { refuses: null, keeps: null, unwritable: null, diesAfterMove: false, dead: false })
 }
 
 afterEach(freeDisk)
@@ -213,6 +221,32 @@ it('undoes a restore and says why when the mark of an earlier failed one cannot 
   expect(blocked).toMatchObject({ error: expect.stringContaining('The file is in use.') })
   expect(paths.map((path) => existsSync(join(cwd, path)))).toEqual(before)
   // The message and its restore are still there, so the user can try again.
+  expect(accept()).toMatchObject(refused)
+  expect(restoreAgain()).toEqual({ ok: true })
+  expect(accept()).toMatchObject({ ok: true, changed: [] })
+})
+
+it('still refuses Accept when the mark of an earlier failed restore cannot be written again', () => {
+  const { cwd, keptAt, restoreAgain, accept } = failRestore(refuseMoves)
+  const before = paths.map((path) => existsSync(join(cwd, path)))
+  const isMark = (path: string): boolean => /[\\/]unfinished$/.test(path)
+  const isEarlier = (path: string): boolean => keptAt('a.txt').startsWith(join(path, '..'))
+  disk.keeps = (path) => isMark(path) && !isEarlier(path)
+  disk.refuses = (to) => to.includes('unused-')
+  let failedWrites = 0
+  disk.unwritable = (path) => {
+    if (!isMark(path) || !isEarlier(path)) {
+      return false
+    }
+    failedWrites += 1
+    // From here on the restore could delete its own mark, which is the last one.
+    Object.assign(disk, { keeps: null, refuses: null })
+    return true
+  }
+  expect(restoreAgain()).toMatchObject({ ok: false })
+  freeDisk()
+  expect(failedWrites).toBe(1)
+  expect(paths.map((path) => existsSync(join(cwd, path)))).toEqual(before)
   expect(accept()).toMatchObject(refused)
   expect(restoreAgain()).toEqual({ ok: true })
   expect(accept()).toMatchObject({ ok: true, changed: [] })
