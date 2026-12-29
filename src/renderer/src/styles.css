@@ -3905,8 +3905,9 @@ body,
   right: -7px;
 }
 
-.changes-panel:focus {
-  outline: none;
+.changes-panel:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -1px;
 }
 
 .changes-panel__run {
