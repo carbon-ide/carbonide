@@ -17,6 +17,8 @@ type Turn = {
   send: (message: Record<string, unknown>) => void
   result: (fields?: Record<string, unknown>) => void
   ask: (tool: string, input: Record<string, unknown>, signal?: AbortSignal) => ReturnType<NonNullable<Options['canUseTool']>>
+  /** Asks for a command in a folder, which Claude gives only to the hooks that it runs before it asks. */
+  askIn: (cwd: string, command: string) => ReturnType<NonNullable<Options['canUseTool']>>
 }
 
 type FakeSdkOptions = {
@@ -119,7 +121,20 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       result: (fields = {}) =>
         send({ type: 'result', subtype: 'success', is_error: false, result: '', ...fields }),
       ask: (tool, input, signal = new AbortController().signal) =>
-        options.canUseTool!(tool, input, { signal, toolUseID: 't', requestId: 'r' })
+        options.canUseTool!(tool, input, { signal, toolUseID: 't', requestId: 'r' }),
+      askIn: async (cwd, command) => {
+        const { signal } = new AbortController()
+        const toolUseID = `in ${cwd}`
+        const call = { tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseID }
+        const session = { session_id: 'claude-session', transcript_path: '', cwd }
+        for (const { matcher, hooks } of options.hooks?.PreToolUse ?? []) {
+          expect(matcher).toBe('Bash')
+          for (const hook of hooks) {
+            expect(await hook({ hook_event_name: 'PreToolUse', ...session, ...call }, toolUseID, { signal })).toEqual({})
+          }
+        }
+        return options.canUseTool!('Bash', { command }, { signal, toolUseID, requestId: 'r' })
+      }
     }
     void (async () => {
       for await (const message of prompt) {
@@ -631,12 +646,36 @@ describe('createClaudeAdapter', () => {
     }
     expect(subjects).toEqual([
       // A field cannot pretend to be another one with a line break.
-      { kind: 'command', text: command, rest: 'description: "Clean\\nrun_in_background: false"\nrun_in_background: true' },
+      {
+        kind: 'command',
+        text: command,
+        rest: 'description: "Clean\\nrun_in_background: false"\nrun_in_background: true',
+        // Claude did not say in which folder it runs.
+        cut: true
+      },
       { kind: 'edit', text: '/runs/1/a.ts', rest: 'old_string: one\nnew_string: two' },
       // The detail is cut, and says so.
       undefined,
       undefined
     ])
+    await waitFor('session.ended')
+  })
+
+  it('tells the same command in another folder apart', async () => {
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.askIn('/w/a', 'rm -rf dist')
+        await turn.askIn('/w/b', 'rm -rf dist')
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    for (const [index, folder] of ['/w/a', '/w/b'].entries()) {
+      const { requestId, detail, subject } = await waitFor('permission', index + 1)
+      expect(detail).toBe(`rm -rf dist\nin ${folder}`)
+      expect(subject).toEqual({ kind: 'command', text: 'rm -rf dist', rest: `in ${folder}` })
+      host.answerPermission(sessionId, requestId, 'allow')
+    }
     await waitFor('session.ended')
   })
 

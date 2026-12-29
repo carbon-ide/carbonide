@@ -2,6 +2,7 @@ import { randomUUID, type UUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import type {
   CanUseTool,
+  HookCallback,
   Options,
   PermissionMode as ClaudePermissionMode,
   PermissionResult,
@@ -228,11 +229,12 @@ function cutFields(input: Record<string, unknown>): string[] {
   return names
 }
 
-function permissionDetail(input: string, options: Parameters<CanUseTool>[2]): string {
+function permissionDetail(input: string, options: Parameters<CanUseTool>[2], cwd?: string): string {
   const lines = [
     options.title,
     options.description,
     input,
+    cwd && `in ${cwd}`,
     options.blockedPath,
     options.decisionReason,
     options.autoModeUnchecked ? 'The automatic safety check did not run for this call.' : undefined
@@ -253,7 +255,8 @@ const SUBJECTS: Record<string, { kind: PermissionSubject['kind']; field: string 
 function permissionSubject(
   tool: string,
   input: Record<string, unknown>,
-  options: Parameters<CanUseTool>[2]
+  options: Parameters<CanUseTool>[2],
+  cwd?: string
 ): PermissionSubject | null {
   const { kind, field } = (Object.hasOwn(SUBJECTS, tool) && SUBJECTS[tool]) || {}
   const text = field === undefined ? undefined : input[field]
@@ -264,7 +267,9 @@ function permissionSubject(
     .filter(([name]) => name !== field)
     // A text with more than one line stays in quotes, so it cannot look like a field of its own.
     .map(([name, value]) => `${name}: ${typeof value === 'string' && !/[\r\n]/.test(value) ? value : JSON.stringify(value)}`)
-  return { kind, text, rest: permissionDetail(others.join('\n'), options) }
+  const rest = permissionDetail(others.join('\n'), options, cwd)
+  // The same command can do something else in another folder, so without the folder it cannot be always allowed.
+  return { kind, text, rest, ...(kind === 'command' && !cwd ? { cut: true } : {}) }
 }
 
 type ClaudeQuestion = { question: string; options: AdapterQuestionOption[]; multiSelect: boolean }
@@ -673,6 +678,15 @@ export function createClaudeAdapter(
       return { behavior: 'allow', updatedInput: { ...toolInput, answers } }
     }
 
+    /** Where each command runs, by call id. Claude's shell keeps its folder between calls, and only a hook gets it. */
+    const commandFolders = new Map<string, string>()
+    const noteFolder: HookCallback = async (hook) => {
+      if (hook.hook_event_name === 'PreToolUse') {
+        commandFolders.set(hook.tool_use_id, hook.cwd)
+      }
+      return {}
+    }
+
     const canUseTool: CanUseTool = async (tool, toolInput, request) => {
       if (tool === 'AskUserQuestion') {
         return askQuestions(toolInput, request.signal)
@@ -681,7 +695,8 @@ export function createClaudeAdapter(
         return { behavior: 'allow', updatedInput: toolInput }
       }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
-      const subject = permissionSubject(tool, toolInput, request)
+      const folder = commandFolders.get(request.toolUseID)
+      const subject = permissionSubject(tool, toolInput, request, folder)
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
           emit({ type: 'plan', sessionId, explanation: plan, steps: [] })
@@ -691,7 +706,7 @@ export function createClaudeAdapter(
           sessionId,
           requestId,
           tool,
-          detail: plan ?? permissionDetail(inputDetail(toolInput), request),
+          detail: plan ?? permissionDetail(inputDetail(toolInput), request, folder),
           ...(subject ? { subject } : {}),
           ...(request.agentID ? { subagent: subagents.get(request.agentID) ?? 'Subagent' } : {})
         })
@@ -730,6 +745,7 @@ export function createClaudeAdapter(
         ...(Object.keys(settings).length > 0 ? { settings } : {}),
         ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
+        hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noteFolder] }] },
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
         forwardSubagentText: true,
