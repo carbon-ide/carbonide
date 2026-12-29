@@ -124,21 +124,30 @@ export function diffLines(diff: string | null): ChangedLines | null {
 /** The colors of a terminal. */
 const COLORS = /\u001b\[[\d;]*m/g
 
+/** Vitest and Jest count a file that did not load only here, and Vitest an error outside of the tests. */
+const OTHER_FAILURES = /^\s*(?:Test (?:Files|Suites):?\s.*\b[1-9]\d* failed\b|Errors\s+[1-9]\d* errors?\b)/
+
 /** The last line of Vitest, Jest and pytest. Several of them are several runs, and no one of them says it all. */
 function testResult(output: string): string | null {
-  const summaries = output
-    .replace(COLORS, '')
-    .split('\n')
-    .flatMap((line) => /^\s*Tests:?\s+(.*\b(?:passed|failed)\b.*)$/.exec(line)?.[1] ?? /^=+ (.*\b(?:passed|failed)\b.*) in [\d.:]+/.exec(line)?.[1] ?? [])
+  const lines = output.replace(COLORS, '').split('\n')
+  const summaries = lines.flatMap(
+    (line) =>
+      /^\s*Tests:?\s+(.*\b(?:passed|failed)\b.*)$/.exec(line)?.[1] ??
+      /^=+ (.*\b(?:passed|failed|errors?)\b.*) in [\d.:]+/.exec(line)?.[1] ??
+      []
+  )
   const [summary] = summaries
   if (summary === undefined || summaries.length > 1) {
     return null
   }
-  const countOf = (word: string): string | null => {
-    const count = new RegExp(`(\\d+) ${word}\\b`).exec(summary)?.[1]
-    return count && count !== '0' ? `${count} ${word}` : null
+  const countOf = (word: string): string | null =>
+    new RegExp(`\\b[1-9]\\d* ${word}\\b`).exec(summary)?.[0] ?? null
+  const failures = [countOf('failed'), countOf('errors?')].filter(Boolean)
+  // Only the passed tests would look like a run without a problem.
+  if (failures.length === 0 && lines.some((line) => OTHER_FAILURES.test(line))) {
+    return null
   }
-  return [countOf('failed'), countOf('passed')].filter(Boolean).join(', ') || null
+  return [...failures, countOf('passed')].filter(Boolean).join(', ') || null
 }
 
 function searchResult(output: string): string | null {

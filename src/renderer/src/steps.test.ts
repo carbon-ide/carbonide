@@ -49,6 +49,14 @@ describe('a step of the agent', () => {
     ['\u001b[2m      Tests \u001b[22m \u001b[31m1 failed\u001b[39m | \u001b[32m11 passed\u001b[39m (12)', '1 failed, 11 passed'],
     ['Tests:       1 failed, 11 passed, 12 total', '1 failed, 11 passed'],
     ['===== 3 passed, 1 warning in 0.12s =====', '3 passed'],
+    ['=== 3 passed, 2 errors in 0.40s ===', '2 errors, 3 passed'],
+    ['=== 1 failed, 3 passed, 1 error in 0.40s ===', '1 failed, 1 error, 3 passed'],
+    ['=== 1 error in 0.40s ===', '1 error'],
+    // A file did not load, so the tests in it are not counted.
+    [' Test Files  1 failed | 1 passed (2)\n      Tests  3 passed (3)', null],
+    ['Test Suites: 1 failed, 1 passed, 2 total\nTests:       3 passed, 3 total', null],
+    [' Test Files  1 passed (1)\n      Tests  3 passed (3)\n     Errors  1 error', null],
+    [' Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 3 passed (4)', '1 failed, 3 passed'],
     ['Tests  2 passed (2)\nTests  3 passed (3)', null],
     ['…Tests  12 passed (12)', null],
     ['All good', null]
