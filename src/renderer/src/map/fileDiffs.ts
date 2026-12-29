@@ -11,8 +11,8 @@ export type DiffRow = {
   parts: CodePart[]
 }
 
-/** `rows` is empty while `text` says why there are none. */
-export type FileDiff = { rows: DiffRow[]; text: string | null }
+/** `rows` is empty while `text` says why there are none. `reviewId` is the review that was known when it was read. */
+export type FileDiff = { rows: DiffRow[]; text: string | null; reviewId?: string }
 
 export const LOADING_DIFF: FileDiff = { rows: [], text: 'Loading the changes.' }
 
@@ -35,7 +35,7 @@ export function diffRows(file: DiffFile): DiffRow[] {
   })
 }
 
-export type WantedDiff = { path: string; runId: string }
+export type WantedDiff = { path: string; runId: string; reviewId?: string }
 
 export function diffKey({ path, runId }: WantedDiff): string {
   return `${runId}\n${path}`
@@ -85,9 +85,9 @@ export function useFileDiffs(
       const file = result.ok ? result.files[0] : undefined
       const rows = file ? diffRows(file) : []
       const text = !result.ok ? result.error : rows.length > 0 ? null : (file?.note ?? 'No line changed.')
-      setDiffs((current) => new Map(current).set(key, { rows, text }))
+      setDiffs((current) => new Map(current).set(key, { rows, text, reviewId: one.reviewId }))
       if (state.again) {
-        await read(one)
+        await read(latest.current.find((other) => diffKey(other) === key) ?? one)
       }
     }
     for (const one of latest.current) {

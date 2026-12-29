@@ -134,6 +134,10 @@ function OpenChange({ path, change }: { path: string; change: ChangedFile }): Re
   const { changes, diffs, onNextRun, project, review } = useMap()
   const run = review.runs.find(({ id }) => id === change.runId)
   const diff = diffs.get(diffKey({ path, runId: change.runId })) ?? LOADING_DIFF
+  /** After a new review, Accept waits until the card shows the edits of that review. */
+  const isShown = diff !== LOADING_DIFF && diff.reviewId === change.reviewId
+  /** The host then goes on with its own copies of the edits, but the diff is read from the isolated copy. */
+  const resumesAccept = run?.acceptStarted === true && !run.acceptUnreadable
   const all = changes.get(path) ?? []
   const choices = run && runChoices(run, review.canAccept)
   const count = run?.changes.length ?? 1
@@ -158,6 +162,11 @@ function OpenChange({ path, change }: { path: string; change: ChangedFile }): Re
         ) : null}
         {error ? <RunErrorText text={error.text} onHide={() => review.onHideError(change.runId)} /> : null}
         {run?.warning ? <p className="product-shell__run-warning">{run.warning}</p> : null}
+        {resumesAccept ? (
+          <p className="map-diff__text">
+            Accept finishes with the edits that were reviewed when it started. Later edits can show here, but are not applied.
+          </p>
+        ) : null}
         {diff.text ? <p className="map-diff__text">{diff.text}</p> : <DiffRows rows={diff.rows} />}
       </div>
       <div className="map-card__foot">
@@ -178,7 +187,7 @@ function OpenChange({ path, change }: { path: string; change: ChangedFile }): Re
               <Button
                 kind="primary"
                 size="small"
-                disabled={isBusy}
+                disabled={isBusy || !isShown}
                 aria-label={label('Accept')}
                 onClick={() => review.onAction(run, 'accept')}
               >

@@ -260,7 +260,7 @@ function GraphCanvasInner({
     () =>
       [...openPaths].flatMap((path) => {
         const change = runOf(path)
-        return change ? [{ path, runId: change.runId }] : []
+        return change ? [{ path, runId: change.runId, reviewId: change.reviewId }] : []
       }),
     [openPaths, runOf]
   )

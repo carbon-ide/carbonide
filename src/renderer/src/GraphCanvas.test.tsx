@@ -233,6 +233,36 @@ describe('a changed file on the map', () => {
     expect(screen.getByRole('button', { name: 'Discard' })).toBeEnabled()
   })
 
+  it('holds back Accept after a new review until its edits are shown', async () => {
+    const api = workspace()
+    const run = runOf('run-1', [GREET], { reviewId: 'first' })
+    const accept = (): HTMLElement => screen.getByRole('button', { name: 'Accept' })
+    const { rerender } = render(canvas({ workspace: api }, [run]))
+    await waitFor(() => expect(accept()).toBeEnabled())
+
+    const answers: Array<() => void> = []
+    const answer = api.diff.getMockImplementation()!
+    api.diff.mockImplementation(async (request) => {
+      await new Promise<void>((resolve) => answers.push(resolve))
+      return answer(request)
+    })
+    // The second review comes while the edits of the first one are still read again.
+    rerender(canvas({ workspace: api }, [{ ...run }]))
+    expect(accept()).toBeEnabled()
+    rerender(canvas({ workspace: api }, [{ ...run, reviewId: 'second' }]))
+    expect(accept()).toBeDisabled()
+    await act(async () => answers[0]!())
+    expect(accept()).toBeDisabled()
+    await waitFor(() => expect(answers).toHaveLength(2))
+    await act(async () => answers[1]!())
+    await waitFor(() => expect(accept()).toBeEnabled())
+  })
+
+  it('says which edits an unfinished Accept goes on with', () => {
+    render(canvas({}, [runOf('run-1', [GREET], { acceptStarted: true, warning: 'Accept is not finished.' })]))
+    expect(article(GREET)).toHaveTextContent('Accept finishes with the edits that were reviewed when it started.')
+  })
+
   it('says that Accept takes the whole run when it has more files', () => {
     render(canvas({}, [runOf('run-1', [GREET, 'app/page.tsx'])]))
     const accept = screen.getAllByRole('button', { name: 'Accept all 2 files of Run run-1' })
