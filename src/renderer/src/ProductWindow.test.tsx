@@ -3649,6 +3649,37 @@ describe('ProductWindow', () => {
     })
   })
 
+  it('goes to the search from the palette, and opens a result at its line', async () => {
+    stubApi()
+    const { search, workspace } = window.carbonide
+    search.find = vi.fn().mockResolvedValue({
+      ok: true,
+      files: [{ path: 'lib/greet.ts', lines: [{ line: 14, text: 'line 14', cut: false, marks: [[0, 4]] }] }],
+      more: false,
+      tooLarge: 0
+    })
+    const text = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n')
+    workspace.read = vi.fn(async ({ path }) => ({ ok: true as const, file: { path, kind: 'text' as const, note: null, text } }))
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+    await screen.findByRole('button', { name: 'Pages' })
+    await user.keyboard('{Control>}k{/Control}Go to search{Enter}')
+    expect(screen.getByRole('searchbox', { name: 'Search the project' })).toHaveFocus()
+    expect(screen.getByRole('tab', { name: 'Search' })).toHaveAttribute('aria-selected', 'true')
+
+    await user.keyboard('line')
+    await user.click(await screen.findByRole('treeitem', { name: /^Line 14:/ }))
+    expect(search.find).toHaveBeenLastCalledWith({
+      root: '/tmp/mini-next',
+      text: 'line',
+      matchCase: false,
+      wholeWord: false
+    })
+    const code = await screen.findByRole('listbox', { name: 'Lines of lib/greet.ts' })
+    expect(within(code).getByRole('option', { selected: true })).toHaveAttribute('aria-posinset', '14')
+  })
+
   describe('after an accept', () => {
     const run = {
       id: 'run-1',

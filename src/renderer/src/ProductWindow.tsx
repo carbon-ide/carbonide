@@ -32,6 +32,7 @@ import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import { projectFiles, withChanged } from './map/files'
 import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
 import type { RunAction, RunControls } from './runRules'
+import { SearchPanel } from './search/SearchPanel'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
@@ -68,7 +69,7 @@ import {
   type ConsoleTab
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
-import { ChatIcon, FolderIcon, FolderOpenIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
+import { ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -99,7 +100,7 @@ const themeTab = (id: string): string => `${THEME_TAB}${id}`
 /** The theme that a tab edits, or null for another tab. */
 const themeOf = (tab: string): string | null => (tab.startsWith(THEME_TAB) ? tab.slice(THEME_TAB.length) : null)
 
-type SidebarTab = 'files' | 'threads'
+type SidebarTab = 'files' | 'threads' | 'search'
 
 /**
  * `listed` is the run in the list at the moment the error arrived, if it was there. `discardToken` comes with a text
@@ -144,6 +145,8 @@ export function ProductWindow(): ReactElement {
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [branch, setBranch] = useState<string | null>(null)
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
+  /** A new count moves the focus into the view of the sidebar that a command asked for. */
+  const [sidebarFocus, setSidebarFocus] = useState<{ tab: SidebarTab; count: number }>({ tab: 'files', count: 0 })
   const [bottomTab, setBottomTab] = useState<ConsoleTab>('terminal')
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
@@ -160,7 +163,7 @@ export function ProductWindow(): ReactElement {
   const [fileVersions, setFileVersions] = useState<Record<string, string | null>>({})
   /** The file that takes the focus. */
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
-  /** The line that a test failed at. It stays the same object until another one is chosen. */
+  /** The line that a test failed at, or that a search found. It stays the same object until another one is chosen. */
   const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
@@ -495,12 +498,15 @@ export function ProductWindow(): ReactElement {
     (path: string, runId: string | null): void => setFileVersions((current) => ({ ...current, [path]: runId })),
     []
   )
-  /** Tests run in the project, so the file opens in that version and not in the one of a run. */
-  const openTest = (path: string, line: number | null): void => {
-    chooseVersion(path, null)
-    setLineTarget(line === null ? null : { path, line })
-    openFile(path)
-  }
+  /** Tests and the search read the project, so the file opens in that version and not in the one of a run. */
+  const openLine = useCallback(
+    (path: string, line: number | null): void => {
+      chooseVersion(path, null)
+      setLineTarget(line === null ? null : { path, line })
+      openFile(path)
+    },
+    [chooseVersion, openFile]
+  )
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
     setMapTarget({ path })
@@ -1059,8 +1065,10 @@ export function ProductWindow(): ReactElement {
   const keys = chatKeys(settings.composer)
   const showSidebar = (tab: SidebarTab): void => {
     setSidebarTab(tab)
+    setSidebarFocus(({ count }) => ({ tab, count: count + 1 }))
     openPanel('left', true)
   }
+  const focusOf = (tab: SidebarTab): number => (sidebarFocus.tab === tab ? sidebarFocus.count : 0)
 
   // The arrow keys of the palette follow this order, so the commands of a group stay together.
   const projectCommands: Command[] = [
@@ -1206,6 +1214,14 @@ export function ProductWindow(): ReactElement {
       menu: 'View',
       disabled: starting,
       run: () => showSidebar('threads')
+    },
+    {
+      id: 'search',
+      title: 'Go to search',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('search')
     },
     ...EDIT_COMMANDS.map(({ action, title, shortcut }) => ({
       id: `edit:${action}`,
@@ -1541,7 +1557,7 @@ export function ProductWindow(): ReactElement {
             className="sidebar"
             label="Sidebar views"
             value={sidebarTab}
-            onValueChange={(tab) => setSidebarTab(tab === 'threads' ? 'threads' : 'files')}
+            onValueChange={(tab) => setSidebarTab(tab as SidebarTab)}
             keepPanels
             items={[
               {
@@ -1576,6 +1592,23 @@ export function ProductWindow(): ReactElement {
                     notice={pushLine}
                     onOpen={showChat}
                   />
+                )
+              },
+              {
+                id: 'search',
+                label: 'Search',
+                icon: <MagnifyingGlassIcon size={16} />,
+                iconOnly: true,
+                panel: projectRoot ? (
+                  <SearchPanel
+                    key={projectRoot}
+                    api={api?.search}
+                    root={projectRoot}
+                    focusToken={focusOf('search')}
+                    onOpen={openLine}
+                  />
+                ) : (
+                  <p className="sidebar__empty">Open a project to search its files.</p>
                 )
               }
             ]}
@@ -1650,7 +1683,7 @@ export function ProductWindow(): ReactElement {
                 )
               }}
               tests={{
-                panel: <TestsPanel tests={tests} onOpen={openTest} onAddToChat={manager ? fileActions.onAsk : undefined} />,
+                panel: <TestsPanel tests={tests} onOpen={openLine} onAddToChat={manager ? fileActions.onAsk : undefined} />,
                 ...testsMark(tests.run)
               }}
               onClear={() => setLines([])}

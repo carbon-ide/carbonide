@@ -68,7 +68,7 @@ describe('the lines with a match', () => {
   it('show the part around the first match, with every match in it', () => {
     expect(matchingLines('\t  const a = a\n', query('a'))).toEqual([{ line: 1, text: 'const a = a', cut: false, marks: [[6, 7], [10, 11]] }])
     const [long] = matchingLines(`${'x'.repeat(5000)}needle${'y'.repeat(5000)}needle`, query('needle'))
-    expect(long).toMatchObject({ line: 1, cut: true, marks: [[12, 18]] })
+    expect(long).toMatchObject({ line: 1, cut: true, marks: [[8, 14]] })
     expect(long?.text).toHaveLength(200)
     // The space in front of a line can be the match itself.
     expect(matchingLines('    a', query('  '))[0]).toMatchObject({ text: '    a', marks: [[0, 2], [2, 4]] })

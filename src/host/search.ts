@@ -16,7 +16,7 @@ const TURN_MS = 8
 /** A longer line, as in a file made by a tool, is cut around the first match. */
 const MAX_PREVIEW = 200
 /** Few enough that the match is on screen in a narrow sidebar. */
-const BEFORE_MATCH = 12
+const BEFORE_MATCH = 8
 
 const WORD = '[\\p{L}\\p{M}\\p{N}_]'
 

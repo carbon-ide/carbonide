@@ -3890,6 +3890,77 @@ body,
   color: var(--color-needs-you);
 }
 
+.files-panel__folder {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.search-panel__form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  padding: 0 3px 4px;
+}
+
+/* In a narrow sidebar the options go below the field, so the text stays readable. */
+.search-panel__form .ui-search {
+  flex: 1 1 150px;
+  width: auto;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.search-panel__options {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.search-panel__options .ui-icon-button {
+  font-family: var(--font-ui);
+  font-size: 12px;
+}
+
+.search-panel__status {
+  padding: 0 8px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.search-panel__status p {
+  margin: 0 0 4px;
+}
+
+/* There can be many rows, and the ones that are not on screen need no layout. */
+.search-panel .ui-tree__row {
+  content-visibility: auto;
+  contain-intrinsic-height: 25px;
+}
+
+.search-panel .ui-tree-item--file {
+  padding: 0 4px;
+}
+
+.search-panel .ui-tree-item--file .ui-tree-item__caret {
+  display: none;
+}
+
+.search-panel .ui-tree-item--file .ui-tree-item__label {
+  font-size: 11px;
+  white-space: pre;
+}
+
+.search-panel__number {
+  opacity: 0.8;
+}
+
+.search-panel mark {
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--color-needs-you) 25%, transparent);
+  color: var(--color-text);
+}
+
 .files-panel__dot,
 .status-bar__attention:not(:empty)::before {
   display: inline-block;
