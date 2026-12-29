@@ -58,7 +58,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
-    terminals: { root: () => null, running: async () => [], closeAll: async () => undefined },
+    terminals: { root: () => null, running: async () => [], hold: () => () => undefined, closeAll: async () => undefined },
     onUnsavedTheme: () => undefined,
     newProjects: createNewProjects({ userDataDir: dir, home: dir, samplePath: join(dir, 'sample') }),
     themes: {
@@ -167,7 +167,12 @@ describe('openProjectPath', () => {
     const openProject = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
     const context = contextFor(dir, openProject)
     const closeAll = vi.fn(async () => undefined)
-    context.terminals = { root: () => '/tmp/mini-next', running: async () => ['npm run dev'], closeAll }
+    context.terminals = {
+      root: () => '/tmp/mini-next',
+      running: async () => ['npm run dev'],
+      hold: () => () => undefined,
+      closeAll
+    }
     vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
     await expect(openProjectPath(context, '/tmp/other')).resolves.toEqual({ ok: false, canceled: true })
     expect(openProject).not.toHaveBeenCalled()
@@ -184,6 +189,34 @@ describe('openProjectPath', () => {
     await openProjectPath(context, '/tmp/mini-next')
     expect(dialog.showMessageBox).not.toHaveBeenCalled()
     vi.mocked(dialog.showMessageBox).mockReset()
+  })
+
+  it('holds the terminals from before the question until the project has changed or stays', async () => {
+    const steps: string[] = []
+    const openProject = vi.fn(async () => {
+      steps.push('open')
+      return { ok: true as const, root: '/tmp/other', folder: { ino: '1', birthtime: '1' } }
+    })
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), openProject)
+    context.terminals = {
+      root: () => '/tmp/mini-next',
+      running: async () => {
+        steps.push('look')
+        return []
+      },
+      hold: (root) => {
+        steps.push(`hold ${root}`)
+        return () => void steps.push('release')
+      },
+      closeAll: async () => void steps.push('close')
+    }
+    await openProjectPath(context, '/tmp/other')
+    expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'open', 'close', 'release'])
+
+    steps.length = 0
+    openProject.mockRejectedValueOnce(new Error('Host request timed out'))
+    await openProjectPath(context, '/tmp/other')
+    expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'release'])
   })
 
   it('still reports a successful open when settings cannot be saved', async () => {

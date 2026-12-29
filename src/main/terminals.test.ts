@@ -1,3 +1,4 @@
+import { spawn as spawnProcess } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -5,6 +6,27 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MAX_TERMINALS, type TerminalEvent } from '../shared/terminal'
 import { listPrograms } from './terminal-programs'
 import { createTerminals, type Spawn, type Terminals } from './terminals'
+
+/** While it is set, no program can be ended, as with one that belongs to another user. */
+const stuck = vi.hoisted(() => ({ on: false }))
+
+vi.mock('../host/process-tree', async (original) => {
+  const actual = await original<typeof import('../host/process-tree')>()
+  const processTree: typeof actual.processTree = (target) => {
+    const tree = actual.processTree(target)
+    return {
+      ...tree,
+      end: async (...args) => {
+        if (stuck.on) {
+          await tree.remember()
+          return 'running'
+        }
+        return tree.end(...args)
+      }
+    }
+  }
+  return { ...actual, processTree }
+})
 
 const SIZE = { cols: 80, rows: 24 }
 const WAIT = { timeout: 15_000, interval: 50 }
@@ -28,6 +50,7 @@ beforeEach(() => {
 })
 
 afterEach(async () => {
+  stuck.on = false
   await terminals.closeAll()
   rmSync(folder, { recursive: true, force: true })
 })
@@ -179,6 +202,68 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     await vi.waitFor(() => expect(alive(left)).toBe(false), WAIT)
     expect(await terminals.running()).toEqual([])
     expect(terminals.count()).toBe(0)
+  })
+
+  it('keeps a program that did not end with its terminal, and tries again with the next close', async () => {
+    const onNotice = vi.fn()
+    create({ onNotice })
+    const id = await open()
+    const job = Number(await run(id, "(trap '' HUP; exec sleep 307) & echo \"job:$!:\"", /job:(\d+):/))
+    stuck.on = true
+    expect(await terminals.close(id, true)).toEqual({
+      closed: true,
+      left: expect.arrayContaining([`sleep (${job})`])
+    })
+    expect(onNotice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(`sleep (${job})`))
+    expect(terminals.count()).toBe(1)
+    expect(terminals.root()).toBe(folder)
+    await vi.waitFor(async () => expect(await terminals.running()).toEqual(['sleep']), WAIT)
+    await terminals.closeAll()
+    expect(terminals.count()).toBe(1)
+
+    stuck.on = false
+    await terminals.closeAll()
+    expect(alive(job)).toBe(false)
+    expect(terminals.count()).toBe(0)
+  })
+
+  it('never ends what belongs to a later process with the number of the shell', async () => {
+    const other = spawnProcess('sleep', ['308'], { stdio: 'ignore' })
+    try {
+      let shell = 0
+      create({
+        list: async () =>
+          (await listPrograms())?.map((program) =>
+            program.pid === shell
+              ? { ...program, started: 'later' }
+              : program.pid === other.pid && shell > 0
+                ? { ...program, parent: shell }
+                : program
+          ) ?? null
+      })
+      const id = await open()
+      shell = Number(await run(id, 'echo "shell:$$:"', /shell:(\d+):/))
+      expect(await terminals.close(id, false)).toMatchObject({ closed: false })
+      expect(await terminals.close(id, true)).toEqual({ closed: true, left: [] })
+      expect(other.exitCode ?? other.signalCode).toBeNull()
+      expect(alive(other.pid ?? 0)).toBe(true)
+    } finally {
+      other.kill()
+    }
+  })
+
+  it('keeps what is typed in a held terminal until it is let go', async () => {
+    create()
+    const id = await open()
+    await run(id, 'echo "ready $((1 + 1))"', /ready 2/)
+    const [release, releaseOther] = [terminals.hold(folder), terminals.hold(folder)]
+    expect(terminals.write(id, 'echo "held ')).toBe(true)
+    expect(terminals.write(id, '$((3 + 4))"\r')).toBe(true)
+    release()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(outputOf(id)).not.toContain('held')
+    releaseOther()
+    await vi.waitFor(() => expect(outputOf(id)).toContain('held 7'), WAIT)
   })
 
   it('closes a shell that only waits without a question', async () => {

@@ -199,7 +199,10 @@ export function programsLeft(all: Program[], shell: number, known: Program[], ju
   const below = childrenOf(all, roots)
   return all.filter(
     (program) =>
-      program.pid !== shell && !HELPERS.test(plainName(program.name)) && (roots.has(program.pid) || below.includes(program))
+      // The shell itself is only one of them when it is known to have refused to end.
+      (program.pid !== shell || alive.includes(program)) &&
+      !HELPERS.test(plainName(program.name)) &&
+      (roots.has(program.pid) || below.includes(program))
   )
 }
 

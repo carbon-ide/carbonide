@@ -45,9 +45,14 @@ export type Terminals = {
   resize: (id: string, size: TerminalSize) => boolean
   shown: (id: string, characters: number) => boolean
   close: (id: string, force: boolean) => Promise<TerminalClose>
-  /** Also counts a shell that has ended and left programs in the background. */
+  /**
+   * Keeps what is typed in the terminals of this project until the given function is called, so that no new program
+   * starts between a question about closing them and the close. The text is lost with a terminal that closes.
+   */
+  hold: (root: string) => () => void
+  /** Also counts a closed terminal, or a shell that has ended, while programs of it still run. */
   count: () => number
-  /** The folder of the terminals that `count` has. They all belong to one project. */
+  /** The folder of the newest terminal that `count` has. Only programs that did not end can be of an earlier project. */
   root: () => string | null
   /** The programs that run in any terminal. */
   running: () => Promise<string[]>
@@ -74,10 +79,38 @@ type Session = {
   behind: number
   paused: boolean
   closing?: Promise<TerminalClose>
+  /** Set when the shell ended by itself. */
+  leftover?: Leftover
+  /** What was typed while the terminal was held. */
+  typed: string
 }
 
-/** The programs that a shell left in the background when it ended. */
-type Leftover = { root: string; shell: number; programs: Program[]; ending?: Promise<void> }
+/** The programs that a shell left in the background when it ended, or that did not end when their terminal was closed. */
+type Leftover = {
+  root: string
+  shell: number
+  programs: Program[]
+  /** The first list after the shell ended. No other list may change the programs before it. */
+  first?: Promise<void>
+  ending?: Promise<string[]>
+}
+
+const UNSEEN = 'A program that Carbonide cannot see'
+
+/**
+ * Whether the list surely has the shell of this terminal. Once the shell has ended, its number can belong to a program
+ * that has nothing to do with the terminal.
+ */
+function hasShell(all: Program[], { pty, started, endedAt }: Session): boolean {
+  if (endedAt !== undefined) {
+    return false
+  }
+  // Windows keeps the number of the shell in use for as long as its console is open.
+  return (
+    process.platform === 'win32' ||
+    (started !== undefined && all.some((program) => program.pid === pty.pid && program.started === started))
+  )
+}
 
 /** Loaded on the first use, so that Carbonide still starts when the package for this system is missing. */
 async function loadSpawn(): Promise<Spawn> {
@@ -99,6 +132,7 @@ export function createTerminals(options: {
   const leftovers = new Set<Leftover>()
   /** Terminals that are being started, so the limit also counts those. */
   const starting = new Set<{ root: string; canceled: boolean }>()
+  const holds = new Set<{ root: string }>()
   let timesClosed = 0
   let lookTimer: NodeJS.Timeout | undefined
   let looking = false
@@ -128,9 +162,12 @@ export function createTerminals(options: {
       return
     }
     for (const session of sessions.values()) {
+      if (!hasShell(all, session)) {
+        continue
+      }
       session.programs = startedPrograms(all, session.pty.pid, session.shell.names)
       const program = namesOf(session.programs)[0] ?? null
-      if (session.endedAt === undefined && program !== session.program) {
+      if (program !== session.program) {
         session.program = program
         onEvent({ type: 'program', id: session.id, program })
       }
@@ -160,8 +197,16 @@ export function createTerminals(options: {
     lookTimer.unref()
   }
 
+  function updateLeftovers(all: Program[] | null): void {
+    leftovers.forEach((leftover) => {
+      if (!leftover.first && !leftover.ending) {
+        updateLeftover(leftover, all)
+      }
+    })
+  }
+
   function updateLeftover(leftover: Leftover, all: Program[] | null, justEnded = false): void {
-    if (!all || leftover.ending) {
+    if (!all) {
       return
     }
     leftover.programs = programsLeft(all, leftover.shell, leftover.programs, justEnded)
@@ -222,7 +267,8 @@ export function createTerminals(options: {
       program: null,
       waiting: '',
       behind: 0,
-      paused: false
+      paused: false,
+      typed: ''
     }
     sessions.set(session.id, session)
     if (process.platform !== 'win32') {
@@ -242,8 +288,12 @@ export function createTerminals(options: {
       if (!session.closing) {
         sessions.delete(session.id)
         const leftover: Leftover = { root, shell: pty.pid, programs: session.programs }
+        session.leftover = leftover
         leftovers.add(leftover)
-        void list().then((all) => updateLeftover(leftover, all, true))
+        leftover.first = list().then((all) => {
+          leftover.first = undefined
+          updateLeftover(leftover, all, true)
+        })
       }
       // The code is 0 after a signal too. A shell that was closed on purpose ended as it should, and any other failed.
       const code = signal ? 128 + signal : exitCode
@@ -263,23 +313,48 @@ export function createTerminals(options: {
     }
   }
 
-  /** Ends the programs of the tree, and gives those that could not be stopped. */
-  async function endTree(tree: ProcessTree): Promise<string[]> {
-    const result = await tree.end(END_TIMEOUT_MS)
-    const left = result === 'gone' ? [] : tree.shown().map(({ name, pid }) => `${name || 'A program'} (${pid})`)
-    if (left.length > 0) {
-      onNotice?.(`These programs of a closed terminal could not be stopped: ${left.join(', ')}.`)
+  /**
+   * Ends the programs of the tree, and gives those that could not be stopped. These stay known as `leftover`, so the
+   * next close asks about them and tries again.
+   */
+  async function endTree(tree: ProcessTree, leftover: Leftover): Promise<string[]> {
+    if ((await tree.end(END_TIMEOUT_MS)) === 'gone') {
+      leftovers.delete(leftover)
+      return []
     }
+    // Empty when no list could be made. Then what was known before still counts.
+    const found = tree.left().flatMap(({ pid, started }): Program[] => {
+      const known = leftover.programs.find((program) => program.pid === pid && program.started === started)
+      const unnamed = { pid, parent: 0, name: '', started: started ?? '', tty: null, foreground: null }
+      return started === undefined ? [] : [known ?? unnamed]
+    })
+    if (found.length > 0) {
+      leftover.programs = found
+    }
+    leftovers.add(leftover)
+    updateLeftover(leftover, await list())
+    leftover.ending = undefined
+    if (!leftovers.has(leftover)) {
+      return []
+    }
+    const names = namesOf(leftover.programs)
+    const left = names.length > 0 ? names.map((name, at) => `${name} (${leftover.programs[at]?.pid})`) : [UNSEEN]
+    onNotice?.(`These programs of a closed terminal could not be stopped: ${left.join(', ')}.`)
     return left
   }
 
-  async function endLeftover(leftover: Leftover): Promise<void> {
-    await endTree(processTree(() => ({ roots: leftover.programs.map(asRoot), tags: [] })))
-    leftovers.delete(leftover)
+  async function endLeftover(leftover: Leftover): Promise<string[]> {
+    await leftover.first
+    if (!leftovers.has(leftover)) {
+      return []
+    }
+    return endTree(processTree(() => ({ roots: leftover.programs.map(asRoot), tags: [] })), leftover)
   }
 
   async function end(session: Session, all: Program[] | null): Promise<TerminalClose> {
-    const below = all ? programsBelow(all, session.pty.pid).map(asRoot) : []
+    const { root, pty } = session
+    const known = all && hasShell(all, session) ? programsBelow(all, pty.pid) : []
+    const below = known.map(asRoot)
     const tree = processTree(() => ({ roots: [rootOf(session), ...below], tags: [] }))
     if (process.platform !== 'win32') {
       // Programs that start others are found now, while each still has its parent.
@@ -291,7 +366,8 @@ export function createTerminals(options: {
         // It is gone already.
       }
     }
-    const left = await endTree(tree)
+    const programs = known.length > 0 ? known : session.programs
+    const left = await endTree(tree, { root, shell: pty.pid, programs })
     if (process.platform === 'win32') {
       try {
         session.pty.kill()
@@ -308,8 +384,10 @@ export function createTerminals(options: {
   function runningIn(all: Program[] | null, of: Session[]): string[] {
     return of
       .filter(({ endedAt }) => endedAt === undefined)
-      .flatMap(({ pty, shell, program }) =>
-        all ? runningPrograms(all, pty.pid, shell.names) : [program ?? 'A program that Carbonide cannot see']
+      .flatMap((session) =>
+        all && hasShell(all, session)
+          ? runningPrograms(all, session.pty.pid, session.shell.names)
+          : [session.program ?? UNSEEN]
       )
   }
 
@@ -322,11 +400,11 @@ export function createTerminals(options: {
       return session.closing
     }
     const all = await list()
+    if (session.leftover) {
+      // The shell ended while the list was made. Without a yes, what it left goes on.
+      return { closed: true, left: force ? await (session.leftover.ending ??= endLeftover(session.leftover)) : [] }
+    }
     if (!force) {
-      if (session.endedAt !== undefined) {
-        // The shell ended while the list was made. What it left goes on, because nobody was asked about it.
-        return { closed: true, left: [] }
-      }
       const programs = runningIn(all, [session])
       if (programs.length > 0) {
         return { closed: false, programs: [...new Set(programs)] }
@@ -335,6 +413,24 @@ export function createTerminals(options: {
     // Another call can have come first while the list was made.
     session.closing ??= end(session, all)
     return session.closing
+  }
+
+  function isHeld({ root }: Session): boolean {
+    return [...holds].some((held) => held.root === root)
+  }
+
+  function write(id: string, text: string): boolean {
+    const session = active(id)
+    if (!session) {
+      return false
+    }
+    if (isHeld(session)) {
+      session.typed += text
+      return true
+    }
+    session.pty.write(text)
+    lookSoon()
+    return true
   }
 
   return {
@@ -347,14 +443,20 @@ export function createTerminals(options: {
         starting.delete(pending)
       }
     },
-    write: (id, text) => {
-      const session = active(id)
-      if (!session) {
-        return false
+    write,
+    hold: (root) => {
+      const held = { root }
+      holds.add(held)
+      return () => {
+        holds.delete(held)
+        for (const session of sessions.values()) {
+          const { id, typed } = session
+          if (typed && !isHeld(session)) {
+            session.typed = ''
+            write(id, typed)
+          }
+        }
       }
-      session.pty.write(text)
-      lookSoon()
-      return true
     },
     resize: (id, { cols, rows }) => {
       const session = active(id)
@@ -384,9 +486,10 @@ export function createTerminals(options: {
       if (sessions.size + leftovers.size === 0) {
         return []
       }
+      await Promise.all([...leftovers].map(({ first }) => first))
       const all = await list()
-      leftovers.forEach((leftover) => updateLeftover(leftover, all))
-      const left = [...leftovers].flatMap(({ programs }) => namesOf(programs))
+      updateLeftovers(all)
+      const left = [...leftovers].flatMap(({ programs }) => (programs.length > 0 ? namesOf(programs) : all ? [] : [UNSEEN]))
       return [...new Set([...runningIn(all, [...sessions.values()]), ...left])]
     },
     timesClosed: () => timesClosed,
@@ -401,9 +504,10 @@ export function createTerminals(options: {
       const isLeft = ({ root }: Leftover): boolean => root !== except
       if (others.length > 0 || [...leftovers].some(isLeft)) {
         const all = await list()
-        leftovers.forEach((leftover) => updateLeftover(leftover, all))
+        updateLeftovers(all)
         await Promise.all([
-          ...others.map((session) => (session.closing ??= end(session, all))),
+          // A shell that ended while the list was made is among the leftovers now.
+          ...others.filter(({ leftover }) => !leftover).map((session) => (session.closing ??= end(session, all))),
           ...[...leftovers].filter(isLeft).map((leftover) => (leftover.ending ??= endLeftover(leftover)))
         ])
       }

@@ -105,7 +105,7 @@ describe('skills IPC', () => {
       onUnsavedTheme: () => undefined,
       getWindow: () => null,
       mcp: testStore(person),
-      terminals: { root: () => null, running: async () => [], closeAll: async () => undefined },
+      terminals: { root: () => null, running: async () => [], hold: () => () => undefined, closeAll: async () => undefined },
       newProjects: createNewProjects({ userDataDir: person, home: person, samplePath: person }),
       themes: {
         state: () => ({ active: CARBONIDE_DARK, themes: [], problems: [], font: 'Spline Sans Mono' }),

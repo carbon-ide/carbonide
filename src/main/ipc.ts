@@ -82,7 +82,7 @@ export type IpcContext = {
   getWindow: () => BrowserWindow | null
   mcp: McpStore
   /** They belong to the open project, so they close with it. */
-  terminals: Pick<Terminals, 'root' | 'running' | 'closeAll'>
+  terminals: Pick<Terminals, 'root' | 'running' | 'hold' | 'closeAll'>
   newProjects: NewProjects
 }
 
@@ -138,9 +138,12 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     lastOpened = Math.max(lastOpened, request)
     rememberProject(context, root)
   }
+  let release = (): void => undefined
   try {
     const terminalRoot = terminals.root()
     if (terminalRoot !== null && terminalRoot !== path) {
+      // The answer only covers what runs now, so nothing new may start until the project has changed or stays.
+      release = terminals.hold(terminalRoot)
       if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
         return { ok: false, canceled: true }
       }
@@ -158,6 +161,8 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
     return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
+  } finally {
+    release()
   }
 }
 

@@ -28,6 +28,7 @@ const terminals = {
   count: vi.fn(() => 1),
   root: vi.fn(() => '/project'),
   running: vi.fn(async (): Promise<string[]> => []),
+  hold: vi.fn(() => () => undefined),
   closeAll: vi.fn(async () => undefined),
   timesClosed: vi.fn(() => 0)
 }
