@@ -22,6 +22,8 @@ export type TabItem = {
   onClose?: () => void
   /** Marks the tab with a dot and the word "changed". */
   changed?: boolean
+  /** A few words after the label about something that went wrong. */
+  alert?: string
   /** Shown while the pointer is over the tab. */
   title?: string
 }
@@ -250,6 +252,14 @@ export function Tabs({
               ) : null}
               <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
               {item.changed ? <span className="ui-visually-hidden">, changed</span> : null}
+              {item.alert ? (
+                <>
+                  <span className="ui-tab__alert" aria-hidden="true">
+                    {item.alert}
+                  </span>
+                  <span className="ui-visually-hidden">, {item.alert}</span>
+                </>
+              ) : null}
               {isSelected ? <span className="ui-tab__underline" /> : null}
             </button>
           )

@@ -7,6 +7,7 @@ import { smallGraph } from './map/map.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
+import { stubTestsApi } from './tests/tests.fixtures'
 import { stubThemeApi } from './theme.fixtures'
 import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
@@ -82,6 +83,7 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     workspace,
     threads: memoryStore(),
     files: stubFilesApi(),
+    tests: stubTestsApi().api,
     app: { about: vi.fn() }
   }
   window.carbonide = api as unknown as CarbonideApi
