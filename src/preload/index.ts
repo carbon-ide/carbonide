@@ -50,6 +50,7 @@ export function createCarbonideApi(): CarbonideApi {
     project: {
       open: () => ipcRenderer.invoke(IPC_CHANNELS.projectOpen),
       openPath: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.projectOpenPath, path),
+      close: () => ipcRenderer.invoke(IPC_CHANNELS.projectClose),
       get: () => ipcRenderer.invoke(IPC_CHANNELS.projectGet),
       recents: () => ipcRenderer.invoke(IPC_CHANNELS.recentsGet),
       onChanged: (listener) => subscribe<ProjectChangedEvent>(IPC_CHANNELS.projectChanged, listener)

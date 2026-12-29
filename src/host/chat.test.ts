@@ -119,6 +119,18 @@ describe('a chat turn', () => {
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
   })
 
+  it('ends before the chat is released when the project is closed', async () => {
+    const { request, send, waitFor, chatEvents } = await openChat([createFakeAdapter()])
+    await send('Work')
+    await waitFor('permission')
+    await expect(request({ type: 'project.close' })).resolves.toMatchObject({ type: 'project.closed' })
+    // The window drops the chat with the release, so an end after it would be lost.
+    expect(chatEvents.slice(-2).map(({ event }) => event)).toMatchObject([
+      { type: 'session.ended', reason: 'cancelled' },
+      { type: 'chat.released' }
+    ])
+  })
+
   it('can be stopped while the login is still being checked, before any run exists', async () => {
     let answerLogin: (() => void) | undefined
     const claude: AgentAdapter = {

@@ -188,6 +188,10 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         return { ok: true, root: openRoot, folder: FOLDER }
       }),
       openPath: vi.fn(),
+      close: vi.fn().mockImplementation(async () => {
+        openRoot = null
+        return { ok: true }
+      }),
       get: vi.fn().mockImplementation(async () => ({ root: openRoot, folder: openRoot ? FOLDER : null })),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
@@ -1522,7 +1526,7 @@ describe('ProductWindow', () => {
 
     await user.keyboard('{Control>}k{/Control}')
     await screen.findByText('Remove brief skills')
-    for (const title of ['Open project', 'Add brief skills', 'Remove brief skills', 'Settings', 'About Carbonide']) {
+    for (const title of ['Open project', 'Close project', 'Add brief skills', 'Remove brief skills', 'Settings', 'About Carbonide']) {
       expect(screen.getByRole('option', { selected: true })).toHaveTextContent(title)
       await user.keyboard('{ArrowDown}')
     }
@@ -2034,6 +2038,115 @@ describe('ProductWindow', () => {
       expect(screen.getByLabelText('Message')).toHaveFocus()
       await choose(user, 'Help', 'About Carbonide')
       expect(window.carbonide.app.about).toHaveBeenCalledOnce()
+    })
+
+    it('closes the project from the File menu, and has its thread and its change again when it opens', async () => {
+      const root = '/tmp/mini-next'
+      const run = {
+        id: 'run-1',
+        projectRoot: root,
+        canonicalRoot: root,
+        settled: null,
+        copyLeft: false,
+        backups: [],
+        projectMissing: false,
+        cwd: '/tmp/carbonide-runs/run-1/workspace',
+        isolation: 'worktree' as const,
+        warning: null,
+        status: 'review' as const,
+        changed: ['app/page.tsx'],
+        changes: [{ path: 'app/page.tsx', kind: 'edited' as const }]
+      }
+      const { user } = await openWindow(() => {
+        const { agentRun, project, start } = window.carbonide
+        agentRun.list = vi.fn().mockResolvedValue({ runs: [run] })
+        start.recents = vi.fn().mockResolvedValue([
+          { path: root, openedAt: null, missing: false },
+          { path: '/tmp/other', openedAt: null, missing: false }
+        ])
+        project.openPath = vi.fn(() => project.open())
+      })
+      await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      await openSettings(user)
+
+      await choose(user, 'File', 'Close project')
+      expect(await screen.findByRole('heading', { name: 'What do you want to build?' })).toBeVisible()
+      expect(window.carbonide.project.close).toHaveBeenCalledOnce()
+      expect(screen.getByText('No project open')).toBeInTheDocument()
+      expect(screen.queryByText('Explain the Pages node')).not.toBeInTheDocument()
+      for (const id of ['sidebar', 'bottom-panel', 'chat-panel'] as const) {
+        expect(panel(id)).not.toBeVisible()
+      }
+      // What is not of the project stays open, as when another project opens.
+      expect(screen.getByRole('tab', { name: 'settings' })).toBeInTheDocument()
+      const recents = within(await screen.findByRole('list', { name: 'Recent projects' })).getAllByRole('listitem')
+      expect(recents[0]).toHaveTextContent('mini-next')
+      expect(recents[0]).toHaveTextContent('1 change to review')
+
+      await user.click(within(recents[0]!).getByRole('button', { name: /1 change to review/ }))
+      await waitFor(() => expect(projectAt(root)).toBeInTheDocument())
+      expect(panel('chat-panel')).not.toBeVisible()
+      await user.click(screen.getByRole('button', { name: 'Chat panel' }))
+      const chat = within(screen.getByRole('complementary', { name: 'Chat' }))
+      expect(await chat.findByRole('log', { name: 'Conversation' })).toHaveTextContent('Explain the Pages node')
+      expect(screen.getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+    })
+
+    it('offers Close project in the palette only while a project is open', async () => {
+      const { user } = await openWindow()
+      const item = (): HTMLElement | null => screen.queryByRole('option', { name: /^Close project/ })
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(item()!)
+      expect(await screen.findByRole('heading', { name: 'What do you want to build?' })).toBeInTheDocument()
+      await user.keyboard('{Control>}k{/Control}')
+      expect(screen.getByRole('option', { name: /^Open project/ })).toBeInTheDocument()
+      expect(item()).not.toBeInTheDocument()
+      await user.keyboard('{Escape}')
+      await user.click(screen.getByRole('menuitem', { name: 'File' }))
+      expect(screen.getByRole('menuitem', { name: 'Close project' })).toBeDisabled()
+    })
+
+    it('closes a project that was lost, and brings the start screen back', async () => {
+      const { emitHeartbeat } = stubApi()
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+      await user.type(screen.getByLabelText('Message'), 'Explain the Pages node{Enter}')
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      await act(async () => emitHeartbeat(3))
+      const heading = { name: 'What do you want to build?' }
+      expect(screen.queryByRole('heading', heading)).not.toBeInTheDocument()
+      expect(lines()).toContain('Explain the Pages node')
+
+      await choose(user, 'File', 'Close project')
+      expect(await screen.findByRole('heading', heading)).toBeVisible()
+      expect(window.carbonide.project.close).toHaveBeenCalledOnce()
+      expect(screen.queryByText('Explain the Pages node')).not.toBeInTheDocument()
+      await user.click(screen.getByRole('menuitem', { name: 'File' }))
+      expect(screen.getByRole('menuitem', { name: 'Close project' })).toBeDisabled()
+    })
+
+    it('stays in the project and says why when it could not be closed', async () => {
+      const { user } = await openWindow()
+      const error = 'The project could not be closed. Host process exited'
+      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: false, error })
+      await choose(user, 'File', 'Close project')
+      await waitFor(() => expect(document.querySelector('.product-shell__error')).toHaveTextContent(error))
+      expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
+      expect(screen.getByLabelText('Message')).toBeEnabled()
+    })
+
+    it('shows the start screen with a warning when the close could not be saved', async () => {
+      const { user } = await openWindow()
+      const warning = 'The project was closed, but this could not be saved.'
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: true, warning })
+      await choose(user, 'File', 'Close project')
+      expect(await screen.findByRole('heading', { name: 'What do you want to build?' })).toBeVisible()
+      expect(screen.getByRole('alert')).toHaveTextContent(warning)
+      expect(screen.getByText('No project open')).toBeInTheDocument()
     })
 
     it('leaves the keyboard to an open dialog', async () => {

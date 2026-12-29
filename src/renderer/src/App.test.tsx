@@ -24,6 +24,7 @@ function stubApi(): void {
     project: {
       open: vi.fn(),
       openPath: vi.fn(),
+      close: vi.fn(),
       get: vi.fn().mockResolvedValue({ root: null }),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined)
