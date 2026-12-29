@@ -72,6 +72,11 @@ describe('the changed lines of a diff', () => {
     ['--- a.md\n+++ a.md\n@@ -1,2 +1,2 @@\n--- old\n+++ new\n same', { added: 1, removed: 1 }],
     ['--- a.ts\n+one\n+two', { added: 2, removed: 0 }],
     ['--- a.ts\n@@ -1 +1 @@\n-a\n+b\n--- b.ts\n@@ -1 +1,2 @@\n a\n+b', { added: 2, removed: 1 }],
+    // Codex deletes two files with comments that look like the header of a file.
+    [
+      '--- a.sql\n@@ -1,3 +0,0 @@\n--- one\n-x\n--- two\n--- b.sql\n@@ -1,1 +0,0 @@\n--- only',
+      { added: 0, removed: 4 }
+    ],
     ['@@ -1 +1 @@\n-a\n+b…', null],
     [null, null]
   ])('are counted without the headers', (diff, lines) => {

@@ -109,9 +109,18 @@ function changeBody(change: CodexChange): string {
   return sign ? text.split('\n').map((line) => `${sign}${line}`).join('\n') : text
 }
 
+/** A whole file gets a hunk header, because one of its lines can look like the header of the next file. */
+function changeHunk(change: CodexChange): string {
+  const type = changeType(change)
+  const body = changeBody(change)
+  const count = body.split('\n').length
+  const header = type === 'add' ? `@@ -0,0 +1,${count} @@\n` : type === 'delete' ? `@@ -1,${count} +0,0 @@\n` : ''
+  return header + body
+}
+
 function changesDiff(item: CodexItem): string {
   return (item.changes ?? [])
-    .flatMap((change) => (change.diff ? [`--- ${change.path ?? 'file'}\n${changeBody(change)}`] : []))
+    .flatMap((change) => (change.diff ? [`--- ${change.path ?? 'file'}\n${changeHunk(change)}`] : []))
     .join('\n')
 }
 
