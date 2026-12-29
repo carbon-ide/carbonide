@@ -148,8 +148,8 @@ describe('openProjectPath', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
     rememberOpenedProject(dir, '/tmp/previous-next')
     let finishLate: ((root: string) => void) | undefined
-    const context = contextFor(dir, async (_path, onLateOpen) => {
-      finishLate = onLateOpen
+    const context = contextFor(dir, async (_path, onTimeout) => {
+      onTimeout?.(new Promise((resolve) => (finishLate = resolve)))
       throw new Error('Host request timed out')
     })
 
@@ -158,7 +158,7 @@ describe('openProjectPath', () => {
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/previous-next')
 
     finishLate?.('/tmp/slow-next')
-    expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next')
+    await vi.waitFor(() => expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next'))
     expect(readSettings(dir).recentProjects).toEqual(['/tmp/slow-next', '/tmp/previous-next'])
   })
 
@@ -214,9 +214,34 @@ describe('openProjectPath', () => {
     expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'open', 'close', 'release'])
 
     steps.length = 0
-    openProject.mockRejectedValueOnce(new Error('Host request timed out'))
+    openProject.mockRejectedValueOnce(new Error('Host process is not running'))
     await openProjectPath(context, '/tmp/other')
     expect(steps).toEqual(['hold /tmp/mini-next', 'look', 'release'])
+  })
+
+  it.each([
+    ['opens the folder', '/tmp/other', ['close', 'release']],
+    ['refuses the folder', null, ['release']]
+  ])('holds the terminals after a timeout until the host %s', async (_name, root, end) => {
+    const steps: string[] = []
+    let finishLate: (root: string | null) => void = () => undefined
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async (_path, onTimeout) => {
+      onTimeout?.(new Promise((resolve) => (finishLate = resolve)))
+      throw new Error('Host request timed out')
+    })
+    context.terminals = {
+      root: () => '/tmp/mini-next',
+      running: async () => [],
+      hold: () => () => void steps.push('release'),
+      closeAll: async () => void steps.push('close')
+    }
+    expect(await openProjectPath(context, '/tmp/other')).toMatchObject({
+      error: expect.stringMatching(/^Host request timed out\. .*keeps what you type/)
+    })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(steps).toEqual([])
+    finishLate(root)
+    await vi.waitFor(() => expect(steps).toEqual(end))
   })
 
   it('still reports a successful open when settings cannot be saved', async () => {

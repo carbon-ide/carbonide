@@ -130,6 +130,8 @@ export async function openProjectPath(
   return result
 }
 
+const TERMINAL_WAITS = 'The folder can still open, so the terminal keeps what you type until the host answers.'
+
 async function askHostToOpen(context: IpcContext, path: string): Promise<ProjectOpenResult> {
   lastRequested += 1
   const request = lastRequested
@@ -138,7 +140,8 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     lastOpened = Math.max(lastOpened, request)
     rememberProject(context, root)
   }
-  let release = (): void => undefined
+  let release: (() => void) | undefined
+  let late: Promise<string | null> | undefined
   try {
     const terminalRoot = terminals.root()
     if (terminalRoot !== null && terminalRoot !== path) {
@@ -148,9 +151,8 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
         return { ok: false, canceled: true }
       }
     }
-    const result = await context.host.openProject(path, (root) => {
-      remember(root)
-      void terminals.closeAll(root)
+    const result = await context.host.openProject(path, (answer) => {
+      late = answer
     })
     if (!result.ok) {
       return fail(result.error)
@@ -160,9 +162,23 @@ async function askHostToOpen(context: IpcContext, path: string): Promise<Project
     await terminals.closeAll(result.root)
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
-    return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
+    const reason = error instanceof Error ? error.message : 'The host could not open that folder.'
+    return fail(late && release ? `${reason}. ${TERMINAL_WAITS}` : reason)
   } finally {
-    release()
+    if (late) {
+      // The project can still change, and the answer does not cover a program that starts until then.
+      void late
+        .then(async (root) => {
+          if (root !== null) {
+            remember(root)
+            await terminals.closeAll(root)
+          }
+        })
+        .finally(release)
+        .catch((error: unknown) => console.error(error))
+    } else {
+      release?.()
+    }
   }
 }
 
@@ -877,9 +893,13 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
   const settings = readSettings(context.userDataDir)
   if (settings.lastProjectPath) {
     try {
-      const opened = await context.host.openProject(settings.lastProjectPath, (root) =>
-        rememberProject(context, root)
-      )
+      const opened = await context.host.openProject(settings.lastProjectPath, (late) => {
+        void late.then((root) => {
+          if (root !== null) {
+            rememberProject(context, root)
+          }
+        })
+      })
       if (!opened.ok) {
         const latest = readSettings(context.userDataDir)
         if (

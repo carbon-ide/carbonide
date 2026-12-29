@@ -101,10 +101,13 @@ export type HostRuntime = {
    */
   restart: (restartToken: string) => Promise<void>
   heartbeat: () => Promise<HeartbeatPayload>
-  /** `onLateOpen` runs if the Host finishes this open after the request timed out. */
+  /**
+   * `onTimeout` runs before the open rejects because the Host took too long. The Host can still finish it: `late` gives
+   * the opened root then, and null once the Host has refused the open or is gone.
+   */
   openProject: (
     path: string,
-    onLateOpen?: (root: string) => void
+    onTimeout?: (late: Promise<string | null>) => void
   ) => Promise<HostOpenResult>
   getProject: () => Promise<ProjectSnapshot>
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
@@ -253,7 +256,7 @@ export function createHostRuntime(options: {
   const openedFolders = new Map<string, string>()
   const pending = new Map<string, Pending>()
   /** Opens that timed out here but that the Host may still finish, by request id. */
-  const lateOpens = new Map<string, (root: string) => void>()
+  const lateOpens = new Map<string, (root: string | null) => void>()
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
   const noticeListeners = new Set<(text: string) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
@@ -295,6 +298,7 @@ export function createHostRuntime(options: {
       waiter.reject(error)
     }
     pending.clear()
+    lateOpens.forEach((finish) => finish(null))
     lateOpens.clear()
   }
 
@@ -414,6 +418,8 @@ export function createHostRuntime(options: {
         if (response.type === 'project.opened') {
           openRoot = response.root
           finishLateOpen(response.root)
+        } else {
+          finishLateOpen(null)
         }
       }
     }
@@ -956,7 +962,7 @@ export function createHostRuntime(options: {
 
   async function openProject(
     path: string,
-    onLateOpen?: (root: string) => void
+    onTimeout?: (late: Promise<string | null>) => void
   ): Promise<HostOpenResult> {
     // A restart can take longer than an open may, so the deadline only counts from when a host can get the request.
     while (restarting) {
@@ -989,7 +995,7 @@ export function createHostRuntime(options: {
       if (!(error instanceof Error) || error.message !== 'Host request timed out') {
         throw error
       }
-      lateOpens.set(id, (root) => onLateOpen?.(root))
+      onTimeout?.(new Promise((resolve) => lateOpens.set(id, resolve)))
       try {
         openRoot = (await readProject()).root
       } catch {
