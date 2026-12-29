@@ -1635,6 +1635,15 @@ function withLines(
   })
 }
 
+/** Each review makes a new object, so an id for the object tells the reviews apart. */
+const reviewIds = new WeakMap<Record<string, string>, string>()
+
+function reviewIdOf(reviewed: Record<string, string>): string {
+  const id = reviewIds.get(reviewed) ?? randomUUID()
+  reviewIds.set(reviewed, id)
+  return id
+}
+
 function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
   let changes: AgentRunChange[] = []
   let ignored: string[] = []
@@ -1709,6 +1718,7 @@ function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyL
     status: record.status,
     changed: changes.map((change) => change.path),
     changes,
+    ...(record.reviewSnapshot && !record.settled ? { reviewId: reviewIdOf(record.reviewSnapshot) } : {}),
     settled: record.settled,
     copyLeft: copyLeft || keptCopy !== null,
     ...(keptCopy ? { copyKept: true } : {}),

@@ -1,8 +1,12 @@
-import { posix } from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { devNull } from 'node:os'
+import { basename, join, posix } from 'node:path'
 import type { DiffFile } from '../shared/diff'
 import type { DiffScope, WorkspaceResult } from '../shared/workspace'
+import { startCopyRoot } from './accept'
 import type { RunWorkspace } from './agent-runs'
 import { quotedPath, refuseHooks, type Checkpoints } from './checkpoints'
+import { readContainedBytes, type ContainedBytes } from './contained-file'
 import {
   changedPaths,
   isRegular,
@@ -13,7 +17,7 @@ import {
   type Entries,
   type Entry
 } from './run-entries'
-import { git, gitUntrimmed } from './run-git'
+import { git, gitUntrimmed, type GitResult } from './run-git'
 import { lfsPointers } from './run-lfs'
 import { withoutPulled } from './run-pulls'
 import { asCommitted, readStartDifferences } from './start-differences'
@@ -28,6 +32,8 @@ const MAX_PATCH = 20_000_000
  * the output of git has to fit into its limit. A file that is larger on its own gets no patch.
  */
 const MAX_PATCHED_BYTES = 64 * 1024 * 1024
+/** A larger file is not compared with the one that the run started with. */
+const MAX_FILE_BYTES = 16 * 1024 * 1024
 const NO_GIT = 'This run is a copy of a folder without git, so only the changes of a turn can be shown.'
 const TOO_LARGE = 'This change is too large to show.'
 const UNREADABLE = 'The changes could not be read.'
@@ -371,7 +377,77 @@ function branchPoint(run: RunWorkspace, wanted: string | undefined): string {
   return point.stdout
 }
 
-function comparisonFor(run: RunWorkspace, checkpoints: Checkpoints, scope: DiffScope): Comparison {
+/** Compares copies of what was read, because git would open the paths again and they can lead somewhere else by then. */
+function diffCopies(run: RunWorkspace, name: string, sides: ContainedBytes[], hideWhitespace: boolean): GitResult {
+  const folder = mkdtempSync(join(run.runDir, 'diff-'))
+  try {
+    const files = sides.map((side, index) => {
+      if (side.status !== 'ok') {
+        return devNull
+      }
+      mkdirSync(join(folder, String(index)))
+      // The name stays, because the user's own settings for git can depend on it.
+      const file = join(folder, String(index), name)
+      // Git only looks at whether the owner can run the file.
+      writeFileSync(file, side.bytes, { flag: 'wx', mode: side.mode & 0o100 ? 0o700 : 0o600 })
+      return file
+    })
+    return gitUntrimmed(
+      // Outside the project, so its settings for git do not count.
+      run.runDir,
+      [
+        'diff',
+        '--no-index',
+        '--no-color',
+        '--no-ext-diff',
+        '--no-textconv',
+        ...(hideWhitespace ? ['--ignore-all-space'] : []),
+        '--',
+        ...files
+      ],
+      TIMEOUT_MS
+    )
+  } finally {
+    rmSync(folder, { recursive: true, force: true })
+  }
+}
+
+/** Compares one file with the copy that was made of it when the run started. Accept compares with the same copy. */
+function diffFile(run: RunWorkspace, path: string, hideWhitespace: boolean): DiffFile[] {
+  const side = (root: string): ContainedBytes =>
+    readContainedBytes(root, join(root, path), { maxBytes: MAX_FILE_BYTES, refuseLink: true })
+  const start = side(startCopyRoot(run.runDir))
+  const now = side(run.cwd)
+  if (start.status === 'missing' && now.status === 'missing') {
+    return []
+  }
+  const status = start.status === 'missing' ? 'added' : now.status === 'missing' ? 'deleted' : 'edited'
+  const file: DiffFile = { path, status, added: 0, removed: 0, patch: null, note: null }
+  if (start.status === 'too-large' || now.status === 'too-large') {
+    return [{ ...file, note: TOO_LARGE }]
+  }
+  if (start.status === 'unreadable' || now.status === 'unreadable') {
+    return [{ ...file, note: 'This file cannot be compared.' }]
+  }
+  const compared = diffCopies(run, basename(path), [start, now], hideWhitespace)
+  // Git ends with 1 when the files differ.
+  if (compared.status !== 0 && compared.status !== 1) {
+    throw new Error(compared.stderr || UNREADABLE)
+  }
+  if (!compared.stdout) {
+    return status === 'edited' ? [] : [{ ...file, note: 'An empty file.' }]
+  }
+  const section = compared.stdout.slice(compared.stdout.indexOf('\n') + 1)
+  const change: RawChange = { path, status, before: null, after: null, againstCommit: false }
+  const described = describeFile(change, path, { section }, hideWhitespace)
+  return described ? [described] : []
+}
+
+function comparisonFor(
+  run: RunWorkspace,
+  checkpoints: Checkpoints,
+  scope: Exclude<DiffScope, { type: 'run' }>
+): Comparison {
   if (scope.type === 'turn') {
     const start = checkpoints.commit(run, scope.checkpointId)
     if (start === null) {
@@ -408,6 +484,9 @@ export function readDiff(
   hideWhitespace = false
 ): WorkspaceResult<'diff'> {
   try {
+    if (scope.type === 'run') {
+      return { ok: true, files: diffFile(run, scope.path, hideWhitespace) }
+    }
     refuseHooks(run)
     return { ok: true, files: diffEntries(run, comparisonFor(run, checkpoints, scope), hideWhitespace) }
   } catch (error) {
