@@ -329,9 +329,12 @@ function shortName(ref: string): string {
  */
 function listBases(run: RunWorkspace): Map<string, string> {
   const refs = baseRefs(run)
-  const isUnclear = (ref: string): boolean =>
-    shortName(ref).startsWith('refs/') || refs.some((other) => other !== ref && shortName(other) === shortName(ref))
-  return new Map(refs.map((ref) => [isUnclear(ref) ? ref : shortName(ref), ref]))
+  const uses = new Map<string, number>()
+  for (const name of refs.map(shortName)) {
+    uses.set(name, (uses.get(name) ?? 0) + 1)
+  }
+  const isUnclear = (name: string): boolean => name.startsWith('refs/') || uses.get(name) !== 1
+  return new Map(refs.map((ref) => [isUnclear(shortName(ref)) ? ref : shortName(ref), ref]))
 }
 
 function defaultBase(run: RunWorkspace, bases: Map<string, string>): string | null {
