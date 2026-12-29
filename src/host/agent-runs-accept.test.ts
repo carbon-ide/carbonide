@@ -664,10 +664,11 @@ describe('a failed lookup while the ignored files are listed', () => {
       lookups += current === target ? 1 : 0
       return current === target && lookups === failing ? unreadablePath(current) : current
     }
-    const unchanged = run.host.unchanged(run.id)
+    const cleared = run.host.clear(run.id)
     disk.resolve = null
     expect(lookups).toBeGreaterThanOrEqual(failing)
-    expect(unchanged).toBe(false)
+    expect(cleared).toBe(false)
+    expect(readFileSync(join(run.cwd, 'libs/ui/dist/out.js'), 'utf8')).toBe('built\n')
   })
 
   it.each([false, true])('keeps the copy for a newer file at the path of a nested repository (lookup fails: %s)', (fails) => {

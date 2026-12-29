@@ -2593,7 +2593,9 @@ describe('agent run isolation', () => {
         }),
         stop: () => ({ ok: false, error: 'unused' }),
         resume: () => ({ ok: false, error: 'unused', finished: true }),
-        unchanged: () => false,
+        clear: () => false,
+        renew: () => null,
+        isCleared: () => false,
         list: () => [],
         unreadable: () => [],
         relation: () => 'own',
@@ -3083,7 +3085,8 @@ describe('a live session in the folder of a run', () => {
   })
 
   it('leaves nothing in a repository that was moved and opened again before the run was discarded', async () => {
-    const { root, runId, respond } = await startLiveRun(false, true)
+    const { root, cwd, runId, respond } = await startLiveRun(false, true)
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
     // A Stop after the move would already connect the run to the moved repository.
     await respond({ id: 'stop', type: 'agent-run.stop', runId })
     await respond({ id: 'close', type: 'project.close' })
@@ -3102,6 +3105,7 @@ describe('a live session in the folder of a run', () => {
 
   it('stops and discards a run whose project folder is gone while another project is open', async () => {
     const { root, cwd, runId, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
     await respond({ id: 'switch', type: 'project.open', path: writeNextApp('next') })
     rmSync(root, { recursive: true })
     expect(await respond({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({

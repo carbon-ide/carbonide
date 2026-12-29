@@ -90,6 +90,10 @@ export type Checkpoints = {
    * to convert them. `since` names the checkpoint that the tree is compared with.
    */
   tree: (run: RunWorkspace, since?: string) => string
+  /** The turns that started and ended with the files as they are now, by their checkpoint. Throws when git cannot tell. */
+  sameAsNow: (run: RunWorkspace) => string[]
+  /** Saves the files as they are now as the start and the end of these turns. Throws when that fails. */
+  repeat: (run: RunWorkspace, ids: string[]) => void
 }
 
 const END = '-end'
@@ -630,7 +634,51 @@ export function createCheckpoints(): Checkpoints {
     commit: commitOf,
     end: endOfTurn,
     excludedAtEnd: readExcludedAtEnd,
-    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree
+    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree,
+    sameAsNow: (run) => {
+      if (run.isolation === 'copy' && !existsSync(privateRepository(run))) {
+        return []
+      }
+      const prefix = `${REFS}/${run.id}/`
+      const listed = check(
+        runGit(run, ['for-each-ref', '--format=%(refname) %(tree)', prefix]),
+        'The checkpoints could not be read.'
+      )
+      const trees = new Map(
+        listed
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.slice(prefix.length).split(' ') as [string, string])
+      )
+      if (trees.size === 0) {
+        return []
+      }
+      const { tree } = currentTree(run)
+      return [...trees.keys()].filter(
+        (id) => !id.endsWith(END) && trees.get(id) === tree && (trees.get(endOf(id)) ?? tree) === tree
+      )
+    },
+    repeat: (run, ids) => {
+      const [first] = ids
+      if (first === undefined) {
+        return
+      }
+      saveFiles(run, first)
+      const commit = check(
+        runGit(run, ['rev-parse', '--verify', `${REFS}/${run.id}/${first}^{commit}`]),
+        'The checkpoint could not be saved.'
+      )
+      const names = ids.flatMap((id) => [id, endOf(id)])
+      for (const name of names.slice(1)) {
+        copyFile(accessFile(run, first), accessFile(run, name))
+      }
+      if (run.isolation === 'worktree') {
+        ids.forEach((id) => saveExcluded(run, endOf(id)))
+      }
+      // One command for all of them, because a long thread can have many turns without changes.
+      const updates = names.map((name) => `update ${REFS}/${run.id}/${name} ${commit}\n`).join('')
+      check(runGit(run, ['update-ref', '--stdin'], updates), 'The checkpoint could not be saved.')
+    }
   }
 }
 

@@ -341,7 +341,8 @@ it('refuses a new message like Accept until a restore works, and saves no checkp
   await request({ type: 'project.open', path: project })
 
   expect(await rewind()).toMatchObject({ ok: true })
-  expect((await runs())[0]).not.toHaveProperty('restoreUnfinished')
+  // The run has no edits any more.
+  expect(await runs()).toEqual([])
   expect(await send('Second', { runId })).toEqual({ ok: true })
   await waitFor('session.ended', 1)
   await runs()

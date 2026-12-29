@@ -27,6 +27,9 @@ import { CHAT, PAGE, forever, openChat, say, scripted } from './chat.fixtures'
 
 const page = (name: string): string => `export default function ${name}() { return null }\n`
 
+/** An edit of an earlier turn. A run without any goes away, and then nobody can look at its files. */
+const early = ({ cwd }: AdapterSessionContext): void => writeFileSync(join(cwd, 'early.txt'), 'x\n')
+
 /** Lets each turn do its own work, in order. */
 function steps(...work: Array<(context: AdapterSessionContext) => void | Promise<void>>): ReturnType<typeof scripted> {
   let turn = 0
@@ -131,8 +134,9 @@ describe('the diff of a turn', () => {
   it('works for a project without git', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carbonide-plain-'))
     writeNextFiles(root, 'one')
-    const agent = steps(({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')))
+    const agent = steps(early, ({ cwd }) => writeFileSync(join(cwd, PAGE), page('two')))
     const { turn, diff, call, rewind, cwd } = await openReview(agent, root)
+    await turn('Start')
     const { runId, checkpointId } = await turn('Rename')
     expect(await diff(runId, { type: 'turn', checkpointId: checkpointId! })).toMatchObject([{ path: PAGE }])
     await expect(call('history', { runId })).resolves.toMatchObject({ ok: true, git: false })
@@ -200,11 +204,12 @@ describe('the other diffs of a run', () => {
     writeNextFiles(join(repo, 'apps/web'), 'one')
     writeFileSync(join(repo, 'README.md'), 'one\n')
     commitAll(repo)
-    const agent = steps(({ cwd }) => {
+    const agent = steps(early, ({ cwd }) => {
       writeFileSync(join(cwd, PAGE), page('two'))
       writeFileSync(join(cwd, '../../README.md'), 'two\n')
     })
     const { turn, diff, rewind, cwd } = await openReview(agent, join(repo, 'apps/web'))
+    await turn('Start')
     const { runId, checkpointId } = await turn('Work')
     const changed = await diff(runId, { type: 'turn', checkpointId: checkpointId! })
     expect(changed.map(({ path }) => path)).toEqual(['../../README.md', PAGE])
@@ -297,14 +302,18 @@ describe('a checkpoint', () => {
     const repo = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
     writeNextFiles(join(repo, 'apps/web'), 'one')
     commitAll(repo)
-    const agent = steps(({ cwd }) => renameSync(cwd, join(cwd, '../site')))
+    const agent = steps(
+      ({ cwd }) => writeFileSync(join(cwd, '../../early.txt'), 'x\n'),
+      ({ cwd }) => renameSync(cwd, join(cwd, '../site'))
+    )
     const { turn, send, call, diff, request, rewind, runs, cwd } = await openReview(agent, join(repo, 'apps/web'))
+    await turn('Start')
     const { runId, checkpointId } = await turn('Rename the folder')
     const copy = await cwd()
     expect(existsSync(copy)).toBe(false)
     // The changes can still be viewed, also the ones of the turn, and nothing calls the run accepted or discarded.
     for (const scope of [{ type: 'turn', checkpointId: checkpointId! }, { type: 'uncommitted' }] as const) {
-      const files = await diff(runId, scope)
+      const files = (await diff(runId, scope)).filter(({ path }) => path !== '../../early.txt')
       expect(files.map(({ path, status }) => `${status} ${path}`)).toEqual([
         'added ../site/app/page.tsx',
         'added ../site/package.json',
@@ -632,6 +641,7 @@ describe('a rewind of the conversation', () => {
   it('is refused while a turn runs, and when the checkpoint is gone', async () => {
     const agent = scripted((context) => {
       say(context, 'Working')
+      early(context)
       return context.prompt.includes('Wait') ? forever() : undefined
     })
     const { root, turn, send, rewind, chat, waitFor } = await openReview(agent)

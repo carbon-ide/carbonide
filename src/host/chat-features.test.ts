@@ -727,9 +727,41 @@ describe('skills and MCP servers that change', () => {
     expect(of('warning')).toEqual([])
   })
 
+  /** The copy of a turn without edits is made again for the next turn, so only one with an edit gets old. */
+  const withEdit = (adapter: AgentAdapter): AgentAdapter => {
+    const { start } = adapter
+    adapter.start = async (context) => {
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      return start(context)
+    }
+    return adapter
+  }
+
+  it('says nothing after a turn without edits, because the next copy has the skills of the project', async () => {
+    const { adapter, contexts } = agent({}, 'codex')
+    const { root, send, of, ended } = await open(adapter)
+    mkdirSync(join(root, '.agents/skills/review'), { recursive: true })
+    writeFileSync(join(root, '.agents/skills/review/SKILL.md'), '# Review')
+    await send('One')
+    await ended(1)
+    await send('Two')
+    await ended(2)
+    // The files of the new copy have other times, but nothing changed.
+    expect(contexts[1]?.reloaded).toBe(false)
+    expect(of('warning')).toEqual([])
+
+    addSkill(root)
+    writeFileSync(join(root, '.agents/skills/review/SKILL.md'), '# Look')
+    await send('Three')
+    await ended(3)
+    // Codex loads one of them by itself, and that one is new for its session.
+    expect(contexts[2]?.reloaded).toBe(true)
+    expect(of('warning').map(({ message }) => message)).toEqual([expect.stringContaining('restarts')])
+  })
+
   it.each(['claude', 'cursor', 'codex'] as const)('says when a skill of the project waits for the next run of %s', async (provider) => {
     const { adapter, contexts } = agent({}, provider)
-    const { root, send, of, ended } = await open(adapter)
+    const { root, send, of, ended } = await open(withEdit(adapter))
     await send('One')
     await ended(1)
     addSkill(root)
@@ -762,7 +794,7 @@ describe('skills and MCP servers that change', () => {
 
   it('says both when the setup of the user and of a trusted project changed before the same turn', async () => {
     const { adapter, contexts } = agent({}, 'codex')
-    const { root, home, send, of, ended } = await open(adapter)
+    const { root, home, send, of, ended } = await open(withEdit(adapter))
     trust(home, root)
     await send('One')
     await ended(1)
