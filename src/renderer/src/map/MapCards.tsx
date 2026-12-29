@@ -18,6 +18,8 @@ export type MapState = {
   briefs: BriefSnapshot | null
   changes: FileChanges
   diffs: ReadonlyMap<string, FileDiff>
+  /** The runs with an open card that does not show the edits of the current review yet. */
+  unreadRuns: ReadonlySet<string>
   review: RunControls
   /** The run whose version of a file is shown, for a file that several runs changed. */
   runOf: (path: string) => ChangedFile | undefined
@@ -131,11 +133,11 @@ function ChangeCounts({ change }: { change: ChangedFile }): ReactElement {
 
 /** The changes of a run to a file, with the same choices as the review in chat. */
 function OpenChange({ path, change }: { path: string; change: ChangedFile }): ReactElement {
-  const { changes, diffs, onNextRun, project, review } = useMap()
+  const { changes, diffs, onNextRun, project, review, unreadRuns } = useMap()
   const run = review.runs.find(({ id }) => id === change.runId)
   const diff = diffs.get(diffKey({ path, runId: change.runId })) ?? LOADING_DIFF
-  /** After a new review, Accept waits until the card shows the edits of that review. */
-  const isShown = diff !== LOADING_DIFF && diff.reviewId === change.reviewId
+  /** Accept takes the whole run, so after a new review it waits until all open cards of the run show its edits. */
+  const isShown = !unreadRuns.has(change.runId)
   /** The host then goes on with its own copies of the edits, but the diff is read from the isolated copy. */
   const resumesAccept = run?.acceptStarted === true && !run.acceptUnreadable
   const all = changes.get(path) ?? []

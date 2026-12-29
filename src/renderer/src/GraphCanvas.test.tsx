@@ -258,6 +258,39 @@ describe('a changed file on the map', () => {
     await waitFor(() => expect(accept()).toBeEnabled())
   })
 
+  it('holds back Accept on all cards of a run until each of them shows the new review', async () => {
+    const api = workspace()
+    const PAGE = 'app/page.tsx'
+    const run = runOf('run-1', [GREET, PAGE], { reviewId: 'first' })
+    const other = runOf('run-2', ['middleware.ts'], { reviewId: 'other' })
+    const accept = (path: string): HTMLElement => within(article(path)).getByRole('button', { name: /^Accept/ })
+    const { rerender } = render(canvas({ workspace: api }, [run, other]))
+    await waitFor(() => {
+      for (const path of [GREET, PAGE, 'middleware.ts']) {
+        expect(accept(path)).toBeEnabled()
+      }
+    })
+
+    const answers = new Map<string, () => void>()
+    const answer = api.diff.getMockImplementation()!
+    api.diff.mockImplementation(async (request) => {
+      const path = request.scope.type === 'run' ? request.scope.path : ''
+      await new Promise<void>((resolve) => answers.set(path, resolve))
+      return answer(request)
+    })
+    rerender(canvas({ workspace: api }, [{ ...run, reviewId: 'second' }, other]))
+    expect(accept(GREET)).toBeDisabled()
+    expect(accept(PAGE)).toBeDisabled()
+    await act(async () => answers.get(GREET)!())
+    expect(accept(GREET)).toBeDisabled()
+    expect(accept(PAGE)).toBeDisabled()
+    // Another run does not wait for this one.
+    expect(accept('middleware.ts')).toBeEnabled()
+    await act(async () => answers.get(PAGE)!())
+    await waitFor(() => expect(accept(GREET)).toBeEnabled())
+    expect(accept(PAGE)).toBeEnabled()
+  })
+
   it('says which edits an unfinished Accept goes on with', () => {
     render(canvas({}, [runOf('run-1', [GREET], { acceptStarted: true, warning: 'Accept is not finished.' })]))
     expect(article(GREET)).toHaveTextContent('Accept finishes with the edits that were reviewed when it started.')

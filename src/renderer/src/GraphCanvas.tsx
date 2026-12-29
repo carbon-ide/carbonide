@@ -265,6 +265,13 @@ function GraphCanvasInner({
     [openPaths, runOf]
   )
   const diffs = useFileDiffs(workspace, wanted, changes)
+  const unreadRuns = useMemo(() => {
+    const unread = wanted.filter((one) => {
+      const diff = diffs.get(diffKey(one))
+      return !diff || diff.reviewId !== one.reviewId
+    })
+    return new Set(unread.map(({ runId }) => runId))
+  }, [diffs, wanted])
   const heights = JSON.stringify(
     wanted.map((one) => {
       const { lines } = runOf(one.path) ?? {}
@@ -559,8 +566,8 @@ function GraphCanvasInner({
     [changes, runOf]
   )
   const state = useMemo<MapState>(
-    () => ({ project, briefs, changes, diffs, review, runOf, foundId, onToggle, onNextRun }),
-    [briefs, changes, diffs, foundId, onNextRun, onToggle, project, review, runOf]
+    () => ({ project, briefs, changes, diffs, unreadRuns, review, runOf, foundId, onToggle, onNextRun }),
+    [briefs, changes, diffs, foundId, onNextRun, onToggle, project, review, runOf, unreadRuns]
   )
 
   const isFolders = board.cards[0]?.type === 'folder'
