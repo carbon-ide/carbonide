@@ -258,6 +258,27 @@ describe('createCodexPrompts', () => {
     expect(request({})).not.toHaveProperty('subject')
   })
 
+  it('cuts a change that is too long, says so, and does not let it be remembered', () => {
+    const { events, prompts } = setup()
+    const limit = 100_000
+    const request = (length: number) => {
+      const diff = `${'x'.repeat(length - 'Delete a.lock\n-'.length)}\n`
+      prompts.noteItem({ type: 'fileChange', id: 'i', changes: [{ path: 'a.lock', kind: { type: 'delete' }, diff }] })
+      prompts.receive(1, 'item/fileChange/requestApproval', { itemId: 'i', reason: 'Clean' })
+      const event = events.at(-1)
+      return event?.type === 'permission' ? event : null
+    }
+    const whole = request(limit)
+    expect(whole?.subject?.kind).toBe('delete')
+    expect(whole?.detail).not.toContain('Only the first')
+
+    const long = request(limit + 1)
+    expect(long).not.toHaveProperty('subject')
+    const start = `a.lock\nClean\nOnly the first ${limit} of ${limit + 1} characters of the changes are shown.\n`
+    expect(long?.detail.slice(0, start.length)).toBe(start)
+    expect(long?.detail).toHaveLength(start.length + limit)
+  })
+
   it('names the subagent and sends it the feedback before the refusal', () => {
     const { events, responses, prompts } = setup()
     prompts.receive(1, 'item/fileChange/requestApproval', { threadId: 'child', turnId: 't1' })

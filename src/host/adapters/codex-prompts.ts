@@ -59,6 +59,9 @@ export type CodexPrompts = {
   clear: () => void
 }
 
+/** The most text of a file change that a request carries. A deleted file comes as its whole text, which can be huge. */
+const MAX_CHANGES = 100_000
+
 /** The digits of a decimal number without its sign, point, exponent, or outer zeros. */
 function significantDigits(text: string): string {
   return text
@@ -275,7 +278,14 @@ export function createCodexPrompts(options: {
       const item = items.get(params.itemId ?? '')
       const paths = changedPaths(item)
       const changes = describeChanges(item)
-      const rest = [params.grantRoot && `Allow writing in ${params.grantRoot}`, params.reason, changes?.text]
+      const text = changes?.text ?? ''
+      const cut = text.length > MAX_CHANGES
+      const rest = [
+        params.grantRoot && `Allow writing in ${params.grantRoot}`,
+        params.reason,
+        cut ? `Only the first ${MAX_CHANGES} of ${text.length} characters of the changes are shown.` : null,
+        text.slice(0, MAX_CHANGES)
+      ]
         .filter(Boolean)
         .join('\n')
       askPermission(
@@ -285,7 +295,7 @@ export function createCodexPrompts(options: {
         [paths.join(', ') || 'Change files', rest].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' }),
         // Without a subject the request cannot be always allowed, as a later one could change something else.
-        changes ? { subject: { kind: changes.deletes ? 'delete' : 'edit', text: paths.join('\n'), rest } } : {}
+        changes && !cut ? { subject: { kind: changes.deletes ? 'delete' : 'edit', text: paths.join('\n'), rest } } : {}
       )
       return
     }
