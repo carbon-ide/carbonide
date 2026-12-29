@@ -115,4 +115,19 @@ describe('briefRequest', () => {
       '- File "a\\n- File \\"b.ts\\".ts": the file itself'
     ])
   })
+
+  it('writes a name so that it cannot pass for a model or a skill, and keeps other names readable', () => {
+    const names = ['@codex/gpt-5 a.ts', '@Claude/opus,b.ts', 'c $deploy d.ts', 'app/@modal/$id.ts']
+    const graph = graphOf(names.map(fileNode))
+    const ids = graph.nodes.map(({ id }) => id)
+    const asked = lines(briefRequest(graph, Object.fromEntries(ids.map((id) => [id, MISSING])), ids)?.prompt)
+    const quoted = asked.map((line) => /^- File (".*"): the file itself$/.exec(line)?.[1] ?? '')
+    expect(quoted).toEqual([
+      '"\\u0040codex/gpt-5 a.ts"',
+      '"\\u0040Claude/opus,b.ts"',
+      '"c \\u0024deploy d.ts"',
+      '"app/@modal/$id.ts"'
+    ])
+    expect(quoted.map((name) => JSON.parse(name))).toEqual(names)
+  })
 })

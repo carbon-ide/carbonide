@@ -1,3 +1,4 @@
+import { ADAPTER_PROVIDERS } from './adapters'
 import { briefFileOf } from './brief-paths'
 import type { NodeBrief } from './briefs'
 import { groupMembers, type Graph } from './graph'
@@ -21,10 +22,19 @@ export type BriefRequest = {
 /** One source file or group with the places in it that need a brief. A null symbol is the file or group itself. */
 type Target = { file: string | null; group: string | null; symbols: Array<string | null> }
 
-/** A name of the project as one quoted word, so nothing in it can pass for a line of the request. */
+/**
+ * Line breaks and control characters, and the first character of what names a model (`@codex/…`) or a skill (`$…` after
+ * a space) in a message that the user writes. Other uses of `@` and `$`, such as `app/@modal`, stay readable.
+ */
+const ESCAPED = new RegExp(`[\\p{Cc}\\u2028\\u2029]|@(?=(?:${ADAPTER_PROVIDERS.join('|')})/)|(?<=\\s)\\$`, 'giu')
+
+/**
+ * A name of the project as one quoted word, so nothing in it can pass for a line of the request, or for a model or a
+ * skill that the user chose.
+ */
 function quote(name: string): string {
   return JSON.stringify(name).replace(
-    /[\p{Cc}\u2028\u2029]/gu,
+    ESCAPED,
     (found) => `\\u${found.charCodeAt(0).toString(16).padStart(4, '0')}`
   )
 }

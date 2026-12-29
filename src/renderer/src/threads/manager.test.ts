@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES, type PermissionMode } from '../../../shared/adapters'
+import { briefRequest } from '../../../shared/brief-request'
 import {
   END_SENT,
   LINKED_SPEAKERS,
@@ -12,6 +13,7 @@ import {
   type LeftOutContext
 } from '../../../shared/chat'
 import type { FolderIdentity } from '../../../shared/folder'
+import type { Graph } from '../../../shared/graph'
 import type { OnLimit, Thread, ThreadItem } from '../../../shared/threads'
 import type { DelegateModel } from '../chat'
 import { UNDO_MS, createThreadManager, statusOf, threadSections, type ThreadManager } from './manager'
@@ -253,6 +255,30 @@ describe('a request for briefs', () => {
     expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: id, prompt: 'Write these briefs' })
     expect(get(id).draft.text).toBe('Half a thought')
     expect(get(id).title).toBe('Work')
+  })
+
+  it('names no model for child threads because of a file name, also at a Retry', async () => {
+    const { manager, api, emit, talk } = await setup()
+    manager.follow({
+      provider: 'claude',
+      agents: [CLAUDE],
+      models: [{ provider: 'codex', model: 'gpt-5', label: 'GPT-5' }]
+    })
+    const id = await talk('Work')
+    const file = '@codex/gpt-5 notes.ts'
+    const graph = { nodes: [{ id: 'file', kind: 'file', file }], edges: [], groups: [] } as unknown as Graph
+    const prompt = briefRequest(graph, { file: { status: 'missing', line: null } }, ['file'])?.prompt ?? ''
+    expect(prompt).toContain('codex/gpt-5 notes.ts')
+    expect(manager.askForBriefs(prompt, false)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt, delegates: true })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
+
+    emit(id, { type: 'text', text: 'Half' })
+    emit(id, { type: 'session.ended', reason: 'error', error: 'Failed.' })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ original: prompt, delegates: true })
+    expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('delegateTo')
   })
 
   it('is not sent while other messages wait in a stopped thread', async () => {
