@@ -128,11 +128,15 @@ const CHANGE_LABELS: Record<string, string | undefined> = { add: 'Create', updat
 
 /**
  * Everything a file change does, so that two different changes do not read the same. Null when Codex did not say all
- * of it.
+ * of it. A path with a line break can look like the text after it, so `ambiguous` says that the text can also fit
+ * another change.
  */
-export function describeChanges(item: CodexItem | undefined): { deletes: boolean; text: string } | null {
+export function describeChanges(
+  item: CodexItem | undefined
+): { deletes: boolean; ambiguous: boolean; text: string } | null {
   const changes = item?.changes ?? []
   const parts: string[] = []
+  let ambiguous = false
   for (const change of changes) {
     const { path, kind, diff } = change
     const type = changeType(change)
@@ -141,6 +145,7 @@ export function describeChanges(item: CodexItem | undefined): { deletes: boolean
       return null
     }
     const target = typeof kind === 'object' ? kind.move_path : null
+    ambiguous ||= path.includes('\n') || Boolean(target?.includes('\n'))
     parts.push(`${label} ${path}${target ? ` and move it to ${target}` : ''}`)
     if (diff) {
       parts.push(changeBody(change))
@@ -150,7 +155,7 @@ export function describeChanges(item: CodexItem | undefined): { deletes: boolean
     }
   }
   return changes.length > 0
-    ? { deletes: changes.every((change) => changeType(change) === 'delete'), text: parts.join('\n') }
+    ? { deletes: changes.every((change) => changeType(change) === 'delete'), ambiguous, text: parts.join('\n') }
     : null
 }
 

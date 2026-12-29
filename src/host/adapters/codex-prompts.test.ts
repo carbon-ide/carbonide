@@ -303,6 +303,22 @@ describe('createCodexPrompts', () => {
     expect(request({})).not.toHaveProperty('subject')
   })
 
+  it('does not let a change be remembered when a line break in a path makes it look like another one', () => {
+    const { events, prompts } = setup()
+    const request = (path: string, move_path: string, diff: string) => {
+      prompts.noteItem({ type: 'fileChange', id: 'i', changes: [{ path, kind: { type: 'update', move_path }, diff }] })
+      prompts.receive(1, 'item/fileChange/requestApproval', { itemId: 'i' })
+      const event = events.at(-1)
+      return event?.type === 'permission' ? event : null
+    }
+    const plain = request('a.ts', 'b.ts', '@@ -1 +1 @@\n-one\n+two')
+    const target = request('a.ts', 'b.ts\n@@ -1 +1 @@', '-one\n+two')
+    expect(target?.detail).toBe(plain?.detail)
+    expect(plain?.subject).not.toHaveProperty('cut')
+    expect(target?.subject).toMatchObject({ kind: 'edit', text: 'a.ts', cut: true })
+    expect(request('a\nb.ts', 'c.ts', '-one\n+two')?.subject).toMatchObject({ kind: 'edit', cut: true })
+  })
+
   it('cuts a change that is too long, says so, and does not let it be remembered', () => {
     const { events, prompts } = setup()
     const limit = 100_000

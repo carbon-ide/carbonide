@@ -311,7 +311,7 @@ export function createCodexPrompts(options: {
                 text: paths.join('\n'),
                 rest,
                 ...(params.grantRoot ? { grant: params.grantRoot } : {}),
-                ...(cut ? { cut: true } : {})
+                ...(cut || changes.ambiguous ? { cut: true } : {})
               }
             }
           : {}
