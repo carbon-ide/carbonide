@@ -74,6 +74,20 @@ describe('the results of Vitest and Jest', () => {
     expect(result?.files[0]?.tests[0]?.message).toHaveLength(MAX_MESSAGE + 1)
   })
 
+  it('lists the failures of all files before any other test', () => {
+    const many = Array.from({ length: MAX_LISTED_TESTS }, (_, index) => test(`t${index}`, 'passed'))
+    const result = readReport(
+      report(
+        { name: `${ROOT}/a.test.ts`, assertionResults: [...many, test('first', 'failed')] },
+        { name: `${ROOT}/b.test.ts`, assertionResults: [test('other', 'passed'), test('second', 'failed')] }
+      ),
+      ROOT
+    )
+    expect(result).toMatchObject({ failed: 2, unlisted: 3 })
+    expect(result?.files[0]?.tests).toHaveLength(MAX_LISTED_TESTS - 1)
+    expect(result?.files[1]?.tests.map(({ name }) => name)).toEqual(['cart › second'])
+  })
+
   it.each([
     '',
     '{"testResults": [',

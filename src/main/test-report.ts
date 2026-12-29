@@ -114,11 +114,16 @@ export function readReport(text: string, root: string): TestReport | null {
   const sum = (count: (file: TestFile) => number): number => files.reduce((total, file) => total + count(file), 0)
   files.sort((a, b) => Number(hasFailure(b)) - Number(hasFailure(a)) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
   let room = MAX_LISTED_TESTS
+  const take = (tests: TestCase[]): TestCase[] => {
+    const taken = tests.slice(0, room)
+    room -= taken.length
+    return taken
+  }
+  // The failures of all files first, so that they are never the ones that are left out while others are listed.
+  const failures = files.map(({ tests }) => take(tests.filter(({ status }) => status === 'failed')))
   let unlisted = 0
-  const listed = files.map((file) => {
-    // Failures first, so that they are never the ones that are left out while others are listed.
-    const tests = [...file.tests].sort((a, b) => Number(b.status === 'failed') - Number(a.status === 'failed')).slice(0, room)
-    room -= tests.length
+  const listed = files.map((file, index) => {
+    const tests = [...failures[index]!, ...take(file.tests.filter(({ status }) => status !== 'failed'))]
     unlisted += file.tests.length - tests.length
     return { ...file, tests }
   })
