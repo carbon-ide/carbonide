@@ -7,6 +7,7 @@ import { RUN_NOT_AVAILABLE, type AgentRunActionResult, type AgentRunList } from 
 import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
+  type AgentRunSnapshot,
   type BriefSnapshot,
   type CarbonideSettings,
   type GraphSnapshot,
@@ -17,6 +18,7 @@ import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
 import { CARBONIDE_DARK } from '../../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
+import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
@@ -29,6 +31,7 @@ vi.mock('./GraphCanvas', () => ({
   GraphCanvas: ({
     snapshot,
     briefs,
+    briefActions,
     layout,
     layoutEpoch,
     visible,
@@ -39,6 +42,7 @@ vi.mock('./GraphCanvas', () => ({
     reveal?: { files: string[] } | null
     snapshot: GraphSnapshot
     briefs?: BriefSnapshot | null
+    briefActions?: BriefActions
     layout?: { canvases?: Record<string, Record<string, [number, number]>> }
     layoutEpoch?: number
     onLayoutChange: (canvas: string, positions: Record<string, [number, number]>) => void | Promise<void>
@@ -72,6 +76,19 @@ vi.mock('./GraphCanvas', () => ({
           }}
         >
           Reset layout
+        </button>
+        {briefActions?.canAsk ? (
+          <button
+            type="button"
+            onClick={() =>
+              briefActions.ask([...snapshot.graph.groups, ...snapshot.graph.nodes].map(({ id }) => id))
+            }
+          >
+            Ask for briefs
+          </button>
+        ) : null}
+        <button type="button" onClick={() => briefActions?.confirm('cap:pages', 'Every page')}>
+          Confirm brief
         </button>
         <span data-testid="reset-outcome">{resetOutcome}</span>
         <span data-testid="brief">{briefs?.briefs['cap:pages']?.line ?? 'none'}</span>
@@ -194,6 +211,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),
+      confirm: vi.fn().mockResolvedValue({ ok: true }),
       onUpdated: vi.fn().mockReturnValue(() => undefined)
     },
     skills: {
@@ -1138,6 +1156,360 @@ describe('ProductWindow', () => {
     )
     await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
     await waitFor(() => expect(screen.getByTestId('brief')).toHaveTextContent('Every page'))
+  })
+
+  describe('asking an agent for briefs', () => {
+    const SKILL = '.carbon/skills/initialize/SKILL.md'
+    const MISSING = { status: 'missing' as const, line: null }
+    const SKILLS_THERE = {
+      root: '/tmp/mini-next',
+      folder: '/work/mini-next',
+      version: 1,
+      offer: 'none' as const,
+      ask: false,
+      changes: [],
+      paste: null,
+      agentsLocked: null,
+      removals: [{ path: SKILL, action: 'delete' as const, hash: 'a1', differs: false }],
+      notices: []
+    }
+
+    /** Opens the project with a ready agent, the brief skills, and two briefs that are missing. */
+    async function openWithAgent({ agent = true, hiddenSkills = [] as string[] } = {}) {
+      stubApi()
+      if (hiddenSkills.length > 0) {
+        window.carbonide.settings.get = vi
+          .fn()
+          .mockResolvedValue({ ...DEFAULT_SETTINGS, hiddenSkills: { '/tmp/mini-next': hiddenSkills } })
+      }
+      const { api: chat } = stubChatApi()
+      if (agent) {
+        chat.agent.mockResolvedValue({
+          ok: true,
+          agent: { provider: 'codex', label: 'Codex', permissionModes: ['supervised'], resume: true }
+        })
+      }
+      window.carbonide.chat = chat
+      window.carbonide.skills.check = vi.fn().mockResolvedValue(SKILLS_THERE)
+      const first = briefsOf('/tmp/mini-next', { briefs: { 'route:/': MISSING, 'file:lib/greet.ts': MISSING } })
+      window.carbonide.briefs.get = vi.fn().mockResolvedValue(first)
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+      const update = (fields: Partial<BriefSnapshot>): void =>
+        act(() => {
+          for (const [listener] of vi.mocked(window.carbonide.briefs.onUpdated).mock.calls) {
+            listener({ ...first, ...fields })
+          }
+        })
+      return { user, chat, update }
+    }
+
+    it('offers to start a chat, sends nothing before a yes, and then sends one request', async () => {
+      const { user, chat } = await openWithAgent()
+      await user.type(screen.getByLabelText('Message'), 'My own text')
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })
+      await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(chat.send).not.toHaveBeenCalled()
+
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      const { prompt } = chat.send.mock.calls[0]![0]
+      expect(prompt).toContain(SKILL)
+      expect(prompt).toContain('- File "app/page.tsx": the file itself')
+      expect(prompt).toContain('- File "lib/greet.ts": the file itself')
+      expect(prompt).not.toContain('My own text')
+    })
+
+    it('opens a closed chat when it sends the request', async () => {
+      const { user, chat } = await openWithAgent()
+      const panel = document.getElementById('chat-panel')
+      await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
+      expect(panel).not.toBeVisible()
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      expect(panel).toBeVisible()
+    })
+
+    it('opens a closed chat that is busy, and says why nothing was sent until a request is sent', async () => {
+      const { user, chat } = await openWithAgent()
+      await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      await user.keyboard('{Control>}{Shift>}b{/Shift}{/Control}')
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      const reason = /was not sent, because this chat is busy/
+      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
+      const panel = document.getElementById('chat-panel')!
+      expect(panel).toBeVisible()
+      expect(within(panel).queryByText(reason)).not.toBeInTheDocument()
+      expect(chat.send).toHaveBeenCalledOnce()
+
+      const { chatId } = chat.send.mock.calls[0]![0]
+      act(() => {
+        for (const [listener] of chat.onEvent.mock.calls) {
+          listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+        }
+      })
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
+      expect(document.querySelector('.product-shell__error')).not.toBeInTheDocument()
+    })
+
+    it('sends to the open chat, and leaves out what git brought in the meantime', async () => {
+      const { user, chat, update } = await openWithAgent()
+      await user.type(screen.getByLabelText('Message'), 'Hello{Enter}')
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      const { chatId } = chat.send.mock.calls[0]![0]
+      act(() => {
+        for (const [listener] of chat.onEvent.mock.calls) {
+          listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+        }
+      })
+      // The skills are checked when git brings one of the briefs.
+      let answer = (): void => undefined
+      window.carbonide.skills.check = vi.fn(
+        () => new Promise<typeof SKILLS_THERE>((resolve) => (answer = () => resolve(SKILLS_THERE)))
+      )
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      update({ revision: 2, briefs: { 'route:/': { status: 'current', line: 'From git' }, 'file:lib/greet.ts': MISSING } })
+      await act(async () => answer())
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
+      const request = chat.send.mock.calls[1]![0]
+      expect(request.chatId).toBe(chatId)
+      expect(request.prompt).toContain('lib/greet.ts')
+      expect(request.prompt).not.toContain('app/page.tsx')
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+      // A brief that arrives after the request sends nothing more, and there is nothing left to ask for.
+      update({ revision: 3, briefs: { 'route:/': { status: 'current', line: 'From git' } } })
+      window.carbonide.skills.check = vi.fn().mockResolvedValue(SKILLS_THERE)
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByText(/there is nothing to ask for/)).toBeInTheDocument()
+      expect(chat.send).toHaveBeenCalledTimes(2)
+    })
+
+    it('leaves out what waits for Accept, and asks for it again after Discard', async () => {
+      const { user, chat, update } = await openWithAgent()
+      const paths = Array.from({ length: 25 }, (_, index) => `lib/f${String(index).padStart(2, '0')}.ts`)
+      const node = SAMPLE_GRAPH.graph.nodes[2]!
+      const nodes = paths.map((path) => ({ ...node, id: `file:${path}`, file: path, label: path }))
+      window.carbonide.graph.get = vi
+        .fn()
+        .mockResolvedValue({ ...SAMPLE_GRAPH, generation: 2, graph: { ...SAMPLE_GRAPH.graph, nodes } })
+      act(() => {
+        for (const [listener] of vi.mocked(window.carbonide.graph.onUpdated).mock.calls) {
+          listener(SAMPLE_GRAPH)
+        }
+      })
+      await waitFor(() => expect(window.carbonide.graph.get).toHaveBeenCalled())
+      update({ revision: 2, briefs: Object.fromEntries(paths.map((path) => [`file:${path}`, MISSING])) })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+      const asked = (call: number): string[] =>
+        [...(chat.send.mock.calls[call]?.[0].prompt ?? '').matchAll(/^- File "([^"]+)"/gm)].map((match) => match[1] ?? '')
+      expect(asked(0)).toEqual(paths.slice(0, 20))
+
+      const { chatId } = chat.send.mock.calls[0]![0]
+      const endTurn = (): void =>
+        act(() => {
+          for (const [listener] of chat.onEvent.mock.calls) {
+            listener({ chatId, event: { type: 'session.ended', sessionId: 's', reason: 'completed' } })
+          }
+        })
+      const run: AgentRunSnapshot = {
+        id: 'run-1',
+        projectRoot: '/tmp/mini-next',
+        canonicalRoot: '/tmp/mini-next',
+        cwd: '/copies/run-1',
+        isolation: 'worktree',
+        warning: null,
+        status: 'review',
+        changed: [],
+        changes: [],
+        settled: null,
+        copyLeft: false,
+        backups: [],
+        projectMissing: false
+      }
+      const listRuns = (...runs: AgentRunSnapshot[]): void =>
+        act(() => {
+          for (const [listener] of vi.mocked(window.carbonide.agentRun.onUpdated).mock.calls) {
+            listener({ runs })
+          }
+        })
+      const wrote = (files: string[], deleted: string[] = []): void => {
+        const changes = [...files, ...deleted].map((path) => ({
+          path: `.carbon/briefs/files/${path}.json`,
+          kind: deleted.includes(path) ? ('deleted' as const) : ('added' as const)
+        }))
+        listRuns(...(files.length > 0 ? [{ ...run, changes }] : []))
+      }
+      endTurn()
+      // A deleted brief file does not wait.
+      wrote(paths.slice(0, 20), paths.slice(24))
+      // The chat works on another turn, and the run lists no changes then.
+      listRuns({ ...run, status: 'running' })
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(2))
+      expect(asked(1)).toEqual(paths.slice(20))
+
+      endTurn()
+      wrote(paths)
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByText(/They wait for Accept/)).toBeInTheDocument()
+      expect(chat.send).toHaveBeenCalledTimes(2)
+
+      // The run was discarded.
+      wrote([])
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledTimes(3))
+      expect(asked(2)).toEqual(paths.slice(0, 20))
+    })
+
+    it('offers the skills first when the project does not have them', async () => {
+      const { user, chat } = await openWithAgent()
+      const changes = [{ path: SKILL, action: 'create' as const, hash: null, older: false, text: 'Text' }]
+      window.carbonide.skills.check = vi
+        .fn()
+        .mockResolvedValue({ ...SKILLS_THERE, offer: 'add', changes, removals: [] })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
+    })
+
+    it('offers the missing skills first also when the initialize skill is off', async () => {
+      const { user, chat } = await openWithAgent({ hiddenSkills: ['initialize'] })
+      const changes = [{ path: SKILL, action: 'create' as const, hash: null, older: false, text: 'Text' }]
+      window.carbonide.skills.check = vi
+        .fn()
+        .mockResolvedValue({ ...SKILLS_THERE, offer: 'add', changes, removals: [] })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
+      expect(screen.queryByText(/The skill "initialize" is turned off/)).not.toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
+    it('says why and sends nothing when the initialize skill was turned off before the yes to a new chat', async () => {
+      const { user, chat } = await openWithAgent()
+      chat.catalog.mockResolvedValue({ files: [], skills: [{ name: 'initialize', description: '', path: SKILL }] })
+      window.carbonide.settings.set = vi
+        .fn()
+        .mockResolvedValue({ ...DEFAULT_SETTINGS, hiddenSkills: { '/tmp/mini-next': ['initialize'] } })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })
+
+      // The palette also opens over a dialog.
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /^Settings/ }))
+      // The question waits on the map, so it does not cover the settings.
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      await user.click(within(screen.getByRole('navigation', { name: 'Settings sections' })).getByText('Tools'))
+      await user.click(await settingsTab().findByRole('checkbox', { name: 'initialize' }))
+      await waitFor(() => expect(settingsTab().getByRole('checkbox', { name: 'initialize' })).not.toBeChecked())
+      await user.click(screen.getByRole('tab', { name: 'map' }))
+
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      const reason = /The skill "initialize" is turned off/
+      expect(await screen.findByText(reason, { selector: '.product-shell__error' })).toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
+    it('offers the skills and sends nothing when they were removed before the yes to a new chat', async () => {
+      const { user, chat } = await openWithAgent()
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })
+
+      await user.keyboard('{Control>}k{/Control}')
+      await user.click(await screen.findByRole('option', { name: /^Remove brief skills/ }))
+      const remove = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+      // Only one question is on screen at a time.
+      expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
+      const changes = [{ path: SKILL, action: 'create' as const, hash: null, older: false, text: 'Text' }]
+      window.carbonide.skills.remove = vi.fn().mockResolvedValue({ ok: true, changed: [SKILL] })
+      window.carbonide.skills.check = vi
+        .fn()
+        .mockResolvedValue({ ...SKILLS_THERE, offer: 'add', changes, removals: [] })
+      await user.click(within(remove).getByRole('button', { name: 'Remove files' }))
+      await screen.findByText(`Removed ${SKILL}`)
+
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      expect(await screen.findByRole('dialog', { name: 'Add the brief skills to this project?' })).toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+    })
+
+    it('can ask when only the update skill is off', async () => {
+      const { user, chat } = await openWithAgent({ hiddenSkills: ['update'] })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
+    })
+
+    it('cannot ask without an agent', async () => {
+      await openWithAgent({ agent: false })
+      expect(await screen.findByRole('button', { name: 'Confirm brief' })).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Ask for briefs' })).not.toBeInTheDocument()
+    })
+
+    it('sends nothing when another project was opened while the skills were checked', async () => {
+      const { user, chat } = await openWithAgent()
+      let answer = (): void => undefined
+      window.carbonide.skills.check = vi.fn(
+        () => new Promise<typeof SKILLS_THERE>((resolve) => (answer = () => resolve(SKILLS_THERE)))
+      )
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      const other = '/tmp/other'
+      window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: other, folder: FOLDER })
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: other, folder: FOLDER })
+      window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: other })
+      await openFolder(user)
+      await screen.findByText(`Opened ${other}`)
+      await act(async () => answer())
+      expect(chat.send).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog', { name: 'Start a chat for the briefs?' })).not.toBeInTheDocument()
+    })
+
+    it('can ask in another project while the skills of the first one are still checked', async () => {
+      const { user } = await openWithAgent()
+      window.carbonide.skills.check = vi.fn(() => new Promise<never>(() => undefined))
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      const other = '/tmp/other'
+      window.carbonide.skills.check = vi.fn().mockResolvedValue({ ...SKILLS_THERE, root: other })
+      window.carbonide.project.open = vi.fn().mockResolvedValue({ ok: true, root: other, folder: FOLDER })
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: other, folder: FOLDER })
+      window.carbonide.graph.get = vi.fn().mockResolvedValue({ ...SAMPLE_GRAPH, root: other })
+      await openFolder(user)
+      await screen.findByText(`Opened ${other}`)
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      expect(await screen.findByRole('dialog', { name: 'Start a chat for the briefs?' })).toBeInTheDocument()
+    })
+
+    it('sends nothing by itself when briefs go out of date', async () => {
+      const { chat, update } = await openWithAgent()
+      update({ revision: 2, marks: ['route:/'], briefs: { 'route:/': { status: 'stale', line: 'Old' } } })
+      await act(async () => undefined)
+      expect(chat.send).not.toHaveBeenCalled()
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    it('confirms a line in the open project, and shows why it was refused', async () => {
+      const { user, update } = await openWithAgent({ agent: false })
+      update({ revision: 7 })
+      window.carbonide.briefs.confirm = vi.fn().mockResolvedValue({ ok: false, error: 'This brief changed.' })
+      await user.click(await screen.findByRole('button', { name: 'Confirm brief' }))
+      expect(window.carbonide.briefs.confirm).toHaveBeenCalledExactlyOnceWith(
+        '/tmp/mini-next',
+        'cap:pages',
+        'Every page',
+        7
+      )
+      expect((await screen.findAllByText('This brief changed.')).length).toBeGreaterThan(0)
+    })
   })
 
   it('asks about the brief skills after the map shows, and has the same actions in the palette', async () => {

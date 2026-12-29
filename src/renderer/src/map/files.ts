@@ -1,3 +1,4 @@
+import type { NodeBrief } from '../../../shared/briefs'
 import type { BriefSnapshot } from '../../../shared/ipc'
 import { isFileLevel, isSymbol, type Graph, type GraphNode, type NodeKind } from '../../../shared/graph'
 import { baseName, headOf, type CodePart } from './heads'
@@ -140,15 +141,21 @@ export type FileBrief = {
   mark: 'stale' | 'missing' | null
 }
 
-/** What a file does, in one sentence. */
-export function briefOf(file: MapFile, briefs: BriefSnapshot | null): FileBrief {
+/** The brief of the file itself, with the node that has it. One with a line comes first. */
+export function ownBrief(file: MapFile, briefs: BriefSnapshot | null): { id: string; brief: NodeBrief } | undefined {
   const own = file.nodeIds.flatMap((id) => {
     const brief = briefs?.briefs[id]
-    return brief ? [{ id, ...brief }] : []
+    return brief ? [{ id, brief }] : []
   })
-  const written = own.find(({ line }) => line)
-  const text = written?.line || file.doc
-  const isStale = written?.status === 'stale' && briefs?.marks.includes(written.id)
+  return own.find(({ brief }) => brief.line) ?? own[0]
+}
+
+/** What a file does, in one sentence. */
+export function briefOf(file: MapFile, briefs: BriefSnapshot | null): FileBrief {
+  const own = ownBrief(file, briefs)
+  const text = own?.brief.line || file.doc
+  // Only a brief with a line can be out of date.
+  const isStale = own?.brief.status === 'stale' && briefs?.marks.includes(own.id)
   return { text: text || null, mark: isStale ? 'stale' : text ? null : 'missing' }
 }
 

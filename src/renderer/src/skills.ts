@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
+  NEEDED_SKILL_FILES,
   SKILLS_CHECK_FAILED,
   approvalsOf,
   type SkillsApi,
@@ -19,6 +20,11 @@ export type Skills = {
   /** Looks at the files again, because git or an agent can have changed them. */
   refresh: () => void
   ask: (kind: SkillsDialogKind) => void
+  /**
+   * Whether an agent will have the files that it needs to write briefs. If not, it offers to add them, or shows why that
+   * would not help.
+   */
+  ensure: () => Promise<boolean>
   confirm: () => void
   cancel: () => void
 }
@@ -100,30 +106,39 @@ export function useSkills(
 
   const refresh = useCallback(() => void check(), [check])
 
-  const ask = (kind: SkillsDialogKind): void => {
+  /** The files as they are now, for something that the user chose. Null when that cannot go on, and then it said why. */
+  const checkForUser = async (): Promise<SkillsCheck | null> => {
     // Cleared now and not when the check is answered, because another error can arrive until then.
     fail(null)
     const runsBefore = root ? answeredRuns.current.get(root) : undefined
-    void check().then((next) => {
+    const next = await check()
+    if (!next) {
+      if (root && shownRoot.current === root && answeredRuns.current.get(root) !== runsBefore) {
+        report('Another change to the brief skills ended in the meantime. Choose the command again.')
+      }
+      return null
+    }
+    if ('error' in next) {
+      fail(next.error)
+      report(next.error)
+      return null
+    }
+    if (next.gitError) {
+      fail(next.gitError, true)
+      report(next.gitError)
+      return null
+    }
+    if (currentRun.current?.root === root) {
+      // The user said yes to a question that was still open while this check ran.
+      report('The brief skills are being changed. Choose the command again when that is done.')
+      return null
+    }
+    return next
+  }
+
+  const ask = (kind: SkillsDialogKind): void => {
+    void checkForUser().then((next) => {
       if (!next) {
-        if (root && shownRoot.current === root && answeredRuns.current.get(root) !== runsBefore) {
-          report('Another change to the brief skills ended in the meantime. Choose the command again.')
-        }
-        return
-      }
-      if ('error' in next) {
-        fail(next.error)
-        report(next.error)
-        return
-      }
-      if (next.gitError) {
-        fail(next.gitError, true)
-        report(next.gitError)
-        return
-      }
-      if (currentRun.current?.root === root) {
-        // The user said yes to a question that was still open while this check ran.
-        report('The brief skills are being changed. Choose the command again when that is done.')
         return
       }
       const nothing = kind === 'remove' ? next.removals.length === 0 : next.offer === 'none' && !next.paste
@@ -133,6 +148,23 @@ export function useSkills(
         setAsking({ kind, state: next })
       }
     })
+  }
+
+  const ensure = async (): Promise<boolean> => {
+    const next = await checkForUser()
+    if (!next) {
+      return false
+    }
+    if (next.askRefusal) {
+      fail(next.askRefusal)
+      report(next.askRefusal)
+      return false
+    }
+    if (next.changes.some(({ path, action }) => action === 'create' && NEEDED_SKILL_FILES.includes(path))) {
+      setAsking({ kind: 'offer', state: next })
+      return false
+    }
+    return true
   }
 
   const confirm = (): void => {
@@ -188,5 +220,5 @@ export function useSkills(
     }
   }
 
-  return { state, asking, running, refresh, ask, confirm, cancel }
+  return { state, asking, running, refresh, ask, ensure, confirm, cancel }
 }

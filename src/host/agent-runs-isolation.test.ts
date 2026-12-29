@@ -1771,6 +1771,58 @@ describe('createAgentRunHost', () => {
     host.discard(started.run.id)
   })
 
+  it('replaces or removes a committed link that leads to nothing in the new worktree', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('ignored-link')
+    writeFileSync(join(project, '.gitignore'), 'node_modules\n')
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync('../app', join(project, 'node_modules/app'))
+    symlinkSync('node_modules/app', join(project, 'linked'))
+    symlinkSync('missing', join(project, 'deleted'))
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'links'])
+    unlinkSync(join(project, 'deleted'))
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { warning: null } })
+    if (!started.ok) {
+      return
+    }
+    expect(readlinkSync(join(started.run.cwd, 'linked'))).toBe('app')
+    expect(lstatSync(join(started.run.cwd, 'deleted'), { throwIfNoEntry: false })).toBeUndefined()
+    host.discard(started.run.id)
+  })
+
+  it.each(['file', 'link'])('starts when a staged %s is in place of a committed folder', (kind) => {
+    if (kind === 'link' && !canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('folder-replaced')
+    mkdirSync(join(project, 'config'))
+    writeFileSync(join(project, 'config/value.ts'), 'export const value = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'config'])
+    rmSync(join(project, 'config'), { recursive: true })
+    if (kind === 'link') {
+      symlinkSync('app/page.tsx', join(project, 'config'))
+    } else {
+      writeFileSync(join(project, 'config'), 'plain\n')
+    }
+    git(project, ['add', '-A'])
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { isolation: 'worktree', warning: null } })
+    if (!started.ok) {
+      return
+    }
+    const copy = join(started.run.cwd, 'config')
+    expect(lstatSync(copy).isSymbolicLink()).toBe(kind === 'link')
+    expect(readFileSync(copy, 'utf8')).toBe(readFileSync(join(project, 'config'), 'utf8'))
+    host.discard(started.run.id)
+  })
+
   it('refuses to start when the repository config defines a git filter', () => {
     const project = initGitProject('local-filter')
     const marker = join(project, 'filter-ran')

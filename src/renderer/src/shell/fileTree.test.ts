@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentRunSnapshot } from '../../../shared/agent-runs'
-import { changeText, changesToReview, fileTree, folderName, openByDefault, type FileNode } from './fileTree'
+import {
+  briefsToReview,
+  changeText,
+  changesToReview,
+  fileTree,
+  folderName,
+  openByDefault,
+  writtenBriefs,
+  type FileNode,
+  type WrittenBriefs
+} from './fileTree'
 
 function run(fields: Partial<AgentRunSnapshot>): AgentRunSnapshot {
   return {
@@ -116,6 +126,29 @@ describe('the changes to review', () => {
     expect(changeText({ lines: { added: 0, removed: 12 } })).toBe('-12')
     expect(changeText({ lines: { added: 0, removed: 0 } })).toBe('changed')
   })
+})
+
+it('keeps the briefs that wait for Accept while their run works again, until it is settled or gone', () => {
+  const brief = (name: string): string => `.carbon/briefs/files/${name}.ts.json`
+  const review = (...names: string[]): AgentRunSnapshot =>
+    run({ changes: names.map((name) => ({ path: brief(name), kind: 'added' })) })
+  let written: WrittenBriefs = new Map()
+  const waiting = (...runs: AgentRunSnapshot[]): string[] => {
+    written = writtenBriefs(written, runs)
+    return [...briefsToReview(written, runs, '/work/app')]
+  }
+  const first = review('a', 'b')
+  first.changes.push({ path: brief('old'), kind: 'deleted' }, { path: 'lib/a.ts', kind: 'edited' })
+  expect(waiting(first)).toEqual([brief('a'), brief('b')])
+  expect(waiting(run({ status: 'running' }))).toEqual([brief('a'), brief('b')])
+  expect(waiting(review('b', 'c'))).toEqual([brief('b'), brief('c')])
+  expect(briefsToReview(written, [review('b')], '/other')).toEqual(new Set())
+
+  expect(waiting(run({ settled: 'accepted' }))).toEqual([])
+  expect(waiting(run({ status: 'running' }))).toEqual([])
+  waiting(first)
+  expect(waiting()).toEqual([])
+  expect(waiting(run({ status: 'running' }))).toEqual([])
 })
 
 it('names a folder on every system', () => {

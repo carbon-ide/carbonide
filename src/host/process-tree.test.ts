@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isRunning, startStubborn } from './stubborn.fixtures'
 import {
@@ -205,6 +206,23 @@ describe('ending processes', () => {
     await expect(endProcesses({ roots, tags: [] }, 10_000)).resolves.toBe('gone')
     await closed
     expect(output).toBe('ready\ncleaned\n')
+  })
+
+  it.runIf(process.platform === 'linux')('counts a killed process that nobody has reaped yet as gone', async () => {
+    // The shell becomes a sleep, which never reads the exit code of what the shell started.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 30 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    cleanUp.push(() => parent.kill('SIGKILL'))
+    let output = ''
+    parent.stdout.on('data', (chunk) => (output += chunk))
+    await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: 10_000 })
+    const comm = `/proc/${parent.pid}/comm`
+    await vi.waitFor(() => expect(readFileSync(comm, 'utf8')).toBe('sleep\n'), { timeout: 10_000 })
+    const pid = Number(output)
+    expect(isRunning(pid)).toBe(true)
+    await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
+    // It still has its number.
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    expect(isRunning(pid)).toBe(false)
   })
 
   it.runIf(process.platform === 'linux')('takes a zombie as gone, although signals still reach it', async () => {

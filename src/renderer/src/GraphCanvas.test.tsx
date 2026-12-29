@@ -3,10 +3,11 @@ import userEvent from '@testing-library/user-event'
 import { StrictMode, type ComponentProps, type ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Edge, OnNodeDrag } from '@xyflow/react'
+import type { NodeBrief } from '../../shared/briefs'
 import type { AgentRunSnapshot, BriefSnapshot, GraphSnapshot, LayoutFile } from '../../shared/ipc'
 import type { Graph } from '../../shared/graph'
 import type { WorkspaceApi } from '../../shared/workspace'
-import { GraphCanvas } from './GraphCanvas'
+import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import type { MapNode } from './map/MapCards'
 import { largeGraph, moduleNode, smallGraph } from './map/map.fixtures'
 import type { RunControls } from './runRules'
@@ -643,5 +644,134 @@ describe('the view', () => {
     expect(cardIds()).toEqual(['lib/other.ts'])
     expect(screen.getByRole('radio', { name: 'All files' })).toBeChecked()
     expect(screen.getByRole('navigation')).toHaveTextContent('other')
+  })
+})
+
+describe('the actions for briefs', () => {
+  const MISSING: NodeBrief = { status: 'missing', line: null }
+  const FN = `fn:${GREET}::greet:0`
+  const PAGE = 'app/page.tsx'
+  const graph: Graph = { ...smallGraph(), groups: [{ id: 'cap:pages', kind: 'cap', label: 'Pages', parent: null }] }
+  const briefsOf = (briefs: Record<string, NodeBrief>, change: Partial<BriefSnapshot> = {}): BriefSnapshot => ({
+    root: ROOT,
+    hostId: 'host-a',
+    settled: true,
+    briefs,
+    marks: [],
+    revision: 1,
+    notices: [],
+    ...change
+  })
+  const actions = (canAsk = true) => ({ canAsk, ask: vi.fn<BriefActions['ask']>(), confirm: vi.fn<BriefActions['confirm']>() })
+  const withActions = (
+    briefs: BriefSnapshot,
+    briefActions: BriefActions,
+    props: Partial<Props> = {},
+    runs: AgentRunSnapshot[] = []
+  ): ReactElement => canvas({ snapshot: snapshot(graph), briefs, briefActions, ...props }, runs)
+  const button = (name: string | RegExp): HTMLElement => screen.getByRole('button', { name })
+
+  it('count the whole project, and ask for the one brief of the current card', () => {
+    const does = actions()
+    const page = { 'route:/': MISSING, [`file:${PAGE}`]: MISSING }
+    const { rerender } = render(
+      withActions(briefsOf({ ...page, 'cap:pages': MISSING, [`file:${GREET}`]: MISSING, [FN]: MISSING }), does)
+    )
+    // The route and its file have one brief.
+    fireEvent.click(button('Ask agent to update 4 briefs'))
+    expect(does.ask).toHaveBeenLastCalledWith(expect.arrayContaining(['cap:pages', FN]))
+    expect(screen.queryByRole('button', { name: /this brief/ })).not.toBeInTheDocument()
+
+    click(GREET)
+    fireEvent.click(button('Ask agent for this brief'))
+    expect(does.ask).toHaveBeenLastCalledWith([`file:${GREET}`])
+
+    rerender(withActions(briefsOf({}), does))
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+  })
+
+  it('count only what is in the open folder', () => {
+    const does = actions()
+    const files = ['app/shop/file1.ts', 'lib/orders/file1.ts', 'lib/orders/file2.ts']
+    const briefs = briefsOf(Object.fromEntries(files.map((path) => [`file:${path}`, MISSING])))
+    const large = snapshot(largeGraph(['app/shop', 'components/cart', 'lib/orders'], 30))
+    render(withActions(briefs, does, { snapshot: large }))
+    expect(button('Ask agent to update 3 briefs')).toBeInTheDocument()
+    click('lib/orders')
+    fireEvent.click(button('Ask agent to update 2 briefs'))
+    expect(does.ask.mock.lastCall?.[0]).not.toContain('file:app/shop/file1.ts')
+  })
+
+  it('count only what This change shows', async () => {
+    const briefs = briefsOf({ 'cap:pages': MISSING, 'route:/about': MISSING, [FN]: MISSING })
+    render(withActions(briefs, actions(), {}, [runOf('run-1', [GREET])]))
+    expect(button('Ask agent to update 3 briefs')).toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('radio', { name: 'This change' }))
+    expect(button('Ask agent to update 1 brief')).toBeInTheDocument()
+  })
+
+  it('put the current card first, also when the keyboard went there', async () => {
+    const does = actions()
+    const user = userEvent.setup()
+    const missing = ['route:/', `file:${GREET}`, 'middleware:middleware.ts']
+    render(withActions(briefsOf(Object.fromEntries(missing.map((id) => [id, MISSING]))), does))
+    click(GREET)
+    fireEvent.click(button('Ask agent to update 3 briefs'))
+    expect(does.ask.mock.lastCall?.[0][0]).toBe(`file:${GREET}`)
+
+    act(() => card('app/about/page.tsx').focus())
+    await user.keyboard('{ArrowRight}')
+    expect(card('middleware.ts')).toHaveFocus()
+    // The keyboard leaves the card on its way to the button.
+    act(() => button('Ask agent to update 3 briefs').focus())
+    await user.keyboard('{Enter}')
+    expect(does.ask.mock.lastCall?.[0][0]).toBe('middleware:middleware.ts')
+  })
+
+  it('know the card that Tab went to', async () => {
+    const user = userEvent.setup()
+    render(withActions(briefsOf({ [`file:${GREET}`]: MISSING }), actions()))
+    for (let count = 0; count < 30 && document.activeElement !== card(GREET); count += 1) {
+      await user.tab()
+    }
+    expect(card(GREET)).toHaveFocus()
+    expect(button('Ask agent for this brief')).toBeInTheDocument()
+  })
+
+  it('count only what does not wait for Accept, and say when all of it does', () => {
+    const briefs = briefsOf({ 'cap:pages': MISSING, [`file:${GREET}`]: MISSING })
+    const does = actions()
+    const pages = '.carbon/briefs/groups/cap/pages.json'
+    const { rerender } = render(withActions(briefs, does, { waitingBriefs: new Set([pages]) }))
+    expect(button('Ask agent to update 1 brief')).toBeInTheDocument()
+    expect(screen.queryByText('Briefs wait for Accept')).not.toBeInTheDocument()
+
+    rerender(withActions(briefs, does, { waitingBriefs: new Set([pages, `.carbon/briefs/files/${GREET}.json`]) }))
+    expect(screen.getByText('Briefs wait for Accept')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    rerender(withActions(briefs, does))
+    expect(button('Ask agent to update 2 briefs')).toBeInTheDocument()
+  })
+
+  it("offer Still correct for a stale line, also a person's and without an agent, but ask for neither", () => {
+    const does = actions(false)
+    const id = `file:${PAGE}`
+    const mine: NodeBrief = { status: 'stale', line: 'My words', edited: true }
+    const { rerender } = render(withActions(briefsOf({ [id]: mine }), does))
+    click(PAGE)
+    fireEvent.click(button('Still correct'))
+    expect(does.confirm).toHaveBeenCalledExactlyOnceWith(id, 'My words')
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    rerender(withActions(briefsOf({ [id]: mine }), actions()))
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+    rerender(withActions(briefsOf({ [id]: { ...mine, edited: undefined } }), actions()))
+    expect(button('Ask agent to update this brief')).toBeEnabled()
+  })
+
+  it('wait while git changes the files', () => {
+    render(withActions(briefsOf({ 'cap:pages': MISSING }, { settled: false }), actions()))
+    expect(button('Ask agent to update 1 brief')).toBeDisabled()
   })
 })
