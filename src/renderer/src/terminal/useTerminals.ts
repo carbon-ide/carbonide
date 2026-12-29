@@ -64,7 +64,7 @@ function freeNumber(entries: TerminalEntry[]): number {
 
 const NOT_STARTED = 'The terminal could not be started.'
 
-/** The terminals of the open project. `notice` gets what the person should know after a terminal is gone. */
+/** The terminals of the open project. `notice` gets the reason when one could not be closed. */
 export function useTerminals(
   api: CarbonideApi | undefined,
   root: string | null,
@@ -289,10 +289,8 @@ export function useTerminals(
         ?.close(id, force)
         .then((result) => {
           if (result.closed) {
+            // The main process says which programs could not be stopped, for every way that a terminal closes.
             removeAndFocus()
-            if (result.left.length > 0) {
-              notice(`These programs of a closed terminal could not be stopped: ${result.left.join(', ')}`)
-            }
           } else if (result.programs.length > 0) {
             setClosing({ id, programs: result.programs })
           }

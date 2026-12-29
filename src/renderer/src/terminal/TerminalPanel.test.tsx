@@ -173,7 +173,8 @@ describe('terminal panel', () => {
     await user.click(screen.getByRole('button', { name: 'Stop and close' }))
     expect(stub.api.close).toHaveBeenLastCalledWith('t1', true)
     expect(screen.getByText('No terminal is open')).toBeInTheDocument()
-    expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('sudo'))
+    // The main process sends this notice itself, so a second one here would repeat it.
+    expect(notice).not.toHaveBeenCalled()
   })
 
   it('leaves the keyboard where the person types when a slow close is done', async () => {
