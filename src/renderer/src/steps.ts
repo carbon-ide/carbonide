@@ -1,3 +1,4 @@
+import { CUT_DIFF_NOTE, CUT_OUTPUT_NOTE, MAX_TOOL_TEXT } from '../../shared/adapters'
 import type { ChangedLines } from '../../shared/agent-runs'
 import type { ChatTool } from './chatState'
 import { fileName } from './threads/model'
@@ -90,12 +91,12 @@ function objectOf(kind: Kind | undefined, { name, target }: Pick<ChatTool, 'name
   return kind.target === 'text' ? `"${firstLine(target)}"` : firstLine(target)
 }
 
-/** A saved diff or output can be cut, and then nothing can be counted in it. */
+/** Marks a saved diff or output that was cut. Nothing can be counted in one that is not whole. */
 const CUT = '…'
 
 /** The lines that a diff adds and removes. Null when it is cut or changes no line. */
 export function diffLines(diff: string | null): ChangedLines | null {
-  if (!diff || diff.endsWith(CUT)) {
+  if (!diff || diff.endsWith(CUT) || diff.startsWith(CUT_DIFF_NOTE)) {
     return null
   }
   const count = { added: 0, removed: 0 }
@@ -159,8 +160,13 @@ function searchResult(output: string): string | null {
   return /^No (files|matches) found/.test(output) ? 'no matches' : null
 }
 
+/** The window also keeps only the end of an output that comes in parts, and that has no note. */
+function isCutOutput(output: string): boolean {
+  return output.startsWith(CUT) || output.startsWith(CUT_OUTPUT_NOTE) || output.length >= MAX_TOOL_TEXT
+}
+
 function resultOf(kind: Kind | undefined, { status, output }: ChatTool): string | null {
-  if (status === 'running' || output.startsWith(CUT)) {
+  if (status === 'running' || isCutOutput(output)) {
     return null
   }
   if (kind?.target === 'command') {

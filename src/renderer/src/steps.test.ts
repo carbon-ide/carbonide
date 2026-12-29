@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { CUT_DIFF_NOTE, CUT_OUTPUT_NOTE, MAX_TOOL_TEXT } from '../../shared/adapters'
 import type { ChatTool } from './chatState'
 import { diffLines, stepOf, stepText } from './steps'
 
@@ -63,9 +64,17 @@ describe('a step of the agent', () => {
     [' Test Files  1 failed | 1 passed (2)\n      Tests  1 failed | 3 passed (4)', '1 failed, 3 passed'],
     ['Tests  2 passed (2)\nTests  3 passed (3)', null],
     ['…Tests  12 passed (12)', null],
+    [`${CUT_OUTPUT_NOTE}Tests  12 passed (12)`, null],
     ['All good', null]
   ])('takes the result of tests from the output only when it is certain', (output, result) => {
     expect(stepOf(call({ target: 'npm test', output })).result).toBe(result)
+  })
+
+  it('takes no result from the end of an output that came in parts', () => {
+    const summary = '\nTests  12 passed (12)'
+    const result = (length: number) =>
+      stepOf(call({ target: 'npm test', output: summary.padStart(length, 'x') })).result
+    expect([result(MAX_TOOL_TEXT - 1), result(MAX_TOOL_TEXT)]).toEqual(['12 passed', null])
   })
 
   it.each([
@@ -90,6 +99,7 @@ describe('the changed lines of a diff', () => {
       { added: 0, removed: 4 }
     ],
     ['@@ -1 +1 @@\n-a\n+b…', null],
+    [`${CUT_DIFF_NOTE}@@ -1 +1 @@\n-a\n+b`, null],
     [null, null]
   ])('are counted without the headers', (diff, lines) => {
     expect(diffLines(diff)).toEqual(lines)

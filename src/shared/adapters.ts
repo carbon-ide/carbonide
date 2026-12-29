@@ -598,6 +598,12 @@ export function isAdapterDescriptor(value: unknown): value is AdapterDescriptor 
   )
 }
 
+/** The most text of one output or diff that the window gets. */
+export const MAX_TOOL_TEXT = 100_000
+/** The host puts these before an output and a diff that it cut. */
+export const CUT_OUTPUT_NOTE = `Only the last ${MAX_TOOL_TEXT} characters are shown.\n`
+export const CUT_DIFF_NOTE = `Only the first ${MAX_TOOL_TEXT} characters are shown.\n`
+
 const SUBJECT_KINDS = ['command', 'edit', 'delete', 'read'] as const
 
 export type PermissionSubject = {

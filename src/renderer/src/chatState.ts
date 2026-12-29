@@ -1,4 +1,4 @@
-import type { AdapterEvent, AdapterUsagePause, AdapterUsageWindow } from '../../shared/adapters'
+import { MAX_TOOL_TEXT, type AdapterEvent, type AdapterUsagePause, type AdapterUsageWindow } from '../../shared/adapters'
 import {
   MAX_ANSWER_FILES,
   type ChatAgentEvent,
@@ -151,9 +151,6 @@ export const EMPTY_CHAT: ChatState = {
 }
 
 export const CONTINUE_PROMPT = 'Continue where you stopped.'
-
-/** The host already limits each event. Many of them together could still grow without an end. */
-const MAX_OUTPUT = 100_000
 
 export function withItem(state: ChatState, item: ChatItem): ChatState {
   return { ...state, items: [...state.items, item], split: true }
@@ -630,7 +627,8 @@ export function applyChatEvent(current: ChatState, event: AdapterEvent | ChatAge
     return updated || (subagentId ? withSubagentItem(state, subagentId, call) : withItem(state, call))
   }
   if (event.type === 'tool.output') {
-    const append = (tool: ChatTool): ChatTool => ({ ...tool, output: (tool.output + event.text).slice(-MAX_OUTPUT) })
+    // The host already limits each event. Many of them together could still grow without an end.
+    const append = (tool: ChatTool): ChatTool => ({ ...tool, output: (tool.output + event.text).slice(-MAX_TOOL_TEXT) })
     return withRunningTool(state, event.callId, append) ?? state
   }
   if (event.type === 'tool.ended') {
