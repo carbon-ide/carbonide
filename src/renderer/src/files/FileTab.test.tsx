@@ -206,7 +206,7 @@ describe('asking about lines', () => {
     expect(list()).toHaveAttribute('aria-activedescendant', line(4).id)
     await user.keyboard('{Enter}')
     expect(calls.onAsk.mock.lastCall?.[0]).toMatchObject({
-      label: 'page.tsx lines 3 to 4',
+      label: 'page.tsx lines 3 to 4, Run 11111111',
       text: expect.stringMatching(/^About lines 3 to 4 of app\/page\.tsx in the version of Run 11111111:\n3: export/)
     })
     await user.keyboard('{Escape}')
