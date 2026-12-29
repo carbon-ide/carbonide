@@ -248,7 +248,11 @@ export function markSending(state: ChatState, id: string, item: ChatItem): ChatS
 }
 
 /** The queued message that is open for editing, with the text as it is now. */
-export function openEdit({ queue, editing, editingText }: ChatState): QueuedMessage | null {
+export function openEdit({
+  queue,
+  editing,
+  editingText
+}: Pick<ChatState, 'queue' | 'editing' | 'editingText'>): QueuedMessage | null {
   const entry = queue.find(({ id }) => id === editing)
   if (!entry || entry.draft.text === editingText) {
     return entry ?? null

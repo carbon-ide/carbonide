@@ -1682,21 +1682,30 @@ describe('pickers', () => {
     await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ context })))
   })
 
-  it('does not send a message that was stopped while the skills were read', async () => {
-    const { api, user } = await setup()
+  it('returns a message to the composer that was stopped while the skills were read', async () => {
+    const { api, files, user } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
     await user.click(button('Send'))
+    expect(lines()).toContain('Print $HOME here')
+    fireEvent.change(message(), { target: { value: 'Typed since' } })
     await user.click(button('Stop turn'))
     expect(api.stop).not.toHaveBeenCalled()
-    expect(lines()).toEqual(['Print $HOME here', 'Stopped.'])
+    // The agent never got it, so the transcript does not show it as sent.
+    expect(lines()).toEqual(['Stopped.'])
+    expect(message()).toHaveValue('Print $HOME here\n\nTyped since')
+    await attached('a.txt')
 
-    await user.type(message(), 'Something else{Enter}')
+    fireEvent.change(message(), { target: { value: 'Something else' } })
+    await user.click(button('Send'))
     await act(async () => answer({ files: [], skills: [] }))
     expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Something else' }))
     // The late answer leaves the new turn alone, and the host can stop that one.
-    expect(lines()).toEqual(['Print $HOME here', 'Stopped.', 'Something else'])
+    expect(lines()).toEqual(['Stopped.', 'Something else'])
     await user.click(button('Stop turn'))
     expect(api.stop).toHaveBeenCalledOnce()
   })
