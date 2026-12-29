@@ -3895,6 +3895,54 @@ body,
   font-size: 11px;
 }
 
+.sidebar .ui-tab__icon {
+  position: relative;
+}
+
+.sidebar__dot {
+  position: absolute;
+  top: -5px;
+  right: -7px;
+}
+
+.changes-panel:focus {
+  outline: none;
+}
+
+.changes-panel__run {
+  margin-bottom: 14px;
+}
+
+.changes-panel .ui-tree-item__caret {
+  display: none;
+}
+
+.changes-panel__text {
+  margin: 4px 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.changes-panel .product-shell__error {
+  margin: 4px 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.changes-panel .product-shell__run-actions {
+  padding: 0 8px;
+}
+
+/* In a narrow sidebar the buttons go below each other. */
+.changes-panel__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px 0;
+}
+
 .search-panel__form {
   display: flex;
   flex-wrap: wrap;

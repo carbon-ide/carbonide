@@ -29,13 +29,14 @@ import { terminalChip } from './draft'
 import { FileTab } from './files/FileTab'
 import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
-import { projectFiles, withChanged } from './map/files'
+import { countText, projectFiles, withChanged } from './map/files'
 import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
 import type { RunAction, RunControls } from './runRules'
 import { SearchPanel } from './search/SearchPanel'
 import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
+import { ChangesPanel } from './shell/ChangesPanel'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
 import { briefsToReview, changesToReview, folderName, writtenBriefs, type WrittenBriefs } from './shell/fileTree'
@@ -69,7 +70,7 @@ import {
   type ConsoleTab
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
-import { ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
+import { ChangesIcon, ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -100,7 +101,7 @@ const themeTab = (id: string): string => `${THEME_TAB}${id}`
 /** The theme that a tab edits, or null for another tab. */
 const themeOf = (tab: string): string | null => (tab.startsWith(THEME_TAB) ? tab.slice(THEME_TAB.length) : null)
 
-type SidebarTab = 'files' | 'threads' | 'search'
+type SidebarTab = 'files' | 'changes' | 'threads' | 'search'
 
 /**
  * `listed` is the run in the list at the moment the error arrived, if it was there. `discardToken` comes with a text
@@ -165,7 +166,7 @@ export function ProductWindow(): ReactElement {
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
   /** The line that a test failed at, or that a search found. It stays the same object until another one is chosen. */
   const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
-  const [mapTarget, setMapTarget] = useState<{ path: string } | null>(null)
+  const [mapTarget, setMapTarget] = useState<{ path: string; runId?: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
   const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
   const [settingsFocus, setSettingsFocus] = useState(0)
@@ -1208,6 +1209,14 @@ export function ProductWindow(): ReactElement {
       run: () => showSidebar('files')
     },
     {
+      id: 'changes',
+      title: 'Go to changes',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: () => showSidebar('changes')
+    },
+    {
       id: 'threads',
       title: 'Go to threads',
       group: 'View',
@@ -1326,6 +1335,15 @@ export function ProductWindow(): ReactElement {
     [changes, shownGraph]
   )
   const mapFiles = useMemo(() => (files ? new Set(files.files.keys()) : undefined), [files])
+  /** The card on the map shows what a run changed. A file without a card opens in a tab, in the version of the run. */
+  const openChange = (path: string, runId: string): void => {
+    if (mapFiles?.has(path)) {
+      setTab(MAP_TAB)
+      setMapTarget({ path, runId })
+    } else {
+      openFile(path, runId)
+    }
+  }
   const latestFileActions = useRef({ manager, showChat, closeTab })
   latestFileActions.current = { manager, showChat, closeTab }
   /** The same functions for every render, so the open files are not drawn again for each word of a reply. */
@@ -1576,6 +1594,31 @@ export function ProductWindow(): ReactElement {
                   />
                 ) : (
                   <p className="sidebar__empty">Open a project to see its files.</p>
+                )
+              },
+              {
+                id: 'changes',
+                label: 'Changes',
+                note: changes.size > 0 ? `${countText(changes.size, 'file')} to review` : undefined,
+                icon: (
+                  <>
+                    <ChangesIcon size={16} />
+                    {changes.size > 0 ? <span className="sidebar__dot changed-dot" /> : null}
+                  </>
+                ),
+                iconOnly: true,
+                panel: projectRoot ? (
+                  <ChangesPanel
+                    key={projectRoot}
+                    root={projectRoot}
+                    threads={threads?.state.threads ?? []}
+                    review={review}
+                    visible={left.open && sidebarTab === 'changes'}
+                    focusToken={focusOf('changes')}
+                    onOpen={openChange}
+                  />
+                ) : (
+                  <p className="sidebar__empty">Open a project to see its changes.</p>
                 )
               },
               {

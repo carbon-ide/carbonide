@@ -42,13 +42,15 @@ function isRunOf(run: AgentRunSnapshot, root: string | null): boolean {
   return run.projectRoot === root || run.canonicalRoot === root
 }
 
+/** The runs in the project with files that wait for a review. */
+export function runsToReview(runs: AgentRunSnapshot[], root: string | null): AgentRunSnapshot[] {
+  return runs.filter((run) => run.status === 'review' && !run.settled && isRunOf(run, root) && run.changes.length > 0)
+}
+
 /** The files that wait for a review in the project. */
 export function changesToReview(runs: AgentRunSnapshot[], root: string | null): FileChanges {
   const changed = new Map<string, ChangedFile[]>()
-  for (const run of runs) {
-    if (run.status !== 'review' || run.settled || !isRunOf(run, root)) {
-      continue
-    }
+  for (const run of runsToReview(runs, root)) {
     for (const { path, kind, lines } of run.changes) {
       const change = { runId: run.id, cwd: run.cwd, deleted: kind === 'deleted', lines, reviewId: run.reviewId }
       changed.set(path, [...(changed.get(path) ?? []), change])
