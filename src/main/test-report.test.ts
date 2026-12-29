@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { MAX_LISTED_TESTS, MAX_MESSAGE, plainText, readReport } from './test-report'
+import { endOfOutput, MAX_LISTED_TESTS, MAX_MESSAGE, plainText, readReport } from './test-report'
 
 const ROOT = '/work/shop'
 const test = (title: string, status: string, fields: object = {}): object => ({
@@ -116,6 +116,13 @@ describe('the results of Vitest and Jest', () => {
 
 it('turns the output of a program into plain text', () => {
   expect(plainText('\u001b[32mok\u001b[0m\r\n10%\r50%\r100%\n\u0007a\tb')).toBe('ok\n100%\na\tb')
+})
+
+it('keeps the end of an output from the start of a line, but never loses a long last line', () => {
+  expect(endOfOutput('one\ntwo\nthree\nfour\n', 13)).toBe('three\nfour\n')
+  expect(endOfOutput(`${'x'.repeat(30)}\n`, 10)).toBe(`${'x'.repeat(9)}\n`)
+  expect(endOfOutput(`${'x'.repeat(30)}\nok`, 10)).toBe(`${'x'.repeat(7)}\nok`)
+  expect(endOfOutput('x'.repeat(30), 10)).toBe('x'.repeat(10))
 })
 
 it('is quick with a very long line', () => {

@@ -24,6 +24,16 @@ export function plainText(text: string): string {
     .replace(/[^\P{Cc}\n\t]/gu, '')
 }
 
+/**
+ * The end of a long output. It starts with a whole line, because the code of a color could be cut in the middle of one,
+ * unless most of the end would be lost with the line that is cut.
+ */
+export function endOfOutput(text: string, length: number): string {
+  const end = text.slice(-length)
+  const start = end.indexOf('\n') + 1
+  return start > length / 2 ? end : end.slice(start)
+}
+
 function shorten(text: string, length: number): string {
   return text.length > length ? `${text.slice(0, length)}…` : text
 }

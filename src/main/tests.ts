@@ -17,7 +17,7 @@ import {
 } from '../shared/tests'
 import { findShell, folderProblem, shellEnvironment } from './terminal-shell'
 import { END_TIMEOUT_MS } from './terminals'
-import { plainText, readReport } from './test-report'
+import { endOfOutput, plainText, readReport } from './test-report'
 import { readTestScript, reportArguments, runnerOf, testCommand } from './test-script'
 
 /** In the environment of the tests and of everything they start, so all of it is found when they end. */
@@ -144,9 +144,7 @@ export function createTests(options: {
   function write(active: Active, text: string): void {
     active.written += text
     if (active.written.length > MAX_TEST_OUTPUT * 2) {
-      // Not in the middle of a line, where the code of a color could be cut.
-      const kept = active.written.slice(-MAX_TEST_OUTPUT)
-      active.written = kept.slice(kept.indexOf('\n') + 1)
+      active.written = endOfOutput(active.written, MAX_TEST_OUTPUT)
       active.run = { ...active.run, outputCut: true }
     }
     active.timer ??= setTimeout(() => publish(active), OUTPUT_DELAY_MS)
