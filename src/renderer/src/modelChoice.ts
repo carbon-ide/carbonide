@@ -111,8 +111,8 @@ export function stepEffort(choice: ModelChoice, model: AdapterModel | undefined,
   return effort ? { ...choice, effort } : null
 }
 
-/** Editing keys, the command palette, the search in the chat, and the keys that send a message. */
-const RESERVED = new Set(['A', 'C', 'F', 'K', 'V', 'X', 'Y', 'Z', 'Enter'])
+/** Editing keys, the command palette, the search in the chat, the terminal, and the keys that send a message. */
+const RESERVED = new Set(['A', 'C', 'F', 'K', 'V', 'X', 'Y', 'Z', '`', 'Enter'])
 
 function isReserved(key: string, shift: boolean): boolean {
   return RESERVED.has(key) || Object.hasOwn(WINDOW_KEY_LABELS, shift ? `Mod+Shift+${key}` : `Mod+${key}`)

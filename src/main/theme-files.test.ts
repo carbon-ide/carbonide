@@ -52,6 +52,18 @@ describe('new themes', () => {
     expect(themes.find(({ id }) => id === 'kelp-copy')?.colors).toEqual(kelp.colors)
   })
 
+  it('copies and shares the terminal colors, also those of the base', () => {
+    const base = '{"name":"Base","type":"dark","colors":{},"terminal":{"ansiRed":"#FF0000","ansiBlue":"#0000FF"}}'
+    const deep = '{"name":"Deep","type":"dark","extends":"base","colors":{},"terminal":{"ansiBlue":"#1111FF"}}'
+    const { files, folder, text } = setup({ 'base.json': base, 'deep.json': deep })
+    const terminal = { ansiRed: '#FF0000', ansiBlue: '#1111FF' }
+    const theme = createThemeReader(folder)().themes.find(({ id }) => id === 'deep')!
+    expect(files.create(theme)).toEqual({ ok: true, id: 'deep-copy' })
+    expect(JSON.parse(text('deep-copy.json'))).toMatchObject({ extends: 'carbonide-dark', terminal })
+    const shared = files.shared('deep')
+    expect(shared.ok && JSON.parse(shared.text)).toMatchObject({ extends: 'carbonide-dark', terminal })
+  })
+
   it.each([
     ['../../evil', 'evil.json'],
     ['CON', 'con-theme.json'],

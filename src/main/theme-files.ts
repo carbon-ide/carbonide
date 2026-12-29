@@ -12,6 +12,7 @@ import {
   parseThemeFile,
   resolveTheme,
   setThemeColor,
+  TERMINAL_COLORS,
   THEME_COLORS,
   writeThemeFile,
   type Theme,
@@ -186,13 +187,14 @@ export function createThemeFiles(options: {
   return {
     add,
     read,
-    create: ({ id, name, type, colors }) =>
+    create: ({ id, name, type, colors, terminal }) =>
       add({
         name: `${name.slice(0, MAX_NAME_LENGTH - 10)} copy`,
         type,
         // The copy has all the colors, so it must not stop working when the file of the other theme goes away.
         extends: isBuiltInTheme(id) ? id : defaultTheme(type).id,
-        colors
+        colors,
+        terminal
       }),
     save: (id, text, base) => {
       const file = read(id)
@@ -223,8 +225,15 @@ export function createThemeFiles(options: {
       const missing = THEME_COLORS.filter((name) => !parsed.theme.colors[name])
       let text: string
       try {
-        const filled = missing.reduce((filling, name) => setThemeColor(filling, name, theme.colors[name]), file.text)
-        text = setJsonText(filled, ['extends'], defaultTheme(parsed.theme.type).id)
+        text = missing.reduce((filling, name) => setThemeColor(filling, name, theme.colors[name]), file.text)
+        // Only the terminal colors that a base sets. The others come from the colors above on every computer.
+        for (const name of TERMINAL_COLORS) {
+          const color = theme.terminal?.[name]
+          if (color && !parsed.theme.terminal?.[name]) {
+            text = setJsonText(text, ['terminal', name], color.toUpperCase())
+          }
+        }
+        text = setJsonText(text, ['extends'], defaultTheme(parsed.theme.type).id)
       } catch {
         // `JSON.parse` reads deeper brackets than the code that changes the text.
         return failure(`${id}.json cannot be shared, because the colors of its base cannot be filled in.`)

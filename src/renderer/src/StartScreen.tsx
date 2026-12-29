@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -466,7 +467,8 @@ export function StartScreen({
       }),
     [api]
   )
-  useEffect(() => {
+  // Before the screen is painted, so the field is never on screen without the focus.
+  useLayoutEffect(() => {
     if (takesFocus) {
       input.current?.focus()
     }

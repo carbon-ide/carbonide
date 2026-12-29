@@ -58,6 +58,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
     userDataDir: dir,
     getWindow: () => null,
     mcp: testStore(dir),
+    terminals: { root: () => null, running: async () => [], hold: () => () => undefined, closeAll: async () => undefined },
     onUnsavedTheme: () => undefined,
     newProjects: createNewProjects({ userDataDir: dir, home: dir, samplePath: join(dir, 'sample') }),
     themes: {
@@ -149,18 +150,104 @@ describe('openProjectPath', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
     rememberOpenedProject(dir, '/tmp/previous-next')
     let finishLate: ((root: string) => void) | undefined
-    const context = contextFor(dir, async (_path, onLateOpen) => {
-      finishLate = onLateOpen
+    const context = contextFor(dir, async (_path, onTimeout) => {
+      onTimeout?.(new Promise((resolve) => (finishLate = resolve)))
       throw new Error('Host request timed out')
     })
 
     const result = await openProjectPath(context, '/tmp/slow-next')
-    expect(result).toEqual({ ok: false, canceled: false, error: 'Host request timed out' })
+    expect(result).toMatchObject({ ok: false, canceled: false, error: expect.stringMatching(/^Host request timed out/) })
     expect(readSettings(dir).lastProjectPath).toBe('/tmp/previous-next')
 
     finishLate?.('/tmp/slow-next')
-    expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next')
+    await vi.waitFor(() => expect(readSettings(dir).lastProjectPath).toBe('/tmp/slow-next'))
     expect(readSettings(dir).recentProjects).toEqual(['/tmp/slow-next', '/tmp/previous-next'])
+  })
+
+  it('asks before another project ends a program in the terminal, and closes nothing for a refused folder', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-ipc-'))
+    const openProject = vi.fn().mockResolvedValue({ ok: true, root: '/tmp/other' })
+    const context = contextFor(dir, openProject)
+    const closeAll = vi.fn(async () => undefined)
+    context.terminals = {
+      root: () => '/tmp/mini-next',
+      running: async () => ['npm run dev'],
+      hold: () => () => undefined,
+      closeAll
+    }
+    vi.mocked(dialog.showMessageBox).mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+    await expect(openProjectPath(context, '/tmp/other')).resolves.toEqual({ ok: false, canceled: true })
+    expect(openProject).not.toHaveBeenCalled()
+
+    vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 0, checkboxChecked: false })
+    openProject.mockResolvedValueOnce({ ok: false, error: 'This folder is not a Next.js app.' })
+    await openProjectPath(context, '/tmp/other')
+    expect(closeAll).not.toHaveBeenCalled()
+    await openProjectPath(context, '/tmp/other')
+    expect(closeAll).toHaveBeenCalledExactlyOnceWith('/tmp/other')
+
+    // The same project again keeps its terminals, so there is nothing to ask.
+    vi.mocked(dialog.showMessageBox).mockClear()
+    await openProjectPath(context, '/tmp/mini-next')
+    expect(dialog.showMessageBox).not.toHaveBeenCalled()
+    vi.mocked(dialog.showMessageBox).mockReset()
+  })
+
+  it('holds the terminals from before the question until the project has changed or stays', async () => {
+    const steps: string[] = []
+    const openProject = vi.fn(async () => {
+      steps.push('open')
+      return { ok: true as const, root: '/tmp/other', folder: { ino: '1', birthtime: '1' } }
+    })
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), openProject)
+    context.terminals = {
+      root: () => '/tmp/mini-next',
+      running: async () => {
+        steps.push('look')
+        return []
+      },
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
+        return () => void steps.push('release')
+      },
+      closeAll: async () => void steps.push('close')
+    }
+    await openProjectPath(context, '/tmp/other')
+    expect(steps).toEqual(['hold all but /tmp/other', 'look', 'open', 'close', 'release'])
+
+    steps.length = 0
+    openProject.mockRejectedValueOnce(new Error('Host process is not running'))
+    await openProjectPath(context, '/tmp/other')
+    expect(steps).toEqual(['hold all but /tmp/other', 'look', 'release'])
+  })
+
+  it.each([
+    ['opens the folder', '/tmp/mini-next', '/tmp/other', ['close', 'release']],
+    ['refuses the folder', '/tmp/mini-next', null, ['release']],
+    ['opens the folder, also when no terminal was open', null, '/tmp/other', ['close', 'release']]
+  ])('holds the terminals after a timeout until the host %s', async (_name, terminalRoot, root, end) => {
+    const steps: string[] = []
+    let finishLate: (root: string | null) => void = () => undefined
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async (_path, onTimeout) => {
+      onTimeout?.(new Promise((resolve) => (finishLate = resolve)))
+      throw new Error('Host request timed out')
+    })
+    context.terminals = {
+      root: () => terminalRoot,
+      running: async () => [],
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
+        return () => void steps.push('release')
+      },
+      closeAll: async () => void steps.push('close')
+    }
+    expect(await openProjectPath(context, '/tmp/other')).toMatchObject({
+      error: expect.stringMatching(/^Host request timed out\. .*keeps what you type/)
+    })
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(steps).toEqual(['hold all but /tmp/other'])
+    finishLate(root)
+    await vi.waitFor(() => expect(steps).toEqual(['hold all but /tmp/other', ...end]))
   })
 
   it('still reports a successful open when settings cannot be saved', async () => {
@@ -703,6 +790,8 @@ describe('settings IPC', () => {
     set({ chat })
     set({ chatView: { toolDisplay: 'zen', titleStatus: true } })
     set({ chatView: { toolDisplay: 'loud', announceSteps: 'yes' } })
+    set({ terminal: { screenReader: true } })
+    set({ terminal: { screenReader: 'no' } })
     set({ diffView: { layout: 'split' } })
     set({ diffView: { colorblind: true, collapsed: 'yes' } })
     // The folders do not exist, because the main process must not wait for a disk that is offline.
@@ -715,6 +804,7 @@ describe('settings IPC', () => {
     const permissionModes = { '/tmp/one': { mode: 'auto', folder }, '/tmp/two': { mode: 'accept-edits', folder } }
     expect(readSettings(dir)).toMatchObject({
       chatView: { toolDisplay: 'zen', titleStatus: true, announceSteps: false, announceMessages: false },
+      terminal: { screenReader: true },
       diffView: { layout: 'split', colorblind: true, collapsed: false }
     })
     expect(readSettings(dir).chat).toEqual(chat)
@@ -1217,9 +1307,58 @@ describe('closing the project', () => {
     }
     expect(await call(IPC_CHANNELS.projectClose)).toEqual({
       ok: false,
+      canceled: false,
       error: 'The project could not be closed. Host process exited'
     })
     expect(await nextLaunch()).toEqual([root])
+  })
+
+  it('asks before it ends a program in the terminal, and holds the terminals until the project closed or stays', async () => {
+    const { root, context, nextLaunch, call } = await openTwo()
+    const steps: string[] = []
+    const answer = (response: number) => async () => {
+      steps.push('ask')
+      return { response, checkboxChecked: false }
+    }
+    context.terminals = {
+      root: () => root,
+      running: async () => ['npm run dev'],
+      hold: (except) => {
+        steps.push(`hold all but ${except}`)
+        return () => void steps.push('release')
+      },
+      closeAll: async (except) => void steps.push(`end all but ${except}`)
+    }
+    context.host.closeProject = async () => void steps.push('close')
+
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(answer(1))
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({ ok: false, canceled: true })
+    expect(steps).toEqual(['hold all but undefined', 'ask', 'release'])
+    expect(await nextLaunch()).toEqual([root])
+
+    steps.length = 0
+    vi.mocked(dialog.showMessageBox).mockImplementationOnce(answer(0))
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({ ok: true })
+    expect(steps).toEqual(['hold all but undefined', 'ask', 'close', 'end all but undefined', 'release'])
+    expect(await nextLaunch()).toEqual([])
+  })
+
+  it('keeps a project for the next launch that opens while the terminals of the closed one still end', async () => {
+    const { other, context, nextLaunch, call } = await openTwo()
+    let ended: () => void = () => undefined
+    const closeAll = vi.fn(async () => undefined)
+    closeAll.mockImplementationOnce(() => new Promise((resolve) => (ended = () => resolve(undefined))))
+    context.terminals = { ...context.terminals, closeAll }
+
+    const closing = call(IPC_CHANNELS.projectClose)
+    await vi.waitFor(() => expect(closeAll).toHaveBeenCalledOnce())
+    const launchedMeanwhile = await nextLaunch()
+
+    await openProjectPath(context, other)
+    ended()
+    expect(await closing).toEqual({ ok: true })
+    expect(await nextLaunch()).toEqual([other])
+    expect(launchedMeanwhile).toEqual([])
   })
 
   it('warns that the next launch may open the closed project when the settings cannot be saved', async () => {
