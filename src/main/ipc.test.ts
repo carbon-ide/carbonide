@@ -26,7 +26,7 @@ import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { testStore } from './mcp.fixtures'
 import { createNewProjects } from './new-projects'
-import { readSettings, rememberOpenedProject } from './persist'
+import { readSettings, rememberOpenedProject, settingsPath } from './persist'
 import { createThemeFiles } from './theme-files'
 import { themesFolder } from './themes'
 
@@ -72,6 +72,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       stop: async () => undefined,
       heartbeat: async () => ({ at: 1, count: 1 }),
       openProject,
+      closeProject: async () => undefined,
       getProject: async () => ({ root: null }),
       openedFolder: () => null,
       onHeartbeat: () => undefined,
@@ -1170,6 +1171,67 @@ describe('the frame of the window', () => {
     expect(page.paste).toHaveBeenCalledOnce()
     handlers.get(IPC_CHANNELS.frameEdit)?.({}, 'reload')
     expect(page.reload).not.toHaveBeenCalled()
+  })
+})
+
+describe('closing the project', () => {
+  /** Opens a project that is on disk, after another one. */
+  async function openTwo() {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-close-')))
+    const [other, root] = ['other', 'shop'].map((name) => join(dir, name)) as [string, string]
+    mkdirSync(other)
+    mkdirSync(root)
+    const context = contextFor(dir, async (path) => ({ ok: true, root: path }))
+    handlers.clear()
+    registerIpc(context)
+    await openProjectPath(context, other)
+    await openProjectPath(context, root)
+    const nextLaunch = async (): Promise<string[]> => {
+      const { restoreLastProject } = await import('./ipc')
+      const opened = vi.fn(async (path: string) => ({ ok: true as const, root: path }))
+      await restoreLastProject(contextFor(dir, opened))
+      return opened.mock.calls.map(([path]) => path)
+    }
+    return { dir, other, root, context, nextLaunch, call: (channel: string) => handlers.get(channel)?.({}) }
+  }
+
+  it('starts the next launch without a project, and lists the closed one first', async () => {
+    const { other, root, context, nextLaunch, call } = await openTwo()
+    context.host.closeProject = vi.fn(async () => undefined)
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({ ok: true })
+    expect(context.host.closeProject).toHaveBeenCalledOnce()
+    expect(await call(IPC_CHANNELS.startRecents)).toMatchObject([{ path: root }, { path: other }])
+    expect(await nextLaunch()).toEqual([])
+  })
+
+  it('opens the project at the next launch when the app was closed with it', async () => {
+    const { root, nextLaunch } = await openTwo()
+    expect(await nextLaunch()).toEqual([root])
+  })
+
+  it('keeps the project for the next launch when it could not be closed', async () => {
+    const { root, context, nextLaunch, call } = await openTwo()
+    context.host.closeProject = async () => {
+      throw new Error('Host process exited')
+    }
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({
+      ok: false,
+      error: 'The project could not be closed. Host process exited'
+    })
+    expect(await nextLaunch()).toEqual([root])
+  })
+
+  it('warns that the next launch may open the closed project when the settings cannot be saved', async () => {
+    const { dir, root, context, nextLaunch, call } = await openTwo()
+    context.host.closeProject = vi.fn(async () => undefined)
+    // A folder in the place of the temporary file fails the write, and leaves the saved settings readable.
+    mkdirSync(`${settingsPath(dir)}.${process.pid}.tmp`)
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({
+      ok: true,
+      warning: expect.stringContaining('The project was closed, but this could not be saved')
+    })
+    expect(context.host.closeProject).toHaveBeenCalledOnce()
+    expect(await nextLaunch()).toEqual([root])
   })
 })
 
