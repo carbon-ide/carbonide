@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { createEvent, fireEvent, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
 import type { Thread } from '../../../shared/threads'
@@ -152,6 +152,25 @@ describe('the thread list', () => {
         ['Write tests', 'Finished today']
       ])
     )
+  })
+
+  it('gives files that are dropped on a child thread to the child, not to its parent', async () => {
+    const rail = await withThreads([used('parent')])
+    rail.publish({
+      chatId: 'parent',
+      event: {
+        type: 'chat.delegated',
+        child: { chatId: 'child', title: 'Write tests', prompt: 'Test it', permissionMode: 'supervised', provider: 'codex' }
+      }
+    })
+    const row = list().getByRole('button', { name: /^Write tests/ })
+    const event = createEvent.drop(row)
+    const dataTransfer = { files: [new File([''], 'shot.png')], types: ['Files'], getData: () => '' }
+    Object.defineProperty(event, 'dataTransfer', { value: dataTransfer })
+    fireEvent(row, event)
+    const child = within(await screen.findByRole('region', { name: 'Child thread' }))
+    expect(within(await child.findByRole('list', { name: 'Attached' })).getByText('shot.png')).toBeInTheDocument()
+    expect(screen.getAllByRole('list', { name: 'Attached' })).toHaveLength(1)
   })
 
   it('says what became of a run only until the thread goes on', async () => {

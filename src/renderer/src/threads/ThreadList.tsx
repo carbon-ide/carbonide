@@ -305,7 +305,26 @@ export function ThreadList({
         {sides.length > 0 ? (
           <ul className="thread-list__sides" aria-label={`Threads of ${title}`}>
             {sides.map((side) => (
-              <li key={side.id}>{openButton(side, side.id === state.sideId)}</li>
+              <li
+                key={side.id}
+                className={dropId === side.id ? 'thread-list__side--drop' : undefined}
+                onDragOver={(event) => {
+                  if (dragsFiles(event)) {
+                    event.preventDefault()
+                    // The row around it is the parent, which would take the files.
+                    event.stopPropagation()
+                    setDropId(side.id)
+                  }
+                }}
+                onDrop={(event) => {
+                  if (dragsFiles(event)) {
+                    event.stopPropagation()
+                    onDrop(event, side)
+                  }
+                }}
+              >
+                {openButton(side, side.id === state.sideId)}
+              </li>
             ))}
           </ul>
         ) : null}
