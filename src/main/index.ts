@@ -68,7 +68,11 @@ const unsavedTheme = createUnsavedTheme({
   isQuitting: () => quit.isQuitting()
 })
 const runningPrograms = createRunningPrograms({
-  terminals: { count: () => terminals.count(), closeAll: () => terminals.closeAll() },
+  terminals: {
+    count: () => terminals.count(),
+    hasOpen: () => terminals.hasOpen(),
+    closeAll: () => terminals.closeAll()
+  },
   ask: () => mayCloseTerminals(terminals, mainWindow, APP_NAME),
   isQuitting: () => quit.isQuitting(),
   endsWithWindow: shouldQuitOnAllWindowsClosed(process.platform),

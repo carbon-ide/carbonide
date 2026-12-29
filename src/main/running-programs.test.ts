@@ -6,6 +6,14 @@ import { createRunningPrograms } from './running-programs'
 function setup({ open = 1, endsWithWindow = true }: { open?: number; endsWithWindow?: boolean } = {}) {
   const app = { hasWindow: true, ended: false }
   let count = open
+  /** Programs of closed terminals that cannot be stopped. They still count. */
+  let left = 0
+  const leave = (programs: number): void => {
+    left = programs
+  }
+  const openTerminal = (): void => {
+    count += 1
+  }
   const windowAtStop: boolean[] = []
   const closeAll = vi.fn(async () => {
     count = 0
@@ -26,14 +34,14 @@ function setup({ open = 1, endsWithWindow = true }: { open?: number; endsWithWin
   }
   const closeWindow = (): void => {
     let prevented = false
-    const window = { isDestroyed: () => !app.hasWindow, close: closeWindow }
     programs.onClose({ preventDefault: () => (prevented = true) }, window)
     if (!prevented) {
       app.hasWindow = false
     }
   }
+  const window = { isDestroyed: () => !app.hasWindow, close: closeWindow }
   const programs = createRunningPrograms({
-    terminals: { count: () => count, closeAll },
+    terminals: { count: () => count + left, hasOpen: () => count > 0, closeAll },
     ask,
     isQuitting: () => quit.isQuitting(),
     endsWithWindow,
@@ -44,7 +52,7 @@ function setup({ open = 1, endsWithWindow = true }: { open?: number; endsWithWin
     answers.shift()?.(allowed)
     await new Promise((resolve) => setTimeout(resolve))
   }
-  return { app, windowAtStop, closeAll, stop, ask, quit, request, closeWindow, answer }
+  return { app, windowAtStop, closeAll, stop, ask, quit, request, closeWindow, answer, leave, openTerminal }
 }
 
 describe('quitting with terminals', () => {
@@ -104,6 +112,29 @@ describe('closing the window on macOS', () => {
     expect(ask).toHaveBeenCalledTimes(2)
     expect(stop).not.toHaveBeenCalled()
     expect(app).toEqual({ hasWindow: false, ended: false })
+  })
+
+  it('closes after one yes although a program could not be stopped, and asks again the next time', async () => {
+    const { app, leave, ask, closeWindow, answer } = setup({ endsWithWindow: false })
+    leave(1)
+    closeWindow()
+    await answer(true)
+    expect(ask).toHaveBeenCalledOnce()
+    expect(app).toEqual({ hasWindow: false, ended: false })
+
+    app.hasWindow = true
+    closeWindow()
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(app.hasWindow).toBe(true)
+  })
+
+  it('asks again about a terminal that was opened while the others ended', async () => {
+    const { app, openTerminal, closeAll, ask, closeWindow, answer } = setup({ endsWithWindow: false })
+    closeAll.mockImplementationOnce(async () => openTerminal())
+    closeWindow()
+    await answer(true)
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(app.hasWindow).toBe(true)
   })
 
   it('does not ask again for a quit while the terminals end', async () => {

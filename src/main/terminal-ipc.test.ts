@@ -26,6 +26,7 @@ const terminals = {
   shown: vi.fn((id: string) => id === 't1'),
   close: vi.fn(async () => ({ closed: true as const, left: [] })),
   count: vi.fn(() => 1),
+  hasOpen: vi.fn(() => true),
   root: vi.fn(() => '/project'),
   running: vi.fn(async (): Promise<string[]> => []),
   hold: vi.fn(() => () => undefined),

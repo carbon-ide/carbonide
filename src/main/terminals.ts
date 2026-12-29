@@ -52,6 +52,8 @@ export type Terminals = {
   hold: (root: string) => () => void
   /** Also counts a closed terminal, or a shell that has ended, while programs of it still run. */
   count: () => number
+  /** Whether a terminal is open. A program that is left of a closed one does not count. */
+  hasOpen: () => boolean
   /** The folder of the newest terminal that `count` has. Only programs that did not end can be of an earlier project. */
   root: () => string | null
   /** The programs that run in any terminal. */
@@ -481,6 +483,7 @@ export function createTerminals(options: {
     },
     close,
     count: () => sessions.size + leftovers.size,
+    hasOpen: () => sessions.size > 0,
     root: () => [...leftovers, ...sessions.values()].at(-1)?.root ?? null,
     running: async () => {
       if (sessions.size + leftovers.size === 0) {
