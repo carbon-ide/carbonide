@@ -47,7 +47,7 @@ function onlyMoves({ subject }: Move): boolean {
   if (subject.startsWith('cherry-pick')) {
     return subject === 'cherry-pick: fast-forward'
   }
-  return /^(checkout|reset|clone|branch)\b|: fast-forward$|\((start|finish|abort)\)/i.test(subject)
+  return /^(checkout|reset|clone|branch)\b|: fast-forward$|\((start|reset|finish|abort)\)/i.test(subject)
 }
 
 /** The commits that were fetched last. A pull with a conflict leaves no other trace of them. */

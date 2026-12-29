@@ -74,6 +74,20 @@ describe('a pull during a turn', () => {
     expect(run.changes()).toEqual(['added later.txt', 'added mine.txt'])
   })
 
+  it('leaves a local merge of the agent in the list after a rebase that keeps merges', () => {
+    const run = openPulls()
+    git(run.cwd, ['checkout', '--quiet', '-b', 'side'])
+    commitFiles(run.cwd, { 'side.txt': 'x\n' })
+    git(run.cwd, ['checkout', '--quiet', '--detach', 'HEAD^'])
+    commitFiles(run.cwd, { 'mine.txt': 'x\n' })
+    git(run.cwd, ['merge', '--quiet', '--no-edit', 'side'])
+    run.push({ 'theirs.txt': 'x\n' })
+    run.pull('--rebase=merges')
+    // Git goes to the pulled commit a second time here, before it makes the commits of each side again.
+    expect(git(run.cwd, ['reflog', '--format=%gs'])).toContain('(reset)')
+    expect(run.changes()).toEqual(['added mine.txt', 'added side.txt'])
+  })
+
   it.each([
     ['before', ['--no-rebase', '--no-edit']],
     ['after', ['--ff-only']]
