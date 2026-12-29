@@ -53,23 +53,24 @@ function readDirectory(zip: Buffer, end: number, budget: { entries: number }): Z
   if (limit > end || (count === 0 && offset !== end)) {
     return null
   }
-  const entries: ZipEntry[] = []
-  for (let index = 0; index < count && entries.length < MAX_ZIP_ENTRIES; index += 1) {
+  // The names are read only when the whole directory is there. They can be long, and many end records can lead to the
+  // same broken directory.
+  const found: Array<{ at: number; nameEnd: number }> = []
+  for (let index = 0; index < count && found.length < MAX_ZIP_ENTRIES; index += 1) {
     if (budget.entries === 0 || offset + ENTRY_LENGTH > limit || zip.readUInt32LE(offset) !== ENTRY_SIGNATURE) {
       return null
     }
     budget.entries -= 1
-    const nameStart = offset + ENTRY_LENGTH
-    const nameEnd = nameStart + zip.readUInt16LE(offset + 28)
+    const nameEnd = offset + ENTRY_LENGTH + zip.readUInt16LE(offset + 28)
     const next = nameEnd + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32)
     if (next > limit) {
       return null
     }
-    entries.push({
-      path: readName(zip.subarray(nameStart, nameEnd), (zip.readUInt16LE(offset + 8) & UTF8_FLAG) !== 0),
-      size: zip.readUInt32LE(offset + 24)
-    })
+    found.push({ at: offset, nameEnd })
     offset = next
   }
-  return entries
+  return found.map(({ at, nameEnd }) => ({
+    path: readName(zip.subarray(at + ENTRY_LENGTH, nameEnd), (zip.readUInt16LE(at + 8) & UTF8_FLAG) !== 0),
+    size: zip.readUInt32LE(at + 24)
+  }))
 }

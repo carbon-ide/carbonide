@@ -73,9 +73,19 @@ describe('readZipEntries', () => {
     const directory = directoryOf(Array.from({ length: MAX_ZIP_ENTRIES - 1 }, () => named('a')))
     const ends = Array.from({ length: 100 }, () => endOf(MAX_ZIP_ENTRIES, directory.length))
     const zip = Buffer.concat([directory, ...ends])
-    const read = vi.spyOn(zip, 'subarray')
+    const read = vi.spyOn(zip, 'readUInt16LE')
     expect(readZipEntries(zip)).toBeNull()
-    expect(read.mock.calls.length).toBeLessThanOrEqual(10 * MAX_ZIP_ENTRIES)
+    // Each entry has three lengths, and each end record has a few numbers of its own.
+    expect(read.mock.calls.length).toBeLessThanOrEqual(3 * 10 * MAX_ZIP_ENTRIES + 10 * ends.length)
+  })
+
+  it('does not read the long names of a broken directory', () => {
+    const directory = directoryOf(Array.from({ length: 4 }, () => ({ name: Buffer.alloc(65_000, 0x80) })))
+    const ends = Array.from({ length: 2900 }, () => endOf(5, directory.length))
+    const zip = Buffer.concat([directory, ...ends])
+    const readNames = vi.spyOn(zip, 'subarray')
+    expect(readZipEntries(zip)).toBeNull()
+    expect(readNames).not.toHaveBeenCalled()
   })
 
   it('still reads an archive with other bytes after its end', () => {
