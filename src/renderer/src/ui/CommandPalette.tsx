@@ -1,6 +1,7 @@
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -87,8 +88,8 @@ export function CommandPalette({
   const firstId = useRef<string | null>(null)
   firstId.current = items[0]?.id ?? null
 
-  // The items can change while the palette is open. That must not move the focus.
-  useEffect(() => {
+  // The items can change while the palette is open. That must not move the focus. A layout effect, as in Dialog.
+  useLayoutEffect(() => {
     if (!open) {
       setQuery('')
       setActiveId(firstId.current)

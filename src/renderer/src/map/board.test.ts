@@ -6,7 +6,7 @@ import type { BriefSnapshot } from '../../../shared/ipc'
 import type { Graph } from '../../../shared/graph'
 import { buildBoard, nextCard, type Board, type BoardInput, type Card, type FolderCard } from './board'
 import { briefComment, briefOf, projectFiles, touchedFiles, withChanged } from './files'
-import { MAX_FILE_CARDS, scopeOfFile, WHOLE_PROJECT } from './folders'
+import { MAX_FILE_CARDS, placeOfFiles, scopeOfFile, WHOLE_PROJECT } from './folders'
 import { textOf } from './heads'
 import { largeGraph, link, moduleNode, smallGraph } from './map.fixtures'
 
@@ -195,6 +195,24 @@ describe('the map of a large project', () => {
     const paths = deep.nodes.map(({ file }) => file!)
     expect(scopeOfFile(paths, 'app/shop/pay/file3.ts')).toEqual({ folder: 'app/shop/pay', direct: false })
     expect(scopeOfFile(paths, 'not/there.ts')).toEqual(WHOLE_PROJECT)
+  })
+
+  it('reveals files at the deepest level that has a card for each of them', () => {
+    const paths = largeGraph(['app/shop/cart', 'app/shop/pay', 'lib/db'], 40).nodes.map(({ file }) => file!)
+    const [cart, pay, db] = ['app/shop/cart/file1.ts', 'app/shop/pay/file2.ts', 'lib/db/file3.ts'] as const
+    const cartToo = 'app/shop/cart/file9.ts'
+    expect(placeOfFiles(paths, [cart, cartToo])).toEqual({
+      scope: { folder: 'app/shop/cart', direct: false },
+      cards: [cart, cartToo]
+    })
+    expect(placeOfFiles(paths, [pay, cart, 'package.json'])).toEqual({
+      scope: { folder: 'app/shop', direct: false },
+      cards: ['app/shop/cart', 'app/shop/pay']
+    })
+    expect(placeOfFiles(paths, [cart, db])).toEqual({ scope: WHOLE_PROJECT, cards: ['app/shop', 'lib/db'] })
+    expect(placeOfFiles(paths, ['package.json'])).toEqual({ scope: WHOLE_PROJECT, cards: [] })
+    // In a small project, each file has its own card from the start.
+    expect(placeOfFiles([cart, db], [cart, db])).toEqual({ scope: WHOLE_PROJECT, cards: [cart, db] })
   })
 
   it('is laid out quickly for 2,000 files', () => {

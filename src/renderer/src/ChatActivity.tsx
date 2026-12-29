@@ -1,9 +1,11 @@
 import { useId, useState, type ReactElement, type ReactNode } from 'react'
 import type { ThreadVisual } from '../../shared/threads'
 import type { ChatSubagent, ChatTool } from './chatState'
-import { callStatus, chatEntries, groupSummary, matches, type ChatEntry } from './chatView'
+import { CallLine, ReadLine, StepSign, stepsOf, type PlacedCall } from './ChatSteps'
+import { chatEntries, matches, type ChatEntry } from './chatView'
 import { ReplyText } from './ReplyText'
 import { LOST_PAGE, SandboxFrame } from './SandboxFrame'
+import { stepOf } from './steps'
 import { Button, Dialog } from './ui'
 import { CaretDownIcon, CaretRightIcon } from './ui/icons/Icon'
 
@@ -15,16 +17,17 @@ type Group = Extract<ChatEntry, { kind: 'group' }>
  */
 export function Disclosure({
   title,
+  sign,
   active,
   found,
-  className = '',
   children
 }: {
   title: ReactNode
+  /** Stands in front of the title in place of the arrow, which goes to the end of the line. */
+  sign?: ReactNode
   active: boolean
   /** The search that matches something inside, or null. */
   found: string | null
-  className?: string
   children: ReactNode
 }): ReactElement {
   const id = useId()
@@ -34,17 +37,19 @@ export function Disclosure({
     setChosenInSearch(null)
   }
   const open = found === null ? (chosen ?? active) : (chosenInSearch?.open ?? true)
+  const arrow = open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />
   return (
-    <div className={`chat-rail__disclosure ${className}`.trim()}>
+    <div className="chat-rail__disclosure">
       <button
         type="button"
-        className="chat-rail__toggle"
+        className={sign ? 'chat-rail__toggle chat-rail__toggle--step' : 'chat-rail__toggle'}
         aria-expanded={open}
         aria-controls={id}
         onClick={() => (found === null ? setChosen(!open) : setChosenInSearch({ found, open: !open }))}
       >
-        {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
+        {sign ?? arrow}
         <span className="chat-rail__toggle-text">{title}</span>
+        {sign ? arrow : null}
       </button>
       <div id={id} className="chat-rail__disclosed" hidden={!open}>
         {open ? children : null}
@@ -81,17 +86,6 @@ export function DiffDialog({ tool, onClose }: { tool: ChatTool; onClose: () => v
   )
 }
 
-function CallTitle({ call, subagent }: { call: ChatTool | ChatSubagent; subagent: string | null }): ReactElement {
-  return (
-    <>
-      <span>{call.kind === 'tool' ? call.name : 'Subagent'}</span>{' '}
-      <code>{call.kind === 'tool' ? call.target : call.text}</code>{' '}
-      {subagent ? <span className="chat-rail__weak">by {subagent} </span> : null}
-      <span className={`chat-rail__call-status chat-rail__call-status--${call.status}`}>{callStatus(call)}</span>
-    </>
-  )
-}
-
 type CallActions = {
   onOpenDiff: (tool: ChatTool) => void
   /** Shows a subagent in a pane of its own. Absent when the thread can only be read. */
@@ -109,11 +103,18 @@ function Call({
   subagent: string | null
   query: string
 }): ReactElement {
-  const title = <CallTitle call={call} subagent={subagent} />
+  const title = <CallLine call={call} subagent={subagent} />
+  const sign = <StepSign status={call.status} />
+  const plain = (
+    <div className="chat-rail__call">
+      {sign}
+      {title}
+    </div>
+  )
   const found = matches(call, query) ? query : null
   if (call.kind === 'subagent') {
     return call.items?.length ? (
-      <Disclosure title={title} active={false} found={found} className="chat-rail__call">
+      <Disclosure title={title} sign={sign} active={false} found={found}>
         <SubagentTimeline subagent={call} query={query} onOpenDiff={onOpenDiff} />
         {onOpenSubagent ? (
           <Button size="small" kind="secondary" onClick={() => onOpenSubagent(call.id)}>
@@ -122,14 +123,17 @@ function Call({
         ) : null}
       </Disclosure>
     ) : (
-      <div className="chat-rail__call">{title}</div>
+      plain
     )
   }
-  if (!(call.output || call.diff)) {
-    return <div className="chat-rail__call">{title}</div>
+  // The line has only a part of a long command and only the name of a file.
+  const { title: whole } = stepOf(call)
+  if (!(call.output || call.diff || whole)) {
+    return plain
   }
   return (
-    <Disclosure title={title} active={call.status === 'running'} found={found} className="chat-rail__call">
+    <Disclosure title={title} sign={sign} active={call.status === 'running' && call.output !== ''} found={found}>
+      {whole ? <pre className="chat-rail__detail chat-rail__detail--target">{whole}</pre> : null}
       {call.output ? <pre className="chat-rail__detail">{call.output}</pre> : null}
       {call.diff ? (
         <Button size="small" kind="secondary" onClick={() => onOpenDiff(call)}>
@@ -151,34 +155,39 @@ export function ChatToolGroup({
   subagentName: ((id: string) => string) | null
   query: string
 }): ReactElement {
-  const calls = group.calls.map(({ index, item }) => ({
-    index,
-    item,
-    // Find looks for the items of the transcript by this, and the items of a subagent have numbers of their own.
-    place: subagentName ? index : undefined,
-    subagent: subagentName && item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
-  }))
-  const [only] = calls
-  if (only && calls.length === 1) {
-    return (
-      <div data-item={only.place}>
-        <Call call={only.item} subagent={only.subagent} query={query} {...actions} />
-      </div>
-    )
-  }
-  const items = calls.map(({ item }) => item)
-  const active = items.some(({ status }) => status === 'running')
-  const found = items.some((item) => matches(item, query)) ? query : null
+  // Find looks for the items of the transcript by their place, and the items of a subagent have numbers of their own.
+  const placeOf = (index: number): number | undefined => (subagentName ? index : undefined)
+  const subagentOf = (item: ChatTool | ChatSubagent): string | null =>
+    subagentName && item.kind === 'tool' && item.subagentId ? subagentName(item.subagentId) : null
+  const line = ({ index, item }: PlacedCall, subagent: string | null): ReactElement => (
+    <li key={index} data-item={placeOf(index)}>
+      <Call call={item} subagent={subagent} query={query} {...actions} />
+    </li>
+  )
   return (
-    <Disclosure title={groupSummary(items)} active={active} found={found} className="chat-rail__group">
-      <ul className="chat-rail__calls" aria-label="Tool calls">
-        {calls.map(({ index, item, place, subagent }) => (
-          <li key={index} data-item={place}>
-            <Call call={item} subagent={subagent} query={query} {...actions} />
+    <ul className="chat-rail__calls" aria-label="Tool calls">
+      {stepsOf(group.calls).map((step) => {
+        const [first] = step
+        if (!first || step.length === 1) {
+          return first ? line(first, subagentOf(first.item)) : null
+        }
+        const reads = step.flatMap(({ item }) => (item.kind === 'tool' ? [item] : []))
+        return (
+          <li key={first.index}>
+            <Disclosure
+              title={<ReadLine calls={reads} subagent={subagentOf(first.item)} />}
+              sign={<StepSign status={reads.some(({ status }) => status === 'running') ? 'running' : 'completed'} />}
+              active={false}
+              found={reads.some((item) => matches(item, query)) ? query : null}
+            >
+              <ul className="chat-rail__calls" aria-label="Files">
+                {step.map((call) => line(call, null))}
+              </ul>
+            </Disclosure>
           </li>
-        ))}
-      </ul>
-    </Disclosure>
+        )
+      })}
+    </ul>
   )
 }
 

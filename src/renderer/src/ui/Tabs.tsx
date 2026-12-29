@@ -13,22 +13,28 @@ import { CloseIcon } from './icons/Icon'
 export type TabItem = {
   id: string
   label: string
+  /** Said after the label to a screen reader, for what the icon shows. */
+  note?: string
+  /** Shown while the pointer rests on the tab. */
+  title?: string
   icon?: ReactNode
   /** Shows only the icon. The label is still the name of the tab. */
   iconOnly?: boolean
   disabled?: boolean
   panel?: ReactNode
+  /** The id of a panel that is shown outside of the tabs. That panel gets its name from the tab, with `tabId`. */
+  controls?: string
   /** Gives the tab a button that closes it. Delete does the same from the keyboard. */
   onClose?: () => void
   /** Marks the tab with a dot and the word "changed". */
   changed?: boolean
   /** A few words after the label about something that went wrong. */
   alert?: string
-  /** Shown while the pointer is over the tab. */
-  title?: string
 }
 
 export type TabsProps = {
+  /** Starts the ids of the tabs, for a panel outside of them. */
+  id?: string
   /**
    * Puts a tab before or after `target`. With it, the tabs that can be closed can also be moved: by dragging, and with
    * Ctrl+Shift and an arrow key.
@@ -44,11 +50,17 @@ export type TabsProps = {
   className?: string
 }
 
+/** The id of a tab in the `Tabs` with the id `tabsId`. */
+export function tabId(tabsId: string, itemId: string): string {
+  return `${tabsId}-tab-${itemId}`
+}
+
 function firstEnabledId(items: TabItem[]): string | undefined {
   return items.find((item) => !item.disabled)?.id
 }
 
 export function Tabs({
+  id,
   items,
   value,
   defaultValue,
@@ -58,7 +70,8 @@ export function Tabs({
   keepPanels = false,
   className
 }: TabsProps): ReactElement {
-  const reactId = useId()
+  const ownId = useId()
+  const tabsId = id ?? ownId
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const [uncontrolled, setUncontrolled] = useState(defaultValue ?? firstEnabledId(items) ?? '')
   const selected = value ?? uncontrolled
@@ -220,8 +233,7 @@ export function Tabs({
       <div className="ui-tabs__list" role="tablist" aria-label={label}>
         {items.map((item, index) => {
           const isSelected = item.id === selected && !item.disabled
-          const tabId = `${reactId}-tab-${item.id}`
-          const panelId = `${reactId}-panel-${item.id}`
+          const panelId = `${tabsId}-panel-${item.id}`
           const tab = (
             <button
               key={item.id}
@@ -230,10 +242,10 @@ export function Tabs({
               }}
               type="button"
               role="tab"
-              id={tabId}
+              id={tabId(tabsId, item.id)}
               className={['ui-tab', isSelected ? 'ui-tab--selected' : ''].filter(Boolean).join(' ')}
               aria-selected={isSelected}
-              aria-controls={item.panel ? panelId : undefined}
+              aria-controls={item.panel ? panelId : item.controls}
               aria-keyshortcuts={
                 item.onClose
                   ? `Delete${onMove ? ' Control+Shift+ArrowLeft Control+Shift+ArrowRight' : ''}`
@@ -251,6 +263,7 @@ export function Tabs({
                 </span>
               ) : null}
               <span className={item.iconOnly ? 'ui-visually-hidden' : 'ui-tab__label'}>{item.label}</span>
+              {item.note ? <span className="ui-visually-hidden">{`, ${item.note}`}</span> : null}
               {item.changed ? <span className="ui-visually-hidden">, changed</span> : null}
               {item.alert ? (
                 <>
@@ -316,8 +329,8 @@ export function Tabs({
           key={item.id}
           className="ui-tabs__panel"
           role="tabpanel"
-          id={`${reactId}-panel-${item.id}`}
-          aria-labelledby={`${reactId}-tab-${item.id}`}
+          id={`${tabsId}-panel-${item.id}`}
+          aria-labelledby={tabId(tabsId, item.id)}
           hidden={item.id !== selected}
           onFocus={() => {
             focusedPanel.current = item.id

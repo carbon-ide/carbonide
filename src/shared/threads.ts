@@ -198,6 +198,8 @@ export type Thread = {
   branch: string | null
   /** The run whose worktree holds the edits of this thread. */
   runId: string | null
+  /** What the user did with the edits of that run, and when. */
+  review?: { result: 'accepted' | 'discarded'; at: number }
   items: ThreadItem[]
   /** Messages from before this thread, which its agent gets but the transcript does not show. Side chats use it. */
   context: ChatMessage[]
@@ -240,6 +242,8 @@ export type Thread = {
 export type ThreadStore = {
   version: typeof THREADS_VERSION
   openThreadId: string | null
+  /** The threads that have a tab, in the order of the tabs. An earlier version saved none. */
+  tabs?: string[]
   threads: Thread[]
 }
 
@@ -247,6 +251,7 @@ export type ThreadStore = {
 export type ThreadsIndex = {
   version: typeof THREADS_VERSION
   openThreadId: string | null
+  tabs?: string[]
   /** The ids of all threads in their order. */
   threads: string[]
 }
@@ -509,6 +514,10 @@ function isThreadMode(value: unknown): value is NonNullable<Thread['mode']> {
   return isRecord(value) && isPermissionMode(value.value) && (value.folder === null || isFolderIdentity(value.folder))
 }
 
+function isThreadReview(value: unknown): value is NonNullable<Thread['review']> {
+  return isRecord(value) && (value.result === 'accepted' || value.result === 'discarded') && isTime(value.at)
+}
+
 function isLeftOut(value: unknown): value is ThreadLeftOut[] {
   return (
     Array.isArray(value) &&
@@ -530,6 +539,7 @@ export function isThread(value: unknown): value is Thread {
     (value.mode === undefined || isThreadMode(value.mode)) &&
     isTextOrNull(value.branch) &&
     isTextOrNull(value.runId) &&
+    (value.review === undefined || isThreadReview(value.review)) &&
     Array.isArray(value.items) &&
     value.items.every(isThreadItem) &&
     isChatMessages(value.context) &&
@@ -573,6 +583,7 @@ export function isThreadsIndex(value: unknown): value is ThreadsIndex {
     isRecord(value) &&
     value.version === THREADS_VERSION &&
     isTextOrNull(value.openThreadId) &&
+    (value.tabs === undefined || isStrings(value.tabs)) &&
     isStrings(value.threads) &&
     value.threads.every(isFileId) &&
     new Set(value.threads).size === value.threads.length

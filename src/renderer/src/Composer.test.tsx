@@ -53,7 +53,15 @@ function Rail({ api, files, settings, root = ROOT }: RailProps) {
   return (
     <>
       <ChatTranscript chat={chat} files={files} bases={BASES} onPreview={setPreview} />
-      <Composer key={chat.activeId} chat={chat} files={files} settings={settings} onPreview={setPreview} />
+      <Composer
+        key={chat.activeId}
+        chat={chat}
+        files={files}
+        settings={settings}
+        optionsOpen
+        onToggleOptions={ignore}
+        onPreview={setPreview}
+      />
       <FilePreviewDialog files={files} path={preview} bases={BASES} onClose={() => setPreview(null)} />
     </>
   )
@@ -2232,6 +2240,7 @@ describe('the thread', () => {
     const { user, begin, emit } = await setup()
     await begin()
     emit({ type: 'tool', callId: 'a', name: 'Bash', target: 'npm test' })
+    await user.keyboard('{Control>}f{/Control}')
     await user.type(screen.getByRole('searchbox', { name: 'Find in chat' }), 'npm test')
     const marked = () => [...log().querySelectorAll('[data-found]')].map((element) => element.getAttribute('data-item'))
     expect(marked()).toEqual(['1'])

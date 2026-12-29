@@ -32,6 +32,9 @@ const Formula = memo(function Formula({
   )
 })
 
+/** Code in a line, or text in quotes. An inch sign or a quote inside a word starts none. */
+const LITERAL = /(`[^`\n]+`|(?<![\w"])"[^"\n]+"(?!\w))/
+
 /** What the agent wrote, with links to files and with formulas. A link to a line of the project opens the review. */
 export function ReplyText({
   text,
@@ -53,7 +56,16 @@ export function ReplyText({
           return <Formula key={index} source={source} tex={math.tex} display={math.display} />
         }
         if (!path || !onPreview) {
-          return source
+          return source.split(LITERAL).map((piece, at) =>
+            // The pieces that match are at the odd places.
+            at % 2 === 1 ? (
+              <span key={`${index}:${at}`} className="chat-literal">
+                {piece}
+              </span>
+            ) : (
+              piece
+            )
+          )
         }
         const file = onReview ? lineInProject(source, bases) : null
         return (

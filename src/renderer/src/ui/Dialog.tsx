@@ -1,6 +1,6 @@
 import {
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type KeyboardEvent,
   type MouseEvent,
@@ -66,7 +66,9 @@ export function Dialog({
   const resolvedConfirmLabel = confirmLabel ?? (kind === 'form' ? 'Save' : 'Delete')
   const resolvedConfirmKind = confirmKind ?? (kind === 'form' ? 'primary' : 'danger')
 
-  useEffect(() => {
+  // A layout effect, so a key press cannot come between the dialog on screen and its focus. CommandPalette does the
+  // same: if only one of them did, a closing overlay could take the focus back from the one that takes its place.
+  useLayoutEffect(() => {
     if (!open || inline) {
       return
     }

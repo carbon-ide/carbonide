@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent, { type UserEvent } from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../../shared/adapters'
-import { RUN_NOT_AVAILABLE } from '../../shared/agent-runs'
+import { RUN_NOT_AVAILABLE, type AgentRunActionResult, type AgentRunList } from '../../shared/agent-runs'
 import type { ChatEvent } from '../../shared/chat'
 import {
   DEFAULT_SETTINGS,
@@ -26,6 +26,7 @@ import { stubDisplay, stubTerminalApi } from './terminal/terminal.fixtures'
 import { REPORT, stubTestsApi, testRun } from './tests/tests.fixtures'
 import { startTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
+import { newThread } from './threads/model'
 import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
 
 vi.mock('./GraphCanvas', () => ({
@@ -35,8 +36,12 @@ vi.mock('./GraphCanvas', () => ({
     briefActions,
     layout,
     layoutEpoch,
+    visible,
+    reveal,
     onLayoutChange
   }: {
+    visible?: boolean
+    reveal?: { files: string[] } | null
     snapshot: GraphSnapshot
     briefs?: BriefSnapshot | null
     briefActions?: BriefActions
@@ -47,6 +52,7 @@ vi.mock('./GraphCanvas', () => ({
     const [resetOutcome, setResetOutcome] = useState('')
     return (
       <div>
+        {reveal ? <p>{`Map ${visible ? 'shows' : 'hides'} ${reveal.files.join(', ')}`}</p> : null}
         {snapshot.graph.groups
           .filter(({ kind }) => kind === 'cap')
           .map(({ id, label }) => (
@@ -450,6 +456,26 @@ describe('ProductWindow', () => {
     expect(card).toBeVisible()
   })
 
+  it('gives the message field of the start screen the focus in the moment it appears', async () => {
+    stubApi()
+    let focused: boolean | null = null
+    // It runs right after the commit that adds the field, before effects that React runs later.
+    const observer = new MutationObserver(() => {
+      const field = document.querySelector('.start-composer__input')
+      if (field && focused === null) {
+        focused = document.activeElement === field
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    try {
+      render(<ProductWindow />)
+      await screen.findByRole('textbox', { name: 'What do you want to build?' })
+      expect(focused).toBe(true)
+    } finally {
+      observer.disconnect()
+    }
+  })
+
   it('opens the settings next to the start screen, and keeps both when a project opens or fails to', async () => {
     const error = 'That folder is not a Next.js app.'
     stubApi()
@@ -799,6 +825,7 @@ describe('ProductWindow', () => {
     )
 
     // Saving another setting keeps the model that was just chosen.
+    await user.click(screen.getByRole('button', { name: 'Thread tools' }))
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toHaveTextContent('Zen')
@@ -862,6 +889,7 @@ describe('ProductWindow', () => {
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ diffView: { colorblind: true } })
     expect(screen.getByRole('combobox', { name: 'Permissions for Codex' })).toHaveTextContent('Full access')
 
+    await user.click(screen.getByRole('button', { name: 'Thread tools' }))
     await user.click(screen.getByRole('combobox', { name: 'Tool calls' }))
     await user.click(screen.getByRole('option', { name: 'Zen' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ chatView: { toolDisplay: 'zen' } })
@@ -1932,7 +1960,7 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Chat panel' }))
       await user.click(screen.getByRole('tab', { name: 'Threads' }))
       const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
-      await user.click(threads.getByRole('button', { name: /^Work.*First agent/ }))
+      await user.click(threads.getByRole('button', { name: /^Work(?!ing$)/ }))
       expect(panel('chat-panel')).toBeVisible()
 
       await choose(user, 'Run', 'Stop turn')
@@ -1991,13 +2019,66 @@ describe('ProductWindow', () => {
       await user.click(screen.getByRole('button', { name: 'Chat panel' }))
       await user.click(screen.getByRole('tab', { name: 'Threads' }))
       const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
-      const row = threads.getByRole('button', { name: /^Work.*First agent/ })
+      const row = threads.getByRole('button', { name: /^Work(?!ing$)/ })
       const dataTransfer = { files: [new File([''], 'a.txt')], types: ['Files'], getData: () => '' }
       await act(async () => {
         fireEvent.drop(row, { dataTransfer })
       })
       expect(panel('chat-panel')).toBeVisible()
       expect(within(screen.getByRole('list', { name: 'Attached' })).getByText('a.txt')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['Accept', true, 'Accepted today'],
+      ['Discard', true, 'Discarded today'],
+      ['Accept', false, '1 file to review']
+    ] as const)('says in the list what became of the edits of a thread: %s (%s)', async (action, ok, line) => {
+      const { user } = await openWindow(() => {
+        const thread = newThread({
+          now: Date.now(),
+          title: 'Greeting',
+          runId: 'run-1',
+          items: [{ kind: 'user', text: 'Greeting' }]
+        })
+        const { agentRun } = window.carbonide
+        const root = '/tmp/mini-next'
+        window.carbonide.threads = memoryStore({ [root]: { version: 1, openThreadId: thread.id, threads: [thread] } })
+        const run = {
+          id: 'run-1',
+          projectRoot: root,
+          canonicalRoot: root,
+          settled: null,
+          copyLeft: false,
+          backups: [],
+          projectMissing: false,
+          cwd: '/runs/run-1',
+          isolation: 'worktree' as const,
+          warning: null,
+          status: 'review' as const,
+          changed: ['lib/greet.ts'],
+          changes: [{ path: 'lib/greet.ts', kind: 'edited' as const }]
+        }
+        let update: (list: AgentRunList) => void = () => undefined
+        agentRun.list = vi.fn().mockResolvedValue({ runs: [run] })
+        agentRun.onUpdated = (listener) => {
+          update = listener
+          return () => undefined
+        }
+        const answer = async (): Promise<AgentRunActionResult> => {
+          if (ok) {
+            update({ runs: [] })
+            return { ok: true, run: null }
+          }
+          return { ok: false, error: 'The disk is full.' }
+        }
+        agentRun.accept = vi.fn(answer)
+        agentRun.discard = vi.fn(answer)
+      })
+      await user.click(screen.getByRole('tab', { name: 'Threads' }))
+      const threads = within(screen.getByRole('navigation', { name: 'Threads' }))
+      expect(threads.getByText('1 file to review')).toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: action }))
+      expect(await threads.findByText(line)).toBeInTheDocument()
     })
 
     it.each(['completed', 'error'] as const)('keeps a turn unread that ends while the chat is closed: %s', async (reason) => {
@@ -3587,8 +3668,12 @@ describe('ProductWindow', () => {
       ]
     }
 
-    async function showRuns(runs: Array<typeof run>): Promise<(next: Array<typeof run>) => void> {
+    async function showRuns(
+      runs: Array<typeof run>,
+      prepare?: () => void
+    ): Promise<(next: Array<typeof run>) => void> {
       stubApi()
+      prepare?.()
       let publish: ((list: { runs: Array<typeof run> }) => void) | undefined
       window.carbonide.agentRun.onUpdated = vi.fn().mockImplementation((listener) => {
         publish = listener
@@ -3599,6 +3684,37 @@ describe('ProductWindow', () => {
       await userEvent.click(await screen.findByRole('button', { name: 'Open a folder' }))
       return (next) => act(() => publish?.({ runs: next }))
     }
+
+    it('shows the changed files on the map, also from another tab', async () => {
+      const running = { ...run, status: 'running' as const }
+      const publish = await showRuns([running])
+      const user = userEvent.setup()
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      await screen.findByRole('button', { name: 'Pages' })
+      // None of the files has a card. New ones get theirs when the run is ready for a review.
+      expect(within(review).queryByRole('button', { name: 'Show on map' })).not.toBeInTheDocument()
+
+      const changes = [...run.changes, { path: 'lib/greet.ts', kind: 'edited' as const }]
+      publish([{ ...running, changes }])
+      await openSettings(user)
+      await user.click(within(review).getByRole('button', { name: 'Show on map' }))
+      expect(screen.getByText('Map shows lib/greet.ts')).toBeVisible()
+
+      publish([{ ...run, changes }])
+      await user.click(within(review).getByRole('button', { name: 'Show on map' }))
+      expect(screen.getByText('Map shows a.txt, b.txt, c.txt, lib/greet.ts')).toBeVisible()
+    })
+
+    it('does not offer the map for changed files while the project has no code to draw', async () => {
+      await showRuns([run], () => {
+        const empty = { ...SAMPLE_GRAPH, graph: { nodes: [], edges: [], groups: [] } }
+        window.carbonide.graph.get = vi.fn().mockResolvedValue(empty)
+      })
+      expect(await screen.findByText('No files yet')).toBeInTheDocument()
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(within(review).queryByRole('button', { name: 'Show on map' })).not.toBeInTheDocument()
+    })
 
     it('names the backups until the user dismisses them', async () => {
       const warning = 'The edits were applied. The agent’s version replaced other changes in a.txt.'
@@ -4035,8 +4151,11 @@ describe('ProductWindow', () => {
       const review = await screen.findByRole('region', { name: 'Agent run review' })
       expect(review).toHaveTextContent('This run cannot be accepted')
       expect(review).not.toHaveTextContent('then accept or discard')
+      // The map has a card for each file that waits for a review.
+      await within(review).findByRole('button', { name: 'Show on map' })
       expect(within(review).getAllByRole('button').map((button) => button.textContent)).toEqual([
         'Open changes',
+        'Show on map',
         'Discard'
       ])
     })

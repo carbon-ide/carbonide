@@ -2,7 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { realpathSync, statSync } from 'node:fs'
 import { isAbsolute, relative, sep } from 'node:path'
 import {
+  CUT_DIFF_NOTE,
+  CUT_OUTPUT_NOTE,
   EMPTY_CAPABILITIES,
+  MAX_TOOL_TEXT,
   capabilityAllows,
   isAbsoluteAdapterCwd,
   isAdapterProvider,
@@ -194,8 +197,6 @@ function errorMessage(error: unknown, fallback: string): string {
 }
 
 /** A command can print, and an edit can change, more than the window can show. */
-const MAX_TOOL_TEXT = 100_000
-
 function withinLimits(event: AdapterEvent): AdapterEvent {
   if (event.type === 'tool.output' && event.text.length > MAX_TOOL_TEXT) {
     return { ...event, text: event.text.slice(-MAX_TOOL_TEXT) }
@@ -207,10 +208,10 @@ function withinLimits(event: AdapterEvent): AdapterEvent {
   return {
     ...event,
     ...(output.length > MAX_TOOL_TEXT
-      ? { output: `Only the last ${MAX_TOOL_TEXT} characters are shown.\n${output.slice(-MAX_TOOL_TEXT)}` }
+      ? { output: `${CUT_OUTPUT_NOTE}${output.slice(-MAX_TOOL_TEXT)}` }
       : {}),
     ...(diff.length > MAX_TOOL_TEXT
-      ? { diff: `Only the first ${MAX_TOOL_TEXT} characters are shown.\n${diff.slice(0, MAX_TOOL_TEXT)}` }
+      ? { diff: `${CUT_DIFF_NOTE}${diff.slice(0, MAX_TOOL_TEXT)}` }
       : {})
   }
 }

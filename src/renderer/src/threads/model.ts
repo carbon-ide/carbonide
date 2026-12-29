@@ -29,7 +29,8 @@ export const STATUS_LABELS: Record<ThreadStatus, string> = {
   unread: 'Unread result'
 }
 
-export const SECTIONS = ['Pinned', 'Active', 'Working', 'Snoozed', 'Settled', 'Archived'] as const
+/** The archive is not one of the groups that the user works with, so it is the last one. */
+export const SECTIONS = ['Pinned', 'Working', 'Done', 'Snoozed', 'Archived'] as const
 
 export type ThreadSection = (typeof SECTIONS)[number]
 
@@ -213,8 +214,8 @@ export function threadStatus(thread: Thread, ask?: 'permission' | 'question'): T
   return thread.unread ? 'unread' : 'idle'
 }
 
-/** A thread that waits for the user is not at work, so it is listed with the active ones. */
-export function threadSection(thread: Thread, status: ThreadStatus): ThreadSection {
+/** `unfinished` is a thread whose work goes on, also when that waits for the user or for the reset of a limit. */
+export function threadSection(thread: Thread, unfinished: boolean): ThreadSection {
   if (thread.archivedAt !== null) {
     return 'Archived'
   }
@@ -222,12 +223,12 @@ export function threadSection(thread: Thread, status: ThreadStatus): ThreadSecti
     return 'Snoozed'
   }
   if (thread.settledAt !== null) {
-    return 'Settled'
+    return 'Done'
   }
   if (thread.pinned !== null) {
     return 'Pinned'
   }
-  return status === 'working' ? 'Working' : 'Active'
+  return unfinished ? 'Working' : 'Done'
 }
 
 /** The order inside a section: pinned threads as the user arranged them, the others with the newest first. */

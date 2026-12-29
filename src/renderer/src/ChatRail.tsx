@@ -40,6 +40,7 @@ import { filesOf, quoteChip } from './draft'
 import { InlineMedia } from './FilePreview'
 import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
+import { permissionEffect, permissionKey, permissionTitle, type PermissionAsk } from './permission'
 import type { ReviewTarget } from './review/ReviewPane'
 import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
@@ -67,25 +68,29 @@ function PermissionCard({
   onAnswer,
   onAlwaysAllow
 }: {
-  ask: Extract<ChatAsk, { type: 'permission' }>
+  ask: PermissionAsk
   answering: boolean
   onAnswer: (ask: ChatAsk, reply: ChatReply) => void
   /** Null when the answer cannot be remembered. */
   onAlwaysAllow: (() => void) | null
 }): ReactElement {
+  const { subject } = ask
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
-      <p className="chat-rail__item">{permissionText(ask)}</p>
-      <pre className="chat-rail__detail">{ask.detail}</pre>
+      <h3 className="chat-rail__ask-title">{permissionTitle(ask)}</h3>
+      {/* The title is enough for a command or a file of the agent itself. */}
+      {subject && !ask.subagent ? null : <p className="chat-rail__item">{permissionText(ask)}</p>}
+      <pre className={`chat-rail__subject${subject?.kind === 'command' ? ' chat-rail__subject--command' : ''}`}>
+        {subject ? subject.text : ask.detail}
+      </pre>
+      {subject?.rest ? (
+        // The options of a command can matter as much as the command. The text of an edit can be a whole file.
+        <pre className={`chat-rail__detail${subject.kind === 'command' ? ' chat-rail__detail--whole' : ''}`}>
+          {subject.rest}
+        </pre>
+      ) : null}
+      <p className="chat-rail__effect">{permissionEffect(ask)}</p>
       <div className="chat-rail__actions">
-        <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
-          Allow
-        </Button>
-        {onAlwaysAllow ? (
-          <Button size="small" kind="secondary" disabled={answering} onClick={onAlwaysAllow}>
-            Always allow in this project
-          </Button>
-        ) : null}
         <Button
           size="small"
           kind="secondary"
@@ -94,6 +99,26 @@ function PermissionCard({
         >
           Deny
         </Button>
+        <span className="chat-rail__allow">
+          {onAlwaysAllow ? (
+            <Button
+              size="small"
+              kind="secondary"
+              disabled={answering}
+              title={
+                ask.delegate
+                  ? undefined
+                  : 'Allows exactly this request in this thread, until you change the permission mode or close Carbonide'
+              }
+              onClick={onAlwaysAllow}
+            >
+              {ask.delegate ? 'Always allow in this project' : 'Always allow'}
+            </Button>
+          ) : null}
+          <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
+            Allow once
+          </Button>
+        </span>
       </div>
     </section>
   )
@@ -285,8 +310,10 @@ const TranscriptItem = memo(function TranscriptItem({
   cite,
   resend,
   openThread,
+  fork,
   enabled,
   canSend,
+  canFork,
   onPreview,
   onReview
 }: PreviewProps & {
@@ -296,9 +323,12 @@ const TranscriptItem = memo(function TranscriptItem({
   cite: Chat['cite']
   resend: Chat['resend']
   openThread: Chat['openThread']
+  fork: Chat['fork']
   /** False when the thread can only be read. */
   enabled: boolean
   canSend: boolean
+  /** The message is complete, so a new thread can go on from it. */
+  canFork: boolean
 }): ReactElement {
   const [quote, setQuote] = useState<string | null>(null)
   const line = useRef<HTMLParagraphElement>(null)
@@ -376,7 +406,10 @@ const TranscriptItem = memo(function TranscriptItem({
         : null}
       {!fromAgent || !enabled ? null : quote === null ? (
         // A press would clear the selection before the click can read it.
-        <div className="chat-rail__actions" onMouseDown={(event) => event.preventDefault()}>
+        <div
+          className={isPlan ? 'chat-rail__actions' : 'chat-rail__actions chat-rail__quiet'}
+          onMouseDown={(event) => event.preventDefault()}
+        >
           {isPlan ? (
             <Button
               size="small"
@@ -390,6 +423,11 @@ const TranscriptItem = memo(function TranscriptItem({
           <Button size="small" kind="ghost" onClick={() => setQuote(selectedIn(line.current, item.text))}>
             Quote
           </Button>
+          {canFork ? (
+            <Button size="small" kind="ghost" onClick={() => fork(index)}>
+              Fork from here
+            </Button>
+          ) : null}
         </div>
       ) : (
         <>
@@ -421,6 +459,7 @@ export function ChatTranscript({
   chat,
   display = 'all',
   onDisplayChange,
+  toolsOpen = false,
   files,
   bases,
   onPreview,
@@ -433,6 +472,8 @@ export function ChatTranscript({
   chat: Chat
   display?: ToolDisplay
   onDisplayChange?: (display: ToolDisplay) => void
+  /** Shows the search and the choice of tool calls. The shortcut shows the search in any case. */
+  toolsOpen?: boolean
   runs?: AgentRunSnapshot[]
 }): ReactElement {
   const { enabled, isSide } = chat
@@ -497,8 +538,11 @@ export function ChatTranscript({
         cite={chat.cite}
         resend={chat.resend}
         openThread={chat.openThread}
+        fork={chat.fork}
         enabled={enabled}
         canSend={enabled && (status !== 'idle' || chat.mode !== null)}
+        // The last reply is not complete while the turn runs.
+        canFork={enabled && (status === 'idle' || index < items.length - 1)}
         onPreview={onPreview}
         onReview={onReview}
       />
@@ -508,7 +552,8 @@ export function ChatTranscript({
   return (
     <>
       {isSide ? null : (
-        <div className="chat-rail__tools">
+        // Hidden and not gone, so the search can take its mark off the transcript when it closes.
+        <div className="chat-rail__tools" hidden={!toolsOpen && finding === 0 && query === ''}>
           <ChatFind
             items={items}
             log={log}
@@ -517,12 +562,14 @@ export function ChatTranscript({
             asked={finding}
             onClose={closeFind}
           />
-          <Select
-            label="Tool calls"
-            value={display}
-            options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
-            onValueChange={(value) => onDisplayChange?.(value as ToolDisplay)}
-          />
+          {toolsOpen ? (
+            <Select
+              label="Tool calls"
+              value={display}
+              options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
+              onValueChange={(value) => onDisplayChange?.(value as ToolDisplay)}
+            />
+          ) : null}
         </div>
       )}
       {/* The status region says what matters, so the text does not interrupt a screen reader while it streams. */}
@@ -536,12 +583,6 @@ export function ChatTranscript({
         aria-live="off"
       >
         {chatEntries(items, display, query).map((entry) => {
-          const canFork =
-            enabled &&
-            entry.kind === 'item' &&
-            (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
-            // The last reply is not complete while the turn runs.
-            (status === 'idle' || entry.index < items.length - 1)
           const prompt = entry.kind === 'item' && isPrompt(entry.item) ? entry.item : null
           const { checkpoint } = prompt && hasCheckpoint(prompt) ? prompt : {}
           return (
@@ -575,18 +616,8 @@ export function ChatTranscript({
                     ) : null
                   )
                 : null}
-              {canFork ? (
-                <Button
-                  size="small"
-                  kind="ghost"
-                  className="chat-rail__fork"
-                  onClick={() => chat.fork(entry.index)}
-                >
-                  Fork from here
-                </Button>
-              ) : null}
               {prompt && enabled && (status === 'idle' || (checkpoint && onReview)) ? (
-                <div className="chat-rail__actions">
+                <div className="chat-rail__actions chat-rail__quiet">
                   {checkpoint && onReview ? (
                     <Button
                       size="small"
@@ -613,7 +644,9 @@ export function ChatTranscript({
               ask={ask}
               answering={answering.includes(ask.requestId)}
               onAnswer={chat.answer}
-              onAlwaysAllow={ask.delegate ? chat.allowDelegates : null}
+              onAlwaysAllow={
+                ask.delegate ? chat.allowDelegates : permissionKey(ask) === null ? null : () => chat.alwaysAllow(ask)
+              }
             />
           ) : (
             <QuestionCard
@@ -944,8 +977,11 @@ export type ThreadPaneProps = {
   lost?: LostProject | null
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
-  /** Shown above the message, for the model of the thread. */
-  picker?: ReactNode
+  /** The open project, whose agents can be chosen for the thread. */
+  pickerRoot?: string | null
+  /** Shows what the message field offers less often. */
+  optionsOpen: boolean
+  onToggleOptions: () => void
   display: ToolDisplay
   onDisplayChange: (display: ToolDisplay) => void
   /** How the composer works. */
@@ -961,6 +997,10 @@ export type ThreadPaneProps = {
   onReview?: (threadId: string, target: ReviewTarget) => void
   /** The side chat takes the place of its parent. */
   wide?: boolean
+  /** The tab of the open thread, and the id of this pane that the tab names. Absent in a side chat. */
+  tab?: { id: string; paneId: string }
+  /** Shows the tools for the open thread. A side chat always shows its own. */
+  toolsOpen?: boolean
   /** The run reviews of this thread. */
   children?: ReactNode
 }
@@ -973,7 +1013,9 @@ export function ThreadPane({
   chat,
   lost,
   models,
-  picker,
+  pickerRoot,
+  optionsOpen,
+  onToggleOptions,
   display,
   onDisplayChange,
   composer,
@@ -984,6 +1026,8 @@ export function ThreadPane({
   runs,
   onReview,
   wide = false,
+  tab,
+  toolsOpen = false,
   children
 }: ThreadPaneProps): ReactElement {
   const threadId = thread?.id
@@ -1028,8 +1072,10 @@ export function ThreadPane({
   return (
     <div
       className={isSide && !wide ? 'chat-pane chat-pane--side' : 'chat-pane'}
-      role={isSide ? 'region' : undefined}
+      id={tab?.paneId}
+      role={isSide ? 'region' : tab ? 'tabpanel' : undefined}
       aria-label={isSide ? name : undefined}
+      aria-labelledby={tab?.id}
       onKeyDown={(event) => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault()
@@ -1037,10 +1083,13 @@ export function ThreadPane({
         }
       }}
     >
-      <div className="chat-pane__top">
-        <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
-          {thread ? `${isSide ? `${name}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
-        </div>
+      <div className="chat-pane__top" hidden={thread !== null && !isSide && !toolsOpen}>
+        {/* The tab already names the open thread. */}
+        {thread && !isSide ? null : (
+          <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
+            {thread ? `${name}: ${threadTitle(thread)}` : 'Start the first graph'}
+          </div>
+        )}
         {hasTurns ? (
           <>
             <IconButton label="Previous turn" onClick={() => goToTurn(-1)}>
@@ -1085,6 +1134,7 @@ export function ThreadPane({
           chat={chat}
           display={display}
           onDisplayChange={onDisplayChange}
+          toolsOpen={toolsOpen}
           files={files}
           bases={bases}
           onPreview={preview}
@@ -1140,7 +1190,6 @@ export function ThreadPane({
           ) : null}
         </div>
       ) : null}
-      {picker}
       <Composer
         // What the user recalls, or closes in a menu, belongs to one thread.
         key={`${thread?.id ?? 'none'}:composer`}
@@ -1148,6 +1197,9 @@ export function ThreadPane({
         files={files}
         settings={composer}
         models={models}
+        pickerRoot={pickerRoot}
+        optionsOpen={optionsOpen}
+        onToggleOptions={onToggleOptions}
         onPreview={preview}
       />
     </div>

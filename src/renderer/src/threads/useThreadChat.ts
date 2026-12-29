@@ -84,6 +84,7 @@ function actionsOf(manager: ThreadManager | null, id: string | null): Omit<Chat,
     resume: run((to, thread) => to.resumeQueue(thread)),
     stop: run((to, thread) => to.stop(thread)),
     answer: run((to, thread, request, reply) => to.answer(thread, request, reply)),
+    alwaysAllow: run((to, thread, request) => to.alwaysAllow(thread, request)),
     useApp: async (server, action) =>
       manager && id !== null
         ? manager.useApp(id, server, action)

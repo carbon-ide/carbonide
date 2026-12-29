@@ -122,6 +122,7 @@ import {
   type Draft
 } from '../draft'
 import { readyAgents } from '../modelChoice'
+import { permissionKey, type PermissionAsk } from '../permission'
 import {
   SECTIONS,
   awaitsResend,
@@ -211,6 +212,8 @@ export type ThreadsState = {
   /** The threads whose message the host has neither accepted nor refused yet. */
   waiting: string[]
   openId: string | null
+  /** The threads that have a tab, in the order of the tabs. `openTabs` gives the threads. */
+  tabs: string[]
   /** The side chat that is open next to its parent. */
   sideId: string | null
   /** The subagent that is open next to its thread, in front of a side chat. */
@@ -261,6 +264,7 @@ const EMPTY_STATE: ThreadsState = {
   live: {},
   waiting: [],
   openId: null,
+  tabs: [],
   sideId: null,
   subagent: null,
   wide: false,
@@ -442,12 +446,11 @@ export function statusOf(state: ThreadsState, thread: Thread): ThreadStatus {
 
 const SIDE_STATUSES: ThreadStatus[] = ['approval', 'input', 'limited', 'unread', 'working']
 
-/** The side chat or child thread with the most urgent status, or null when none needs a look. */
-export function urgentSideOf(state: ThreadsState, thread: Thread): { side: Thread; status: ThreadStatus } | null {
-  const sides = state.threads
-    .filter((entry) => entry.parentId === thread.id)
-    .map((side) => ({ side, status: statusOf(state, side) }))
-  return SIDE_STATUSES.flatMap((status) => sides.find((entry) => entry.status === status) ?? [])[0] ?? null
+/** The child threads, and the side chats that need a look. The list has them under their parent. */
+export function listedSides(state: ThreadsState, thread: Thread): Thread[] {
+  return state.threads
+    .filter((entry) => entry.parentId === thread.id && (entry.delegated || SIDE_STATUSES.includes(statusOf(state, entry))))
+    .sort((left, right) => left.createdAt - right.createdAt)
 }
 
 const BUSY: ThreadStatus[] = ['approval', 'input', 'working']
@@ -491,6 +494,12 @@ function isUnused(threads: Thread[], thread: Thread): boolean {
   return isEmptyDraft(thread) && !threads.some((entry) => entry.parentId === thread.id && !isEmptyDraft(entry))
 }
 
+/** The work of the thread goes on, or a message of it was not sent yet. */
+function isUnfinished(state: ThreadsState, thread: Thread): boolean {
+  const status = statusOf(state, thread)
+  return BUSY.includes(status) || status === 'limited' || isDraft(thread) || hasBusySide(state, thread)
+}
+
 /** The threads of the list by section. Side chats belong to their parent, and an unused draft shows only while open. */
 export function threadSections(state: ThreadsState): Array<{ section: ThreadSection; threads: Thread[] }> {
   const listed = state.threads.filter(
@@ -499,9 +508,25 @@ export function threadSections(state: ThreadsState): Array<{ section: ThreadSect
   return SECTIONS.map((section) => ({
     section,
     threads: listed
-      .filter((thread) => threadSection(thread, listStatusOf(state, thread)) === section)
+      .filter((thread) => threadSection(thread, isUnfinished(state, thread)) === section)
       .sort(compareThreads)
   }))
+}
+
+/** The threads that have a tab. The open thread always has one. */
+export function openTabs({ threads, tabs }: Pick<ThreadsState, 'threads' | 'tabs'>): Thread[] {
+  return tabs.flatMap((id) => threads.find((thread) => thread.id === id && thread.parentId === null) ?? [])
+}
+
+/** What the dot of a thread says: it, or a thread that belongs to it, needs the user or is at work. */
+export function dotOf(state: ThreadsState, thread: Thread): 'needs-you' | 'working' | null {
+  const statuses = state.threads
+    .filter((entry) => entry.id === thread.id || entry.parentId === thread.id)
+    .map((entry) => statusOf(state, entry))
+  if (statuses.some((status) => status === 'approval' || status === 'input')) {
+    return 'needs-you'
+  }
+  return statuses.includes('working') ? 'working' : null
 }
 
 /** Holds the threads of one project. React only shows them, so a turn goes on when its thread is not on screen. */
@@ -513,6 +538,10 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const resumedAtReset = new Set<string>()
   /** The last turn of each thread. */
   const turns = new Map<string, Turn>()
+  /** The keys of the requests that need no new answer in a thread, and the mode that they hold for. They are not saved. */
+  const alwaysAllowed = new Map<string, { mode: PermissionMode; keys: Set<string> }>()
+  /** The requests that were answered for the user, while the host has not confirmed it and they still wait. */
+  const autoAnswered = new Set<string>()
   /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
   const rewinding = new Set<string>()
   /**
@@ -568,7 +597,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     if (disposed) {
       return
     }
-    const saves = change.threads !== undefined || change.openId !== undefined
+    const saves = [change.threads, change.openId, change.tabs].some((entry) => entry !== undefined)
     state = { ...state, ...change }
     if (saves && key !== null) {
       revision += 1
@@ -608,7 +637,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     return {
       change: {
-        index: { version: THREADS_VERSION, openThreadId: state.openId, threads: ids },
+        index: {
+          version: THREADS_VERSION,
+          openThreadId: state.openId,
+          tabs: openTabs(state).map((thread) => thread.id),
+          threads: ids
+        },
         changed: changed.map((thread) => ({
           ...thread,
           items: thread.items.map((item) => withPages(savedItem(item), toSaved)),
@@ -694,7 +728,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
   }
 
   /** Changes what is on screen. The user sees the threads that appear, so their results are read. */
-  function show(change: Partial<Pick<ThreadsState, 'openId' | 'sideId' | 'subagent' | 'wide' | 'threads'>>): void {
+  function show(change: Partial<Pick<ThreadsState, 'openId' | 'tabs' | 'sideId' | 'subagent' | 'wide' | 'threads'>>): void {
     const before = seenThreads(state)
     const after = seenThreads({ ...state, ...change })
     const threads = change.threads ?? state.threads
@@ -1575,7 +1609,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         turn.provider = provider
       }
       nameProvider(thread, provider)
-      update(chatId, (current) => ({ ...current, runId, branch }))
+      update(chatId, (current) => ({ ...current, runId, branch, review: undefined }))
       if (turn && checkpointId) {
         turn.checkpoint = { id: checkpointId, runId }
         markCheckpoint(chatId)
@@ -1597,18 +1631,44 @@ export function createThreadManager(options: ThreadManagerOptions) {
         }
         advance(chatId)
       }
-      if (event.type !== 'permission' || !event.delegate || !options.delegatesAllowed()) {
+      if (event.type === 'request.resolved') {
+        autoAnswered.delete(`${chatId} ${event.requestId}`)
+      }
+      if (event.type !== 'permission' || !isAllowed(chatId, event)) {
         apply()
         return
       }
       const turn = turns.get(chatId)
-      request(chatId, chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }), () => {
-        // The user can still answer it, unless its turn is over.
-        if (find(chatId)?.running && turns.get(chatId) === turn) {
-          apply()
-        }
-      })
+      const key = `${chatId} ${event.requestId}`
+      autoAnswered.add(key)
+      request(
+        chatId,
+        chat.answer({ chatId, requestId: event.requestId, decision: 'allow' }),
+        () => {
+          // The user can still answer it, unless the agent took it back or its turn is over.
+          if (autoAnswered.delete(key) && find(chatId)?.running && turns.get(chatId) === turn) {
+            apply()
+          }
+        },
+        () => autoAnswered.delete(key)
+      )
     }
+  }
+
+  /** What is always allowed in the current mode of the thread. The mode of a child can also change with its parent. */
+  function allowedKeys(thread: Thread): Set<string> | undefined {
+    const allowed = alwaysAllowed.get(thread.id)
+    return allowed?.mode === wantedMode(thread) ? allowed.keys : undefined
+  }
+
+  /** The user chose Always allow for this request before. */
+  function isAllowed(id: string, ask: PermissionAsk): boolean {
+    if (ask.delegate) {
+      return options.delegatesAllowed()
+    }
+    const thread = find(id)
+    const key = permissionKey(ask)
+    return thread !== undefined && key !== null && allowedKeys(thread)?.has(key) === true
   }
 
   /** The host picked the provider of a turn for which nobody chose one. */
@@ -1736,6 +1796,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const isSameSide = side !== null && side.id === state.sideId && state.subagent === null
     show({
       openId: main.id,
+      tabs: state.tabs.includes(main.id) ? state.tabs : [...state.tabs, main.id],
       sideId: kept?.id ?? null,
       subagent: side === null && main.id === state.openId ? state.subagent : null,
       // The user can be at work in the side chat that takes the place of the thread.
@@ -1754,6 +1815,27 @@ export function createThreadManager(options: ThreadManagerOptions) {
     const draft = empty ? renewDraft(empty) : newThread({ now: now() })
     set({ threads: [draft, ...state.threads.filter((thread) => thread.id !== draft.id)] })
     open(draft.id)
+  }
+
+  /** Closes only the tab. The thread stays in the list, and its work goes on. */
+  function closeTab(id: string): void {
+    const shown = openTabs(state).map((thread) => thread.id)
+    const at = shown.indexOf(id)
+    if (at < 0) {
+      return
+    }
+    const tabs = shown.filter((entry) => entry !== id)
+    set({ tabs })
+    if (id !== state.openId) {
+      return
+    }
+    // The next tab takes the place of the closed one, or the one before it when that was the last.
+    const next = tabs[at] ?? tabs.at(-1)
+    if (next === undefined) {
+      openDraft()
+    } else {
+      open(next)
+    }
   }
 
   function openNext(order: Thread[], id: string): void {
@@ -1889,9 +1971,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return
     }
     const message = messageOf(draft)
-    const order = threadSections(state).flatMap(({ section, threads }) =>
-      section === 'Pinned' || section === 'Active' ? threads : []
-    )
+    // A thread at work has nothing for the user yet, unless a side chat or child thread of it needs an answer. With one
+    // that is put away the user is done.
+    const order = threadSections(state)
+      .flatMap(({ threads }) => threads)
+      .filter(
+        (entry) =>
+          entry.archivedAt === null &&
+          entry.snoozedUntil === null &&
+          entry.settledAt === null &&
+          (entry.pinned !== null || dotOf(state, entry) === 'needs-you' || listStatusOf(state, entry) !== 'working')
+      )
     // A fork that has not sent anything yet is the start of each of the threads.
     const start: Partial<Thread> =
       isDraft(thread) && thread.context.length > 0
@@ -2070,7 +2160,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       return thread.parentId === null && isEmptyDraft(thread) ? renewDraft(thread) : thread
     })
-    set({ ready: true, threads })
+    set({ ready: true, threads, tabs: saved.tabs ?? [] })
     const openThread = find(saved.openThreadId)
     if (openThread) {
       open(openThread.id)
@@ -2124,6 +2214,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     },
     open,
     newThread: openDraft,
+    closeTab,
     hasSession,
     askForBriefs,
 
@@ -2337,11 +2428,22 @@ export function createThreadManager(options: ThreadManagerOptions) {
       const thread = find(id)
       return thread && modeLimit(thread)
     },
-    setMode: (id: string, value: PermissionMode) =>
-      update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } })),
+    setMode: (id: string, value: PermissionMode) => {
+      // The user decides anew what the agent may do. The mode also limits the child threads.
+      alwaysAllowed.delete(id)
+      childrenOf(id).forEach((child) => alwaysAllowed.delete(child.id))
+      update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } }))
+    },
     /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
     follow: (target: ChatTarget): void => {
       set({ target })
+      // Another agent can change the mode of a child thread. What was allowed must not come back with the old mode.
+      for (const [id, { mode }] of alwaysAllowed) {
+        const thread = find(id)
+        if (!thread || wantedMode(thread) !== mode) {
+          alwaysAllowed.delete(id)
+        }
+      }
       resumeReset()
     },
 
@@ -2469,6 +2571,21 @@ export function createThreadManager(options: ThreadManagerOptions) {
           if (ask.type === 'permission' && ask.delegate) {
             manager.answer(id, ask, { decision: 'allow' })
           }
+        }
+      }
+    },
+
+    /** Allows this request and the very same one later in the thread, also when that already waits. */
+    alwaysAllow: (id: string, ask: PermissionAsk): void => {
+      const thread = find(id)
+      const key = permissionKey(ask)
+      if (!thread || key === null) {
+        return
+      }
+      alwaysAllowed.set(id, { mode: wantedMode(thread), keys: new Set(allowedKeys(thread)).add(key) })
+      for (const waiting of state.live[id]?.asks ?? []) {
+        if (waiting.type === 'permission' && permissionKey(waiting) === key) {
+          manager.answer(id, waiting, { decision: 'allow' })
         }
       }
     },
@@ -2670,7 +2787,17 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
       place(id, 'Archived', { archivedAt: now(), snoozedUntil: null, pinned: null })
     },
-    /** Back to the active threads. The week of inactivity starts again. */
+    /** Remembers for the list what the user did with the edits of a run. */
+    noteReview: (runId: string, result: 'accepted' | 'discarded'): void => {
+      if (state.threads.some((thread) => thread.runId === runId)) {
+        set({
+          threads: state.threads.map((thread) =>
+            thread.runId === runId ? { ...thread, review: { result, at: now() } } : thread
+          )
+        })
+      }
+    },
+    /** Takes the thread out of the archive, the snoozed and the settled ones. The week of inactivity starts again. */
     reopen: (id: string) =>
       update(id, (thread) => ({ ...thread, settledAt: null, snoozedUntil: null, archivedAt: null, activeAt: now() })),
     setNeverSettle: (id: string, neverSettle: boolean) => update(id, (thread) => ({ ...thread, neverSettle })),

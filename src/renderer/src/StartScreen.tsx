@@ -467,7 +467,7 @@ export function StartScreen({
       }),
     [api]
   )
-  // Before the screen is painted, so the field is never on screen without the focus.
+  // Before the screen is painted, so the field is never on screen without the focus and no typed text is lost.
   useLayoutEffect(() => {
     if (takesFocus) {
       input.current?.focus()

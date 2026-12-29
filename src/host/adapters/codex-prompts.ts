@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto'
-import type { AdapterEvent, AdapterQuestionOption, PermissionDecision } from '../../shared/adapters'
+import type {
+  AdapterEvent,
+  AdapterQuestionOption,
+  PermissionDecision,
+  PermissionSubject
+} from '../../shared/adapters'
 import type { RpcId } from './codex-connection'
-import { changedPaths, type CodexItem } from './codex-events'
+import { changedPaths, describeChanges, type CodexItem } from './codex-events'
 
 type Waiting =
   | { kind: 'permission'; rpcId: RpcId; answer: (decision: PermissionDecision, feedback?: string) => void }
@@ -24,7 +29,10 @@ type RequestParams = {
   itemId?: string
   reason?: string | null
   command?: string | null
+  cwd?: string | null
   networkApprovalContext?: { host?: string } | null
+  /** Access that only this command gets, on top of the sandbox. */
+  additionalPermissions?: unknown
   availableDecisions?: unknown[] | null
   grantRoot?: string | null
   permissions?: { network?: unknown; fileSystem?: unknown }
@@ -50,6 +58,9 @@ export type CodexPrompts = {
   /** Drops every open request and reports each as resolved, so the host stops accepting answers for it. */
   clear: () => void
 }
+
+/** The most text of a file change that a request carries. A deleted file comes as its whole text, which can be huge. */
+const MAX_CHANGES = 100_000
 
 /** The digits of a decimal number without its sign, point, exponent, or outer zeros. */
 function significantDigits(text: string): string {
@@ -113,7 +124,7 @@ export function createCodexPrompts(options: {
     tool: string,
     detail: string,
     answer: (decision: PermissionDecision) => void,
-    endsTurn = false
+    { endsTurn = false, subject }: { endsTurn?: boolean; subject?: PermissionSubject } = {}
   ): void {
     const requestId = randomUUID()
     const subagent = threadId ? subagentName(threadId) : null
@@ -136,7 +147,15 @@ export function createCodexPrompts(options: {
         answer(decision)
       }
     })
-    emit({ type: 'permission', sessionId, requestId, tool, detail, ...(subagent ? { subagent } : {}) })
+    emit({
+      type: 'permission',
+      sessionId,
+      requestId,
+      tool,
+      detail,
+      ...(subject?.text.trim() ? { subject } : {}),
+      ...(subagent ? { subagent } : {})
+    })
   }
 
   /** The shared interface asks one question at a time, so a group is asked in order and answered together. */
@@ -228,6 +247,15 @@ export function createCodexPrompts(options: {
     if (method === 'item/commandExecution/requestApproval') {
       const host = params.networkApprovalContext?.host
       const subject = host ? `Network access to ${host}` : (params.command ?? 'Run a command')
+      const extra = params.additionalPermissions
+      // The same command can do something else in another folder, or with more access.
+      const rest = [
+        params.cwd && `in ${params.cwd}`,
+        extra ? `Extra permissions: ${JSON.stringify(extra)}` : null,
+        params.reason
+      ]
+        .filter(Boolean)
+        .join('\n')
       // Some approvals offer cancel as the only refusal.
       const offered = params.availableDecisions
       const refusal = offered && !offered.includes('decline') && offered.includes('cancel') ? 'cancel' : 'decline'
@@ -235,21 +263,58 @@ export function createCodexPrompts(options: {
         rpcId,
         params,
         'Run',
-        [subject, params.reason].filter(Boolean).join('\n'),
+        [subject, rest].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal }),
-        refusal === 'cancel'
+        {
+          endsTurn: refusal === 'cancel',
+          // Without the folder it cannot be always allowed, as a later request could run in another one.
+          ...(!host && params.command
+            ? {
+                subject: {
+                  kind: 'command',
+                  text: params.command,
+                  rest,
+                  ...(extra ? { grant: JSON.stringify(extra) } : {}),
+                  ...(params.cwd ? { folder: params.cwd } : { cut: true })
+                }
+              }
+            : {})
+        }
       )
       return
     }
     if (method === 'item/fileChange/requestApproval') {
-      const paths = changedPaths(items.get(params.itemId ?? ''))
-      const detail = [
-        paths.join(', ') || 'Change files',
+      const item = items.get(params.itemId ?? '')
+      const paths = changedPaths(item)
+      const changes = describeChanges(item)
+      const text = changes?.text ?? ''
+      const cut = text.length > MAX_CHANGES
+      const rest = [
         params.grantRoot && `Allow writing in ${params.grantRoot}`,
-        params.reason
+        params.reason,
+        cut ? `Only the first ${MAX_CHANGES} of ${text.length} characters of the changes are shown.` : null,
+        text.slice(0, MAX_CHANGES)
       ]
-      askPermission(rpcId, params, 'Edit', detail.filter(Boolean).join('\n'), (decision) =>
-        respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' })
+        .filter(Boolean)
+        .join('\n')
+      askPermission(
+        rpcId,
+        params,
+        'Edit',
+        [paths.join(', ') || 'Change files', rest].filter(Boolean).join('\n'),
+        (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' }),
+        // Without a subject the request cannot be always allowed, as a later one could change something else.
+        changes
+          ? {
+              subject: {
+                kind: changes.deletes ? 'delete' : 'edit',
+                text: paths.join('\n'),
+                rest,
+                ...(params.grantRoot ? { grant: params.grantRoot } : {}),
+                ...(cut || changes.ambiguous ? { cut: true } : {})
+              }
+            }
+          : {}
       )
       return
     }

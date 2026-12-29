@@ -4561,8 +4561,167 @@ body,
 .product-shell__chat {
   display: flex;
   flex: 1;
+  flex-direction: column;
   box-sizing: border-box;
+  min-width: 0;
   min-height: 0;
+}
+
+.product-shell__panes {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.thread-tabs {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  box-sizing: border-box;
+  height: 37px;
+  padding: 0 6px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.thread-tabs__tabs {
+  flex: 1;
+  width: auto;
+  min-width: 0;
+}
+
+.thread-tabs__tabs > .ui-tabs__rule {
+  display: none;
+}
+
+.thread-tabs__tabs > .ui-tabs__list {
+  align-items: center;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.thread-tabs__tabs .ui-tab-box,
+.thread-tabs__tabs .ui-tab {
+  flex-shrink: 0;
+}
+
+.product-shell .thread-tabs__tabs .ui-tab {
+  flex-direction: row;
+  gap: 7px;
+  max-width: 170px;
+  min-height: 28px;
+  padding: 0 4px 0 10px;
+}
+
+.product-shell .thread-tabs__tabs > .ui-tabs__list > .ui-tab {
+  padding-right: 10px;
+}
+
+.thread-tabs__tabs .ui-tab__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Stays at the edge when the other tabs scroll, so the open thread is always named. */
+.thread-tabs__tabs .ui-tab-box--selected,
+.thread-tabs__tabs > .ui-tabs__list > .ui-tab--selected {
+  position: sticky;
+  z-index: 1;
+  right: 0;
+  left: 0;
+  border-radius: var(--radius-button);
+}
+
+.thread-tabs__buttons {
+  display: flex;
+  flex: none;
+  margin-left: 4px;
+}
+
+.thread-dot {
+  display: inline-block;
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.thread-dot--working {
+  background: var(--color-function);
+}
+
+.thread-dot--needs-you {
+  background: var(--color-needs-you);
+}
+
+.thread-dot--new {
+  background: var(--color-string);
+}
+
+.thread-tabs__history {
+  position: absolute;
+  z-index: 5;
+  top: calc(100% + 4px);
+  right: 6px;
+  box-sizing: border-box;
+  width: min(320px, calc(100% - 12px));
+}
+
+.thread-history {
+  max-height: 320px;
+  padding: 4px;
+  overflow-y: auto;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
+  outline: none;
+}
+
+.thread-history ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.thread-history__open {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.thread-history__open:hover,
+.thread-history__open:focus-visible {
+  outline: none;
+  background: var(--color-raised-background);
+}
+
+.thread-history__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-history__time,
+.thread-history__empty {
+  color: var(--color-text-muted);
+  font-size: 11px;
+}
+
+.thread-history__empty {
+  margin: 0;
+  padding: 6px 8px;
 }
 
 .chat-pane {
@@ -4580,7 +4739,7 @@ body,
 
 /* Two panes next to each other need more room than the chat has at first, so the side chat goes below the thread. */
 @container (max-width: 559px) {
-  .product-shell__chat {
+  .product-shell__panes {
     flex-direction: column;
   }
 
@@ -4590,15 +4749,15 @@ body,
   }
 
   /* Half of the height is too little for a transcript above a message field, so both keep their room and the chat scrolls. */
-  .product-shell__chat:has(> .chat-pane + .chat-pane) {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) {
     overflow-y: auto;
   }
 
-  .product-shell__chat:has(> .chat-pane + .chat-pane) > .chat-pane {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) > .chat-pane {
     flex: 1 0 auto;
   }
 
-  .product-shell__chat:has(> .chat-pane + .chat-pane) .product-shell__chat-body {
+  .product-shell__panes:has(> .chat-pane + .chat-pane) .product-shell__chat-body {
     flex: 1 0 200px;
   }
 }
@@ -4606,7 +4765,12 @@ body,
 .chat-pane__top {
   display: flex;
   align-items: center;
-  padding: 0 4px;
+  padding: 4px;
+}
+
+.chat-pane__top[hidden],
+.chat-rail__tools[hidden] {
+  display: none;
 }
 
 .chat-pane__up {
@@ -4672,13 +4836,17 @@ body,
   gap: 4px;
   align-items: center;
   width: 100%;
-  padding: 8px 4px 4px;
+  padding: 12px 9px 6px;
   border: 0;
   background: transparent;
   color: var(--color-text-muted);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
+}
+
+.thread-list__section[aria-expanded='true']:not(:hover, :focus-visible) > svg {
+  opacity: 0;
 }
 
 .thread-list__empty {
@@ -4696,18 +4864,41 @@ body,
   border-color: var(--color-function);
 }
 
+.thread-list__side--drop {
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--color-function);
+}
+
 .thread-list__line {
   display: flex;
   align-items: flex-start;
 }
 
+.thread-list__line:hover,
+.thread-list__line:has(> [aria-current]),
+.thread-list__sides .thread-list__open:hover,
+.thread-list__sides .thread-list__open[aria-current] {
+  border-radius: var(--radius-control);
+  background: var(--color-raised-background);
+}
+
+.thread-list__line > .ui-icon-button {
+  align-self: center;
+}
+
+/* Only for the row in use, so the list stays calm. It is always there without a mouse. */
+@media (hover: hover) {
+  .thread-list__line:not(:hover, :focus-within, :has(> [aria-expanded='true'])) > .ui-icon-button {
+    opacity: 0;
+  }
+}
+
 .thread-list__open {
   display: flex;
   flex: 1;
-  flex-direction: column;
-  gap: 2px;
+  align-items: flex-start;
   min-width: 0;
-  padding: 6px;
+  padding: 5px 6px 6px;
   border: 0;
   border-radius: var(--radius-control);
   background: transparent;
@@ -4717,12 +4908,35 @@ body,
   cursor: pointer;
 }
 
-.thread-list__open:hover,
-.thread-list__open[aria-current] {
-  background: var(--color-raised-background);
+.thread-list__sides .thread-list__open {
+  box-sizing: border-box;
+  width: 100%;
+  padding-left: 22px;
+}
+
+.thread-list__sign {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 17px;
+  height: 18px;
+  color: var(--color-text-muted);
+}
+
+.thread-list__sign > .thread-dot {
+  margin-left: 2px;
+}
+
+.thread-list__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .thread-list__title,
+.thread-list__state,
 .thread-list__excerpt {
   overflow: hidden;
   font-size: 13px;
@@ -4730,31 +4944,10 @@ body,
   white-space: nowrap;
 }
 
+.thread-list__state,
 .thread-list__excerpt {
   color: var(--color-text-muted);
   font-size: 11px;
-}
-
-.thread-list__meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px 8px;
-  color: var(--color-text-muted);
-  font-size: 11px;
-}
-
-.thread-list__status--approval,
-.thread-list__status--input,
-.thread-list__status--limited {
-  color: var(--color-needs-you);
-}
-
-.thread-list__status--unread {
-  color: var(--color-string);
-}
-
-.thread-list__status--working {
-  color: var(--color-text);
 }
 
 .thread-list__actions,
@@ -4804,14 +4997,39 @@ body,
 .product-shell__chat-body {
   flex: 1;
   overflow: auto;
-  padding: 0 12px 12px;
+  padding: 14px 13px 24px;
 }
 
 .product-shell__run {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin-top: 8px;
+  margin-top: 16px;
+  padding: 11px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
+  overflow-wrap: anywhere;
+}
+
+.product-shell__run-head {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.product-shell__run-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.product-shell__run-lines {
+  flex: none;
+  font-size: 11px;
 }
 
 .product-shell__run-warning,
@@ -4822,46 +5040,122 @@ body,
   font-size: 13px;
 }
 
+.product-shell__run-copy,
 .product-shell__run-project {
   color: var(--color-text-muted);
-  font-size: 12px;
 }
 
-.product-shell__run-warning {
-  color: var(--color-text);
+.product-shell__run > .product-shell__error {
+  margin: 0;
 }
 
 .product-shell__run-files {
+  display: flex;
+  flex-direction: column;
   margin: 0;
-  padding-left: 18px;
+  padding: 0;
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: 13px;
+  list-style: none;
+}
+
+.product-shell__run-files > li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: center;
+  min-height: 24px;
+}
+
+.product-shell__run-file {
+  flex: 1;
+  min-width: 0;
+}
+
+.product-shell__run-files .ui-icon-button {
+  width: 24px;
+  height: 24px;
+  color: var(--color-text-muted);
+}
+
+.product-shell__run-files .ui-icon-button:hover:not(:disabled) {
+  color: var(--color-text);
+}
+
+/* The form to comment takes a line of its own below the file. */
+.product-shell__run-files > li > form {
+  flex: 1 0 100%;
+}
+
+.product-shell__run-more {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+
+.product-shell__run-more:empty {
+  display: none;
+}
+
+.product-shell__run-about {
+  flex: 1;
+  min-width: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.product-shell__run-about > summary {
+  width: fit-content;
+  line-height: 22px;
+  cursor: pointer;
+}
+
+.product-shell__run-about > summary:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 1px;
 }
 
 .product-shell__run-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.product-shell__run-actions .ui-button {
+  min-height: 26px;
+}
+
+.product-shell__run-decide {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
 }
 
 .chat-rail__transcript {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
+  outline: none;
 }
 
 .chat-rail__item {
   margin: 0;
   color: var(--color-text);
   font-size: 13px;
-  line-height: 1.5;
+  line-height: 1.55;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
 .chat-rail__item--user {
-  padding: 8px 10px;
+  padding: 10px 12px;
   border-radius: var(--radius-control);
   background: var(--color-raised-background);
+}
+
+.chat-literal {
+  color: var(--color-string);
 }
 
 .chat-rail__item--note {
@@ -4876,9 +5170,62 @@ body,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  border: 1px solid var(--color-border);
+  padding: 11px;
+  border: 1px solid var(--color-needs-you);
   border-radius: var(--radius-control);
+  background: var(--color-card-background);
+}
+
+.chat-rail__ask-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* Always whole, because the person approves all of it. */
+.chat-rail__subject {
+  margin: 0;
+  padding: 7px 10px;
+  border-radius: var(--radius-button);
+  background: var(--color-raised-background);
+  color: var(--color-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.chat-rail__subject--command {
+  padding-left: 24px;
+  text-indent: -14px;
+}
+
+.chat-rail__subject--command::before {
+  display: inline-block;
+  width: 14px;
+  color: var(--color-text-muted);
+  content: '>' / '';
+  text-indent: 0;
+}
+
+.chat-rail__effect {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 13px;
+}
+
+.chat-rail__ask .chat-rail__actions .ui-button {
+  min-height: 26px;
+}
+
+.chat-rail__allow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .chat-rail__detail {
@@ -4890,6 +5237,10 @@ body,
   font-size: 12px;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.chat-rail__detail--whole {
+  max-height: none;
 }
 
 .chat-rail__actions {
@@ -4992,14 +5343,37 @@ video.chat-media {
 }
 
 .chat-rail__entry {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 4px;
   align-items: stretch;
 }
 
-.chat-rail__fork {
-  align-self: flex-start;
+.chat-rail__quiet {
+  gap: 2px;
+}
+
+/* The actions of a message lie over the space below it, so a calm transcript has only the messages. Without a mouse,
+   they have a line of their own. */
+@media (hover: hover) {
+  .chat-rail__quiet {
+    position: absolute;
+    z-index: 1;
+    top: calc(100% - 4px);
+    right: 0;
+    flex-wrap: nowrap;
+    padding: 1px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-button);
+    background: var(--color-card-background);
+  }
+
+  .chat-rail__entry:not(:hover, :focus-within) > .chat-rail__quiet,
+  .chat-rail__entry:not(:hover, :focus-within) > .chat-rail__message > .chat-rail__quiet {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .chat-rail__source {
@@ -5047,9 +5421,7 @@ video.chat-media {
 
 .chat-queue {
   max-height: 240px;
-  padding: 10px 12px 0;
   overflow: auto;
-  border-top: 1px solid var(--color-border);
 }
 
 .chat-queue__paused {
@@ -5116,20 +5488,60 @@ video.chat-media {
   resize: vertical;
 }
 
+.chat-composer-area {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 10px;
+  padding: 8px 9px 9px;
+}
+
 .chat-composer {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
 }
 
-.chat-composer .ui-select {
-  width: 100%;
+.chat-composer:has(.chat-composer__input:focus) {
+  border-color: var(--color-function);
 }
 
-.chat-composer .ui-select__list {
-  top: auto;
-  bottom: 100%;
+.chat-composer > .chat-rail__files,
+.chat-composer > .chat-rail__actions,
+.chat-composer > .chat-composer__chips {
+  margin: 8px 10px 0;
+}
+
+.chat-composer > .chat-composer__hint,
+.chat-composer > .chat-composer__problem {
+  margin: 0 10px 8px;
+}
+
+.chat-composer-area > .chat-rail__weak {
+  margin: 0 3px;
+}
+
+/* A short window keeps the message in reach, and the options scroll. */
+.chat-composer__options:not([hidden]) {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 40vh;
+  padding: 0 3px;
+  overflow-y: auto;
+}
+
+.chat-composer__usage {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  justify-content: space-between;
+  padding: 0 3px;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 18px;
 }
 
 .chat-composer__stash {
@@ -5158,11 +5570,11 @@ video.chat-media {
   align-items: center;
   max-width: 100%;
   box-sizing: border-box;
-  padding: 2px 6px;
-  border: 1px solid var(--color-border);
+  padding: 2px 4px 2px 8px;
   border-radius: var(--radius-button);
+  background: var(--color-raised-background);
   color: var(--color-text);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .chat-chip__label {
@@ -5256,24 +5668,86 @@ video.chat-media {
   flex: none;
 }
 
-.chat-rail__toggle-text,
-.chat-rail__call {
+.chat-rail__toggle-text {
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.chat-rail__call {
+.chat-rail__call,
+.chat-rail__toggle--step {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 25px;
+  padding: 2px 0 2px 3px;
   color: var(--color-text-muted);
-  font-size: 12px;
+  font-size: 13px;
 }
 
-.chat-rail__call code {
+.chat-rail__toggle--step > .chat-rail__toggle-text {
+  flex: 1;
+}
+
+.chat-rail__call > .chat-step {
+  flex: 1;
+}
+
+/* The arrow has the end of the line only while the line is in use, and the result has it the rest of the time. */
+.chat-rail__toggle--step > svg:last-child {
+  display: none;
+}
+
+.chat-rail__toggle--step:is(:hover, :focus-visible, [aria-expanded='true']) > svg:last-child {
+  display: block;
+}
+
+.chat-step {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.chat-step__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-step__object {
   color: var(--color-text);
-  font-family: var(--font-ui);
 }
 
-.chat-rail__call-status--error {
+.chat-step__result {
+  flex: none;
+  max-width: 55%;
+  font-size: 11px;
+}
+
+.chat-step__sign {
+  flex: none;
+  color: var(--color-text-muted);
+}
+
+.chat-step__sign--completed {
+  color: var(--color-string);
+}
+
+.chat-step__sign--running {
+  color: var(--color-function);
+}
+
+.chat-step__sign--error,
+.chat-step__status--error {
   color: var(--color-danger);
+}
+
+.chat-rail__detail--target {
+  color: var(--color-text);
 }
 
 .chat-rail__disclosed:not([hidden]) {
@@ -5297,7 +5771,14 @@ video.chat-media {
   width: 100%;
 }
 
-.chat-rail__calls,
+.chat-rail__calls {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 .chat-rail__files {
   display: flex;
   flex-direction: column;
@@ -5323,22 +5804,8 @@ video.chat-media {
   white-space: nowrap;
 }
 
-.chat-composer__label {
-  display: block;
-  margin-bottom: 4px;
-  color: var(--color-text-muted);
-  font-size: 12px;
-}
-
 .chat-composer__text {
   position: relative;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-control);
-  background: var(--color-card-background);
-}
-
-.chat-composer__text:focus-within {
-  border-color: var(--color-function);
 }
 
 /* The backdrop lies exactly behind the text, so both need the same box, font, and line breaks. */
@@ -5363,7 +5830,7 @@ video.chat-media {
 .chat-composer__input {
   position: relative;
   display: block;
-  min-height: 56px;
+  min-height: 74px;
   max-height: 240px;
   outline: none;
   overflow-y: auto;
@@ -5430,14 +5897,94 @@ video.chat-media {
 }
 
 .chat-composer__bar {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
   align-items: center;
+  padding: 5px 8px 5px 10px;
+  border-top: 1px solid var(--color-border);
 }
 
-.chat-composer__space {
-  flex: 1;
+.chat-composer__selects {
+  display: flex;
+  flex: 1 1 0;
+  gap: 14px;
+  align-items: center;
+  /* The names get shorter down to this, and then the buttons go to a line of their own. */
+  min-width: min(170px, 100%);
+}
+
+/* The lists open above the whole bar, so they have the same room in a narrow chat. */
+.chat-composer__selects .ui-select {
+  position: static;
+  flex: 0 1 auto;
+  width: auto;
+  min-width: 0;
+}
+
+/* The value says what it is, so the label is only for a screen reader. */
+.chat-composer__selects .ui-select__label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+}
+
+.chat-composer__selects .ui-select__trigger {
+  gap: 4px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  font-size: 11px;
+}
+
+.chat-composer__selects .ui-select__trigger:hover:not(:disabled):not(:focus-visible) {
+  background: transparent;
+  color: var(--color-function);
+}
+
+.chat-composer__selects .ui-select__trigger:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: 2px;
+}
+
+.chat-composer__selects .ui-select__value,
+.chat-composer__selects .ui-select__placeholder {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-composer__selects .ui-select__list {
+  z-index: 3;
+  top: auto;
+  right: 0;
+  bottom: calc(100% + 4px);
+  left: 0;
+}
+
+/* The vendors write an effort in small letters. */
+.chat-rail__effort .ui-select__value {
+  display: block;
+}
+
+.chat-rail__effort .ui-select__value::first-letter,
+.chat-rail__effort .ui-select__option::first-letter {
+  text-transform: uppercase;
+}
+
+.chat-composer__send {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
 }
 
 .ui-dialog.file-preview {
@@ -5887,11 +6434,15 @@ button.diff__number:hover {
   min-width: 0;
 }
 
-.chat-rail__picker {
+.chat-rail__picker,
+.chat-rail__notices {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px 12px 0;
+}
+
+.chat-rail__notices {
+  padding: 0 3px;
 }
 
 .chat-rail__selects {
@@ -5912,18 +6463,10 @@ button.diff__number:hover {
   white-space: nowrap;
 }
 
-/* The picker is at the bottom of the window, so its lists open upward. */
+/* The options scroll and would cut off a list that lies over them, so these lists take room of their own. */
 .chat-rail__selects .ui-select__list {
-  top: auto;
-  bottom: calc(100% - 14px);
-  min-width: 160px;
-  max-height: 280px;
-  overflow-y: auto;
-}
-
-.chat-rail__selects .ui-select:last-child:not(:first-child) .ui-select__list {
-  right: 0;
-  left: auto;
+  position: static;
+  max-height: 160px;
 }
 
 .chat-rail__hint {
@@ -6000,9 +6543,7 @@ button.diff__number:hover {
   flex-direction: column;
   gap: 10px;
   align-items: flex-start;
-  max-height: 260px;
   padding-top: 8px;
-  overflow-y: auto;
 }
 
 .chat-rail__others {

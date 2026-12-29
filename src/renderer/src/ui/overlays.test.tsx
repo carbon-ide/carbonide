@@ -1,5 +1,6 @@
-import { fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import { Button } from './Button'
 import { CommandPalette, type CommandItem } from './CommandPalette'
@@ -159,6 +160,63 @@ describe('Dialog', () => {
     rerender(<Dialog open title="Delete this node?" onOpenChange={onOpenChange} />)
     fireEvent.mouseDown(document.querySelector('.ui-dialog-layer')!)
     expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
+})
+
+describe('Focus of a modal', () => {
+  type Shown = 'none' | 'dialog' | 'palette'
+  let show: (shown: Shown) => void
+
+  function Overlays(): React.ReactElement {
+    const [shown, setShown] = useState<Shown>('none')
+    show = setShown
+    return (
+      <>
+        <button>Opener</button>
+        <CommandPalette open={shown === 'palette'} items={COMMANDS} />
+        {shown === 'dialog' ? <Dialog open title="Delete this node?" /> : null}
+      </>
+    )
+  }
+
+  /** Without act, as in the app: act would also run the effects that React leaves for later. */
+  async function focusWhenShown(shown: Shown): Promise<Element | null> {
+    const environment = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    const before = environment.IS_REACT_ACT_ENVIRONMENT
+    environment.IS_REACT_ACT_ENVIRONMENT = false
+    try {
+      return await new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (document.querySelector('[aria-modal="true"]')) {
+            observer.disconnect()
+            resolve(document.activeElement)
+          }
+        })
+        observer.observe(document.body, { childList: true, subtree: true })
+        show(shown)
+      })
+    } finally {
+      environment.IS_REACT_ACT_ENVIRONMENT = before
+    }
+  }
+
+  it.each(['dialog', 'palette'] as const)('is inside the %s as soon as it is on the page', async (shown) => {
+    render(<Overlays />)
+    screen.getByRole('button', { name: 'Opener' }).focus()
+    const focused = await focusWhenShown(shown)
+    expect(screen.getByRole('dialog')).toContainElement(focused as HTMLElement)
+  })
+
+  it('stays in a dialog that takes the place of the palette, and then goes back to the opener', () => {
+    render(<Overlays />)
+    const opener = screen.getByRole('button', { name: 'Opener' })
+    opener.focus()
+    act(() => show('palette'))
+    expect(screen.getByRole('searchbox', { name: 'Search commands' })).toHaveFocus()
+    act(() => show('dialog'))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    act(() => show('none'))
+    expect(opener).toHaveFocus()
   })
 })
 

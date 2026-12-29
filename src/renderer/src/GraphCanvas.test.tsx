@@ -548,6 +548,58 @@ describe('the view', () => {
     expect(fitView).toHaveBeenCalledOnce()
   })
 
+  it('goes to changed files once for each request', async () => {
+    const large = snapshot(largeGraph(['app/shop', 'components/cart', 'lib/orders'], 30))
+    const map = (reveal: { files: string[] } | null): ReactElement => canvas({ snapshot: large, reveal })
+    const found = (): string[] => cardIds().filter((id) => article(id).classList.contains('map-card--found'))
+    const view = render(map(null))
+    const request = { files: ['lib/orders/file4.ts'] }
+    view.rerender(map(request))
+    await waitFor(() => expect(card('lib/orders/file4.ts')).toHaveFocus())
+    expect(found()).toEqual(['lib/orders/file4.ts'])
+
+    // The person goes on from there, and the same request does not pull them back.
+    fireEvent.click(screen.getByRole('button', { name: 'mini-next' }))
+    expect(cardIds()).toEqual(['app/shop', 'components/cart', 'lib/orders'])
+    view.rerender(map(request))
+    await frames()
+    expect(cardIds()).toEqual(['app/shop', 'components/cart', 'lib/orders'])
+    expect(found()).toEqual([])
+
+    // Files of one folder show as themselves, and files of several as their folders, all on screen.
+    view.rerender(map({ files: ['lib/orders/file4.ts', 'lib/orders/file5.ts', 'not/there.ts'] }))
+    expect(cardIds()).toHaveLength(30)
+    expect(found()).toEqual(['lib/orders/file4.ts', 'lib/orders/file5.ts'])
+    await frames()
+    fitView.mockClear()
+    view.rerender(map({ files: ['lib/orders/file4.ts', 'app/shop/file1.ts'] }))
+    expect(found()).toEqual(['app/shop', 'lib/orders'])
+    await waitFor(() => expect(fitView).toHaveBeenCalledOnce())
+
+    // Nothing to show leaves the map as it is.
+    view.rerender(map({ files: ['not/there.ts'] }))
+    expect(found()).toEqual(['app/shop', 'lib/orders'])
+
+    // A map that opens again does not go back to an old request.
+    view.unmount()
+    render(map(request))
+    await frames()
+    expect(cardIds()).toEqual(['app/shop', 'components/cart', 'lib/orders'])
+  })
+
+  it('keeps This change on when it already shows all the files to go to', async () => {
+    const large = snapshot(largeGraph(['app/shop', 'components/cart', 'lib/orders'], 30))
+    const files = ['app/shop/file1.ts', 'lib/orders/file4.ts']
+    const runs = [runOf('run-1', files)]
+    const view = render(canvas({ snapshot: large }, runs))
+    await userEvent.setup().click(screen.getByRole('radio', { name: 'This change' }))
+    view.rerender(canvas({ snapshot: large, reveal: { files } }, runs))
+    expect(screen.getByRole('radio', { name: 'This change' })).toBeChecked()
+    for (const path of files) {
+      expect(article(path)).toHaveClass('map-card--found')
+    }
+  })
+
   it('keeps showing the same part of the map when the center changes size', async () => {
     const observers = new Map<Element, () => void>()
     vi.stubGlobal(

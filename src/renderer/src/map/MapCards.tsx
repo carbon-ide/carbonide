@@ -23,8 +23,8 @@ export type MapState = {
   review: RunControls
   /** The run whose version of a file is shown, for a file that several runs changed. */
   runOf: (path: string) => ChangedFile | undefined
-  /** The card that a search or "Show on map" led to. */
-  foundId: string | null
+  /** The cards that a search or "Show on map" led to. */
+  foundIds: ReadonlySet<string>
   onToggle: (path: string, open: boolean) => void
   onNextRun: (path: string) => void
 }
@@ -204,7 +204,7 @@ function OpenChange({ path, change }: { path: string; change: ChangedFile }): Re
 }
 
 const FileCardView = memo(function FileCardView({ data }: NodeProps<FileFlowNode>): ReactElement {
-  const { briefs, foundId, onToggle, project, runOf } = useMap()
+  const { briefs, foundIds, onToggle, project, runOf } = useMap()
   const { card, open } = data
   const { file } = card
   const { path } = file
@@ -230,7 +230,7 @@ const FileCardView = memo(function FileCardView({ data }: NodeProps<FileFlowNode
         'map-card',
         change !== undefined && 'map-card--changed',
         open && 'map-card--open',
-        foundId === card.id && 'map-card--found'
+        foundIds.has(card.id) && 'map-card--found'
       )}
     >
       <Handles />
@@ -294,7 +294,7 @@ export function ChangedDot(): ReactElement {
 const FOLDER_CHARS = 22
 
 const FolderCardView = memo(function FolderCardView({ data }: NodeProps<FolderFlowNode>): ReactElement {
-  const { foundId } = useMap()
+  const { foundIds } = useMap()
   const { card } = data
   const { changed, first, folder } = card
   const count = folder.paths.length
@@ -313,7 +313,7 @@ const FolderCardView = memo(function FolderCardView({ data }: NodeProps<FolderFl
   )
   return (
     <article
-      className={classes('map-card', changed.size > 0 && 'map-card--changed', foundId === card.id && 'map-card--found')}
+      className={classes('map-card', changed.size > 0 && 'map-card--changed', foundIds.has(card.id) && 'map-card--found')}
     >
       <Handles />
       <button

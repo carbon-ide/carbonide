@@ -32,7 +32,7 @@ import {
 import { diffKey, useFileDiffs } from './map/fileDiffs'
 import { ownBrief, projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
-import { foldersIn, isInScope, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
+import { foldersIn, isInScope, placeOfFiles, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
 import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
@@ -46,6 +46,7 @@ const MAX_OPEN = 4
 const MAX_DRAWN = 150
 const STEP = 20
 const NO_CHANGES: FileChanges = new Map()
+const NONE_FOUND: ReadonlySet<string> = new Set()
 const NO_REVIEW: RunControls = {
   runs: [],
   busyRunIds: [],
@@ -92,6 +93,8 @@ type GraphCanvasProps = {
   workspace?: Pick<WorkspaceApi, 'diff'>
   /** The file to go to. A new object goes there again. */
   target?: { path: string } | null
+  /** The files of a run to bring on screen together. Each new object does it once. */
+  reveal?: { files: string[] } | null
   /** Opens a file, in the version of the run that its card shows. */
   onOpenFile?: (path: string, runId?: string) => void
   onLayoutChange: (canvas: string, positions: LayoutPositions) => void | Promise<void>
@@ -223,6 +226,7 @@ function GraphCanvasInner({
   review = NO_REVIEW,
   workspace,
   target = null,
+  reveal = null,
   onOpenFile,
   onLayoutChange
 }: GraphCanvasProps): ReactElement {
@@ -239,7 +243,7 @@ function GraphCanvasInner({
   /** The id of the run that the user chose for a file that several changed. The others show the first. */
   const [chosenRuns, setChosenRuns] = useState<ReadonlyMap<string, string>>(new Map())
   const [goal, setGoal] = useState<Goal | null>({ type: 'fit' })
-  const [foundId, setFoundId] = useState<string | null>(null)
+  const [foundIds, setFoundIds] = useState(NONE_FOUND)
   /** The card that the user went to last. It stays the current one while the keyboard is on a button above the map. */
   const [currentId, setCurrentId] = useState<string | null>(null)
 
@@ -254,7 +258,7 @@ function GraphCanvasInner({
       setFilter('all')
       setChosen(new Map())
       setChosenRuns(new Map())
-      setFoundId(null)
+      setFoundIds(NONE_FOUND)
       setCurrentId(null)
     }
   }
@@ -400,7 +404,7 @@ function GraphCanvasInner({
   const openScope = useCallback(
     (next: Scope): void => {
       setScope(next)
-      setFoundId(null)
+      setFoundIds(NONE_FOUND)
       fit()
     },
     [fit]
@@ -416,7 +420,7 @@ function GraphCanvasInner({
       setFilter('all')
       setScope(scopeOfFile([...project.files.keys()], path))
     }
-    setFoundId(path)
+    setFoundIds(new Set([path]))
     setCurrentId(path)
     setGoal({ type: 'card', id: path, focus })
   }, [])
@@ -426,11 +430,40 @@ function GraphCanvasInner({
     }
   }, [goToFile, target])
 
+  // The map can open again later, and an old request must not move it then.
+  const revealed = useRef(reveal)
+  useEffect(() => {
+    if (!reveal || reveal === revealed.current) {
+      return
+    }
+    revealed.current = reveal
+    const { board, project } = latest.current
+    const known = reveal.files.filter((path) => project.files.has(path))
+    const [first, ...others] = known
+    if (first === undefined) {
+      return
+    }
+    if (others.length === 0) {
+      goToFile(first, true)
+      return
+    }
+    const shown = new Set(board.cards.flatMap(({ id, type }) => (type === 'file' ? [id] : [])))
+    if (known.every((path) => shown.has(path))) {
+      setFoundIds(new Set(known))
+    } else {
+      const { scope, cards } = placeOfFiles([...project.files.keys()], known)
+      setFilter('all')
+      setScope(scope)
+      setFoundIds(new Set(cards))
+    }
+    fit()
+  }, [fit, goToFile, reveal])
+
   const goToFound = ({ type, id }: Found): void => {
     if (type === 'file') {
       goToFile(id, false)
     } else {
-      setFoundId(id)
+      setFoundIds(new Set([id]))
       setCurrentId(id)
       setGoal({ type: 'card', id, focus: false })
     }
@@ -621,8 +654,8 @@ function GraphCanvasInner({
     [changes, runOf]
   )
   const state = useMemo<MapState>(
-    () => ({ project, briefs, changes, diffs, unreadRuns, review, runOf, foundId, onToggle, onNextRun }),
-    [briefs, changes, diffs, foundId, onNextRun, onToggle, project, review, runOf, unreadRuns]
+    () => ({ project, briefs, changes, diffs, unreadRuns, review, runOf, foundIds, onToggle, onNextRun }),
+    [briefs, changes, diffs, foundIds, onNextRun, onToggle, project, review, runOf, unreadRuns]
   )
 
   const isFolders = board.cards[0]?.type === 'folder'
@@ -657,7 +690,7 @@ function GraphCanvasInner({
           hasChange={changed.size > 0}
           onChange={(next) => {
             setFilter(next)
-            setFoundId(null)
+            setFoundIds(NONE_FOUND)
             fit()
           }}
         />
@@ -669,10 +702,11 @@ function GraphCanvasInner({
           project={project}
           onFind={goToFound}
           onClose={(focus) => {
-            if (focus && foundId !== null) {
-              focusCard(foundId)
+            const [found] = foundIds
+            if (focus && found !== undefined) {
+              focusCard(found)
             }
-            setFoundId(null)
+            setFoundIds(NONE_FOUND)
           }}
         />
         {isFolders ? <span className="graph-canvas__mode">folders</span> : null}

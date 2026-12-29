@@ -162,7 +162,9 @@ export function ProductWindow(): ReactElement {
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
   /** The line that a test failed at. It stays the same object until another one is chosen. */
   const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
-  const [mapTarget,setMapTarget] = useState<{ path: string } | null>(null)
+  const [mapTarget, setMapTarget] = useState<{ path: string } | null>(null)
+  /** The files of a run that the map brings on screen together. */
+  const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
   const [settingsFocus, setSettingsFocus] = useState(0)
   const [addingVsCode, setAddingVsCode] = useState(false)
   /** The themes with a text that is not saved. */
@@ -503,6 +505,10 @@ export function ProductWindow(): ReactElement {
     setTab(MAP_TAB)
     setMapTarget({ path })
   }, [])
+  const showRunOnMap = (files: string[]): void => {
+    setTab(MAP_TAB)
+    setReveal({ files })
+  }
   const closeTab = (id: string): void => {
     const all = [MAP_TAB, ...openTabs]
     if (tab === id) {
@@ -937,6 +943,10 @@ export function ProductWindow(): ReactElement {
     void work
       ?.then((result) => {
         if (result.ok) {
+          // A finished run only loses its copy or its message now.
+          if (action !== 'stop' && !run.settled) {
+            manager?.noteReview(runId, action === 'accept' ? 'accepted' : 'discarded')
+          }
           return
         }
         const listed = listedRuns.current.find(({ id }) => id === runId)
@@ -1294,10 +1304,12 @@ export function ProductWindow(): ReactElement {
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
   const shownBriefs = mapShown && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
   const shownGraph = mapShown ? graph.graph : null
+  /** The files that have a card. A map without code is not drawn, so changed files get no card there either. */
   const files = useMemo(
-    () => shownGraph && withChanged(projectFiles(shownGraph), changes.keys()),
+    () => shownGraph && withChanged(projectFiles(shownGraph), shownGraph.nodes.length > 0 ? changes.keys() : []),
     [changes, shownGraph]
   )
+  const mapFiles = useMemo(() => (files ? new Set(files.files.keys()) : undefined), [files])
   const latestFileActions = useRef({ manager, showChat, closeTab })
   latestFileActions.current = { manager, showChat, closeTab }
   /** The same functions for every render, so the open files are not drawn again for each word of a reply. */
@@ -1381,6 +1393,7 @@ export function ProductWindow(): ReactElement {
         review={review}
         workspace={api?.workspace}
         target={mapTarget}
+        reveal={reveal}
         onOpenFile={openFile}
         onLayoutChange={saveLayout}
       />
@@ -1554,7 +1567,16 @@ export function ProductWindow(): ReactElement {
                 label: 'Threads',
                 icon: <ChatIcon size={16} />,
                 iconOnly: true,
-                panel: <ThreadsPanel api={api} root={projectRoot} open={threads} notice={pushLine} onOpen={showChat} />
+                panel: (
+                  <ThreadsPanel
+                    api={api}
+                    root={projectRoot}
+                    open={threads}
+                    runs={agentRuns}
+                    notice={pushLine}
+                    onOpen={showChat}
+                  />
+                )
               }
             ]}
           />
@@ -1665,6 +1687,8 @@ export function ProductWindow(): ReactElement {
             onHideRunError={clearRunError}
             onHideCopyQuestion={clearCopyQuestion}
             onRunAction={runAction}
+            mapFiles={mapFiles}
+            onShowOnMap={showRunOnMap}
             notice={pushLine}
           />
         </div>

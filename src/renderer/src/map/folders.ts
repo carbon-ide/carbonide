@@ -76,17 +76,30 @@ export function foldersIn(paths: string[], scope: Scope): Folder[] | null {
   return null
 }
 
-/** The folders to open, from the whole project on, until the file itself is on the map. */
-export function scopeOfFile(paths: string[], path: string): Scope {
+/**
+ * The deepest scope that has a card for each of the files, and those cards. Files that fit on the map together show as
+ * themselves, and files of several folders as the folders that hold them.
+ */
+export function placeOfFiles(paths: string[], files: string[]): { scope: Scope; cards: string[] } {
   let scope = WHOLE_PROJECT
   for (;;) {
     const inside = paths.filter((entry) => isInScope(entry, scope))
-    const next = foldersIn(inside, scope)?.find((folder) => folder.paths.includes(path))
-    if (!next || scopeId(next) === scopeId(scope)) {
-      return scope
+    const folders = foldersIn(inside, scope)
+    if (!folders) {
+      return { scope, cards: files.filter((path) => inside.includes(path)) }
+    }
+    const holding = folders.filter((folder) => files.some((path) => folder.paths.includes(path)))
+    const [next] = holding
+    if (!next || holding.length > 1 || scopeId(next) === scopeId(scope)) {
+      return { scope, cards: holding.map(scopeId) }
     }
     scope = { folder: next.folder, direct: next.direct }
   }
+}
+
+/** The folders to open, from the whole project on, until the file itself is on the map. */
+export function scopeOfFile(paths: string[], path: string): Scope {
+  return placeOfFiles(paths, [path]).scope
 }
 
 /** The name on the card of a folder. */

@@ -1,7 +1,8 @@
-import type { AdapterEvent } from '../../shared/adapters'
 import type { ChatViewPreferences, ToolDisplay } from '../../shared/ipc'
 import type { ThreadVisual } from '../../shared/threads'
 import type { ChatItem, ChatMedia, ChatState, ChatSubagent, ChatText, ChatTool } from './chatState'
+import type { PermissionAsk } from './permission'
+import { stepText } from './steps'
 
 type Activity = ChatTool | ChatSubagent
 
@@ -93,29 +94,6 @@ export function chatEntries(items: ChatItem[], display: ToolDisplay, query = '')
   return entries
 }
 
-const CALL_KINDS: Array<{ names: RegExp; one: string; many: string }> = [
-  { names: /^(bash|run|shell)$/i, one: 'command', many: 'commands' },
-  { names: /^(edit|multiedit|write|notebookedit|delete)$/i, one: 'file edit', many: 'file edits' },
-  { names: /^(grep|glob|ls|web ?search|semsearch)$/i, one: 'search', many: 'searches' }
-]
-
-/** For example "2 commands, 1 file edit, 1 failed". */
-export function groupSummary(calls: Activity[]): string {
-  const counts = new Map<string, { count: number; one: string; many: string }>()
-  for (const call of calls) {
-    const kind =
-      call.kind === 'subagent'
-        ? { one: 'subagent', many: 'subagents' }
-        : (CALL_KINDS.find(({ names }) => names.test(call.name)) ?? { one: 'other call', many: 'other calls' })
-    const known = counts.get(kind.one)
-    counts.set(kind.one, { ...kind, count: (known?.count ?? 0) + 1 })
-  }
-  const parts = [...counts.values()].map(({ count, one, many }) => `${count} ${count === 1 ? one : many}`)
-  const failed = calls.filter(({ status }) => status === 'error').length
-  const running = calls.filter(({ status }) => status === 'running').length
-  return [...parts, failed ? `${failed} failed` : '', running ? `${running} running` : ''].filter(Boolean).join(', ')
-}
-
 export function callStatus(call: Activity): string {
   const exitCode = call.kind === 'tool' && call.exitCode !== null ? `, exit code ${call.exitCode}` : ''
   const labels = { running: 'Running', completed: 'Done', error: 'Failed', stopped: 'Stopped' }
@@ -128,7 +106,7 @@ export function currentStep(state: ChatState): string | null {
     return null
   }
   const running = state.items.findLast((item) => item.kind === 'tool' && item.status === 'running')
-  return running?.kind === 'tool' ? [running.name, running.target].filter(Boolean).join(' ') : state.step
+  return running?.kind === 'tool' ? stepText(running) : state.step
 }
 
 /** A short state for the window title. Null before the first turn. */
@@ -152,7 +130,7 @@ function finishedMessages(state: ChatState): string[] {
 }
 
 /** Who asks for what, without the details. */
-export function permissionText(ask: Extract<AdapterEvent, { type: 'permission' }>): string {
+export function permissionText(ask: PermissionAsk): string {
   if (ask.app) {
     return `An app of the MCP server ${ask.tool} asks to ${ask.app}.`
   }

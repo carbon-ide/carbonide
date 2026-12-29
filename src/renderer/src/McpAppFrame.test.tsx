@@ -100,7 +100,8 @@ describe('the app of an MCP server', () => {
     await user.type(screen.getByLabelText('Message'), 'Go on')
     expect(screen.queryByRole('button', { name: /decline/i })).toBeNull()
 
-    await user.click(card.getByRole('button', { name: 'Allow' }))
+    expect(card.queryByRole('button', { name: /Always allow/ })).not.toBeInTheDocument()
+    await user.click(card.getByRole('button', { name: 'Allow once' }))
     expect(api.answer).toHaveBeenCalledExactlyOnceWith({ chatId, requestId: 'app:1', decision: 'allow' })
     finish({ ok: true, result: { content: [] } })
     await expect(answer).resolves.toMatchObject({ result: { content: [] } })

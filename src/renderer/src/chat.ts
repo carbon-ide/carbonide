@@ -13,6 +13,7 @@ import type { ReviewComment, Thread, ThreadLink } from '../../shared/threads'
 import type { ChatAsk, ChatState, ChatText } from './chatState'
 import { draftModel, filesOf, toMessage, type ContextChip, type Draft } from './draft'
 import { providerLabel, sameChoice } from './modelChoice'
+import type { PermissionAsk } from './permission'
 
 export type FollowUp = 'queue' | 'steer'
 
@@ -164,6 +165,8 @@ export type Chat = {
   resume: () => void
   stop: () => void
   answer: (ask: ChatAsk, reply: ChatReply) => void
+  /** Allows a request now, and the very same one later in the thread. */
+  alwaysAllow: (ask: PermissionAsk) => void
   /** Does what the page of an MCP server asks for, after the user allowed it where that is needed. */
   useApp: (server: string, action: McpAppAction) => Promise<ChatAppResult>
   /** Declines a request with this draft, which gets the skills that it names. What the host took leaves the composer. */

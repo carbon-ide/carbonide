@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import {
   DEFAULT_CHAT_SETTINGS,
@@ -16,13 +16,14 @@ import { SubagentPane, ThreadPane, useStopKey } from '../ChatRail'
 import { reviewChip } from '../draft'
 import { FilePreviewDialog } from '../FilePreview'
 import { useModelChoices, type ModelChoices } from '../modelChoice'
-import { ModelPicker } from '../ModelPicker'
 import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunMessage } from '../RunReview'
 import type { RunAction } from '../runRules'
+import { tabId } from '../ui'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
+import { ThreadTabs } from './ThreadTabs'
 import { useThreadChat } from './useThreadChat'
 import type { OpenThreads } from './useThreads'
 
@@ -47,6 +48,8 @@ export function ThreadRail({
   onHideRunError,
   onHideCopyQuestion,
   onRunAction,
+  mapFiles,
+  onShowOnMap,
   notice
 }: {
   api: CarbonideApi | undefined
@@ -76,6 +79,10 @@ export function ThreadRail({
   onHideRunError: (runId: string) => void
   onHideCopyQuestion: (runId: string) => void
   onRunAction: (run: AgentRunSnapshot, action: RunAction, copyQuestionShown?: boolean) => void
+  /** The paths of the files that have a card on the map. */
+  mapFiles?: ReadonlySet<string>
+  /** Brings the cards of these files on screen. */
+  onShowOnMap?: (files: string[]) => void
   notice: (text: string) => void
 }): ReactElement {
   const state = open?.state ?? null
@@ -102,6 +109,8 @@ export function ThreadRail({
   const chat = useThreadChat(manager, state, thread)
   const sideChat = useThreadChat(manager, state, besideThread)
   const rail = useRef<HTMLElement>(null)
+  const tabsId = useId()
+  const paneId = useId()
   useRegionKeys()
   /** The open threads in the order of the list. */
   const listed = (): Thread[] =>
@@ -155,7 +164,7 @@ export function ThreadRail({
     keys,
     manager
       ? {
-          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__picker')),
+          model: inView(() => openChoices('.chat-rail__model', '.chat-rail__provider')),
           permissions: inView(() => openChoices('.chat-composer__permissions')),
           cite: inView(citeSelection),
           'new-thread': inView(() => manager.newThread()),
@@ -172,6 +181,8 @@ export function ThreadRail({
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }
 
+  const [toolsOpen, setToolsOpen] = useState(false)
+  const [optionsOpen, setOptionsOpen] = useState(false)
   const [opened, setOpened] = useState<{ threadId: string; target: ReviewTarget; nonce: number } | null>(null)
   useEffect(() => {
     // On the page, because the diff of one tool call is in a dialog outside of the rail.
@@ -214,6 +225,13 @@ export function ThreadRail({
   const worksIn = (of: Chat, run: AgentRunSnapshot): boolean => run.cwd === folderOf(of)
   const reviewedChat = [chat, sideChat].find(({ activeId }) => activeId !== null && activeId === reviewed?.id)
   const takesComments = !reviewRun || (reviewedChat !== undefined && worksIn(reviewedChat, reviewRun))
+  const showOnMap = ({ settled, projectRoot, canonicalRoot, changes }: AgentRunSnapshot): (() => void) | undefined => {
+    const files =
+      !settled && root !== null && (projectRoot === root || canonicalRoot === root)
+        ? changes.map(({ path }) => path).filter((path) => mapFiles?.has(path))
+        : []
+    return onShowOnMap && files.length > 0 ? () => onShowOnMap(files) : undefined
+  }
   const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
     <RunReview
       key={run.id}
@@ -234,6 +252,7 @@ export function ThreadRail({
         onRunAction(run, action, copyQuestionShown)
       }}
       onReview={canReview && of.activeId ? () => of.activeId && openReview(of.activeId, { runId: run.id }) : undefined}
+      onShowOnMap={showOnMap(run)}
     />
   )
   // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
@@ -258,6 +277,8 @@ export function ThreadRail({
     display: view.toolDisplay,
     onDisplayChange: (toolDisplay: ChatViewPreferences['toolDisplay']) => onViewChange({ toolDisplay }),
     composer,
+    optionsOpen,
+    onToggleOptions: () => setOptionsOpen((open) => !open),
     files: api?.files,
     onPreview,
     onCopy,
@@ -270,57 +291,71 @@ export function ThreadRail({
 
   return (
     <aside ref={rail} className="product-shell__chat" aria-label="Chat">
-      {wide ? null : (
-        <ThreadPane
-          {...pane}
-          thread={thread}
-          chat={chat}
-          folder={folderOf(chat)}
-          lost={open?.lost}
-          models={models}
-          picker={root ? <ModelPicker chat={chat} models={models} root={root} /> : null}
-        >
-          {threadRuns.map((run) => reviewIn(chat, run))}
-          {hiddenMessages}
-        </ThreadPane>
-      )}
-      {subagent ? (
-        <SubagentPane
-          key={`${subagent.thread.id} ${subagent.item.id}`}
-          subagent={subagent.item}
-          thread={subagent.thread}
-          waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
+      {state && thread ? (
+        <ThreadTabs
+          state={state}
           manager={manager}
-          wide={wide}
-        >
-          {wide ? hiddenMessages : null}
-        </SubagentPane>
-      ) : besideThread ? (
-        <ThreadPane
-          {...pane}
-          thread={besideThread}
-          chat={sideChat}
-          folder={folderOf(sideChat)}
-          wide={wide}
-        >
-          {besideRuns.map((run) => reviewIn(sideChat, run))}
-          {wide ? hiddenMessages : null}
-        </ThreadPane>
-      ) : null}
-      {api && manager && opened && reviewed ? (
-        <ReviewPane
-          key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
-          workspace={api.workspace}
-          runId={reviewRun?.id ?? null}
-          target={opened.target}
-          turns={turns}
-          version={reviewVersion}
-          view={diffView}
-          onViewChange={onDiffViewChange}
-          onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
-          onClose={() => setOpened(null)}
+          id={tabsId}
+          paneId={wide ? undefined : paneId}
+          toolsOpen={toolsOpen}
+          onToggleTools={() => setToolsOpen((open) => !open)}
         />
       ) : null}
+      <div className="product-shell__panes">
+        {wide ? null : (
+          <ThreadPane
+            {...pane}
+            tab={thread ? { id: tabId(tabsId, thread.id), paneId } : undefined}
+            toolsOpen={toolsOpen}
+            thread={thread}
+            chat={chat}
+            folder={folderOf(chat)}
+            lost={open?.lost}
+            models={models}
+            pickerRoot={root}
+          >
+            {threadRuns.map((run) => reviewIn(chat, run))}
+            {hiddenMessages}
+          </ThreadPane>
+        )}
+        {subagent ? (
+          <SubagentPane
+            key={`${subagent.thread.id} ${subagent.item.id}`}
+            subagent={subagent.item}
+            thread={subagent.thread}
+            waitsFor={hiddenStatus === 'approval' || hiddenStatus === 'input' ? hiddenStatus : null}
+            manager={manager}
+            wide={wide}
+          >
+            {wide ? hiddenMessages : null}
+          </SubagentPane>
+        ) : besideThread ? (
+          <ThreadPane
+            {...pane}
+            thread={besideThread}
+            chat={sideChat}
+            folder={folderOf(sideChat)}
+            wide={wide}
+          >
+            {besideRuns.map((run) => reviewIn(sideChat, run))}
+            {wide ? hiddenMessages : null}
+          </ThreadPane>
+        ) : null}
+        {api && manager && opened && reviewed ? (
+          <ReviewPane
+            key={`${opened.threadId}:${opened.nonce}:${reviewRun?.id}`}
+            workspace={api.workspace}
+            runId={reviewRun?.id ?? null}
+            target={opened.target}
+            turns={turns}
+            version={reviewVersion}
+            view={diffView}
+            onViewChange={onDiffViewChange}
+            onComment={takesComments ? (comment) => manager.comment(reviewed.id, comment) : undefined}
+            onClose={() => setOpened(null)}
+          />
+        ) : null}
+      </div>
       <FilePreviewDialog
         files={api?.files}
         path={preview?.path ?? null}

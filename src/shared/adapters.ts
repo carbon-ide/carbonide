@@ -270,7 +270,10 @@ export type AdapterEvent =
       sessionId: string
       requestId: string
       tool: string
+      /** Everything that the user approves, as one text. */
       detail: string
+      /** The same, with the command or path on its own. Absent for other requests, and when the detail is cut. */
+      subject?: PermissionSubject
       /** The name of the subagent that asks. Absent when the main agent asks, or when the vendor does not say. */
       subagent?: string
       /** Carbonide asks whether the agent may start a child thread. */
@@ -595,6 +598,45 @@ export function isAdapterDescriptor(value: unknown): value is AdapterDescriptor 
   )
 }
 
+/** The most text of one output or diff that the window gets. */
+export const MAX_TOOL_TEXT = 100_000
+/** The host puts these before an output and a diff that it cut. */
+export const CUT_OUTPUT_NOTE = `Only the last ${MAX_TOOL_TEXT} characters are shown.\n`
+export const CUT_DIFF_NOTE = `Only the first ${MAX_TOOL_TEXT} characters are shown.\n`
+
+const SUBJECT_KINDS = ['command', 'edit', 'delete', 'read'] as const
+
+export type PermissionSubject = {
+  kind: (typeof SUBJECT_KINDS)[number]
+  /** The whole command, or the paths with one on each line. */
+  text: string
+  /** Everything else that the user approves. Empty when that is all. */
+  rest: string
+  /**
+   * The access that the request itself asks for on top of that. `rest` shows it too, but next to a reason that the agent
+   * wrote, which can look just like it.
+   */
+  grant?: string
+  /** The folder a command runs in, when `rest` shows it next to such a reason. */
+  folder?: string
+  /** `rest` does not show everything, so a later request that looks the same can differ. */
+  cut?: true
+}
+
+function isPermissionSubject(value: unknown): value is PermissionSubject {
+  const subject = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
+  const { kind, text, rest, grant, folder, cut } = subject
+  return (
+    kind !== undefined &&
+    SUBJECT_KINDS.includes(kind) &&
+    isNonEmptyString(text) &&
+    typeof rest === 'string' &&
+    (grant === undefined || typeof grant === 'string') &&
+    (folder === undefined || typeof folder === 'string') &&
+    (cut === undefined || cut === true)
+  )
+}
+
 export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (!value || typeof value !== 'object') {
     return false
@@ -656,6 +698,7 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       event.requestId.length > 0 &&
       typeof event.tool === 'string' &&
       typeof event.detail === 'string' &&
+      (event.subject === undefined || isPermissionSubject(event.subject)) &&
       (event.subagent === undefined || typeof event.subagent === 'string') &&
       (event.delegate === undefined || event.delegate === true) &&
       (event.app === undefined || isNonEmptyString(event.app))
