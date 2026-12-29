@@ -10,6 +10,8 @@ import {
   parseThemeFile,
   parseThemeSettings,
   resolveTheme,
+  terminalColors,
+  TERMINAL_COLORS,
   textOn,
   THEME_COLORS,
   type ThemeFile
@@ -184,6 +186,41 @@ describe('resolveTheme', () => {
     const deep = { deep: { ...KELP, extends: 'kelp' }, kelp: { ...KELP, extends: 'gone' } }
     expect(resolve(deep, 'deep')).toMatchObject({ ok: false, culprit: 'kelp' })
     expect(resolve({ ...circle, c: { ...KELP, extends: 'a' } }, 'c')).toMatchObject({ ok: false, culprit: 'a' })
+  })
+})
+
+describe('terminalColors', () => {
+  it('has 16 hex colors for every built-in theme, taken from its other colors', () => {
+    for (const theme of BUILT_IN_THEMES) {
+      const colors = terminalColors(theme)
+      expect(Object.keys(colors), theme.id).toEqual([...TERMINAL_COLORS])
+      expect(Object.values(colors).every(isHexColor), theme.id).toBe(true)
+      expect(colors).toMatchObject({ ansiRed: theme.colors.danger, ansiGreen: theme.colors.string })
+      expect(contrast(colors.ansiWhite, '#000000')).toBeGreaterThan(contrast(colors.ansiBlack, '#000000'))
+    }
+  })
+
+  it('takes what a theme file sets, also through "extends", and works out the rest from its own colors', () => {
+    const files: Record<string, unknown> = {
+      kelp: { ...KELP, terminal: { ansiRed: '#F00', ansiBlue: '#0000ff' } },
+      deep: { name: 'Deep', type: 'dark', extends: 'kelp', colors: { danger: '#ff8800' }, terminal: { ansiBlue: '#1111ff' } }
+    }
+    const result = resolveTheme('deep', (name) => (files[name] ? parsed(files[name]) : undefined))
+    expect(result.ok && result.theme.terminal).toEqual({ ansiRed: '#ff0000', ansiBlue: '#1111ff' })
+    expect(result.ok && terminalColors(result.theme)).toMatchObject({
+      ansiRed: '#ff0000',
+      ansiBlue: '#1111ff',
+      ansiMagenta: '#f2a6c0'
+    })
+    expect(terminalColors({ ...CARBONIDE_DARK, terminal: { ansiRed: 'url(x)' } }).ansiRed).toBe(CARBONIDE_DARK.colors.danger)
+  })
+
+  it('names a wrong terminal color and ignores an unknown one', () => {
+    expect(errorOf({ ...KELP, terminal: { ansiRed: 'red' } })).toMatch(/"ansiRed" must be a hex color/)
+    expect(parseThemeFile(JSON.stringify({ ...KELP, terminal: { red: '#ff0000' } }), 'kelp.json')).toMatchObject({
+      ok: true,
+      notes: ['kelp.json: "red" in "terminal" is not a color of Carbonide, so it is ignored.']
+    })
   })
 })
 

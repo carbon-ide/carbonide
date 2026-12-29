@@ -23,6 +23,17 @@ describe('shortcuts', () => {
     expect(matchesShortcut(press(',', { ctrlKey: true }), 'Mod+,', false)).toBe(true)
   })
 
+  it('can have Ctrl on every system, also with a backtick key that types an accent', () => {
+    for (const mac of [true, false]) {
+      expect(matchesShortcut(press('`', { ctrlKey: true }), 'Ctrl+`', mac)).toBe(true)
+      expect(matchesShortcut({ ...press('Dead', { ctrlKey: true }), code: 'Backquote' }, 'Ctrl+`', mac)).toBe(true)
+      expect(matchesShortcut(press('`', { metaKey: true }), 'Ctrl+`', mac)).toBe(false)
+      expect(matchesShortcut(press('`'), 'Ctrl+`', mac)).toBe(false)
+    }
+    expect(shortcutText('Ctrl+`', true)).toBe('⌃`')
+    expect(shortcutText('Ctrl+`', false)).toBe('Ctrl+`')
+  })
+
   it('are written as the system writes them', () => {
     expect(shortcutText('Mod+Shift+B', false)).toBe('Ctrl+Shift+B')
     expect(shortcutText('Mod+Shift+B', true)).toBe('⇧⌘B')

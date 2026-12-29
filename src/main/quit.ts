@@ -10,12 +10,24 @@ export type Quit = {
  */
 export function createQuit(options: {
   /** Asks the user when something would be lost. False keeps the app open. */
-  mayQuit: () => boolean
+  mayQuit: () => boolean | Promise<boolean>
   /** Ends the work of the app, so an agent does not keep editing after the app is gone. */
   stop: () => Promise<unknown>
   quit: () => void
 }): Quit {
   let step: 'open' | 'asking' | 'stopping' | 'stopped' = 'open'
+  const answer =(allowed: boolean): void => {
+    if (!allowed) {
+      step = 'open'
+      return
+    }
+    step = 'stopping'
+    const done = (): void => {
+      step = 'stopped'
+      options.quit()
+    }
+    void options.stop().then(done, done)
+  }
   return {
     isQuitting: () => step === 'stopping' || step === 'stopped',
     beforeQuit: (event) => {
@@ -28,16 +40,24 @@ export function createQuit(options: {
         return
       }
       step = 'asking'
-      if (!options.mayQuit()) {
-        step = 'open'
-        return
+      const allowed = options.mayQuit()
+      if (typeof allowed === 'boolean') {
+        answer(allowed)
+      } else {
+        // A question that could not be shown was not answered with yes.
+        void allowed.catch(() => false).then(answer)
       }
-      step = 'stopping'
-      const done = (): void => {
-        step = 'stopped'
-        options.quit()
-      }
-      void options.stop().then(done, done)
     }
+  }
+}
+
+/** Asks the second question only after a yes to the first one. Without a question to wait for, the answer is there at once. */
+export function askInTurn(
+  first: () => boolean | Promise<boolean>,
+  second: () => boolean
+): () => boolean | Promise<boolean> {
+  return () => {
+    const allowed = first()
+    return typeof allowed === 'boolean' ? allowed && second() : allowed.then((yes) => yes && second())
   }
 }

@@ -21,10 +21,11 @@ import {
 } from '../../shared/ipc'
 import { chatKeys, isPressed } from '../../shared/keys'
 import type { Panel, PanelLayout } from '../../shared/panels'
-import type { Theme, ThemeState } from '../../shared/themes'
+import { CARBONIDE_DARK, type Theme, type ThemeState } from '../../shared/themes'
 import type { ChatPreferences, ContextChip } from '../../shared/threads'
 import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
+import { terminalChip } from './draft'
 import { FileTab } from './files/FileTab'
 import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
@@ -44,23 +45,28 @@ import { TitleBar } from './shell/TitleBar'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
 import { connectedAgent, StartScreen, useAgentList, type FirstMessage } from './StartScreen'
+import { isInTerminal } from './terminal/keys'
+import { TerminalPanel } from './terminal/TerminalPanel'
+import { useTerminals } from './terminal/useTerminals'
 import { statusOf, threadSections, threadToStop, type ThreadManager } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
 import { useThreads } from './threads/useThreads'
-import { wearTheme } from './theme'
+import { useShownTheme, wearTheme } from './theme'
 import {
   CommandPalette,
   Console,
   Dialog,
   EmptyState,
+  IconButton,
   Tabs,
   type CommandItem,
-  type ConsoleLine
+  type ConsoleLine,
+  type ConsoleTab
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
-import { ChatIcon, FolderIcon, FolderOpenIcon, MapIcon } from './ui/icons/Icon'
+import { ChatIcon, FolderIcon, FolderOpenIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -136,6 +142,7 @@ export function ProductWindow(): ReactElement {
   const [projectFolder, setProjectFolder] = useState<FolderIdentity | null>(null)
   const [branch, setBranch] = useState<string | null>(null)
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
+  const [bottomTab, setBottomTab] = useState<ConsoleTab>('terminal')
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
   const error = shownError?.text ?? null
@@ -653,6 +660,9 @@ export function ProductWindow(): ReactElement {
     try {
       const result = await api.project.close()
       if (!result.ok) {
+        if (result.canceled) {
+          return
+        }
         setError(result.error)
         pushLine(result.error)
         return
@@ -994,6 +1004,46 @@ export function ProductWindow(): ReactElement {
   const manager = threads?.manager ?? null
   const toStop = threads && manager ? threadToStop(threads.state) : null
   const showChat = (): void => openPanel('right', true)
+
+  const terminals = useTerminals(
+    api,
+    projectRoot,
+    hadProject,
+    useShownTheme(themes?.active ?? CARBONIDE_DARK),
+    settings.terminal.screenReader,
+    pushLine
+  )
+  const terminalShown = bottom.open && bottomTab === 'terminal'
+  /** Where the keyboard was before the terminal took it. */
+  const beforeTerminal = useRef<Element | null>(null)
+  const revealTerminal = (): void => {
+    if (!isInTerminal(document.activeElement)) {
+      beforeTerminal.current = document.activeElement
+    }
+    setBottomTab('terminal')
+    openPanel('bottom', true)
+  }
+  // The panel can be open without a terminal. Then the key starts one, unless there is no project to start it in.
+  const hidesTerminal = terminalShown && (terminals.entries.length > 0 || projectRoot === null)
+  const toggleTerminal = (): void => {
+    if (!hidesTerminal) {
+      revealTerminal()
+      terminals.show()
+      return
+    }
+    const hadKeyboard = isInTerminal(document.activeElement)
+    openPanel('bottom', false)
+    if (hadKeyboard && beforeTerminal.current instanceof HTMLElement) {
+      beforeTerminal.current.focus()
+    }
+  }
+  const openThreadId = threads?.state.openId ?? null
+  const addOutput = (text: string): void => {
+    if (manager && openThreadId !== null) {
+      showChat()
+      manager.addChip(openThreadId, terminalChip(text))
+    }
+  }
   const keys = chatKeys(settings.composer)
   const showSidebar = (tab: SidebarTab): void => {
     setSidebarTab(tab)
@@ -1099,6 +1149,37 @@ export function ProductWindow(): ReactElement {
       run: () => panels.toggle(panel)
     })),
     {
+      id: 'terminal',
+      title: `${hidesTerminal ? 'Hide' : 'Show'} terminal`,
+      shortcut: 'Ctrl+`',
+      group: 'View',
+      menu: 'View',
+      disabled: starting,
+      run: toggleTerminal
+    },
+    {
+      id: 'terminal:new',
+      title: 'New terminal',
+      group: 'View',
+      menu: 'View',
+      disabled: projectRoot === null,
+      run: () => {
+        revealTerminal()
+        terminals.start()
+      }
+    },
+    {
+      id: 'terminal:find',
+      title: 'Find in terminal',
+      group: 'View',
+      menu: 'View',
+      disabled: terminals.active === null,
+      run: () => {
+        revealTerminal()
+        terminals.setFinding(true)
+      }
+    },
+    {
       id: 'files',
       title: 'Go to files',
       group: 'View',
@@ -1164,7 +1245,8 @@ export function ProductWindow(): ReactElement {
     // The chat opens its own search. It has to be on screen before that, or the search could not take the focus.
     const onFind = (event: KeyboardEvent): void => {
       const { keys, chatShown, showChat } = latestCommands.current
-      if (!chatShown && isPressed(event, keys.find) && !isBehindDialog()) {
+      const elsewhere = isInTerminal(event.target) || isBehindDialog()
+      if (!chatShown && isPressed(event, keys.find) && !elsewhere) {
         flushSync(showChat)
       }
     }
@@ -1201,6 +1283,8 @@ export function ProductWindow(): ReactElement {
     }
     const command = commands.find((entry) => entry.id === id)
     if (!command?.disabled) {
+      // The palette first gives the keyboard back, because the commands of the terminal look at where it is.
+      flushSync(() => setPaletteOpen(false))
       command?.run()
     }
   }
@@ -1528,9 +1612,30 @@ export function ProductWindow(): ReactElement {
             style={{ height: bottom.size }}
           >
             <Console
+              label="Bottom panel"
               lines={lines}
               showPlay={false}
               emptyLabel="No output yet."
+              tab={bottomTab}
+              onTabChange={setBottomTab}
+              terminal={{
+                panel: (
+                  <TerminalPanel
+                    terminals={terminals}
+                    visible={terminalShown}
+                    onAddToChat={manager && openThreadId !== null ? addOutput : undefined}
+                  />
+                ),
+                actions: (
+                  <IconButton
+                    label="New terminal"
+                    disabled={projectRoot === null || terminals.starting}
+                    onClick={() => terminals.start()}
+                  >
+                    <PlusIcon size={16} />
+                  </IconButton>
+                )
+              }}
               onClear={() => setLines([])}
               onClose={() => openPanel('bottom', false)}
             />
