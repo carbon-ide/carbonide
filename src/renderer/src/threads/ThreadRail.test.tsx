@@ -313,7 +313,7 @@ describe('the runs to review', () => {
 
     const rail = await setupRail('/tmp/one', memoryStore(store.saved), { runs: [changed] })
     const bases = ['/runs/a', '/tmp/one']
-    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases })
+    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases, id: expect.any(String) })
     await rail.user.click(within(log()).getByRole('button', { name: /the page/ }))
     expect(rail.files.preview).toHaveBeenLastCalledWith({ path: 'app/page.tsx', bases })
     await rail.user.keyboard('{Escape}')
