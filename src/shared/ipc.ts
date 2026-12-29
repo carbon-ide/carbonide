@@ -216,6 +216,7 @@ export const IPC_CHANNELS = {
   threadsTitle: 'carbonide:threads:title',
   terminalOpen: 'carbonide:terminal:open',
   terminalWrite: 'carbonide:terminal:write',
+  terminalWriteBinary: 'carbonide:terminal:write-binary',
   terminalResize: 'carbonide:terminal:resize',
   terminalShown: 'carbonide:terminal:shown',
   terminalClose: 'carbonide:terminal:close',

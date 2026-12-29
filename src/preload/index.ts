@@ -170,6 +170,7 @@ export function createCarbonideApi(): CarbonideApi {
     terminal: {
       open: (root, size) => ipcRenderer.invoke(IPC_CHANNELS.terminalOpen, root, size),
       write: (id, text) => ipcRenderer.invoke(IPC_CHANNELS.terminalWrite, id, text),
+      writeBinary: (id, bytes) => ipcRenderer.invoke(IPC_CHANNELS.terminalWriteBinary, id, bytes),
       resize: (id, size) => ipcRenderer.invoke(IPC_CHANNELS.terminalResize, id, size),
       shown: (id, characters) => ipcRenderer.invoke(IPC_CHANNELS.terminalShown, id, characters),
       close: (id, force) => ipcRenderer.invoke(IPC_CHANNELS.terminalClose, id, force),

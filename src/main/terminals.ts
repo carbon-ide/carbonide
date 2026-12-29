@@ -40,8 +40,8 @@ export type Spawn = (
 export type Terminals = {
   /** The caller has checked that `root` is the open project. */
   open: (root: string, size: TerminalSize) => Promise<TerminalStart>
-  /** These three are false for a terminal that is not open. */
-  write: (id: string, text: string) => boolean
+  /** These three are false for a terminal that is not open. A buffer is written as it is, and text as UTF-8. */
+  write: (id: string, input: string | Buffer) => boolean
   resize: (id: string, size: TerminalSize) => boolean
   shown: (id: string, characters: number) => boolean
   close: (id: string, force: boolean) => Promise<TerminalClose>
@@ -86,7 +86,7 @@ type Session = {
   /** Set when the shell ended by itself. */
   leftover?: Leftover
   /** What was typed while the terminal was held. */
-  typed: string
+  typed: Array<string | Buffer>
 }
 
 /** The programs that a shell left in the background when it ended, or that did not end when their terminal was closed. */
@@ -299,7 +299,7 @@ export function createTerminals(options: {
       waiting: '',
       behind: 0,
       paused: false,
-      typed: ''
+      typed: []
     }
     sessions.set(session.id, session)
     void readStart(session)
@@ -452,16 +452,16 @@ export function createTerminals(options: {
     return [...holds].some((held) => held.except !== root)
   }
 
-  function write(id: string, text: string): boolean {
+  function write(id: string, input: string | Buffer): boolean {
     const session = active(id)
     if (!session) {
       return false
     }
     if (isHeld(session)) {
-      session.typed += text
+      session.typed.push(input)
       return true
     }
-    session.pty.write(text)
+    session.pty.write(input)
     lookSoon()
     return true
   }
@@ -484,9 +484,9 @@ export function createTerminals(options: {
         holds.delete(held)
         for (const session of sessions.values()) {
           const { id, typed } = session
-          if (typed && !isHeld(session)) {
-            session.typed = ''
-            write(id, typed)
+          if (!isHeld(session)) {
+            session.typed = []
+            typed.forEach((input) => write(id, input))
           }
         }
       }

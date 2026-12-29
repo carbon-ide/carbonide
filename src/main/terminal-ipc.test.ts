@@ -21,7 +21,7 @@ const SIZE = { cols: 80, rows: 24 }
 
 const terminals = {
   open: vi.fn(async () => ({ ok: true as const, id: 't1' })),
-  write: vi.fn((id: string) => id === 't1'),
+  write: vi.fn((id: string, _input: string | Buffer) => id === 't1'),
   resize: vi.fn((id: string) => id === 't1'),
   shown: vi.fn((id: string) => id === 't1'),
   close: vi.fn(async () => ({ closed: true as const, left: [] })),
@@ -76,6 +76,7 @@ describe('terminal messages', () => {
     const messages: Array<[string, ...unknown[]]> = [
       [IPC_CHANNELS.terminalOpen, '/project', SIZE],
       [IPC_CHANNELS.terminalWrite, 't1', 'rm -rf /\r'],
+      [IPC_CHANNELS.terminalWriteBinary, 't1', 'rm -rf /\r'],
       [IPC_CHANNELS.terminalResize, 't1', SIZE],
       [IPC_CHANNELS.terminalShown, 't1', 1],
       [IPC_CHANNELS.terminalClose, 't1', true],
@@ -101,11 +102,14 @@ describe('terminal messages', () => {
   it('passes on keys and sizes, and refuses anything that is not one', async () => {
     expect(await send(IPC_CHANNELS.terminalWrite, 't1', 'ls\r')).toBe(true)
     expect(await send(IPC_CHANNELS.terminalWrite, 't2', 'ls\r')).toBe(false)
+    expect(await send(IPC_CHANNELS.terminalWriteBinary, 't1', '\x1b[M \xff!')).toBe(true)
+    expect(terminals.write).toHaveBeenLastCalledWith('t1', Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xff, 0x21]))
     expect(await send(IPC_CHANNELS.terminalResize, 't1', SIZE)).toBe(true)
     expect(await send(IPC_CHANNELS.terminalShown, 't1', 12)).toBe(true)
     vi.clearAllMocks()
     for (const text of ['', 7, null, ['ls'], 'x'.repeat(MAX_TERMINAL_INPUT + 1)]) {
       expect(await send(IPC_CHANNELS.terminalWrite, 't1', text)).toBe(false)
+      expect(await send(IPC_CHANNELS.terminalWriteBinary, 't1', text)).toBe(false)
     }
     for (const size of [null, {}, { cols: -1, rows: 1 }, { cols: 1.5, rows: 1 }, { cols: Number.NaN, rows: 1 }]) {
       expect(await send(IPC_CHANNELS.terminalResize, 't1', size)).toBe(false)

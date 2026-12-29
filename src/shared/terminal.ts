@@ -41,8 +41,10 @@ export function readTerminalPreferences(value: unknown): Partial<TerminalPrefere
 export type TerminalApi = {
   /** Starts the shell of the person in the open project. */
   open: (root: string, size: TerminalSize) => Promise<TerminalStart>
-  /** The next three answer whether the main process took the message. */
+  /** The next four answer whether the main process took the message. */
   write: (id: string, text: string) => Promise<boolean>
+  /** Types raw bytes, given as one character for each. As text, those above 0x7F would become two bytes. */
+  writeBinary: (id: string, bytes: string) => Promise<boolean>
   resize: (id: string, size: TerminalSize) => Promise<boolean>
   /** Says how many characters of the output are on screen, so a program cannot write faster than the window can show. */
   shown: (id: string, characters: number) => Promise<boolean>

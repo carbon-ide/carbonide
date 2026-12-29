@@ -302,6 +302,17 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     await vi.waitFor(() => expect(outputOf(id)).toContain('held 7'), WAIT)
   })
 
+  it('gives the program raw bytes as they are, also after a hold', async () => {
+    create()
+    const id = await open()
+    await run(id, 'stty raw -echo; echo "ready $((1 + 1))"; head -c 7 | od -An -tx1; stty sane', /ready 2/)
+    const release = terminals.hold()
+    terminals.write(id, 'é')
+    terminals.write(id, Buffer.from([0x1b, 0x5b, 0x4d, 0x20, 0xff]))
+    release()
+    await vi.waitFor(() => expect(outputOf(id)).toContain('c3 a9 1b 5b 4d 20 ff'), WAIT)
+  })
+
   it('holds a terminal that is opened during the hold, but none of the project that opens', async () => {
     create()
     const release = terminals.hold('/another')

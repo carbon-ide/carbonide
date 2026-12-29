@@ -25,6 +25,7 @@ export function stubTerminalApi(): {
         return { ok: true as const, id: `t${count}` }
       }),
       write: vi.fn(async () => true),
+      writeBinary: vi.fn(async () => true),
       resize: vi.fn(async () => true),
       shown: vi.fn(async () => true),
       close: vi.fn(async () => ({ closed: true as const, left: [] })),

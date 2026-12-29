@@ -98,6 +98,8 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalOpen, '/tmp/shop', { cols: 80, rows: 24 })
     await terminal.write('t1', 'ls')
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalWrite, 't1', 'ls')
+    await terminal.writeBinary('t1', '\x1b[M \xff!')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalWriteBinary, 't1', '\x1b[M \xff!')
     await terminal.close('t1', false)
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalClose, 't1', false)
     await terminal.screenReader()

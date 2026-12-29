@@ -241,6 +241,7 @@ export function useTerminals(
           screenReader: latest.current.screenReader,
           events: {
             onInput: (text) => void api.terminal.write(id, text),
+            onBinary: (bytes) => void api.terminal.writeBinary(id, bytes),
             onSize: (next) => {
               size.current = next
               void api.terminal.resize(id, next)

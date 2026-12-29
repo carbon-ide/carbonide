@@ -17,6 +17,8 @@ export type FindResult = { at: number; count: number }
 
 export type ScreenEvents = {
   onInput: (text: string) => void
+  /** Input that is not text, with one byte in each character. The older reports of the mouse are sent like this. */
+  onBinary: (bytes: string) => void
   onSize: (size: TerminalSize) => void
   /** The person clicked a link with Ctrl or Cmd. Only http and https get here. */
   onLink: (url: string) => void
@@ -177,6 +179,7 @@ export function createScreen(options: {
       start = end
     }
   })
+  terminal.onBinary(events.onBinary)
   terminal.onResize(({ cols, rows }) => events.onSize({ cols, rows }))
   terminal.onSelectionChange(() => events.onSelection(terminal.hasSelection()))
   search.onDidChangeResults(({ resultIndex, resultCount }) => events.onFound({ at: resultIndex, count: resultCount }))

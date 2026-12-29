@@ -9,7 +9,10 @@ import { stubDisplay } from './terminal.fixtures'
 /** What xterm was made with, because the links have no place on a page without a layout. */
 const made = vi.hoisted(() => ({
   options: [] as Array<Record<string, unknown>>,
-  terminals: [] as Array<{ options: { fontFamily?: string; theme?: { background?: string } } }>
+  terminals: [] as Array<{
+    options: { fontFamily?: string; theme?: { background?: string } }
+    resize: (cols: number, rows: number) => void
+  }>
 }))
 vi.mock('@xterm/xterm', async (original) => {
   const module = await original<typeof import('@xterm/xterm')>()
@@ -33,6 +36,7 @@ let element: HTMLElement
 function open(platform = 'linux'): void {
   events = {
     onInput: vi.fn(),
+    onBinary: vi.fn(),
     onSize: vi.fn(),
     onLink: vi.fn(),
     onAskPaste: vi.fn(),
@@ -166,6 +170,19 @@ describe('terminal screen', () => {
     fireEvent.keyDown(field(), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
     expect(events.requestPaste).toHaveBeenCalledOnce()
     expect(events.onFind).toHaveBeenCalledOnce()
+    expect(events.onInput).not.toHaveBeenCalled()
+  })
+
+  it('sends a click as raw bytes to a program that only knows the older reports of the mouse', async () => {
+    // The page of a test has no layout, so only the place of the click is made up.
+    const { _core: core } = made.terminals.at(-1) as unknown as {
+      _core: { _mouseService: { getMouseReportCoords: () => object } }
+    }
+    vi.spyOn(core._mouseService, 'getMouseReportCoords').mockReturnValue({ col: 149, row: 1, x: 1490, y: 20 })
+    await write('\x1b[?1000h')
+    made.terminals.at(-1)?.resize(200, 24)
+    fireEvent.mouseDown(element.querySelector('.xterm') as HTMLElement, { button: 0, buttons: 1 })
+    expect(events.onBinary).toHaveBeenCalledExactlyOnceWith(`\x1b[M ${String.fromCharCode(150 + 32)}"`)
     expect(events.onInput).not.toHaveBeenCalled()
   })
 

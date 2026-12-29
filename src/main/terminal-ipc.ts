@@ -66,6 +66,12 @@ export function registerTerminalIpc({
     (id, text) => typeof id === 'string' && isTerminalInput(text) && terminals.write(id, text)
   )
   handle(
+    IPC_CHANNELS.terminalWriteBinary,
+    false,
+    (id, bytes) =>
+      typeof id === 'string' && isTerminalInput(bytes) && terminals.write(id, Buffer.from(bytes, 'latin1'))
+  )
+  handle(
     IPC_CHANNELS.terminalResize,
     false,
     (id, size) => typeof id === 'string' && isTerminalSize(size) && terminals.resize(id, size)
