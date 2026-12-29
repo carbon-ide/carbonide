@@ -47,7 +47,14 @@ function onlyMoves({ subject }: Move): boolean {
   if (subject.startsWith('cherry-pick')) {
     return subject === 'cherry-pick: fast-forward'
   }
-  return /^(checkout|reset|clone|branch)\b|: fast-forward$|\((start|reset|finish|abort)\)/i.test(subject)
+  // A rebase that makes a merge again also ends with its message, so the step is only what comes before the first colon
+  // with a space. The colon in the address of a remote has none.
+  const [step = ''] = subject.split(': ', 1)
+  const result = subject.slice(step.length + 2)
+  return (
+    /^(checkout|reset|clone|branch)\b|^(pull|rebase)\b.*\((start|reset|finish|abort)\)$/.test(step) ||
+    /^fast-forward$/i.test(result)
+  )
 }
 
 /** The commits that were fetched last. A pull with a conflict leaves no other trace of them. */

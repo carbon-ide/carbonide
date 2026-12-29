@@ -74,17 +74,25 @@ describe('a pull during a turn', () => {
     expect(run.changes()).toEqual(['added later.txt', 'added mine.txt'])
   })
 
-  it('leaves a local merge of the agent in the list after a rebase that keeps merges', () => {
+  it.each([
+    "Merge branch 'side'",
+    // These look like a step of git itself.
+    'fix(reset): keep the settings',
+    'docs: fast-forward'
+  ])('leaves the local merge "%s" of the agent in the list after a rebase that keeps merges', (message) => {
     const run = openPulls()
     git(run.cwd, ['checkout', '--quiet', '-b', 'side'])
     commitFiles(run.cwd, { 'side.txt': 'x\n' })
     git(run.cwd, ['checkout', '--quiet', '--detach', 'HEAD^'])
     commitFiles(run.cwd, { 'mine.txt': 'x\n' })
-    git(run.cwd, ['merge', '--quiet', '--no-edit', 'side'])
+    git(run.cwd, ['merge', '--quiet', '-m', message, 'side'])
     run.push({ 'theirs.txt': 'x\n' })
     run.pull('--rebase=merges')
     // Git goes to the pulled commit a second time here, before it makes the commits of each side again.
-    expect(git(run.cwd, ['reflog', '--format=%gs'])).toContain('(reset)')
+    const reflog = git(run.cwd, ['reflog', '--format=%gs'])
+    expect(reflog).toMatch(/^pull [^()]*\(reset\): /m)
+    expect(reflog.split('\n')[0]).toMatch(/^pull /)
+    expect(reflog.split('\n')[0]).toContain(`: ${message}`)
     expect(run.changes()).toEqual(['added mine.txt', 'added side.txt'])
   })
 
