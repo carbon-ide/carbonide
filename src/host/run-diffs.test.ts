@@ -330,6 +330,24 @@ describe('the changes since a commit', () => {
     expect(existsSync(ran)).toBe(true)
   })
 
+  it.skipIf(process.platform === 'win32')('say that only the permissions of a large git-lfs file changed', () => {
+    const project = initGitProject('one')
+    const content = Buffer.alloc(65 * 1024 * 1024, 'x')
+    const hash = createHash('sha256').update(content).digest('hex')
+    const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize ${content.length}\n`
+    writeFileSync(join(project, '.gitattributes'), '*.bin filter=lfs -text\n')
+    writeFileSync(join(project, 'large.bin'), pointer)
+    // Without git-lfs, git commits the pointer as it is.
+    const off = ['process=', 'clean=', 'smudge=', 'required=false'].flatMap((setting) => ['-c', `filter.lfs.${setting}`])
+    git(project, [...off, 'add', '.'])
+    git(project, [...off, 'commit', '--quiet', '-m', 'large'])
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    writeFileSync(join(cwd, 'large.bin'), content)
+    chmodSync(join(cwd, 'large.bin'), 0o755)
+    const diff = readDiff(workspace(), checkpoints, { type: 'uncommitted' })
+    expect(diff.ok && diff.files).toMatchObject([{ path: 'large.bin', note: 'Only the permissions changed.' }])
+  })
+
   it('have a downloaded git-lfs file only when its content or its permissions changed', () => {
     const project = initGitProject('one')
     git(project, ['branch', '-M', 'main'])

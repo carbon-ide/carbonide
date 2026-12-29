@@ -245,11 +245,12 @@ function describeFile(
   hideWhitespace: boolean
 ): DiffFile | null {
   const file: DiffFile = { path: shown, status: change.status, added: 0, removed: 0, patch: null, note: null }
-  if (tooLarge) {
-    return { ...file, note: TOO_LARGE }
-  }
+  // The size of a downloaded file does not matter, because its content is not compared.
   if (change.sameContent) {
     return { ...file, note: 'Only the permissions changed.' }
+  }
+  if (tooLarge) {
+    return { ...file, note: TOO_LARGE }
   }
   const patch = hunksOf(section)
   if (patch !== null) {
