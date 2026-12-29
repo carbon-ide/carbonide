@@ -673,7 +673,7 @@ describe('createClaudeAdapter', () => {
     for (const [index, folder] of ['/w/a', '/w/b'].entries()) {
       const { requestId, detail, subject } = await waitFor('permission', index + 1)
       expect(detail).toBe(`rm -rf dist\nin ${folder}`)
-      expect(subject).toEqual({ kind: 'command', text: 'rm -rf dist', rest: `in ${folder}` })
+      expect(subject).toEqual({ kind: 'command', text: 'rm -rf dist', rest: `in ${folder}`, folder })
       host.answerPermission(sessionId, requestId, 'allow')
     }
     await waitFor('session.ended')

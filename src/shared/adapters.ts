@@ -617,19 +617,22 @@ export type PermissionSubject = {
    * wrote, which can look just like it.
    */
   grant?: string
+  /** The folder a command runs in, when `rest` shows it next to such a reason. */
+  folder?: string
   /** `rest` does not show everything, so a later request that looks the same can differ. */
   cut?: true
 }
 
 function isPermissionSubject(value: unknown): value is PermissionSubject {
   const subject = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
-  const { kind, text, rest, grant, cut } = subject
+  const { kind, text, rest, grant, folder, cut } = subject
   return (
     kind !== undefined &&
     SUBJECT_KINDS.includes(kind) &&
     isNonEmptyString(text) &&
     typeof rest === 'string' &&
     (grant === undefined || typeof grant === 'string') &&
+    (folder === undefined || typeof folder === 'string') &&
     (cut === undefined || cut === true)
   )
 }

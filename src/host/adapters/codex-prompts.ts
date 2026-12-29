@@ -275,7 +275,7 @@ export function createCodexPrompts(options: {
                   text: params.command,
                   rest,
                   ...(extra ? { grant: JSON.stringify(extra) } : {}),
-                  ...(params.cwd ? {} : { cut: true })
+                  ...(params.cwd ? { folder: params.cwd } : { cut: true })
                 }
               }
             : {})

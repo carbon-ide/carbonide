@@ -70,6 +70,8 @@ describe('the title and the key of a request', () => {
     expect(withSubject({})).toBe(key)
     expect(withSubject({ grant: '{"network":true}' })).not.toBe(key)
     expect(withSubject({ text: 'ls\nin /w' })).not.toBe(key)
+    expect(withSubject({ folder: '/w' })).toBe(withSubject({ folder: '/w' }))
+    expect(withSubject({ folder: '/w' })).not.toBe(withSubject({ folder: '/w\nnested' }))
     expect(permissionKey(ask({ detail: 'Change files' }))).toBeNull()
     expect(permissionKey(ask({ subject, app: 'use a tool' }))).toBeNull()
     expect(permissionKey(ask({ subject, delegate: true }))).toBeNull()

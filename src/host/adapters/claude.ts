@@ -269,7 +269,7 @@ function permissionSubject(
     .map(([name, value]) => `${name}: ${typeof value === 'string' && !/[\r\n]/.test(value) ? value : JSON.stringify(value)}`)
   const rest = permissionDetail(others.join('\n'), options, cwd)
   // The same command can do something else in another folder, so without the folder it cannot be always allowed.
-  return { kind, text, rest, ...(kind === 'command' && !cwd ? { cut: true } : {}) }
+  return { kind, text, rest, ...(kind !== 'command' ? {} : cwd ? { folder: cwd } : { cut: true }) }
 }
 
 type ClaudeQuestion = { question: string; options: AdapterQuestionOption[]; multiSelect: boolean }

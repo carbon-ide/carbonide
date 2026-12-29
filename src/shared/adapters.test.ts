@@ -81,6 +81,8 @@ describe('adapter shared types', () => {
     expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', cut: 'no' } })).toBe(false)
     expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', grant: '/lib' } })).toBe(true)
     expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', grant: {} } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'a', rest: '', folder: '/w' } })).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'a', rest: '', folder: {} } })).toBe(false)
     expect(isAdapterEvent({ ...permission, subject: { kind: 'other', text: 'ls', rest: '' } })).toBe(false)
   })
 

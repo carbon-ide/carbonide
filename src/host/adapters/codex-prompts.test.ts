@@ -210,6 +210,16 @@ describe('createCodexPrompts', () => {
     expect(again).toBe(first)
   })
 
+  it('tells a folder with a line break in its name apart from a reason with the same text', () => {
+    const { events, prompts } = setup()
+    for (const place of [{ cwd: '/w/safe\nnested' }, { cwd: '/w/safe', reason: 'nested' }]) {
+      prompts.receive(1, 'item/commandExecution/requestApproval', { command: 'npm test', ...place })
+    }
+    const [folder, reason] = events.map((event) => (event.type === 'permission' ? event : null))
+    expect(folder?.detail).toBe(reason?.detail)
+    expect([folder?.subject?.folder, reason?.subject?.folder]).toEqual(['/w/safe\nnested', '/w/safe'])
+  })
+
   it.each([undefined, null, ''])('does not let a command be remembered when its folder is %j', (cwd) => {
     const { events, prompts } = setup()
     const request = { command: 'rm -rf dist', reason: 'Clean' }
