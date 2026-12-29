@@ -99,6 +99,37 @@ it('cancels a running search for the next one, and ignores its late answer', asy
   expect(api.cancel).toHaveBeenCalledTimes(2)
 })
 
+it('keeps the focus in the panel when the next answer replaces the results', async () => {
+  const { api, field, user } = setup()
+  await user.type(field, 'greet')
+  await screen.findByRole('tree')
+  /** Searches again, and moves the focus to a row before the answer is there. */
+  const answerWith = async (files: SearchFile[], row: RegExp): Promise<void> => {
+    const finish: Array<(result: SearchResult) => void> = []
+    api.find.mockImplementation(() => new Promise((resolve) => finish.push(resolve)))
+    await user.type(field, '{Enter}')
+    await vi.waitFor(() => expect(finish).toHaveLength(1))
+    act(() => screen.getByRole('treeitem', { name: row }).focus())
+    await act(async () => finish[0]!(found({ files })))
+  }
+
+  await user.click(screen.getByRole('treeitem', { name: /^greet\.ts/ }))
+  expect(rows()).toHaveLength(4)
+  await answerWith(structuredClone(FILES), /^Line 12:/)
+  // Every file is open again.
+  expect(rows()).toHaveLength(5)
+  expect(screen.getByRole('treeitem', { name: /^Line 12:/ })).toHaveFocus()
+
+  await answerWith([FILES[1]!], /^Line 12:/)
+  expect(screen.getByRole('treeitem', { name: /^greet\.ts/ })).toHaveFocus()
+
+  await answerWith([FILES[0]!], /^Line 1:/)
+  expect(field).toHaveFocus()
+
+  await answerWith([], /^Line 3:/)
+  expect(field).toHaveFocus()
+})
+
 it('says when there is more, when files are too large, and when the search fails', async () => {
   const { api, field, user } = setup(found({ more: true, tooLarge: 2 }))
   await user.type(field, 'greet')

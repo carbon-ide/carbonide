@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { MAX_SEARCH_TEXT, type SearchApi, type SearchFile, type SearchLine, type SearchResult } from '../../../shared/search'
 import { countText } from '../map/files'
 import { FileName } from '../shell/FileName'
@@ -8,7 +8,7 @@ import { IconButton, SearchField, Tree, type TreeNode } from '../ui'
 export const SEARCH_DELAY_MS = 200
 
 type Found = Extract<SearchResult, { ok: true }>
-type Answer = { count: number; result: Found | { ok: false; error: string } }
+type Answer = Found | { ok: false; error: string }
 
 const FAILED = 'The project could not be searched.'
 
@@ -53,11 +53,15 @@ const Results = memo(function Results({
       })),
     [files]
   )
+  const allIds = useMemo(() => files.map(({ path }) => path), [files])
+  /** The open files of one answer. The next answer starts with all of them open. */
+  const [open, setOpen] = useState<{ files: SearchFile[]; ids: string[] } | null>(null)
   return (
     <Tree
       label="Search results"
       nodes={nodes}
-      defaultExpandedIds={files.map(({ path }) => path)}
+      expandedIds={open?.files === files ? open.ids : allIds}
+      onExpandedChange={(ids) => setOpen({ files, ids })}
       onActivate={(id) => {
         const at = id.lastIndexOf(LINE)
         onOpen(id.slice(0, at), Number(id.slice(at + LINE.length)))
@@ -93,6 +97,10 @@ export const SearchPanel = memo(function SearchPanel({
   const [isSearching, setIsSearching] = useState(false)
   /** The last answer stays until the next one is there. */
   const [answer, setAnswer] = useState<Answer | null>(null)
+  const field = useRef<HTMLInputElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  /** The focus was in the panel just before the last answer. */
+  const hadFocus = useRef(false)
 
   useEffect(() => {
     if (!api || text === '') {
@@ -114,7 +122,8 @@ export const SearchPanel = memo(function SearchPanel({
       }
       setIsSearching(false)
       if (result.ok || !result.canceled) {
-        setAnswer((before) => ({ count: (before?.count ?? 0) + 1, result }))
+        hadFocus.current = panel.current?.contains(document.activeElement) ?? false
+        setAnswer(result)
       }
     }, SEARCH_DELAY_MS)
     return () => {
@@ -126,7 +135,14 @@ export const SearchPanel = memo(function SearchPanel({
     }
   }, [api, matchCase, repeats, root, text, wholeWord])
 
-  const field = useRef<HTMLInputElement>(null)
+  // The tree moves the focus to a row that is still there. Without one, the keyboard would be nowhere.
+  useLayoutEffect(() => {
+    if (hadFocus.current && document.activeElement === document.body) {
+      field.current?.focus()
+    }
+    hadFocus.current = false
+  }, [answer])
+
   const seenToken = useRef(focusToken)
   useEffect(() => {
     if (focusToken !== seenToken.current) {
@@ -136,10 +152,9 @@ export const SearchPanel = memo(function SearchPanel({
     }
   }, [focusToken])
 
-  const result = answer?.result
-  const found = result?.ok ? result : null
+  const found = answer?.ok ? answer : null
   return (
-    <div className="files-panel search-panel">
+    <div className="files-panel search-panel" ref={panel}>
       <form
         className="search-panel__form"
         role="search"
@@ -187,12 +202,12 @@ export const SearchPanel = memo(function SearchPanel({
           <p>{`${countText(found.tooLarge, 'file')} left out, too large to search.`}</p>
         ) : null}
       </div>
-      {result && !result.ok && !isSearching ? (
+      {answer && !answer.ok && !isSearching ? (
         <p className="sidebar__empty" role="alert">
-          {result.error}
+          {answer.error}
         </p>
       ) : null}
-      {found && found.files.length > 0 ? <Results key={answer?.count} files={found.files} onOpen={onOpen} /> : null}
+      {found && found.files.length > 0 ? <Results files={found.files} onOpen={onOpen} /> : null}
     </div>
   )
 })
