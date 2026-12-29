@@ -57,7 +57,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 - **Center.** The map, and tabs for files, for the settings and for each theme that you edit. The button on a tab or the Delete key closes it. Drag a tab to move it, or press Ctrl+Shift with the left or right arrow key.
 - **Settings.** Every change counts at once and is remembered. The search looks through all sections. **Appearance** also has the code font, the text size, which changes the whole window, and a button that gives the panels of the open project their first sizes. The list of fonts has only the ones that this computer has.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file in a tab, in the version of that run. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Threads** lists the threads of the project.
-- **Bottom panel.** Your terminals, the console and the problems.
+- **Bottom panel.** Your terminals, the tests of the project, the console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
 - **Sizes.** Drag the edge between two panels. A double-click on it, or Enter, brings back the default size. Arrow keys move it, and Home and End go to the limits. A panel that you drag far below its smallest size closes, and its button brings it back at its last size. Carbonide remembers this for each project. In a small window the panels give way before the center does, without changing the saved sizes.
 
@@ -131,6 +131,20 @@ A terminal runs your own shell in the project folder. The list at the right of t
 - **Limits.** A terminal keeps the last 10,000 lines. The output is not saved to disk.
 
 The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so a package of the app must have it in `node_modules`, outside of an asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
+
+### Tests
+
+**Run tests** in the **Tests** tab of the bottom panel runs the `test` script in the `package.json` of the project, with the package manager of the project and your own shell. Nothing else starts it.
+
+- **Results.** For Vitest and Jest, the tab lists the tests by file. Choose a failure to open its file at the line. Carbonide adds arguments to the script that make the runner also write its results to a temporary file, and these replace the reporters in a Vitest configuration for that run. This works when the runner is the last command of the script, as in `tsc && vitest run`. For any other script, such as `vitest run && eslint .` or `npm run test:unit`, the tab shows the output and whether the script passed.
+- **Name of the tab.** It shows how many tests there are, and in red how many failed.
+- **Changed files.** The tab says when files changed since the run started. The tests can have written these files themselves.
+- **Stop.** It ends the script with everything it started. What the script leaves running when it ends by itself is ended too. Closing the project, reloading the window and quitting end the tests without a question.
+- **Chat.** **Add to chat** attaches a failure to your message. Agents get nothing of the tests without it.
+- **Secrets.** API keys that Carbonide uses for agents or thread titles are not in the environment of the tests.
+- **Limits.** The tab keeps the last 200,000 characters of the output, and lists up to 10,000 tests.
+
+`src/main/tests.ts` runs the script, `src/main/test-script.ts` finds the runner, `src/main/test-report.ts` reads the results, and `src/renderer/src/tests` is the tab.
 
 ### Chat
 
