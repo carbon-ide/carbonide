@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -466,8 +467,8 @@ export function StartScreen({
       }),
     [api]
   )
-  // The first focus comes from autoFocus. An effect runs later, and the field would be on the screen without the focus.
-  useEffect(() => {
+  // Before the screen is painted, so the field is never on screen without the focus.
+  useLayoutEffect(() => {
     if (takesFocus) {
       input.current?.focus()
     }
@@ -608,7 +609,6 @@ export function StartScreen({
           <div className="start-composer__body">
             <textarea
               ref={input}
-              autoFocus={takesFocus}
               className="start-composer__input"
               aria-labelledby={headingId}
               placeholder="Describe a new Next.js app, or open one below"

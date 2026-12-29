@@ -177,7 +177,7 @@ function systemProgram(...path: string[]): string {
  * Every running process, or only those with the numbers in `pids`. `late` when the time was too short for the list, or
  * null when nothing can be listed.
  */
-function listProcesses(
+export function listProcesses(
   tags: string[],
   timeoutMs: number,
   pids?: number[]

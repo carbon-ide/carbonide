@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react'
 import { fontStack } from '../../shared/appearance'
 import {
   colorVariable,
@@ -35,6 +36,19 @@ export function applyTheme(theme: Theme, root: HTMLElement = document.documentEl
 /** The themes that this window shows for a while in place of the chosen one. A preview covers the theme that is edited. */
 const worn: { preview: string | null; edited: string | null } = { preview: null, edited: null }
 let latest: ThemeState | null = null
+/** The theme on screen. It is a new object each time the colors or the font were set. */
+let onScreen: Theme | null = null
+const watchers = new Set<() => void>()
+
+function watch(watcher: () => void): () => void {
+  watchers.add(watcher)
+  return () => watchers.delete(watcher)
+}
+
+/** The theme on screen, for what CSS cannot color. `chosen` stands in for it before `startTheme`. */
+export function useShownTheme(chosen: Theme): Theme {
+  return useSyncExternalStore(watch, () => onScreen) ?? chosen
+}
 
 function show(): void {
   if (!latest) {
@@ -44,7 +58,9 @@ function show(): void {
   const find = (id: string | null): Theme | undefined => themes.find((theme) => theme.id === id)
   // The frames look at the theme again when `applyTheme` marks the page, so the font comes first.
   document.documentElement.style.setProperty('--font-ui', fontStack(font))
-  applyTheme(find(worn.preview) ?? find(worn.edited) ?? active)
+  onScreen = { ...(find(worn.preview) ?? find(worn.edited) ?? active) }
+  applyTheme(onScreen)
+  watchers.forEach((watcher) => watcher())
 }
 
 /** Shows a theme in the whole window without choosing it, until it is called with null. */
@@ -69,6 +85,6 @@ export function startTheme(api: ThemeApi | undefined): () => void {
   take(api.current())
   return () => {
     stop()
-    latest = null
+    latest = onScreen = null
   }
 }

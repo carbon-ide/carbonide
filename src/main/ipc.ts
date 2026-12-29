@@ -55,6 +55,7 @@ import {
   type SkillsResult
 } from '../shared/skills'
 import type { CloneProgress } from '../shared/start'
+import { readTerminalPreferences } from '../shared/terminal'
 import { parseThemeSettings } from '../shared/themes'
 import { isThreadsChange, type ThreadTitleResult, type ThreadsLoad, type ThreadsSaved } from '../shared/threads'
 import { isWorkspaceCall, type WorkspaceResult } from '../shared/workspace'
@@ -66,6 +67,8 @@ import { recentProjects, type NewFolderResult, type NewProjects } from './new-pr
 import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
+import { mayCloseTerminals } from './terminal-ipc'
+import type { Terminals } from './terminals'
 import { registerThemeIpc } from './theme-ipc'
 import type { Themes } from './themes'
 import { requestThreadTitle } from './thread-title'
@@ -80,6 +83,8 @@ export type IpcContext = {
   onUnsavedTheme: (unsaved: boolean) => void
   getWindow: () => BrowserWindow | null
   mcp: McpStore
+  /** They belong to the open project, so they close with it. */
+  terminals: Pick<Terminals, 'root' | 'running' | 'hold' | 'closeAll'>
   newProjects: NewProjects
 }
 
@@ -127,22 +132,55 @@ export async function openProjectPath(
   return result
 }
 
+const TERMINAL_WAITS = 'The folder can still open, so a terminal keeps what you type until the host answers.'
+
 async function askHostToOpen(context: IpcContext, path: string): Promise<ProjectOpenResult> {
   lastRequested += 1
   const request = lastRequested
+  const { terminals } = context
   const remember = (root: string): void => {
     lastOpened = Math.max(lastOpened, request)
     rememberProject(context, root)
   }
+  const terminalRoot = terminals.root()
+  // The answer only covers what runs now, so nothing new may start until the project has changed or stays. That also
+  // goes for a terminal that is opened in the meantime.
+  const release = terminals.hold(path)
+  let late: Promise<string | null> | undefined
   try {
-    const result = await context.host.openProject(path, remember)
+    if (terminalRoot !== null && terminalRoot !== path) {
+      if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
+        return { ok: false, canceled: true }
+      }
+    }
+    const result = await context.host.openProject(path, (answer) => {
+      late = answer
+    })
     if (!result.ok) {
       return fail(result.error)
     }
     remember(result.root)
+    // Not before the project is open, because a folder that is refused leaves the earlier project open.
+    await terminals.closeAll(result.root)
     return { ok: true, root: result.root, folder: result.folder }
   } catch (error) {
-    return fail(error instanceof Error ? error.message : 'The host could not open that folder.')
+    const reason = error instanceof Error ? error.message : 'The host could not open that folder.'
+    return fail(late && terminalRoot !== path ? `${reason}. ${TERMINAL_WAITS}` : reason)
+  } finally {
+    if (late) {
+      // The project can still change, and the answer does not cover a program that starts until then.
+      void late
+        .then(async (root) => {
+          if (root !== null) {
+            remember(root)
+            await terminals.closeAll(root)
+          }
+        })
+        .finally(release)
+        .catch((error: unknown) => console.error(error))
+    } else {
+      release()
+    }
   }
 }
 
@@ -183,23 +221,32 @@ export function registerIpc(context: IpcContext): void {
   })
 
   ipcMain.handle(IPC_CHANNELS.projectClose, async (): Promise<ProjectCloseResult> => {
+    const { terminals } = context
+    // The answer only covers what runs now, so nothing new may start until the project has closed or stays.
+    const release = terminals.hold()
+    let warning: string | undefined
     try {
+      if (!(await mayCloseTerminals(terminals, context.getWindow(), 'the project'))) {
+        return { ok: false, canceled: true }
+      }
       await context.host.closeProject()
+      // Not after the terminals, which can take seconds to end. A project that opens in the meantime must be saved last.
+      try {
+        updateSettings(context.userDataDir, { lastProjectPath: null })
+      } catch (error) {
+        // The host already closed the project, so this is not a failed close.
+        const reason = error instanceof Error ? error.message : 'The settings could not be written.'
+        warning = `The project was closed, but this could not be saved, so the next launch may open it again. ${reason}`
+      }
+      // Not before the project is closed, because it stays open when the host fails.
+      await terminals.closeAll()
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'The host did not answer.'
-      return { ok: false, error: `The project could not be closed. ${reason}` }
+      return { ok: false, canceled: false, error: `The project could not be closed. ${reason}` }
+    } finally {
+      release()
     }
-    try {
-      updateSettings(context.userDataDir, { lastProjectPath: null })
-    } catch (error) {
-      // The host already closed the project, so this is not a failed close.
-      const reason = error instanceof Error ? error.message : 'The settings could not be written.'
-      return {
-        ok: true,
-        warning: `The project was closed, but this could not be saved, so the next launch may open it again. ${reason}`
-      }
-    }
-    return { ok: true }
+    return warning === undefined ? { ok: true } : { ok: true, warning }
   })
 
   ipcMain.handle(IPC_CHANNELS.startRecents, () => recentProjects(context.userDataDir))
@@ -428,6 +475,7 @@ export function registerIpc(context: IpcContext): void {
     nextPatch.theme = parseThemeSettings(theme)
     nextPatch.appearance = parseAppearance(raw.appearance)
     nextPatch.composer = parseChatSettings(raw.composer)
+    nextPatch.terminal = readTerminalPreferences(raw.terminal)
     // Something damaged must not reset what is saved.
     if (chat && typeof chat === 'object' && !Array.isArray(chat)) {
       nextPatch.chat = parseChatPreferences(chat)
@@ -895,9 +943,13 @@ export async function restoreLastProject(context: IpcContext): Promise<Carbonide
   const settings = readSettings(context.userDataDir)
   if (settings.lastProjectPath) {
     try {
-      const opened = await context.host.openProject(settings.lastProjectPath, (root) =>
-        rememberProject(context, root)
-      )
+      const opened = await context.host.openProject(settings.lastProjectPath, (late) => {
+        void late.then((root) => {
+          if (root !== null) {
+            rememberProject(context, root)
+          }
+        })
+      })
       if (!opened.ok) {
         const latest = readSettings(context.userDataDir)
         if (

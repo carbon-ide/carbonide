@@ -1,7 +1,8 @@
 /// <reference types="node" />
+import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CARBONIDE_DARK, CARBONIDE_LIGHT, colorVariable, THEME_COLORS, type Theme } from '../../shared/themes'
-import { applyTheme, startTheme, wearTheme } from './theme'
+import { applyTheme, startTheme, useShownTheme, wearTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 
 const root = document.documentElement
@@ -88,6 +89,22 @@ describe('startTheme', () => {
     const stop = startTheme(api)
     emit(themeState({ font: 'Hack' }))
     expect(root.style.getPropertyValue('--font-ui')).toMatch(/^['"]?Hack['"]?, .*Spline Sans Mono/)
+    stop()
+  })
+
+  it('tells the terminal which theme is on screen, and each time the font changes', () => {
+    const themes = [...themeState().themes, KELP]
+    const { api, emit } = stubThemeApi(themeState({ active: CARBONIDE_DARK, themes }))
+    const { result } = renderHook(() => useShownTheme(CARBONIDE_LIGHT))
+    expect(result.current).toBe(CARBONIDE_LIGHT)
+    const stop = startTheme(api)
+    act(() => wearTheme('edited', 'kelp'))
+    expect(result.current).toEqual(KELP)
+    act(() => wearTheme('edited', null))
+    expect(result.current).toEqual(CARBONIDE_DARK)
+    const before = result.current
+    act(() => emit(themeState({ active: CARBONIDE_DARK, themes, font: 'Hack' })))
+    expect(result.current).not.toBe(before)
     stop()
   })
 

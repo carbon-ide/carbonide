@@ -70,6 +70,12 @@ import {
   isModelChoice
 } from './chat'
 import type { StartApi } from './start'
+import {
+  DEFAULT_TERMINAL_PREFERENCES,
+  readTerminalPreferences,
+  type TerminalApi,
+  type TerminalPreferences
+} from './terminal'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 import type { WorkspaceApi, WorkspaceCall, WorkspaceResult } from './workspace'
@@ -207,7 +213,17 @@ export const IPC_CHANNELS = {
   threadsLoad: 'carbonide:threads:load',
   threadsSave: 'carbonide:threads:save',
   threadsFlush: 'carbonide:threads:flush',
-  threadsTitle: 'carbonide:threads:title'
+  threadsTitle: 'carbonide:threads:title',
+  terminalOpen: 'carbonide:terminal:open',
+  terminalWrite: 'carbonide:terminal:write',
+  terminalWriteBinary: 'carbonide:terminal:write-binary',
+  terminalResize: 'carbonide:terminal:resize',
+  terminalShown: 'carbonide:terminal:shown',
+  terminalClose: 'carbonide:terminal:close',
+  terminalLink: 'carbonide:terminal:link',
+  terminalEvent: 'carbonide:terminal:event',
+  terminalScreenReader: 'carbonide:terminal:screen-reader',
+  terminalScreenReaderEvent: 'carbonide:terminal:screen-reader-changed'
 } as const
 
 export type HeartbeatPayload = {
@@ -231,7 +247,11 @@ export type ProjectOpenResult =
   | { ok: false; canceled: false; error: string }
 
 /** With a `warning`, the project is closed, but the next launch can open it again. */
-export type ProjectCloseResult = { ok: true; warning?: string } | { ok: false; error: string }
+export type ProjectCloseResult =
+  | { ok: true; warning?: string }
+  /** The person chose to keep what runs in the terminal. */
+  | { ok: false; canceled: true }
+  | { ok: false; canceled: false; error: string }
 
 export type ProjectChangedEvent = {
   root: string
@@ -305,6 +325,7 @@ export type CarbonideSettings = {
   windowBounds: WindowBounds | null
   chat: ChatPreferences
   chatView: ChatViewPreferences
+  terminal: TerminalPreferences
   diffView: DiffViewPreferences
   /**
    * The mode a new chat of a project starts in, by project path. It is kept here and not in the project, so a
@@ -337,6 +358,8 @@ export type SettingsPatch = {
   chat?: ChatPreferences
   /** Changes only the fields it has. */
   chatView?: Partial<ChatViewPreferences>
+  /** Changes only the fields it has. */
+  terminal?: Partial<TerminalPreferences>
   /** Changes only the fields it has. */
   diffView?: Partial<DiffViewPreferences>
   permissionMode?: { root: string } & SavedPermissionMode
@@ -441,6 +464,7 @@ export type CarbonideApi = {
   workspace: WorkspaceApi
   threads: ThreadsApi
   files: FilesApi
+  terminal: TerminalApi
   app: {
     about: () => Promise<void>
   }
@@ -606,6 +630,7 @@ export const DEFAULT_SETTINGS: CarbonideSettings = {
   windowBounds: null,
   chat: DEFAULT_CHAT_PREFERENCES,
   chatView: DEFAULT_CHAT_VIEW,
+  terminal: DEFAULT_TERMINAL_PREFERENCES,
   diffView: DEFAULT_DIFF_VIEW,
   permissionModes: {},
   delegateApprovals: {},
@@ -881,6 +906,7 @@ export function parseSettings(value: unknown): CarbonideSettings {
     windowBounds,
     chat: parseChatPreferences(raw.chat),
     chatView: { ...DEFAULT_CHAT_VIEW, ...readChatView(raw.chatView) },
+    terminal: { ...DEFAULT_TERMINAL_PREFERENCES, ...readTerminalPreferences(raw.terminal) },
     diffView: { ...DEFAULT_DIFF_VIEW, ...readDiffView(raw.diffView) },
     permissionModes: readPermissionModes(raw.permissionModes),
     delegateApprovals: readDelegateApprovals(raw.delegateApprovals),

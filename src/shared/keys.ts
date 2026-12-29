@@ -89,6 +89,7 @@ export const WINDOW_KEY_LABELS: Record<string, string> = {
   'Mod+N': 'New thread',
   'Mod+B': 'Show or hide the sidebar',
   'Mod+J': 'Show or hide the bottom panel',
+  'Ctrl+`': 'Show or hide the terminal',
   'Mod+Shift+B': 'Show or hide the chat'
 }
 

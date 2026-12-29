@@ -7,6 +7,7 @@ import { writeStash } from './draft'
 import { Galleries, shouldShowGalleries } from './Galleries'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
+import { stubTerminalApi } from './terminal/terminal.fixtures'
 import { stubThemeApi } from './theme.fixtures'
 import { fakeWorkspace, memoryStore } from './threads/rail.fixture'
 
@@ -68,6 +69,7 @@ function stubApi(): void {
     files: stubFilesApi(),
     workspace: fakeWorkspace(),
     threads: memoryStore(),
+    terminal: stubTerminalApi().api,
     app: {
       about: vi.fn()
     }
