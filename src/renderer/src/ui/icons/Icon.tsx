@@ -100,4 +100,5 @@ export const BranchIcon = lineIcon(
   'M6 3.5A1.5 1.5 0 1 1 3 3.5A1.5 1.5 0 1 1 6 3.5ZM6 12.5A1.5 1.5 0 1 1 3 12.5A1.5 1.5 0 1 1 6 12.5Z' +
     'M13 3.5A1.5 1.5 0 1 1 10 3.5A1.5 1.5 0 1 1 13 3.5ZM4.5 5V11M11.5 5V6A2 2 0 0 1 9.5 8H4.5'
 )
-export const CloseIcon = lineIcon('M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5', THIN_LINE_WIDTH)
+export const LockIcon = lineIcon('M4 7H12A1 1 0 0 1 13 8V13H3V8A1 1 0 0 1 4 7ZM5.5 7V5A2.5 2.5 0 0 1 10.5 5V7')
+export const CloseIcon =lineIcon('M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5', THIN_LINE_WIDTH)

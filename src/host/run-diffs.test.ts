@@ -37,6 +37,39 @@ function changesIn({ workspace, checkpoints }: ReturnType<typeof openCheckpoints
   return diff.ok ? diff.files.map(({ path, status }) => `${status} ${path}`) : [diff.error]
 }
 
+describe('the changes of one file since the run started', () => {
+  it.each(['a git project', 'a folder without git'])('are what Accept takes in %s', (kind) => {
+    const project = kind === 'a git project' ? initGitProject('one') : mkdtempSync(join(tmpdir(), 'carbonide-plain-'))
+    writeFileSync(join(project, 'mine.txt'), 'mine\nstays\n')
+    writeFileSync(join(project, 'gone.txt'), 'x\n')
+    const { cwd, workspace, checkpoints } = openCheckpoints(project)
+    writeFileSync(join(cwd, 'mine.txt'), 'theirs\nstays\n')
+    rmSync(join(cwd, 'gone.txt'))
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
+    writeFileSync(join(cwd, 'empty.txt'), '')
+    const diff = (path: string) => readDiff(workspace(), checkpoints, { type: 'run', path })
+    // What the user had not committed is not a change of the run.
+    const patch = '@@ -1,2 +1,2 @@\n-mine\n+theirs\n stays'
+    expect(diff('mine.txt')).toEqual({
+      ok: true,
+      files: [{ path: 'mine.txt', status: 'edited', added: 1, removed: 1, patch, note: null }]
+    })
+    expect(diff('gone.txt')).toMatchObject({ files: [{ status: 'deleted', removed: 1 }] })
+    expect(diff('new.txt')).toMatchObject({ files: [{ status: 'added', added: 1 }] })
+    expect(diff('empty.txt')).toMatchObject({ files: [{ status: 'added', note: 'An empty file.' }] })
+    expect(diff('never.txt')).toEqual({ ok: true, files: [] })
+  })
+
+  it('never come from outside the project', () => {
+    const { workspace, checkpoints, runsDir } = openCheckpoints(initGitProject('one'))
+    writeFileSync(join(runsDir, 'secret.txt'), 'secret\n')
+    const depth = workspace().cwd.slice(runsDir.length + 1).split(/[\\/]/).length
+    const path = `${'../'.repeat(depth)}secret.txt`
+    expect(existsSync(join(workspace().cwd, path))).toBe(true)
+    expect(JSON.stringify(readDiff(workspace(), checkpoints, { type: 'run', path }))).not.toContain('+secret')
+  })
+})
+
 function commitFiles(project: string, files: Record<string, string>): void {
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(join(project, path, '..'), { recursive: true })

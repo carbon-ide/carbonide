@@ -4,10 +4,9 @@ import type { ChangedLines } from '../../shared/agent-runs'
 import type { AgentRunSnapshot } from '../../shared/ipc'
 import { LineCounts } from './ChatSteps'
 import { CommentForm } from './CommentForm'
+import { keptForBackups as isKeptForBackups, keptForRefs as isKeptForRefs, runChoices, type RunAction } from './runRules'
 import { Button, IconButton } from './ui'
 import { ChatIcon } from './ui/icons/Icon'
-
-export type RunAction = 'stop' | 'accept' | 'discard'
 
 /** What the host answered to an action on a run. The run is kept to name it while its review is not on screen. */
 export type RunMessage = { run: AgentRunSnapshot; text: string }
@@ -90,9 +89,9 @@ export function RunReview({
   /** The changed file that the user is commenting on. */
   const [commenting, setCommenting] = useState<string | null>(null)
   const copyQuestion = run.copyKept ? question : undefined
-  const keptForBackups = run.settled === 'accepted' && run.backups.length > 0 && !run.copyKept
-  /** Only the message about the refs is left of the run. */
-  const keptForRefs = run.settled !== null && run.refsKept === true && !run.copyLeft && !keptForBackups
+  const keptForBackups = isKeptForBackups(run)
+  const keptForRefs = isKeptForRefs(run)
+  const choices = runChoices(run, canAccept)
   /** Nothing about this run needs an explanation, so where it works stays folded away. */
   const usual = !run.settled && !run.warning && !run.acceptUnreadable && !run.projectMissing && canAccept
   const about = (
@@ -200,25 +199,25 @@ export function RunReview({
           </Button>
         ) : null}
         <span className="product-shell__run-decide">
-          {!run.settled && run.status === 'running' ? (
+          {choices.stop ? (
             <Button kind="secondary" size="small" disabled={busy} onClick={() => onAction('stop')}>
               Stop
             </Button>
           ) : null}
           <Button
             // Remove copy deletes edits for good that were not accepted.
-            kind={run.settled && !keptForBackups && !keptForRefs ? 'danger' : 'secondary'}
+            kind={choices.end === 'Remove copy' ? 'danger' : 'secondary'}
             size="small"
             disabled={busy}
             onClick={() => onAction('discard', copyQuestion !== undefined)}
           >
-            {keptForBackups || keptForRefs ? 'Dismiss' : run.settled ? 'Remove copy' : 'Discard'}
+            {choices.end}
           </Button>
-          {run.settled || run.status === 'running' || run.acceptUnreadable || !canAccept ? null : (
+          {choices.accept ? (
             <Button kind="primary" size="small" disabled={busy} onClick={() => onAction('accept')}>
               Accept
             </Button>
-          )}
+          ) : null}
         </span>
       </div>
     </section>

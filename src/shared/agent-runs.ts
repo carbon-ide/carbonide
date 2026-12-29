@@ -58,6 +58,8 @@ export type AgentRunSnapshot = {
   status: AgentRunStatus
   changed: string[]
   changes: AgentRunChange[]
+  /** Another one for each review of the edits, also when the list of changes stays the same. */
+  reviewId?: string
   canonicalRoot: string
   settled: 'accepted' | 'discarded' | null
   /** The run is finished, but its isolated copy is still there. */
@@ -131,6 +133,7 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
         (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted') &&
         (change.lines === undefined || isChangedLines(change.lines))
     ) &&
+    (run.reviewId === undefined || typeof run.reviewId === 'string') &&
     typeof run.canonicalRoot === 'string' &&
     run.canonicalRoot.length > 0 &&
     (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded') &&
