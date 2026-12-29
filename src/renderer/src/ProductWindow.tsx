@@ -585,13 +585,16 @@ export function ProductWindow(): ReactElement {
         pushLine(result.error)
         return
       }
-      setError(null)
+      setError(result.warning ?? null)
       showProject(null)
       setHadProject(false)
       setProjectFolder(null)
       setBranch(null)
       setTab(MAP_TAB)
       pushLine(`Closed ${root ?? 'the lost project'}`)
+      if (result.warning) {
+        pushLine(result.warning)
+      }
       await refreshProject()
     } finally {
       closingProject.current = false

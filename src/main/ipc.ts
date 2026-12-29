@@ -190,8 +190,13 @@ export function registerIpc(context: IpcContext): void {
     }
     try {
       updateSettings(context.userDataDir, { lastProjectPath: null })
-    } catch {
-      // The host already closed the project. A settings write failure is separate.
+    } catch (error) {
+      // The host already closed the project, so this is not a failed close.
+      const reason = error instanceof Error ? error.message : 'The settings could not be written.'
+      return {
+        ok: true,
+        warning: `The project was closed, but this could not be saved, so the next launch may open it again. ${reason}`
+      }
     }
     return { ok: true }
   })

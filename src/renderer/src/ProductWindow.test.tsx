@@ -1766,6 +1766,17 @@ describe('ProductWindow', () => {
       expect(screen.getByLabelText('Message')).toBeEnabled()
     })
 
+    it('shows the start screen with a warning when the close could not be saved', async () => {
+      const { user } = await openWindow()
+      const warning = 'The project was closed, but this could not be saved.'
+      window.carbonide.project.get = vi.fn().mockResolvedValue({ root: null })
+      window.carbonide.project.close = vi.fn().mockResolvedValue({ ok: true, warning })
+      await choose(user, 'File', 'Close project')
+      expect(await screen.findByRole('heading', { name: 'What do you want to build?' })).toBeVisible()
+      expect(screen.getByRole('alert')).toHaveTextContent(warning)
+      expect(screen.getByText('No project open')).toBeInTheDocument()
+    })
+
     it('leaves the keyboard to an open dialog', async () => {
       const { user } = await openWindow()
       await openDialog(user)

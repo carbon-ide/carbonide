@@ -26,7 +26,7 @@ import { DEFAULT_CHAT_PREFERENCES, type ThreadsChange, type ThreadsLoad } from '
 import { layoutRootAllowed, openProjectPath, registerIpc, type IpcContext } from './ipc'
 import { testStore } from './mcp.fixtures'
 import { createNewProjects } from './new-projects'
-import { readSettings, rememberOpenedProject } from './persist'
+import { readSettings, rememberOpenedProject, settingsPath } from './persist'
 import { createThemeFiles } from './theme-files'
 import { themesFolder } from './themes'
 
@@ -1218,6 +1218,19 @@ describe('closing the project', () => {
       ok: false,
       error: 'The project could not be closed. Host process exited'
     })
+    expect(await nextLaunch()).toEqual([root])
+  })
+
+  it('warns that the next launch may open the closed project when the settings cannot be saved', async () => {
+    const { dir, root, context, nextLaunch, call } = await openTwo()
+    context.host.closeProject = vi.fn(async () => undefined)
+    // A folder in the place of the temporary file fails the write, and leaves the saved settings readable.
+    mkdirSync(`${settingsPath(dir)}.${process.pid}.tmp`)
+    expect(await call(IPC_CHANNELS.projectClose)).toEqual({
+      ok: true,
+      warning: expect.stringContaining('The project was closed, but this could not be saved')
+    })
+    expect(context.host.closeProject).toHaveBeenCalledOnce()
     expect(await nextLaunch()).toEqual([root])
   })
 })
