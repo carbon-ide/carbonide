@@ -563,6 +563,31 @@ describe('marking briefs', () => {
     host.discard(id)
   })
 
+  it('names files of another repository in a submodule', async () => {
+    const library = makeProject({ 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject()
+    commitAll(root)
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'libs/ui')
+    commitAll(root)
+    put(root, 'libs/ui/new.ts', 'export const fresh = 1\n')
+    put(root, 'libs/ui/vendor/lib/index.ts', 'export const lib = 1\n')
+    commitAll(join(root, 'libs/ui/vendor/lib'))
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/ui/new.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/vendor/lib/index.ts'])
+
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { id, cwd } = started.run
+    const copied = ['libs/ui/vendor/lib/index.ts', 'libs/ui/new.ts'].map((path) => existsSync(join(cwd, path)))
+    expect(copied).toEqual([false, true])
+    host.discard(id)
+  })
+
   it('names ignored files in a folder of the repository, but not when git ignores the whole project', async () => {
     const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
     put(top, '.gitignore', 'next-env.d.ts\nsandbox/\n')

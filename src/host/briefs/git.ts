@@ -365,8 +365,8 @@ export async function gitIgnoredPaths(root: string, paths: readonly string[]): P
 }
 
 /**
- * The paths in other git repositories inside this one that are not submodules, such as a cloned library. Git never lists
- * their files, so a worktree does not get them. Null when git could not tell.
+ * The paths in other git repositories inside this one or its submodules that are not submodules themselves, such as a
+ * cloned library. Git never lists their files, so a worktree does not get them. Null when git could not tell.
  */
 export async function gitNestedPaths(root: string, paths: readonly string[]): Promise<string[] | null> {
   const folders = new Set<string>()
@@ -385,8 +385,23 @@ export async function gitNestedPaths(root: string, paths: readonly string[]): Pr
   if (code !== 0) {
     return null
   }
-  const nested = output.toString('utf8').split('\0').filter((entry) => entry.endsWith('/'))
-  return paths.filter((path) => nested.some((folder) => path.startsWith(folder)))
+  const others = output.toString('utf8').split('\0').filter((entry) => entry.endsWith('/'))
+  const nested = paths.filter((path) => others.some((folder) => path.startsWith(folder)))
+  // Git does not look inside submodules here, so each one is asked itself.
+  const submodules = await submodulePaths(root)
+  if (!submodules) {
+    return null
+  }
+  for (const submodule of submodules.filter((folder) => checkouts.includes(folder))) {
+    const prefix = `${submodule}/`
+    const files = paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))
+    const inside = await gitNestedPaths(join(root, submodule), files)
+    if (!inside) {
+      return null
+    }
+    nested.push(...inside.map((path) => `${prefix}${path}`))
+  }
+  return nested
 }
 
 /** Whether a `.gitignore` that counts here can be missing on disk. Null when git could not tell. */
