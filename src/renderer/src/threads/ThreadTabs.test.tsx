@@ -205,4 +205,20 @@ describe('the thread tabs', () => {
     expect(button('Copy thread reference')).toBeInTheDocument()
     expect(screen.getByRole('combobox', { name: 'Tool calls' })).toBeInTheDocument()
   })
+
+  it('keep the tools in reach when the project closes and the thread can only be read', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { tools: false })
+    await finished(rail, 'Alpha')
+    await rail.open(null)
+    expect(names()).toEqual(['Alpha'])
+    expect(screen.queryByRole('button', { name: 'New thread tab' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Thread history' })).not.toBeInTheDocument()
+
+    await rail.user.click(button('Thread tools'))
+    expect(button('Previous turn')).toBeInTheDocument()
+    expect(button('Usage')).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Tool calls' })).toBeInTheDocument()
+    await rail.user.click(button('Thread tools'))
+    expect(screen.queryByRole('button', { name: 'Usage' })).not.toBeInTheDocument()
+  })
 })

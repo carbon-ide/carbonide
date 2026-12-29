@@ -132,27 +132,30 @@ export function ThreadTabs({
           }
         })}
       />
-      {manager ? (
-        <div className="thread-tabs__buttons">
-          <IconButton label="New thread tab" title="New thread" onClick={() => manager.newThread()}>
-            <PlusIcon size={16} />
-          </IconButton>
-          <span ref={historyButton}>
-            <IconButton
-              label="Thread history"
-              title="Thread history"
-              aria-expanded={historyOpen}
-              aria-controls={historyOpen ? historyId : undefined}
-              onClick={() => setHistoryOpen((open) => !open)}
-            >
-              <ClockIcon size={16} />
+      <div className="thread-tabs__buttons">
+        {manager ? (
+          <>
+            <IconButton label="New thread tab" title="New thread" onClick={() => manager.newThread()}>
+              <PlusIcon size={16} />
             </IconButton>
-          </span>
-          <IconButton label="Thread tools" title="Thread tools" aria-expanded={toolsOpen} onClick={onToggleTools}>
-            <MoreIcon size={16} />
-          </IconButton>
-        </div>
-      ) : null}
+            <span ref={historyButton}>
+              <IconButton
+                label="Thread history"
+                title="Thread history"
+                aria-expanded={historyOpen}
+                aria-controls={historyOpen ? historyId : undefined}
+                onClick={() => setHistoryOpen((open) => !open)}
+              >
+                <ClockIcon size={16} />
+              </IconButton>
+            </span>
+          </>
+        ) : null}
+        {/* The tools only change how the thread is shown, so they also work while it can only be read. */}
+        <IconButton label="Thread tools" title="Thread tools" aria-expanded={toolsOpen} onClick={onToggleTools}>
+          <MoreIcon size={16} />
+        </IconButton>
+      </div>
       {manager && historyOpen ? (
         <div id={historyId} className="thread-tabs__history">
           <ThreadHistory
