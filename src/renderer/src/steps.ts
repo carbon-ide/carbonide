@@ -129,15 +129,23 @@ const COLORS = /\u001b\[[\d;]*m/g
 /** Vitest and Jest count a file that did not load only here, and Vitest an error outside of the tests. */
 const OTHER_FAILURES = /^\s*(?:Test (?:Files|Suites):?\s.*\b[1-9]\d* failed\b|Errors\s+[1-9]\d* errors?\b)/
 
+/**
+ * The counts in the last line of Vitest, Jest or pytest. An output can have a very long line, so the words are looked
+ * for on their own: one pattern for all of it would take quadratic time.
+ */
+function testSummary(line: string): string | null {
+  const counts = /^\s*Tests:?\s+(\S.*)$/.exec(line)?.[1]
+  if (counts !== undefined && /\b(?:passed|failed)\b/.test(counts)) {
+    return counts
+  }
+  const pytest = /^=+ (.*) in [\d.:]/.exec(line)?.[1]
+  return pytest !== undefined && /\b(?:passed|failed|errors?)\b/.test(pytest) ? pytest : null
+}
+
 /** The last line of Vitest, Jest and pytest. Several of them are several runs, and no one of them says it all. */
 function testResult(output: string): string | null {
   const lines = output.replace(COLORS, '').split('\n')
-  const summaries = lines.flatMap(
-    (line) =>
-      /^\s*Tests:?\s+(.*\b(?:passed|failed)\b.*)$/.exec(line)?.[1] ??
-      /^=+ (.*\b(?:passed|failed|errors?)\b.*) in [\d.:]+/.exec(line)?.[1] ??
-      []
-  )
+  const summaries = lines.flatMap((line) => testSummary(line) ?? [])
   const [summary] = summaries
   if (summary === undefined || summaries.length > 1) {
     return null

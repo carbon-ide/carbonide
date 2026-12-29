@@ -70,6 +70,15 @@ describe('a step of the agent', () => {
     expect(stepOf(call({ target: 'npm test', output })).result).toBe(result)
   })
 
+  it.each([
+    ['spaces after Tests', `Tests${' '.repeat(90_000)}`],
+    ['counts without a time', `= ${'passed '.repeat(12_000)}`]
+  ])('reads a very long line of %s without a stall', (_, output) => {
+    const start = performance.now()
+    expect(stepOf(call({ target: 'npm test', output })).result).toBeNull()
+    expect(performance.now() - start).toBeLessThan(500)
+  })
+
   it('takes no result from the end of an output that came in parts', () => {
     const summary = '\nTests  12 passed (12)'
     const result = (length: number) =>
