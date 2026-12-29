@@ -339,12 +339,13 @@ function shortName(ref: string): string {
 
 /**
  * The branches to choose from, each with its full name. A local branch and one of a remote can have the same short name,
- * and both keep their full one then.
+ * and both keep their full one then. So does a branch whose short name looks like the full name of another one.
  */
 function listBases(run: RunWorkspace): Map<string, string> {
   const refs = baseRefs(run)
-  const isShared = (ref: string): boolean => refs.some((other) => other !== ref && shortName(other) === shortName(ref))
-  return new Map(refs.map((ref) => [isShared(ref) ? ref : shortName(ref), ref]))
+  const isUnclear = (ref: string): boolean =>
+    shortName(ref).startsWith('refs/') || refs.some((other) => other !== ref && shortName(other) === shortName(ref))
+  return new Map(refs.map((ref) => [isUnclear(ref) ? ref : shortName(ref), ref]))
 }
 
 function defaultBase(run: RunWorkspace, bases: Map<string, string>): string | null {

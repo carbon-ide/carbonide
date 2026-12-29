@@ -214,6 +214,12 @@ describe('the changes since a commit', () => {
     expect(changesIn(opened, { type: 'branch', base: names[0] })).toEqual([])
     expect(changesIn(opened, { type: 'branch', base: names[1] })).toEqual(['added later.txt'])
     expect(changesIn(opened, { type: 'branch' })).toEqual(['added later.txt'])
+
+    // The short name of this branch is the full name of another one.
+    git(project, ['update-ref', 'refs/heads/refs/heads/origin/main', 'HEAD^'])
+    const more = readHistory(opened.workspace())
+    expect(more).toMatchObject({ bases: expect.arrayContaining([...names, 'refs/heads/refs/heads/origin/main']) })
+    expect(changesIn(opened, { type: 'branch', base: names[0] })).toEqual([])
   })
 
   it('have the files where only the newline at the end changed', () => {
