@@ -267,8 +267,9 @@ export function createCodexPrompts(options: {
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : refusal }),
         {
           endsTurn: refusal === 'cancel',
+          // Without the folder it cannot be always allowed, as a later request could run in another one.
           ...(!host && params.command
-            ? { subject: { kind: 'command', text: params.command, rest } }
+            ? { subject: { kind: 'command', text: params.command, rest, ...(params.cwd ? {} : { cut: true }) } }
             : {})
         }
       )

@@ -173,7 +173,7 @@ describe('createCodexPrompts', () => {
     }
     const command = 'npm test\nrm a.ts'
     prompts.receive(1, 'item/commandExecution/requestApproval', { command, reason: 'Run the tests' })
-    expect(subject()).toEqual({ kind: 'command', text: command, rest: 'Run the tests' })
+    expect(subject()).toEqual({ kind: 'command', text: command, rest: 'Run the tests', cut: true })
     expect(events.at(-1)).toMatchObject({ detail: `${command}\nRun the tests` })
     prompts.receive(2, 'item/commandExecution/requestApproval', { reason: 'Run the tests' })
     expect(subject()).toBeUndefined()
@@ -207,6 +207,15 @@ describe('createCodexPrompts', () => {
     const [first, other, again] = events.map((event) => (event.type === 'permission' ? event.detail : null))
     expect(other).not.toBe(first)
     expect(again).toBe(first)
+  })
+
+  it.each([undefined, null, ''])('does not let a command be remembered when its folder is %j', (cwd) => {
+    const { events, prompts } = setup()
+    const request = { command: 'rm -rf dist', reason: 'Clean' }
+    prompts.receive(1, 'item/commandExecution/requestApproval', { ...request, cwd })
+    expect(events.at(-1)).toMatchObject({ subject: { kind: 'command', text: 'rm -rf dist', cut: true } })
+    prompts.receive(2, 'item/commandExecution/requestApproval', { ...request, cwd: '/w' })
+    expect(events.at(-1)).not.toHaveProperty('subject.cut')
   })
 
   it('shows the extra access of a command and tells it apart from the same command without it', () => {
