@@ -538,8 +538,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   const resumedAtReset = new Set<string>()
   /** The last turn of each thread. */
   const turns = new Map<string, Turn>()
-  /** The requests that need no new answer in a thread, by their key. They are not saved. */
-  const alwaysAllowed = new Map<string, Set<string>>()
+  /** The keys of the requests that need no new answer in a thread, and the mode that they hold for. They are not saved. */
+  const alwaysAllowed = new Map<string, { mode: PermissionMode; keys: Set<string> }>()
   /** The threads that go back to an earlier message right now. They cannot send until the host is done. */
   const rewinding = new Set<string>()
   /**
@@ -1643,13 +1643,20 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
   }
 
+  /** What is always allowed in the current mode of the thread. The mode of a child can also change with its parent. */
+  function allowedKeys(thread: Thread): Set<string> | undefined {
+    const allowed = alwaysAllowed.get(thread.id)
+    return allowed?.mode === wantedMode(thread) ? allowed.keys : undefined
+  }
+
   /** The user chose Always allow for this request before. */
   function isAllowed(id: string, ask: PermissionAsk): boolean {
     if (ask.delegate) {
       return options.delegatesAllowed()
     }
+    const thread = find(id)
     const key = permissionKey(ask)
-    return key !== null && alwaysAllowed.get(id)?.has(key) === true
+    return thread !== undefined && key !== null && allowedKeys(thread)?.has(key) === true
   }
 
   /** The host picked the provider of a turn for which nobody chose one. */
@@ -2409,8 +2416,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       return thread && modeLimit(thread)
     },
     setMode: (id: string, value: PermissionMode) => {
-      // The user decides anew what the agent may do.
+      // The user decides anew what the agent may do. The mode also limits the child threads.
       alwaysAllowed.delete(id)
+      childrenOf(id).forEach((child) => alwaysAllowed.delete(child.id))
       update(id, (thread) => ({ ...thread, mode: { value, folder: options.folder() } }))
     },
     /** Takes what the model picker shows, so the agent and the mode of the open thread belong to it. */
@@ -2549,11 +2557,12 @@ export function createThreadManager(options: ThreadManagerOptions) {
 
     /** Allows this request and the very same one later in the thread, also when that already waits. */
     alwaysAllow: (id: string, ask: PermissionAsk): void => {
+      const thread = find(id)
       const key = permissionKey(ask)
-      if (key === null) {
+      if (!thread || key === null) {
         return
       }
-      alwaysAllowed.set(id, new Set(alwaysAllowed.get(id)).add(key))
+      alwaysAllowed.set(id, { mode: wantedMode(thread), keys: new Set(allowedKeys(thread)).add(key) })
       for (const waiting of state.live[id]?.asks ?? []) {
         if (waiting.type === 'permission' && permissionKey(waiting) === key) {
           manager.answer(id, waiting, { decision: 'allow' })

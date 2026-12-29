@@ -2674,6 +2674,37 @@ describe('child threads', () => {
     expect(api.answer).toHaveBeenCalledTimes(3)
   })
 
+  it.each<[string, (manager: ThreadManager, parent: string) => void]>([
+    ['gets a stricter mode', (manager, parent) => manager.setMode(parent, 'supervised')],
+    [
+      'gets another mode and then the old one',
+      (manager, parent) => {
+        manager.setMode(parent, 'supervised')
+        manager.setMode(parent, 'full-access')
+      }
+    ],
+    [
+      'gets an agent without its mode',
+      (manager) => {
+        const codex: ChatAgent = { ...CLAUDE, provider: 'codex', label: 'Codex', permissionModes: ['supervised'] }
+        manager.follow({ provider: 'codex', agents: [CLAUDE, codex] })
+      }
+    ]
+  ])('asks again in a child when its parent %s', async (_, change) => {
+    const { manager, delegate, emit, status, talk } = await setup({ defaultMode: 'full-access' })
+    const subject = { kind: 'command' as const, text: 'npm test', rest: '' }
+    const request = { type: 'permission' as const, sessionId: 's', tool: 'Bash', detail: 'npm test', subject }
+    const parent = await talk('Build it', null)
+    const child = delegate(parent, { provider: 'claude', permissionMode: 'full-access' })
+    manager.alwaysAllow(child, { ...request, requestId: 'a' })
+    emit(child, { ...request, requestId: 'b' })
+    expect(status(child)).toBe('working')
+
+    change(manager, parent)
+    emit(child, { ...request, requestId: 'c' })
+    expect(status(child)).toBe('approval')
+  })
+
   it('asks the user when the remembered answer does not arrive', async () => {
     const { api, delegates, emit, status, talk } = await setup()
     delegates.allowed = true
