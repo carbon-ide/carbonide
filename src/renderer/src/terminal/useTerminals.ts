@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
 import type { Theme } from '../../../shared/themes'
-import { isInTerminal } from './keys'
+import { isInTerminal, mayTakeKeyboard } from './keys'
 import { createScreen, type FindResult, type TerminalScreen } from './screen'
 
 export type TerminalEntry = {
@@ -273,17 +273,23 @@ export function useTerminals(
 
   const end = useCallback(
     (id: string, force: boolean): void => {
-      if (current.current.find((entry) => entry.id === id)?.ended != null) {
+      const removeAndFocus = (): void => {
+        // Programs can take seconds to end, and the person can be typing somewhere else by then.
+        const mayFocus = mayTakeKeyboard(document.activeElement)
         remove(id)
-        askFocus()
+        if (mayFocus) {
+          askFocus()
+        }
+      }
+      if (current.current.find((entry) => entry.id === id)?.ended != null) {
+        removeAndFocus()
         return
       }
       terminal
         ?.close(id, force)
         .then((result) => {
           if (result.closed) {
-            remove(id)
-            askFocus()
+            removeAndFocus()
             if (result.left.length > 0) {
               notice(`These programs of a closed terminal could not be stopped: ${result.left.join(', ')}`)
             }

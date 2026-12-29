@@ -163,6 +163,36 @@ describe('terminal panel', () => {
     expect(notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('sudo'))
   })
 
+  it('leaves the keyboard where the person types when a slow close is done', async () => {
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    await add()
+    await add()
+    let closed: (result: { closed: true; left: string[] }) => void = () => undefined
+    const closeSlowly = async (name: string): Promise<void> => {
+      stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+      await user.click(screen.getByRole('button', { name }))
+      stub.api.close.mockReturnValueOnce(new Promise((resolve) => (closed = resolve)))
+      await user.click(screen.getByRole('button', { name: 'Stop and close' }))
+    }
+    await closeSlowly('Close shell 2')
+    const message = screen.getByRole('textbox', { name: 'Message' })
+    await user.click(message)
+    closed({ closed: true, left: [] })
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(message).toHaveFocus()
+
+    await add()
+    await closeSlowly('Close shell 2')
+    closed({ closed: true, left: [] })
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('removes a shell that ended, and keeps one that failed with its output', async () => {
     render(<Panel />)
     await add()

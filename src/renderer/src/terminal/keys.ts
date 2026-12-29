@@ -39,6 +39,17 @@ export function keyOwner(
   return 'shell'
 }
 
+/**
+ * Whether a terminal may take the keyboard: nothing else has it, or only a button of the panel does. A field that the
+ * person types in keeps it, because the rest of the text would go to the shell.
+ */
+export function mayTakeKeyboard(focused: Element | null): boolean {
+  if (focused === null || focused === document.body || isInTerminal(focused)) {
+    return true
+  }
+  return focused.closest('.terminal-panel') !== null && !focused.matches('input, textarea')
+}
+
 export function isInTerminal(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest(`.${SCREEN_CLASS}`) !== null
 }
