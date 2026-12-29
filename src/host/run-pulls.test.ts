@@ -89,7 +89,8 @@ describe('a pull during a turn', () => {
     "Merge branch 'side'",
     // These look like a step of git itself.
     'fix(reset): keep the settings',
-    'docs: fast-forward'
+    'docs: fast-forward',
+    'fast-forward'
   ])('leaves the local merge "%s" of the agent in the list after a rebase that keeps merges', (message) => {
     const run = openPulls()
     git(run.cwd, ['checkout', '--quiet', '-b', 'side'])

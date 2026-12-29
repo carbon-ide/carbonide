@@ -24,37 +24,39 @@ const OID = /^[0-9a-f]{40,64}$/
 /** A commit that came from outside, and the one that its changes are compared with. */
 type Pulled = { base: string | null; tip: string }
 
-type Move = { oid: string; subject: string }
+/** `title` is the one of the commit, and `subject` says how HEAD came to it. */
+type Move = { oid: string; title: string; subject: string }
 
 /** What the worktree did with HEAD, the newest first. Each worktree has a list of its own. */
 function movesOf(run: RunWorkspace): Move[] {
-  const listed = runGit(run, ['reflog', 'show', '--format=%H%x1f%gs', 'HEAD'])
-  return listed.stdout
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const [oid = '', ...subject] = line.split('\u001f')
-      return { oid, subject: subject.join('\u001f') }
-    })
+  const listed = runGit(run, ['reflog', 'show', '-z', '--format=%H%x00%s%x00%gs', 'HEAD'])
+  const fields = listed.stdout.split('\0')
+  const moves: Move[] = []
+  for (let index = 0; index + 2 < fields.length; index += 3) {
+    const [oid = '', title = '', subject = ''] = fields.slice(index, index + 3)
+    moves.push({ oid, title, subject })
+  }
+  return moves
 }
 
 /** True when git only went to a commit that was there already. Everything else made a new commit in this worktree. */
-function onlyMoves({ subject }: Move): boolean {
+function onlyMoves({ title, subject }: Move): boolean {
   // These end with the message of the commit, which can say anything.
   if (/^(commit|am|revert)\b|\((pick|reword|edit|squash|fixup|continue)\)/.test(subject)) {
     return false
   }
   if (subject.startsWith('cherry-pick')) {
-    return subject === 'cherry-pick: fast-forward'
+    return subject === 'cherry-pick: fast-forward' && title !== 'fast-forward'
   }
   // A rebase that makes a merge again also ends with its message, so the step is only what comes before the first colon
   // with a space. The colon in the address of a remote has none.
   const [step = ''] = subject.split(': ', 1)
   const result = subject.slice(step.length + 2)
-  // Git writes the rename of a branch with a capital.
+  // Git writes the rename of a branch with a capital. A result that is also the title of the commit is most likely the
+  // message of a merge that was made again.
   return (
     /^(checkout|reset|clone|[Bb]ranch)\b|^(pull|rebase)\b.*\((start|reset|finish|abort)\)$/.test(step) ||
-    /^fast-forward$/i.test(result)
+    (/^fast-forward$/i.test(result) && result !== title)
   )
 }
 
