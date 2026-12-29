@@ -2,8 +2,12 @@ import type { ZipEntry } from '../shared/workspace'
 
 const END_SIGNATURE = 0x06054b50
 const ENTRY_SIGNATURE = 0x02014b50
+const ZIP64_END_SIGNATURE = 0x06064b50
+const ZIP64_LOCATOR_SIGNATURE = 0x07064b50
 const END_LENGTH = 22
 const ENTRY_LENGTH = 46
+const ZIP64_END_LENGTH = 56
+const ZIP64_LOCATOR_LENGTH = 20
 const MAX_COMMENT = 0xffff
 const UTF8_FLAG = 0x0800
 export const MAX_ZIP_ENTRIES = 5000
@@ -42,6 +46,16 @@ export function readZipEntries(zip: Buffer): ZipEntry[] | null {
   return null
 }
 
+/** An archive in the ZIP64 format has two more records between its directory and the end record. */
+function isZip64End(zip: Buffer, offset: number, end: number): boolean {
+  const locator = offset + ZIP64_END_LENGTH
+  return (
+    locator + ZIP64_LOCATOR_LENGTH === end &&
+    zip.readUInt32LE(offset) === ZIP64_END_SIGNATURE &&
+    zip.readUInt32LE(locator) === ZIP64_LOCATOR_SIGNATURE
+  )
+}
+
 /** Null when there is no whole directory for this end record, or when the budget is used up. */
 function readDirectory(zip: Buffer, end: number, budget: { entries: number }): ZipEntry[] | null {
   const count = zip.readUInt16LE(end + 10)
@@ -49,8 +63,9 @@ function readDirectory(zip: Buffer, end: number, budget: { entries: number }): Z
   let offset = zip.readUInt32LE(end + 16)
   // Some tools leave the size out. The directory still ends before the end record then.
   const limit = size > 0 ? offset + size : end
-  // The end record of an empty archive points to itself. Others without files are bytes that only look like one.
-  if (limit > end || (count === 0 && offset !== end)) {
+  // The directory of an empty archive starts where its end records do. Others without files are bytes that only look like
+  // an end record.
+  if (limit > end || (count === 0 && offset !== end && !isZip64End(zip, offset, end))) {
     return null
   }
   // The names are read only when the whole directory is there. They can be long, and many end records can lead to the

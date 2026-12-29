@@ -69,6 +69,15 @@ describe('readZipEntries', () => {
     expect(paths(Buffer.concat([header, stored, directory, end]))).toEqual(['a.txt'])
   })
 
+  it('reads an empty archive in the ZIP64 format', () => {
+    const [record, locator] = [Buffer.alloc(56), Buffer.alloc(20)]
+    record.writeUInt32LE(0x06064b50, 0)
+    record.writeUInt32LE(44, 4)
+    locator.writeUInt32LE(0x07064b50, 0)
+    expect(paths(Buffer.concat([record, locator, endOf(0, 0)]))).toEqual([])
+    expect(readZipEntries(Buffer.concat([record, Buffer.alloc(20), endOf(0, 0)]))).toBeNull()
+  })
+
   it('does not read a broken directory again for each of many end records', () => {
     const directory = directoryOf(Array.from({ length: MAX_ZIP_ENTRIES - 1 }, () => named('a')))
     const ends = Array.from({ length: 100 }, () => endOf(MAX_ZIP_ENTRIES, directory.length))
