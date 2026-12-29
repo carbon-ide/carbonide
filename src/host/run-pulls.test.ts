@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,8 +13,16 @@ const LINES = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', '
 const text = (changes: Record<number, string> = {}, end = '\n'): string =>
   LINES.map((line, index) => `${changes[index + 1] ?? line}${end}`).join('')
 
+/** Leaves out every folder but one. The files at the top stay. */
+function checkOutOnly(root: string, folder: string): void {
+  // Git keeps a file that looks edited, and the copy of a run has newer files than its index says.
+  git(root, ['status', '--porcelain'])
+  git(root, ['sparse-checkout', 'init', '--cone'])
+  git(root, ['sparse-checkout', 'set', folder])
+}
+
 /** A run at the start of its first turn, and another clone where someone else pushes from. */
-function openPulls(settings: Record<string, string> = {}, files: Record<string, string> = {}) {
+function openPulls(settings: Record<string, string> = {}, files: Record<string, string> = {}, sparse?: string) {
   const project = initGitProject('one')
   git(project, ['branch', '-M', 'main'])
   commitFiles(project, { 'shared.txt': text(), 'gone.txt': 'x\n', ...files })
@@ -32,8 +40,15 @@ function openPulls(settings: Record<string, string> = {}, files: Record<string, 
     git(project, ['rm', '--quiet', '-r', '--cached', '.'])
     git(project, ['reset', '--quiet', '--hard'])
   }
+  if (sparse) {
+    checkOutOnly(project, sparse)
+  }
   const opened = openCheckpoints(project)
   const { cwd, workspace, checkpoints } = opened
+  if (sparse) {
+    // Only newer versions of git do this themselves for a worktree of a sparse checkout.
+    checkOutOnly(cwd, sparse)
+  }
   expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
   return {
     ...opened,
@@ -141,6 +156,37 @@ describe('a pull during a turn', () => {
     // The agent takes the earlier edit back, so the file is as in the pulled commit.
     writeFileSync(join(run.cwd, 'moved.txt'), text({ 1: 'ONE' }))
     expect(changesIn(run, second)).toEqual(['edited moved.txt'])
+  })
+
+  it.each([
+    ['no file', {}],
+    ['a file', { 'docs/old.md': 'a\n' }]
+  ])('does not count files outside of a sparse checkout that left out %s before', (_name, files) => {
+    const run = openPulls({}, files, 'app')
+    const edited = Object.fromEntries(Object.keys(files).map((path) => [path, 'b\n']))
+    run.push({ ...edited, 'docs/new.md': 'x\n', 'app/theirs.txt': 'x\n' })
+    run.pull('--ff-only')
+    expect(existsSync(join(run.cwd, 'docs'))).toBe(false)
+    expect(changesIn(run, { type: 'uncommitted' })).toEqual([])
+    expect(changesIn(run, turn)).toEqual([])
+    // One that was checked out is really gone.
+    rmSync(join(run.cwd, 'app/theirs.txt'))
+    expect(changesIn(run, { type: 'uncommitted' })).toEqual(['deleted app/theirs.txt'])
+    expect(run.changes()).toEqual(['deleted app/theirs.txt'])
+    // The sparse checkout of later does not say what the turn left out.
+    git(run.cwd, ['sparse-checkout', 'disable'])
+    expect(existsSync(join(run.cwd, 'docs/new.md'))).toBe(true)
+    expect(changesIn(run, turn)).toEqual(['deleted app/theirs.txt'])
+    rmSync(join(run.cwd, 'docs/new.md'))
+    expect(changesIn(run, { type: 'uncommitted' })).toContain('deleted docs/new.md')
+  })
+
+  it('still counts a file from the start that the agent takes out of the checkout', () => {
+    const run = openPulls({}, { 'docs/old.md': 'a\n' })
+    checkOutOnly(run.cwd, 'app')
+    expect(existsSync(join(run.cwd, 'docs'))).toBe(false)
+    expect(changesIn(run, { type: 'uncommitted' })).toEqual(['deleted docs/old.md'])
+    expect(run.changes()).toEqual(['deleted docs/old.md'])
   })
 
   it('counts neither with converted line endings', () => {

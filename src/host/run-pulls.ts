@@ -335,13 +335,15 @@ function applyPulled(run: RunWorkspace, start: Entries, commit: Pulled, paths: S
 
 /**
  * Takes what a pull brought in during a turn out of its changes. The start of the turn gets it too, so only the edits of
- * the agent on top of it are left. `end` is null while the turn runs. Returns the paths that the pull changed.
+ * the agent on top of it are left. `end` is null while the turn runs. `excluded` has the files that git left out of the
+ * copy at the end. Returns the paths that the pull changed.
  */
 export function withoutPulled(
   run: RunWorkspace,
   [start, end]: [start: string, end: string | null],
   [from, to]: [from: Entries, to: Entries],
-  differences: StartDifference[]
+  differences: StartDifference[],
+  excluded: Set<string> | undefined
 ): { from: Entries; to: Entries; paths: Set<string> } {
   const paths = new Set<string>()
   // A checkpoint of an older version does not say where HEAD was.
@@ -361,7 +363,7 @@ export function withoutPulled(
   for (const commit of commits) {
     started = applyPulled(run, started, commit, paths)
   }
-  const ended = withRecordedModes(run, asCommitted(to, headAfter, differences), headAfter, started)
+  const ended = withRecordedModes(run, asCommitted(to, headAfter, differences, excluded), headAfter, started)
   const replace = (entries: Entries, source: Entries): Entries => {
     const result = new Map(entries)
     for (const path of paths) {

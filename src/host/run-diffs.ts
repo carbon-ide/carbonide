@@ -463,7 +463,9 @@ function comparisonFor(
     if (run.isolation !== 'worktree') {
       return { from, to, againstCommit: () => false }
     }
-    const { paths, ...entries } = withoutPulled(run, [start, end], [from, to], readStartDifferences(run))
+    const differences = readStartDifferences(run)
+    const excluded = end === null ? readExcluded(run, differences) : checkpoints.excludedAtEnd(run, scope.checkpointId)
+    const { paths, ...entries } = withoutPulled(run, [start, end], [from, to], differences, excluded)
     return { ...entries, againstCommit: (path) => paths.has(path) }
   }
   if (run.isolation !== 'worktree') {

@@ -37,6 +37,7 @@ import {
   writeJson
 } from './run-files'
 import { git, gitToFile, localGitFilters } from './run-git'
+import { readExcluded, readStartDifferences } from './start-differences'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
@@ -79,6 +80,11 @@ export type Checkpoints = {
    * files as they are now can have later edits.
    */
   end: (run: RunWorkspace, id: string) => string | null
+  /**
+   * The files that git left out of the isolated copy at the end of a turn. Undefined when that is not known, as for an
+   * end that an older version saved.
+   */
+  excludedAtEnd: (run: RunWorkspace, id: string) => Set<string> | undefined
   /**
    * The files as they are now, as a tree of git. It has their exact bytes, because git can run a command of the project
    * to convert them. `since` names the checkpoint that the tree is compared with.
@@ -334,6 +340,27 @@ export function createCheckpoints(): Checkpoints {
     return join(run.runDir, 'checkpoints', `${id}.json`)
   }
 
+  function excludedFile(run: RunWorkspace, id: string): string {
+    return join(run.runDir, 'checkpoints', `${id}.excluded`)
+  }
+
+  /** The sparse checkout can change after the turn, so its end keeps what git left out then. */
+  function saveExcluded(run: RunWorkspace, id: string): void {
+    try {
+      writeJson(excludedFile(run, id), [...readExcluded(run, readStartDifferences(run))])
+    } catch {
+      // The checkpoint works without it. The turn can then list pulled files that git left out as deleted.
+    }
+  }
+
+  function readExcludedAtEnd(run: RunWorkspace, turnId: string): Set<string> | undefined {
+    try {
+      return new Set(JSON.parse(readFileSync(excludedFile(run, endOf(turnId)), 'utf8')) as string[])
+    } catch {
+      return undefined
+    }
+  }
+
   function commitOf(run: RunWorkspace, id: string): string | null {
     if (run.isolation === 'copy' && !existsSync(privateRepository(run))) {
       return null
@@ -358,6 +385,9 @@ export function createCheckpoints(): Checkpoints {
       const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
       mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
       writeJson(accessFile(run, id), Object.fromEntries(access))
+      if (run.isolation === 'worktree' && id.endsWith(END)) {
+        saveExcluded(run, id)
+      }
       saveRef(run, id, commit)
     } catch (error) {
       if (id.endsWith(END)) {
@@ -599,6 +629,7 @@ export function createCheckpoints(): Checkpoints {
     },
     commit: commitOf,
     end: endOfTurn,
+    excludedAtEnd: readExcludedAtEnd,
     tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree
   }
 }
