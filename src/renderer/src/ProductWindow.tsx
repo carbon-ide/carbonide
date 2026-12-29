@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import type { LeftOutSkill } from '../../shared/chat'
+import { allBriefsWait, briefRequest } from '../../shared/brief-request'
+import type { BriefConfirmResult } from '../../shared/briefs'
 import { matchesFolder, type FolderIdentity } from '../../shared/folder'
 import {
   DEFAULT_SETTINGS,
@@ -25,7 +27,7 @@ import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
 import { FileTab } from './files/FileTab'
 import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
-import { GraphCanvas } from './GraphCanvas'
+import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import { projectFiles, withChanged } from './map/files'
 import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
 import type { RunAction, RunControls } from './runRules'
@@ -34,7 +36,7 @@ import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
 import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
-import { changesToReview, folderName } from './shell/fileTree'
+import { briefsToReview, changesToReview, folderName, writtenBriefs, type WrittenBriefs } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
 import { usePanels, type FittedPanel } from './shell/panels'
 import { StatusBar } from './shell/StatusBar'
@@ -42,7 +44,7 @@ import { TitleBar } from './shell/TitleBar'
 import { useSkills } from './skills'
 import { SkillsDialog } from './SkillsDialog'
 import { connectedAgent, StartScreen, useAgentList, type FirstMessage } from './StartScreen'
-import { statusOf, threadSections, threadToStop } from './threads/manager'
+import { statusOf, threadSections, threadToStop, type ThreadManager } from './threads/manager'
 import { messagesOf, threadTitle } from './threads/model'
 import { ThreadRail } from './threads/ThreadRail'
 import { ThreadsPanel, ThreadUndo } from './threads/ThreadsPanel'
@@ -78,6 +80,9 @@ const PANEL_COMMANDS: Array<{ panel: Panel; name: string; shortcut: string }> = 
 ]
 
 const PALETTE_COMMAND = 'palette'
+
+const CHAT_BUSY =
+  'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
 
 const MAP_TAB = 'map'
 const SETTINGS_TAB = 'settings'
@@ -164,6 +169,8 @@ export function ProductWindow(): ReactElement {
   const [agentRuns, setAgentRuns] = useState<AgentRunSnapshot[]>([])
   /** The runs of the last list, for the state of a run when an error arrives. */
   const listedRuns = useRef<AgentRunSnapshot[]>([])
+  /** Changes only together with `agentRuns`. */
+  const runBriefs = useRef<WrittenBriefs>(new Map())
   /** Why the last action on a run failed, by run. */
   const [runErrors, setRunErrors] = useState<Record<string, RunError>>({})
   /** What Remove copy asked before it deletes edits that were not accepted, by run. */
@@ -299,6 +306,12 @@ export function ProductWindow(): ReactElement {
     },
     [pushLine]
   )
+
+  const takeRuns = useCallback((runs: AgentRunSnapshot[]) => {
+    listedRuns.current = runs
+    runBriefs.current = writtenBriefs(runBriefs.current, runs)
+    setAgentRuns(runs)
+  }, [])
 
   const loadGraph = useCallback(
     async (quiet = false) => {
@@ -529,10 +542,7 @@ export function ProductWindow(): ReactElement {
       })
       .catch(() => undefined)
     void refreshProject()
-    void api.agentRun.list().then((list) => {
-      listedRuns.current = list.runs
-      setAgentRuns(list.runs)
-    })
+    void api.agentRun.list().then((list) => takeRuns(list.runs))
 
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
@@ -556,8 +566,7 @@ export function ProductWindow(): ReactElement {
     })
     const stopBriefs = api.briefs.onUpdated(takeBriefs)
     const stopRuns = api.agentRun.onUpdated((list) => {
-      listedRuns.current = list.runs
-      setAgentRuns(list.runs)
+      takeRuns(list.runs)
       // An error can say what the next click deletes, so it stays until Hide error, an action on the same run, or a
       // change of that run since the error arrived, for example when the host finished it after a restart.
       setRunErrors((current) =>
@@ -584,7 +593,7 @@ export function ProductWindow(): ReactElement {
       stopGraphFailed()
       stopRuns()
     }
-  }, [api, pushLine, refreshProject, takeBriefs])
+  }, [api, pushLine, refreshProject, takeBriefs, takeRuns])
 
   // Read them all when the window or a project opens. Updates bring the rest.
   useEffect(() => {
@@ -731,6 +740,107 @@ export function ProductWindow(): ReactElement {
   // The threads of a lost project stay on screen, but not those of a project that the user closed.
   const threads = starting ? null : keptThreads
   const agent = threads?.manager?.agentOf(threads.state.openId) ?? null
+  /** The same as `threads.manager`, for answers that arrive after a later render. */
+  const currentManager = useRef<ThreadManager | null>(null)
+  currentManager.current = threads?.manager ?? null
+  /** The same as `settings.hiddenSkills`, because the user can turn a skill off between the click and the request. */
+  const currentHiddenSkills = useRef(settings.hiddenSkills)
+  currentHiddenSkills.current = settings.hiddenSkills
+  /** The ask for the briefs of some cards that waits for the user to say yes to a new chat. */
+  const [briefStart, setBriefStart] = useState<{ manager: ThreadManager; ids: string[] } | null>(null)
+  /** The project whose skills are being checked for an ask. A slow check must not hold up an ask in another project. */
+  const checkingBriefAsk = useRef<ThreadManager | null>(null)
+
+  useEffect(() => () => setBriefStart(null), [projectRoot])
+
+  /** Makes the request from the newest briefs, because an agent or git can have brought some since the click. */
+  const sendBriefAsk = (manager: ThreadManager, ids: string[], startNew: boolean): void => {
+    const map = graphRef.current
+    const known = newestBriefs.current
+    if (map?.root !== manager.root || known?.root !== map.root || known.hostId !== map.hostId || !known.settled) {
+      pushLine('The briefs are being read again. Ask again in a moment.')
+      return
+    }
+    const waiting = briefsToReview(runBriefs.current, listedRuns.current, manager.root)
+    const request = briefRequest(map.graph, known.briefs, ids, waiting)
+    if (!request) {
+      pushLine(
+        allBriefsWait(map.graph, known.briefs, ids, waiting)
+          ? 'An agent already wrote these briefs. They wait for Accept.'
+          : 'The briefs were updated in the meantime, so there is nothing to ask for.'
+      )
+      return
+    }
+    // The request says to follow this skill, and a session is told not to when it is off.
+    if (currentHiddenSkills.current[manager.root]?.includes('initialize')) {
+      const reason = 'The skill "initialize" is turned off for this project. Turn it on in the settings to ask for briefs.'
+      setError(reason)
+      pushLine(reason)
+      return
+    }
+    openPanel('right', true)
+    const sent = manager.askForBriefs(request.prompt, startNew)
+    if (sent === 'busy') {
+      setError(CHAT_BUSY)
+      pushLine(CHAT_BUSY)
+    } else if (sent) {
+      setShownError((current) => (current?.text === CHAT_BUSY ? null : current))
+    }
+  }
+
+  /** `startNew` is the yes to a new chat. The skills are checked again then, because the question can wait for long. */
+  const askForBriefs = async (ids: string[], startNew = false): Promise<void> => {
+    const manager = currentManager.current
+    if (!manager || checkingBriefAsk.current === manager) {
+      return
+    }
+    checkingBriefAsk.current = manager
+    try {
+      const ready = await skills.ensure()
+      // The user can have opened another project while the files were checked.
+      if (!ready || currentManager.current !== manager || currentProject.current !== manager.root) {
+        return
+      }
+      if (startNew || manager.hasSession()) {
+        sendBriefAsk(manager, ids, startNew)
+      } else {
+        setBriefStart({ manager, ids })
+      }
+    } finally {
+      if (checkingBriefAsk.current === manager) {
+        checkingBriefAsk.current = null
+      }
+    }
+  }
+
+  const confirmBrief = async (id: string, line: string): Promise<void> => {
+    const root = currentProject.current
+    if (!api || !root || !briefs) {
+      return
+    }
+    setError(null)
+    const result = await api.briefs
+      // The briefs of this render are the ones that the user saw.
+      .confirm(root, id, line, briefs.revision)
+      .catch((): BriefConfirmResult => ({ ok: false, error: 'The host did not answer.' }))
+    if (!result.ok && currentProject.current === root) {
+      setError(result.error)
+      pushLine(result.error)
+    }
+  }
+
+  const latestBriefActions = useRef({ askForBriefs, confirmBrief })
+  latestBriefActions.current = { askForBriefs, confirmBrief }
+  const canAskForBriefs = agent !== null
+  /** For the map. It stays the same while a reply arrives, like `review`. */
+  const briefActions = useMemo<BriefActions>(
+    () => ({
+      canAsk: canAskForBriefs,
+      ask: (ids) => void latestBriefActions.current.askForBriefs(ids),
+      confirm: (id, line) => void latestBriefActions.current.confirmBrief(id, line)
+    }),
+    [canAskForBriefs]
+  )
 
   // The threads of a new project are read first, so its message waits for them.
   const firstManager = threads?.manager ?? null
@@ -1158,6 +1268,7 @@ export function ProductWindow(): ReactElement {
     ) : projectKnown === 'slow' ? (
       <EmptyState title="Still loading" description="The last project can take a while to open." />
     ) : null
+  const waitingBriefs = useMemo(() => briefsToReview(runBriefs.current, agentRuns, projectRoot), [agentRuns, projectRoot])
   const map = projectRoot ? (
     mapShown && graph.graph.nodes.length === 0 ? (
       <EmptyState title="No files yet" description="The map shows the project as soon as it has code." />
@@ -1165,6 +1276,8 @@ export function ProductWindow(): ReactElement {
       <GraphCanvas
         snapshot={graph}
         briefs={shownBriefs}
+        waitingBriefs={waitingBriefs}
+        briefActions={briefActions}
         layout={layout}
         layoutEpoch={layoutEpoch}
         visible={tab === MAP_TAB}
@@ -1470,6 +1583,29 @@ export function ProductWindow(): ReactElement {
         cancelLabel="Not now"
         onCancel={() => stuck && answerRestart(stuck, false)}
         onConfirm={() => stuck && answerRestart(stuck, true)}
+      />
+      <Dialog
+        // It waits while another tab is shown, so the settings can be used before the answer.
+        open={
+          briefStart !== null &&
+          briefStart.manager === threads?.manager &&
+          tab === MAP_TAB &&
+          skills.asking === null &&
+          stuck === undefined &&
+          !paletteOpen &&
+          !addingVsCode &&
+          closing === null
+        }
+        title="Start a chat for the briefs?"
+        description="No conversation is open. A new one asks your agent to write the briefs in its own copy of the project. You accept or discard them before this project changes."
+        confirmLabel="Start chat"
+        confirmKind="primary"
+        onConfirm={() => {
+          if (briefStart) {
+            void askForBriefs(briefStart.ids, true)
+          }
+        }}
+        onOpenChange={() => setBriefStart(null)}
       />
       <Dialog
         open={closing !== null}

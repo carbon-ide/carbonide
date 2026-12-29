@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { delimiter, dirname, join } from 'node:path'
 import { setFlagsFromString } from 'node:v8'
 import { runInNewContext } from 'node:vm'
+import { vi } from 'vitest'
 import { BRIEFS_DIR, briefPath, fileInputHash, serializeBriefDoc, applyDrafts, type BriefDrafts } from './format'
 import { REPOSITORY_VARIABLES } from './git'
 
@@ -44,6 +45,29 @@ export function commitAll(root: string, message = 'Change'): void {
   }
   git(root, 'add', '-A')
   git(root, 'commit', '-q', '-m', message)
+}
+
+/**
+ * Puts a git first in PATH that runs a shell script before command number `turn` that fits the pattern. The test has to
+ * call `vi.unstubAllEnvs` afterwards. Windows does not run the script.
+ */
+export function interruptGit(pattern: string, turn: number, script: string): void {
+  const path = process.env.PATH ?? ''
+  const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
+  const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
+  put(
+    tools,
+    'git',
+    `#!/bin/sh
+case "$*" in ${pattern})
+  echo >> '${tools}/turns'
+  if [ $(wc -l < '${tools}/turns') -eq ${turn} ]; then ${script}; fi;;
+esac
+exec '${real}' "$@"
+`
+  )
+  chmodSync(join(tools, 'git'), 0o755)
+  vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
 }
 
 export function briefFile(path: string): string {

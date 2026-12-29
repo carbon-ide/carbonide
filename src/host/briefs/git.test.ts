@@ -1,10 +1,20 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { checkedOutBranch, createGitHistory, findGitDir, gitHeadStamp, gitLinkAsFile, resolveGit } from './git'
-import { GREET, commitAll, git, makeProject, put } from './testkit'
+import { createAgentRunHost } from '../agent-runs'
+import {
+  checkedOutBranch,
+  createGitHistory,
+  findGitDir,
+  gitHeadStamp,
+  gitIgnoredPaths,
+  gitLinkAsFile,
+  gitRunsUseWorktree,
+  resolveGit
+} from './git'
+import { GREET, commitAll, git, interruptGit, makeProject, put } from './testkit'
 
 const GREET_PATH = 'lib/greet.ts'
 
@@ -37,6 +47,108 @@ describe('finding the git directory', () => {
     symlinkSync(join(root, 'link/target'), join(root, '.git'))
     // Git refuses this folder too, so the link is followed here.
     expect(await findGitDir(root)).toBe(join(root, 'elsewhere'))
+  })
+})
+
+describe('whether agent runs use a worktree', () => {
+  /** Every answer has to be what a real run does. */
+  async function usesWorktree(root: string): Promise<boolean> {
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    host.discard(started.run.id)
+    const answer = await gitRunsUseWorktree(root)
+    const isWorktree = started.run.isolation === 'worktree'
+    expect(answer).toBe(isWorktree)
+    return isWorktree
+  }
+
+  function subfolder(path: string, ignore: string): { top: string; root: string } {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-mono-')))
+    put(top, '.gitignore', ignore)
+    put(top, `${path}/package.json`, JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(top, `${path}/app/page.tsx`, 'export default function Page() { return null }\n')
+    commitAll(top)
+    return { top, root: join(top, path) }
+  }
+
+  it('is not so without a repository, or without commits', async () => {
+    const root = makeProject()
+    expect(await usesWorktree(root)).toBe(false)
+    git(root, 'init', '-q', '-b', 'main')
+    expect(await usesWorktree(root)).toBe(false)
+  })
+
+  it('is so for a normal folder of the repository, also when git ignores files in it', async () => {
+    const { root } = subfolder('packages/web', 'next-env.d.ts\n')
+    put(root, 'next-env.d.ts', 'declare const env: string\n')
+    expect(await usesWorktree(root)).toBe(true)
+  })
+
+  it('is not so for a project in an ignored folder, until git tracks its package.json', async () => {
+    const { top, root } = subfolder('sandbox/app', 'sandbox/\n')
+    expect(await usesWorktree(root)).toBe(false)
+    git(top, 'add', '-f', 'sandbox/app/app/page.tsx')
+    commitAll(top)
+    expect(await usesWorktree(root)).toBe(false)
+    git(top, 'add', '-f', 'sandbox/app/package.json')
+    commitAll(top)
+    expect(await usesWorktree(root)).toBe(true)
+  })
+
+  it('is not so when git ignores only what is in the folder', async () => {
+    const { root } = subfolder('sandbox/app', 'sandbox/app/*\n')
+    expect(await usesWorktree(root)).toBe(false)
+  })
+})
+
+describe('which paths git ignores', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+  })
+
+  it('leaves out committed files, also when a rule matches them', async () => {
+    const root = makeProject({ '.gitignore': 'lib/\ngen.ts\n' })
+    git(root, 'init', '-q', '-b', 'main')
+    git(root, 'add', '-f', GREET_PATH)
+    commitAll(root)
+    const paths = ['app/page.tsx', GREET_PATH, 'lib/new.ts', 'gen.ts']
+    expect(await gitIgnoredPaths(root, paths)).toEqual({ ignored: ['lib/new.ts', 'gen.ts'], failed: false })
+  })
+
+  it('answers when a file is in the place of a folder', async () => {
+    const root = makeProject({ '.gitignore': 'gen.ts\n', '.carbon': '' })
+    commitAll(root)
+    const paths = ['.carbon/skills/update/SKILL.md', 'gen.ts']
+    expect(await gitIgnoredPaths(root, paths)).toEqual({ ignored: ['gen.ts'], failed: false })
+  })
+
+  it('follows a .gitignore that a sparse checkout has only in the index', async () => {
+    const top = realpathSync(mkdtempSync(join(tmpdir(), 'carbonide-sparse-')))
+    put(top, '.gitignore', '.carbon/\ngen.ts\n')
+    put(top, 'frontend/package.json', '{}')
+    commitAll(top)
+    git(top, 'sparse-checkout', 'set', '--no-cone', '/frontend/')
+    expect(existsSync(join(top, '.gitignore'))).toBe(false)
+    const paths = ['package.json', 'gen.ts', '.carbon/briefs/files/gen.ts.json']
+    expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: paths.slice(1), failed: false })
+
+    // Cone mode has that file on disk, so the first question does without the index.
+    // `set` knows `--cone` only since Git 2.35.
+    git(top, 'sparse-checkout', 'init', '--cone')
+    git(top, 'sparse-checkout', 'set', 'frontend')
+    expect(existsSync(join(top, '.gitignore'))).toBe(true)
+    expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: paths.slice(1), failed: false })
+    if (process.platform !== 'win32') {
+      interruptGit('*"check-ignore -z --no-index"*', 1, 'exit 128')
+      expect(await gitIgnoredPaths(join(top, 'frontend'), paths)).toEqual({ ignored: [], failed: true })
+    }
+  })
+
+  it('is unknown without a repository', async () => {
+    expect(await gitIgnoredPaths(makeProject(), [GREET_PATH])).toEqual({ ignored: [], failed: true })
   })
 })
 

@@ -8,6 +8,9 @@ export const SKILL_PATHS = {
   rule: '.claude/rules/carbonide-briefs.md'
 } as const
 
+/** The files that an agent needs to write briefs. */
+export const NEEDED_SKILL_FILES: readonly string[] = [SKILL_PATHS.initialize, SKILL_PATHS.update, SKILL_PATHS.script]
+
 /** `edit` changes only Carbonide's block in a file that can have other text. The others are for the whole file. */
 const SKILL_ACTIONS = ['create', 'overwrite', 'edit', 'delete'] as const
 
@@ -58,6 +61,8 @@ export type SkillsState = {
   notices: string[]
   /** Set when git could not be read. Add and Remove are both refused for this reason, and nothing is offered. */
   gitError?: string
+  /** Why an agent cannot write briefs for this project, also after everything in `changes` was added. */
+  askRefusal?: string
 }
 
 /** The `gitError` of a check, and the error of Add and Remove, when git could not be read. */
