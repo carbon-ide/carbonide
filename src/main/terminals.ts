@@ -25,8 +25,8 @@ const OUTPUT_DELAY_MS = 8
 /** A program waits when the window is this many characters behind, and goes on when it has caught up to the second. */
 const MAX_BEHIND = 500_000
 const RESUME_BEHIND = 100_000
-/** How long all the programs of a terminal get to end. */
-const END_TIMEOUT_MS = 3000
+/** How long all the programs of a terminal, or of a test run, get to end. */
+export const END_TIMEOUT_MS = 3000
 /** How long after some activity the running program is looked up, and the shortest time between two looks. */
 const LOOK_AFTER_MS = process.platform === 'win32' ? 1000 : 250
 const LOOK_EVERY_MS = process.platform === 'win32' ? 4000 : 1000

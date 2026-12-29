@@ -23,6 +23,7 @@ import { ProductWindow } from './ProductWindow'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubDisplay, stubTerminalApi } from './terminal/terminal.fixtures'
+import { REPORT, stubTestsApi, testRun } from './tests/tests.fixtures'
 import { startTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 import { fakeWorkspace, lines, memoryStore } from './threads/rail.fixture'
@@ -250,6 +251,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     },
     theme: stubThemeApi().api,
     terminal: stubTerminalApi().api,
+    tests: stubTestsApi().api,
     agentRun: {
       start: vi.fn(),
       stop: vi.fn().mockResolvedValue({ ok: true, run: null }),
@@ -3512,6 +3514,55 @@ describe('ProductWindow', () => {
       expect(screen.queryByText('Terminal: failed')).not.toBeInTheDocument()
       await user.click(await screen.findByRole('button', { name: 'Add to chat' }))
       expect(await screen.findByText('Terminal: failed')).toBeInTheDocument()
+    })
+  })
+
+  describe('the tests', () => {
+    const ROOT = '/tmp/mini-next'
+    const openWindow = async (): Promise<ReturnType<typeof stubTestsApi> & { user: UserEvent }> => {
+      stubApi()
+      window.carbonide.chat = stubChatApi().api
+      const tests = stubTestsApi()
+      window.carbonide.tests = tests.api
+      const user = userEvent.setup()
+      render(<ProductWindow />)
+      await user.click(await screen.findByRole('button', { name: 'Open a folder' }))
+      await screen.findByRole('button', { name: 'Pages' })
+      return { ...tests, user }
+    }
+
+    it('run only when the person asks, and the tab shows the count and a failure', async () => {
+      const { api, emit, user } = await openWindow()
+      expect(api.get).toHaveBeenCalledWith(ROOT)
+      expect(api.run).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('tab', { name: 'Tests' }))
+      expect(api.run).not.toHaveBeenCalled()
+      await user.click(screen.getByRole('button', { name: 'Run tests' }))
+      expect(api.run).toHaveBeenCalledExactlyOnceWith(ROOT)
+
+      emit(ROOT, testRun({ runner: 'vitest' }))
+      await user.click(screen.getByRole('tab', { name: 'Terminal' }))
+      emit(ROOT, testRun({ status: 'failed', runner: 'vitest', report: REPORT }))
+      expect(screen.getByRole('tab', { name: 'Tests 12, 1 failed' })).toHaveAttribute('aria-selected', 'false')
+    })
+
+    it('open the file of a failure at its line, and attach it to a message only when asked', async () => {
+      const { emit, user } = await openWindow()
+      const text = Array.from({ length: 30 }, (_, index) => `line ${index + 1}`).join('\n')
+      window.carbonide.workspace.read = vi.fn(async ({ path }) => ({
+        ok: true as const,
+        file: { path, kind: 'text' as const, note: null, text }
+      }))
+      await user.click(screen.getByRole('tab', { name: 'Tests' }))
+      emit(ROOT, testRun({ status: 'failed', runner: 'vitest', report: REPORT }))
+      expect(screen.queryByText(/^Failed test:/)).not.toBeInTheDocument()
+      await user.click(screen.getByRole('button', { name: /^greet › says hello/ }))
+
+      const code = await screen.findByRole('listbox', { name: 'Lines of lib/greet.test.ts' })
+      expect(within(code).getByRole('option', { selected: true })).toHaveAttribute('aria-posinset', '14')
+
+      await user.click(screen.getByRole('button', { name: 'Add to chat: greet › says hello' }))
+      expect(await screen.findByText('Failed test: greet › says hello')).toBeInTheDocument()
     })
   })
 

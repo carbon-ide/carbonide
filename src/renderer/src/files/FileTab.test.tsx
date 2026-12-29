@@ -167,6 +167,33 @@ describe('an open file', () => {
   })
 })
 
+describe('a line to show', () => {
+  const long = (count: number): string => Array.from({ length: count }, (_, index) => `const a${index} = ${index}`).join('\n')
+
+  it('is found in the file as it is now, also when the tab still has the text from before', async () => {
+    const { show } = await open()
+    await show({ visible: false })
+    answer({ text: long(20) })
+    await act(async () => changed())
+    const target = { line: 15 }
+    await show({ target })
+    expect(chosen()).toEqual([15])
+
+    // It does not come back when the file changes while the person reads elsewhere.
+    fireEvent.mouseDown(line(3), { button: 0 })
+    answer({ text: long(21) })
+    await act(async () => changed())
+    expect(chosen()).toEqual([3])
+    await show({ target: { line: 15 } })
+    expect(chosen()).toEqual([15])
+  })
+
+  it('is the last one when the file is shorter by now', async () => {
+    await open({ target: { line: 150 } })
+    expect(chosen()).toEqual([5])
+  })
+})
+
 describe('asking about lines', () => {
   it('attaches the line that was clicked, with its file', async () => {
     const { user } = await open()

@@ -17,15 +17,28 @@ import {
 } from '../shared/terminal'
 import type { Terminals } from './terminals'
 
+export type GetWindow = () => BrowserWindow | null
+
 export type TerminalIpcContext = {
   terminals: Terminals
-  getWindow: () => BrowserWindow | null
+  getWindow: GetWindow
   getProject: () => Promise<ProjectSnapshot>
   openExternal: (url: string) => Promise<void>
   screenReader: () => boolean
 }
 
-/** Answers only the page of the window itself. A page of an agent and any other frame get nothing. */
+/** Answers only the page of the window itself. A page of an agent and any other frame get `refused`. */
+export function answerWindow(
+  getWindow: GetWindow
+): <Result>(channel: string, refused: Result, work: (...args: unknown[]) => Result | Promise<Result>) => void {
+  const fromWindow = ({ senderFrame }: IpcMainInvokeEvent): boolean => {
+    const page = getWindow()?.webContents.mainFrame
+    return page !== undefined && senderFrame === page
+  }
+  return (channel, refused, work) =>
+    ipcMain.handle(channel, (event, ...args: unknown[]) => (fromWindow(event) ? work(...args) : refused))
+}
+
 export function registerTerminalIpc({
   terminals,
   getWindow,
@@ -33,12 +46,7 @@ export function registerTerminalIpc({
   openExternal,
   screenReader
 }: TerminalIpcContext): void {
-  const fromWindow = ({ senderFrame }: IpcMainInvokeEvent): boolean => {
-    const page = getWindow()?.webContents.mainFrame
-    return page !== undefined && senderFrame === page
-  }
-  const handle = <Result>(channel: string, refused: Result, work: (...args: unknown[]) => Result | Promise<Result>): void =>
-    ipcMain.handle(channel, (event, ...args: unknown[]) => (fromWindow(event) ? work(...args) : refused))
+  const handle = answerWindow(getWindow)
 
   const notStarted: TerminalStart = { ok: false, error: 'That request to start a terminal is not valid.' }
   handle<TerminalStart>(IPC_CHANNELS.terminalOpen, notStarted, async (root, size) => {
