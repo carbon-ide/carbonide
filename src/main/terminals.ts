@@ -92,6 +92,11 @@ type Leftover = {
   root: string
   shell: number
   programs: Program[]
+  /**
+   * Set when no list showed what ran in the terminal as it ended, so an empty `programs` proves nothing. Has the shell
+   * when its start is known. Only a cleanup that finds nothing more removes such a leftover.
+   */
+  unseen?: Program[]
   /** The first list after the shell ended. No other list may change the programs before it. */
   first?: Promise<void>
   ending?: Promise<string[]>
@@ -211,8 +216,9 @@ export function createTerminals(options: {
     if (!all) {
       return
     }
-    leftover.programs = programsLeft(all, leftover.shell, leftover.programs, justEnded)
-    if (leftover.programs.length === 0) {
+    const known = [...leftover.programs, ...(leftover.unseen ?? [])]
+    leftover.programs = programsLeft(all, leftover.shell, known, justEnded)
+    if (leftover.programs.length === 0 && !leftover.unseen) {
       leftovers.delete(leftover)
     }
   }
@@ -294,6 +300,7 @@ export function createTerminals(options: {
         leftovers.add(leftover)
         leftover.first = list().then((all) => {
           leftover.first = undefined
+          leftover.unseen = all ? undefined : []
           updateLeftover(leftover, all, true)
         })
       }
@@ -332,6 +339,7 @@ export function createTerminals(options: {
     })
     if (found.length > 0) {
       leftover.programs = found
+      leftover.unseen = undefined
     }
     leftovers.add(leftover)
     updateLeftover(leftover, await list())
@@ -350,12 +358,14 @@ export function createTerminals(options: {
     if (!leftovers.has(leftover)) {
       return []
     }
-    return endTree(processTree(() => ({ roots: leftover.programs.map(asRoot), tags: [] })), leftover)
+    const roots = [...leftover.programs, ...(leftover.unseen ?? [])].map(asRoot)
+    return endTree(processTree(() => ({ roots, tags: [] })), leftover)
   }
 
   async function end(session: Session, all: Program[] | null): Promise<TerminalClose> {
     const { root, pty } = session
-    const known = all && hasShell(all, session) ? programsBelow(all, pty.pid) : []
+    const isSeen = all !== null && hasShell(all, session)
+    const known = isSeen ? programsBelow(all, pty.pid) : []
     const below = known.map(asRoot)
     const tree = processTree(() => ({ roots: [rootOf(session), ...below], tags: [] }))
     if (process.platform !== 'win32') {
@@ -369,7 +379,10 @@ export function createTerminals(options: {
       }
     }
     const programs = known.length > 0 ? known : session.programs
-    const left = await endTree(tree, { root, shell: pty.pid, programs })
+    const { started, shell } = session
+    const itself = { pid: pty.pid, parent: 0, name: shell.names[0] ?? '', tty: null, foreground: null }
+    const unseen = isSeen ? undefined : started === undefined ? [] : [{ ...itself, started }]
+    const left = await endTree(tree, { root, shell: pty.pid, programs, unseen })
     if (process.platform === 'win32') {
       try {
         session.pty.kill()
@@ -492,7 +505,9 @@ export function createTerminals(options: {
       await Promise.all([...leftovers].map(({ first }) => first))
       const all = await list()
       updateLeftovers(all)
-      const left = [...leftovers].flatMap(({ programs }) => (programs.length > 0 ? namesOf(programs) : all ? [] : [UNSEEN]))
+      const left = [...leftovers].flatMap(({ programs, unseen }) =>
+        programs.length > 0 ? namesOf(programs) : all && !unseen ? [] : [UNSEEN]
+      )
       return [...new Set([...runningIn(all, [...sessions.values()]), ...left])]
     },
     timesClosed: () => timesClosed,

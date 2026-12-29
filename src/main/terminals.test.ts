@@ -7,8 +7,8 @@ import { MAX_TERMINALS, type TerminalEvent } from '../shared/terminal'
 import { listPrograms } from './terminal-programs'
 import { createTerminals, type Spawn, type Terminals } from './terminals'
 
-/** While it is set, no program can be ended, as with one that belongs to another user. */
-const stuck = vi.hoisted(() => ({ on: false }))
+/** With `on`, no program can be ended, as with one of another user. With `unlisted`, none can be listed either. */
+const stuck = vi.hoisted(() => ({ on: false, unlisted: false }))
 
 vi.mock('../host/process-tree', async (original) => {
   const actual = await original<typeof import('../host/process-tree')>()
@@ -16,7 +16,11 @@ vi.mock('../host/process-tree', async (original) => {
     const tree = actual.processTree(target)
     return {
       ...tree,
+      remember: async () => (stuck.unlisted ? undefined : tree.remember()),
       end: async (...args) => {
+        if (stuck.unlisted) {
+          return 'unknown'
+        }
         if (stuck.on) {
           await tree.remember()
           return 'running'
@@ -51,6 +55,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   stuck.on = false
+  stuck.unlisted = false
   await terminals.closeAll()
   rmSync(folder, { recursive: true, force: true })
 })
@@ -224,6 +229,32 @@ describe.skipIf(process.platform === 'win32')('terminals with a real shell', () 
     stuck.on = false
     await terminals.closeAll()
     expect(alive(job)).toBe(false)
+    expect(terminals.count()).toBe(0)
+  })
+
+  it('does not forget a terminal that closed while no list could be made', async () => {
+    const unseen = 'A program that Carbonide cannot see'
+    create({ list: async () => (stuck.unlisted ? null : listPrograms()) })
+    // This shell ignores the hangup, so it goes on.
+    const stubborn = await open()
+    const loop = `trap '' HUP; exec sh -c 'echo "shell:$$:"; while :; do sleep 1; done'`
+    const shell = Number(await run(stubborn, loop, /shell:(\d+):/))
+    // This one ends, and nothing tells whether it left a program.
+    const other = await open()
+    await run(other, 'echo "ready $((1 + 1))"', /ready 2/)
+
+    stuck.unlisted = true
+    expect(await terminals.close(stubborn, true)).toMatchObject({ closed: true, left: [expect.any(String)] })
+    expect(await terminals.close(other, true)).toEqual({ closed: true, left: [unseen] })
+    await vi.waitFor(() => expect(events).toContainEqual({ type: 'exit', id: other, code: 0 }), WAIT)
+    expect(terminals.hasOpen()).toBe(false)
+
+    stuck.unlisted = false
+    expect(await terminals.running()).toEqual(expect.arrayContaining(['sh', unseen]))
+    expect(terminals.count()).toBe(2)
+    expect(alive(shell)).toBe(true)
+    await terminals.closeAll()
+    expect(alive(shell)).toBe(false)
     expect(terminals.count()).toBe(0)
   })
 
