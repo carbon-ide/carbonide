@@ -1935,8 +1935,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
   /**
    * Sends a request for briefs to the open thread or to a new one. What the user is writing stays where it is. The
    * request never waits in the queue. Returns false when nothing was sent, and 'busy' when that is because the thread
-   * works or has messages that wait. The caller shows that reason, because a note would split the reply that the agent
-   * is writing. Without a permission mode, a note in the thread says so.
+   * works, goes back to an earlier message or has messages that wait. The caller shows that reason, because a note would
+   * split the reply that the agent is writing. Without a permission mode, a note in the thread says so.
    */
   function askForBriefs(prompt: string, startNew: boolean): boolean | 'busy' {
     if (disposed || (!startNew && !hasSession())) {
@@ -1952,7 +1952,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     }
     const draft: Draft = { ...EMPTY_MESSAGE, text: prompt }
     open(thread.id)
-    if (thread.running || chatState(state, thread).queue.length > 0) {
+    if (thread.running || rewinding.has(thread.id) || chatState(state, thread).queue.length > 0) {
       return 'busy'
     }
     if (!effectiveMode(wantedMode(thread), recipientOf(senderOf(thread), draft).taker)) {
@@ -1963,8 +1963,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
       // A fixed title is not sent to the title model.
       update(thread.id, (current) => ({ ...current, title: 'Update briefs', titleFixed: true }))
     }
-    post(thread.id, draft, modelFor(senderOf(thread), draft))
-    return true
+    return post(thread.id, draft, modelFor(senderOf(thread), draft))
   }
 
   function editMessage(id: string, change: (draft: Draft) => Draft): void {

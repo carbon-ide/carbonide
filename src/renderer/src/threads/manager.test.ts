@@ -297,6 +297,24 @@ describe('a request for briefs', () => {
     expect(api.send).toHaveBeenCalledOnce()
   })
 
+  it('is refused as busy while the thread goes back to an earlier message', async () => {
+    const { manager, api, get, talk } = await setup()
+    const id = await talk('Work')
+    let settle: () => void = () => undefined
+    api.rewind.mockReturnValueOnce(new Promise((resolve) => (settle = () => resolve({ ok: true, note: null }))))
+    const done = manager.rewind(id, 0, false)
+    const { items } = get(id)
+    expect(manager.askForBriefs('Write these briefs', false)).toBe('busy')
+    expect(get(id).items).toEqual(items)
+    expect(api.send).toHaveBeenCalledOnce()
+
+    settle()
+    expect(await done).toBe(true)
+    expect(manager.askForBriefs('Write these briefs', true)).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.send).toHaveBeenCalledTimes(2)
+  })
+
   it('needs a yes for a new thread, keeps the text of a draft, and gives the title model nothing', async () => {
     const { manager, api, get, openId, store } = await setup({ titleModel: true })
     const draft = openId()
