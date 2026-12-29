@@ -295,7 +295,16 @@ export function createCodexPrompts(options: {
         [paths.join(', ') || 'Change files', rest].filter(Boolean).join('\n'),
         (decision) => respond(rpcId, { decision: decision === 'allow' ? 'accept' : 'decline' }),
         // Without a subject the request cannot be always allowed, as a later one could change something else.
-        changes && !cut ? { subject: { kind: changes.deletes ? 'delete' : 'edit', text: paths.join('\n'), rest } } : {}
+        changes
+          ? {
+              subject: {
+                kind: changes.deletes ? 'delete' : 'edit',
+                text: paths.join('\n'),
+                rest,
+                ...(cut ? { cut: true } : {})
+              }
+            }
+          : {}
       )
       return
     }

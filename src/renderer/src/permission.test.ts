@@ -63,5 +63,6 @@ describe('the title and the key of a request', () => {
     expect(permissionKey(ask({ detail: 'Change files' }))).toBeNull()
     expect(permissionKey(ask({ subject, app: 'use a tool' }))).toBeNull()
     expect(permissionKey(ask({ subject, delegate: true }))).toBeNull()
+    expect(permissionKey(ask({ subject: { kind: 'delete', text: 'a.lock', rest: 'x', cut: true } }))).toBeNull()
   })
 })

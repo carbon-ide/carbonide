@@ -270,10 +270,13 @@ describe('createCodexPrompts', () => {
     }
     const whole = request(limit)
     expect(whole?.subject?.kind).toBe('delete')
+    expect(whole?.subject).not.toHaveProperty('cut')
     expect(whole?.detail).not.toContain('Only the first')
 
     const long = request(limit + 1)
-    expect(long).not.toHaveProperty('subject')
+    // The card still names the deletion and its file. Only Always allow is left out.
+    expect(long?.subject).toMatchObject({ kind: 'delete', text: 'a.lock', cut: true })
+    expect(long?.detail).toBe(`a.lock\n${long?.subject?.rest}`)
     const start = `a.lock\nClean\nOnly the first ${limit} of ${limit + 1} characters of the changes are shown.\n`
     expect(long?.detail.slice(0, start.length)).toBe(start)
     expect(long?.detail).toHaveLength(start.length + limit)

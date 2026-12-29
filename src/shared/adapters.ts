@@ -606,11 +606,19 @@ export type PermissionSubject = {
   text: string
   /** Everything else that the user approves. Empty when that is all. */
   rest: string
+  /** `rest` does not show everything, so a later request that looks the same can differ. */
+  cut?: true
 }
 
 function isPermissionSubject(value: unknown): value is PermissionSubject {
-  const { kind, text, rest } = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
-  return kind !== undefined && SUBJECT_KINDS.includes(kind) && isNonEmptyString(text) && typeof rest === 'string'
+  const { kind, text, rest, cut } = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
+  return (
+    kind !== undefined &&
+    SUBJECT_KINDS.includes(kind) &&
+    isNonEmptyString(text) &&
+    typeof rest === 'string' &&
+    (cut === undefined || cut === true)
+  )
 }
 
 export function isAdapterEvent(value: unknown): value is AdapterEvent {

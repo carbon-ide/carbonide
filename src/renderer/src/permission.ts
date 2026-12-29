@@ -44,8 +44,8 @@ export function permissionEffect({ subject, delegate }: PermissionAsk): string {
 
 /**
  * What names a request that Always allow can cover, so that only the very same request matches. Null when the request
- * does not say exactly what it is for.
+ * does not say exactly what it is for, or does not show all of it.
  */
 export function permissionKey({ tool, detail, subject, delegate, app }: PermissionAsk): string | null {
-  return subject && !delegate && !app ? JSON.stringify([tool, detail]) : null
+  return subject && !subject.cut && !delegate && !app ? JSON.stringify([tool, detail]) : null
 }
