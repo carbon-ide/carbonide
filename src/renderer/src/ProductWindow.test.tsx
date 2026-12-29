@@ -3452,8 +3452,12 @@ describe('ProductWindow', () => {
       ]
     }
 
-    async function showRuns(runs: Array<typeof run>): Promise<(next: Array<typeof run>) => void> {
+    async function showRuns(
+      runs: Array<typeof run>,
+      prepare?: () => void
+    ): Promise<(next: Array<typeof run>) => void> {
       stubApi()
+      prepare?.()
       let publish: ((list: { runs: Array<typeof run> }) => void) | undefined
       window.carbonide.agentRun.onUpdated = vi.fn().mockImplementation((listener) => {
         publish = listener
@@ -3483,6 +3487,17 @@ describe('ProductWindow', () => {
       publish([{ ...run, changes }])
       await user.click(within(review).getByRole('button', { name: 'Show on map' }))
       expect(screen.getByText('Map shows a.txt, b.txt, c.txt, lib/greet.ts')).toBeVisible()
+    })
+
+    it('does not offer the map for changed files while the project has no code to draw', async () => {
+      await showRuns([run], () => {
+        const empty = { ...SAMPLE_GRAPH, graph: { nodes: [], edges: [], groups: [] } }
+        window.carbonide.graph.get = vi.fn().mockResolvedValue(empty)
+      })
+      expect(await screen.findByText('No files yet')).toBeInTheDocument()
+      const review = await screen.findByRole('region', { name: 'Agent run review' })
+      expect(within(review).getByRole('button', { name: 'Accept' })).toBeInTheDocument()
+      expect(within(review).queryByRole('button', { name: 'Show on map' })).not.toBeInTheDocument()
     })
 
     it('names the backups until the user dismisses them', async () => {

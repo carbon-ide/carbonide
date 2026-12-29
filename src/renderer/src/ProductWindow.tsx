@@ -1208,8 +1208,9 @@ export function ProductWindow(): ReactElement {
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
   const shownBriefs = mapShown && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
   const shownGraph = mapShown ? graph.graph : null
+  /** The files that have a card. A map without code is not drawn, so changed files get no card there either. */
   const files = useMemo(
-    () => shownGraph && withChanged(projectFiles(shownGraph), changes.keys()),
+    () => shownGraph && withChanged(projectFiles(shownGraph), shownGraph.nodes.length > 0 ? changes.keys() : []),
     [changes, shownGraph]
   )
   const mapFiles = useMemo(() => (files ? new Set(files.files.keys()) : undefined), [files])
