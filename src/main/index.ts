@@ -26,6 +26,8 @@ import { createRunningPrograms } from './running-programs'
 import { reopenWindowOnSecondInstance } from './second-instance'
 import { mayCloseTerminals, registerTerminalIpc, usesScreenReader } from './terminal-ipc'
 import { createTerminals } from './terminals'
+import { createTests } from './tests'
+import { registerTestsIpc } from './tests-ipc'
 import { createThemes, type Themes } from './themes'
 import { createUnsavedTheme } from './unsaved-theme'
 import { createMainWindowOptions, keepTextSize } from './window'
@@ -82,7 +84,7 @@ const quit = createQuit({
   mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
-    return Promise.allSettled([host.stop(), terminals.closeAll(), cancelNewProject()])
+    return Promise.allSettled([host.stop(), closePrograms(), cancelNewProject()])
   },
   quit: () => app.quit()
 })
@@ -92,8 +94,8 @@ function pageGone(): void {
   unsavedTheme.set(false)
   host.stopAllChats()
   void cancelNewProject()
-  // Their output was only in the page, so nobody could reach the terminals any more.
-  void terminals.closeAll()
+  // Their output was only in the page, so nobody could reach the terminals any more. The tests end with them.
+  void closePrograms()
 }
 
 let relaunching = false
@@ -134,6 +136,18 @@ const terminals = createTerminals({
   onNotice: (text) => broadcastToWindows(IPC_CHANNELS.hostNotice, text),
   titleKey: () => readSettings(app.getPath('userData')).chat.titles.keyVariable
 })
+
+/** The tests of the open project. They run only when the person asks. */
+const tests = createTests({
+  onUpdate: (root, run) => broadcastToWindows(IPC_CHANNELS.testsUpdated, { root, run }),
+  onNotice: (text) => broadcastToWindows(IPC_CHANNELS.hostNotice, text),
+  titleKey: () => readSettings(app.getPath('userData')).chat.titles.keyVariable
+})
+
+/** Ends the terminals and the tests, or those of every project but `except`. */
+async function closePrograms(except?: string): Promise<void> {
+  await Promise.all([terminals.closeAll(except), tests.closeAll(except)])
+}
 
 const cipher: SecretCipher = {
   // Without a keychain, Electron on Linux uses a password that everybody knows.
@@ -282,6 +296,7 @@ app.whenReady().then(() => {
   })
   host.onProjectChanged((event) => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)
+    tests.filesChanged(event.root, event.paths)
   })
   host.onGraphUpdated((snapshot) => {
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
@@ -311,7 +326,8 @@ app.whenReady().then(() => {
     newProjects,
     host,
     themes: themes(),
-    terminals,
+    // Tests end with the terminals, but without a question, because they can run again.
+    terminals: { ...terminals, closeAll: closePrograms },
     onUnsavedTheme: unsavedTheme.set,
     getWindow: () => mainWindow,
     mcp: createMcpStore(userDataDir, cipher, createMcpSignIn((url) => shell.openExternal(url)))
@@ -324,6 +340,7 @@ app.whenReady().then(() => {
     openExternal: (url) => shell.openExternal(url),
     screenReader: () => usesScreenReader(app)
   })
+  registerTestsIpc({ tests, getWindow: () => mainWindow, getProject: () => host.getProject() })
   app.on('accessibility-support-changed', () => {
     broadcastToWindows(IPC_CHANNELS.terminalScreenReaderEvent, usesScreenReader(app))
   })

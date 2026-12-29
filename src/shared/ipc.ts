@@ -76,6 +76,7 @@ import {
   type TerminalApi,
   type TerminalPreferences
 } from './terminal'
+import type { TestsApi } from './tests'
 import { DEFAULT_THEME_SETTINGS, parseThemeSettings, type ThemeApi, type ThemeSettings } from './themes'
 import { DEFAULT_CHAT_PREFERENCES, parseChatPreferences, type ChatPreferences, type ThreadsApi } from './threads'
 import type { WorkspaceApi, WorkspaceCall, WorkspaceResult } from './workspace'
@@ -223,7 +224,11 @@ export const IPC_CHANNELS = {
   terminalLink: 'carbonide:terminal:link',
   terminalEvent: 'carbonide:terminal:event',
   terminalScreenReader: 'carbonide:terminal:screen-reader',
-  terminalScreenReaderEvent: 'carbonide:terminal:screen-reader-changed'
+  terminalScreenReaderEvent: 'carbonide:terminal:screen-reader-changed',
+  testsGet: 'carbonide:tests:get',
+  testsRun: 'carbonide:tests:run',
+  testsStop: 'carbonide:tests:stop',
+  testsUpdated: 'carbonide:tests:updated'
 } as const
 
 export type HeartbeatPayload = {
@@ -465,6 +470,7 @@ export type CarbonideApi = {
   threads: ThreadsApi
   files: FilesApi
   terminal: TerminalApi
+  tests: TestsApi
   app: {
     about: () => Promise<void>
   }

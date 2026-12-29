@@ -16,6 +16,7 @@ import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
 import type { CloneProgress } from '../shared/start'
 import type { TerminalEvent } from '../shared/terminal'
+import type { TestRun } from '../shared/tests'
 import type { ThemeState } from '../shared/themes'
 import type { ThreadsSaved } from '../shared/threads'
 import { WORKSPACE_METHODS, type WorkspaceApi, type WorkspaceRequest } from '../shared/workspace'
@@ -178,6 +179,12 @@ export function createCarbonideApi(): CarbonideApi {
       onEvent: (listener) => subscribe<TerminalEvent>(IPC_CHANNELS.terminalEvent, listener),
       screenReader: () => ipcRenderer.invoke(IPC_CHANNELS.terminalScreenReader),
       onScreenReader: (listener) => subscribe<boolean>(IPC_CHANNELS.terminalScreenReaderEvent, listener)
+    },
+    tests: {
+      get: (root) => ipcRenderer.invoke(IPC_CHANNELS.testsGet, root),
+      run: (root) => ipcRenderer.invoke(IPC_CHANNELS.testsRun, root),
+      stop: () => ipcRenderer.invoke(IPC_CHANNELS.testsStop),
+      onUpdated: (listener) => subscribe<{ root: string; run: TestRun }>(IPC_CHANNELS.testsUpdated, listener)
     },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)

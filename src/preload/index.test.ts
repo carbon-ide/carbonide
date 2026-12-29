@@ -116,6 +116,19 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.removeListener).toHaveBeenLastCalledWith(IPC_CHANNELS.terminalEvent, handler)
   })
 
+  it('gives the window only named actions for the tests of the project', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { tests } = createCarbonideApi()
+
+    await tests.get('/tmp/shop')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.testsGet, '/tmp/shop')
+    await tests.run('/tmp/shop')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.testsRun, '/tmp/shop')
+    await tests.stop()
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.testsStop)
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
