@@ -567,12 +567,24 @@ function rebaseLinkTarget(sourceRoot: string, destRoot: string, relativePath: st
   return relative(fromDir, destTarget) || '.'
 }
 
+/** Some Node versions leave a link to nothing in place when `rmSync` should remove it. */
+function removeEntry(path: string): void {
+  if (!entryExists(path)) {
+    return
+  }
+  if (lstatSync(path).isSymbolicLink()) {
+    removeFileOrLink(path)
+  } else {
+    rmSync(path, { recursive: true, force: true })
+  }
+}
+
 function copyLink(fromRoot: string, toRoot: string, relativePath: string): void {
   removeSymlinkAncestors(toRoot, relativePath)
   const to = join(toRoot, relativePath)
   ensureParent(to)
   try {
-    rmSync(to, { recursive: true, force: true })
+    removeEntry(to)
   } catch {
     // Replace any existing path with the isolated link.
   }
@@ -582,7 +594,7 @@ function copyLink(fromRoot: string, toRoot: string, relativePath: string): void 
 
 
 function removeDestinationPath(root: string, relativePath: string): void {
-  rmSync(join(root, relativePath), { recursive: true, force: true })
+  removeEntry(join(root, relativePath))
   removeEmptyParents(root, relativePath)
 }
 

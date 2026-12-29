@@ -3955,20 +3955,23 @@ body,
   min-height: 0;
 }
 
+/* The buttons go to a second row before they take the place of the breadcrumbs, the way back from a folder. */
 .graph-canvas__crumbs {
   display: flex;
   flex-shrink: 0;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
   box-sizing: border-box;
   min-width: 0;
-  height: 36px;
-  padding: 0 6px 0 13px;
+  min-height: 36px;
+  padding: 4px 6px 4px 13px;
   border-bottom: 1px solid var(--color-border);
 }
 
 .graph-canvas__crumbs > .ui-breadcrumbs {
-  flex: 1;
+  flex: 1 1 160px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -3981,6 +3984,20 @@ body,
 
 .graph-canvas__crumbs > .ui-button {
   flex-shrink: 0;
+}
+
+.graph-canvas__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.graph-canvas__hint {
+  padding: 0 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
 }
 
 .graph-canvas__flow {

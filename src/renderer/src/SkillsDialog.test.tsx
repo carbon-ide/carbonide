@@ -432,6 +432,30 @@ describe('SkillsDialog', () => {
     expect(fail).toHaveBeenCalledOnce()
   })
 
+  it('offers the files before an agent is asked for briefs, only when one that it needs is not there', async () => {
+    const pointer = MISSING.changes.slice(1)
+    api.check.mockResolvedValue({ ...MISSING, ask: false, changes: pointer })
+    const { result } = renderHook(() => useSkills(api, ROOT, { current: ROOT }, report, fail, clearGitCheckError))
+    await act(async () => expect(await result.current.ensure()).toBe(true))
+    expect(result.current.asking).toBeNull()
+
+    api.check.mockResolvedValue({ ...MISSING, ask: false })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(result.current.asking?.kind).toBe('offer')
+    expect(api.add).not.toHaveBeenCalled()
+
+    // Adding the files would not help, so it does not offer that.
+    act(() => result.current.cancel())
+    api.check.mockResolvedValue({ ...MISSING, ask: false, askRefusal: 'Git ignores .carbon/briefs.' })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(result.current.asking).toBeNull()
+    expect(fail).toHaveBeenLastCalledWith('Git ignores .carbon/briefs.')
+
+    api.check.mockResolvedValue({ error: 'Open the project again.' })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(fail).toHaveBeenLastCalledWith('Open the project again.')
+  })
+
   it('closes when the project changes, and ignores a late answer about the old one', async () => {
     let answer: (state: SkillsCheck) => void = () => undefined
     api.check.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
