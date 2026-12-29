@@ -16,22 +16,31 @@ import {
 import { join } from 'node:path'
 import type { RunWorkspace } from './agent-runs'
 import {
+  check,
+  objectSizes,
+  privateRepository,
+  READ_BATCH_BYTES,
+  readObjects,
+  repositoryArgs,
+  runGit,
+  writeEntries
+} from './run-entries'
+import {
   copyFile,
   ensureParent,
+  entryAt,
   exactEntry,
   hashFile,
+  hashFileAndBlob,
   removeEmptyParents,
   removeFileOrLink,
   writeJson
 } from './run-files'
-import { git, gitBytes, gitToFile, localGitFilters, type GitResult } from './run-git'
+import { git, gitToFile, localGitFilters } from './run-git'
+import { readExcluded, readStartDifferences } from './start-differences'
 
 const REFS = 'refs/carbonide/checkpoints'
 const TIMEOUT_MS = 120_000
-/** How many files are read from git at once while a checkpoint is restored. */
-const RESTORE_BATCH = 100
-/** How much of them is in memory at once. Git writes a larger file straight to the disk. */
-const RESTORE_BATCH_BYTES = 16 * 1024 * 1024
 const UNREADABLE_FILE = 'A file of the checkpoint could not be read.'
 /** Git does not say whether the read or the write failed, and a full disk is what the user can do something about. */
 const UNWRITTEN_FILE = 'A large file of the checkpoint could not be copied. Check that the disk has enough free space.'
@@ -67,6 +76,16 @@ export type Checkpoints = {
   /** The commit of a checkpoint, or null when it is gone. */
   commit: (run: RunWorkspace, id: string) => string | null
   /**
+   * The commit of the end of a turn, or null while the turn has no end. Throws when the end could not be saved, because the
+   * files as they are now can have later edits.
+   */
+  end: (run: RunWorkspace, id: string) => string | null
+  /**
+   * The files that git left out of the isolated copy at the end of a turn. Undefined when that is not known, as for an
+   * end that an older version saved.
+   */
+  excludedAtEnd: (run: RunWorkspace, id: string) => Set<string> | undefined
+  /**
    * The files as they are now, as a tree of git. It has their exact bytes, because git can run a command of the project
    * to convert them. `since` names the checkpoint that the tree is compared with.
    */
@@ -78,11 +97,6 @@ const END = '-end'
 /** The end of a turn is saved next to the checkpoint before it. */
 export function endOf(checkpointId: string): string {
   return `${checkpointId}${END}`
-}
-
-/** Arguments that lead git to the repository that holds the checkpoints of a run. */
-export function repositoryArgs(run: RunWorkspace): string[] {
-  return run.isolation === 'worktree' ? [] : [`--git-dir=${privateRepository(run)}`]
 }
 
 function definesHook(folder: string): boolean {
@@ -98,11 +112,6 @@ export function refuseHooks(run: RunWorkspace): void {
   if (run.isolation === 'worktree' && definesHook(run.folder)) {
     throw new Error("The project's own git config now defines a hook. Remove its hook entries, then try again.")
   }
-}
-
-/** A project without git gets a repository of its own inside the run folder, which is deleted with the run. */
-function privateRepository(run: RunWorkspace): string {
-  return join(run.runDir, 'checkpoints.git')
 }
 
 /**
@@ -154,13 +163,6 @@ export function quotedPath(path: string): string | null {
   return `"${quoted.join('')}"`
 }
 
-function check(result: GitResult, fallback: string): string {
-  if (!result.ok) {
-    throw new Error(result.missing ? 'Git is not installed.' : result.stderr || fallback)
-  }
-  return result.stdout
-}
-
 function reasonOf(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback
 }
@@ -168,18 +170,6 @@ function reasonOf(error: unknown, fallback: string): string {
 /** Git refuses these names, so one such file must not stop the checkpoint of all the others. */
 function isGitName(path: string): boolean {
   return path.split('/').some((part) => ['.git', 'git~1'].includes(part.toLowerCase()))
-}
-
-/** Undefined when nothing is there, also when a file is in the place of a parent folder. */
-function entryAt(path: string): Stats | undefined {
-  try {
-    return lstatSync(path)
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-      return undefined
-    }
-    throw error
-  }
 }
 
 /** True also when that cannot be read. */
@@ -235,6 +225,8 @@ function removeEmptyFolders(run: RunWorkspace, path: string): void {
 export function createCheckpoints(): Checkpoints {
   /** The object of each file that git already has, by the hash of the file. */
   const known = new Map<string, Map<string, string>>()
+  /** By the file that notes the same for the next host. */
+  const unsavedEnds = new Map<string, string | null>()
 
   function knownObjects(run: RunWorkspace): Map<string, string> {
     const objects = known.get(run.id) ?? new Map<string, string>()
@@ -244,10 +236,6 @@ export function createCheckpoints(): Checkpoints {
       known.delete([...known.keys()][0]!)
     }
     return objects
-  }
-
-  function runGit(run: RunWorkspace, args: string[], input?: string, env?: NodeJS.ProcessEnv): GitResult {
-    return git(run.folder, [...repositoryArgs(run), ...args], TIMEOUT_MS, input, env)
   }
 
   function prepareRepository(run: RunWorkspace): void {
@@ -289,11 +277,10 @@ export function createCheckpoints(): Checkpoints {
     prepareRepository(run)
     const objects = knownObjects(run)
     const walked = listFiles(run, since)
-    const keyOf = (path: string): string | null => hashFile(join(run.folder, path))
     const files = walked.files
       .filter((path) => !isGitName(path))
       .map((path) => {
-        const key = keyOf(path)
+        const key = hashFile(join(run.folder, path))
         if (key === null) {
           throw new Error(`${path} could not be read.`)
         }
@@ -306,10 +293,13 @@ export function createCheckpoints(): Checkpoints {
       const names = missing.map(({ path }) => quotedPath(path) ?? path)
       const ids = check(runGit(run, args, `${names.join('\n')}\n`), 'The files could not be saved.').split('\n')
       missing.forEach(({ path, key }, index) => {
-        stored.set(path, ids[index]!)
-        // An agent at work can write the file before git reads it, and the object is then not the one of this hash.
-        if (keyOf(path) === key) {
-          objects.set(key, ids[index]!)
+        const oid = ids[index]!
+        stored.set(path, oid)
+        // An agent at work can write the file before git reads it, and put it back after. The object is then not the one of
+        // this hash, so it is remembered only when one read of the file gives both.
+        const found = hashFileAndBlob(join(run.folder, path), oid.length === 64 ? 'sha256' : 'sha1')
+        if (found?.hash === key && found.oid === oid) {
+          objects.set(key, oid)
         }
       })
     }
@@ -331,26 +321,11 @@ export function createCheckpoints(): Checkpoints {
     return entries
   }
 
-  function writeTree(run: RunWorkspace, entries: Map<string, FileEntry>): string {
-    // An index of its own, so the one of the worktree and what is staged there do not change.
-    const env = { GIT_INDEX_FILE: join(run.runDir, `checkpoint-${randomUUID()}.index`) }
-    try {
-      const lines = [...entries].map(([path, { mode, oid }]) => `${mode} ${oid}\t${path}\0`)
-      check(
-        runGit(run, ['update-index', '-z', '--index-info'], lines.join(''), env),
-        'The files could not be saved.'
-      )
-      return check(runGit(run, ['write-tree'], undefined, env), 'The files could not be saved.')
-    } finally {
-      rmSync(env.GIT_INDEX_FILE, { force: true })
-    }
-  }
-
   function currentTree(run: RunWorkspace, since: string | null = null): { tree: string; entries: Map<string, FileEntry> } {
     for (let attempt = 0; ; attempt += 1) {
       const entries = readFiles(run, since)
       try {
-        return { tree: writeTree(run, entries), entries }
+        return { tree: writeEntries(run, entries, 'The files could not be saved.'), entries }
       } catch (error) {
         // Git can have cleaned up an object that no checkpoint used, so everything is stored again once.
         known.delete(run.id)
@@ -365,6 +340,27 @@ export function createCheckpoints(): Checkpoints {
     return join(run.runDir, 'checkpoints', `${id}.json`)
   }
 
+  function excludedFile(run: RunWorkspace, id: string): string {
+    return join(run.runDir, 'checkpoints', `${id}.excluded`)
+  }
+
+  /** The sparse checkout can change after the turn, so its end keeps what git left out then. */
+  function saveExcluded(run: RunWorkspace, id: string): void {
+    try {
+      writeJson(excludedFile(run, id), [...readExcluded(run, readStartDifferences(run))])
+    } catch {
+      // The checkpoint works without it. The turn can then list pulled files that git left out as deleted.
+    }
+  }
+
+  function readExcludedAtEnd(run: RunWorkspace, turnId: string): Set<string> | undefined {
+    try {
+      return new Set(JSON.parse(readFileSync(excludedFile(run, endOf(turnId)), 'utf8')) as string[])
+    } catch {
+      return undefined
+    }
+  }
+
   function commitOf(run: RunWorkspace, id: string): string | null {
     if (run.isolation === 'copy' && !existsSync(privateRepository(run))) {
       return null
@@ -374,23 +370,84 @@ export function createCheckpoints(): Checkpoints {
   }
 
   function saveFiles(run: RunWorkspace, id: string): void {
-    refuseHooks(run)
-    const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
-    const { tree, entries } = currentTree(run, since)
-    const commit = check(
-      runGit(run, ['commit-tree', tree, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
-      'The checkpoint could not be saved.'
-    )
-    const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
-    mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
-    writeJson(accessFile(run, id), Object.fromEntries(access))
+    let commit: string | null = null
+    try {
+      refuseHooks(run)
+      const since = id.endsWith(END) ? commitOf(run, id.slice(0, -END.length)) : null
+      const { tree, entries } = currentTree(run, since)
+      // The parent tells later which commits the agent pulled during a turn, and keeps git from deleting them.
+      const head = run.isolation === 'worktree' ? runGit(run, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']) : null
+      const parent = head?.ok ? ['-p', head.stdout] : []
+      commit = check(
+        runGit(run, ['commit-tree', tree, ...parent, '-m', 'Carbonide checkpoint'], undefined, IDENTITY),
+        'The checkpoint could not be saved.'
+      )
+      const access = [...entries].flatMap(([path, entry]) => (entry.access === null ? [] : [[path, entry.access]]))
+      mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
+      writeJson(accessFile(run, id), Object.fromEntries(access))
+      if (run.isolation === 'worktree' && id.endsWith(END)) {
+        saveExcluded(run, id)
+      }
+      saveRef(run, id, commit)
+    } catch (error) {
+      if (id.endsWith(END)) {
+        noteUnsavedEnd(run, id, commit)
+      }
+      throw error
+    }
+  }
+
+  function saveRef(run: RunWorkspace, id: string, commit: string): void {
     check(runGit(run, ['update-ref', `${REFS}/${run.id}/${id}`, commit]), 'The checkpoint could not be saved.')
   }
 
+  function unsavedFile(run: RunWorkspace, id: string): string {
+    return join(run.runDir, 'checkpoints', `${id}.unsaved`)
+  }
+
+  /** The files change after the turn, so a later try must not save them as its end. */
+  function noteUnsavedEnd(run: RunWorkspace, id: string, commit: string | null): void {
+    unsavedEnds.set(unsavedFile(run, id), commit)
+    try {
+      mkdirSync(join(run.runDir, 'checkpoints'), { recursive: true })
+      writeFileSync(unsavedFile(run, id), commit ?? '')
+    } catch {
+      // This host still knows it. After a restart, the turn ends where the next one starts.
+    }
+  }
+
+  /** The commit of an end whose ref could not be written, null when there is no commit, or undefined for every other end. */
+  function unsavedEnd(run: RunWorkspace, id: string): string | null | undefined {
+    const file = unsavedFile(run, id)
+    if (!unsavedEnds.has(file) && existsSync(file)) {
+      unsavedEnds.set(file, readFileSync(file, 'utf8') || null)
+    }
+    return unsavedEnds.get(file)
+  }
+
+  function endOfTurn(run: RunWorkspace, turnId: string): string | null {
+    const id = endOf(turnId)
+    const saved = commitOf(run, id)
+    const unsaved = saved === null ? unsavedEnd(run, id) : undefined
+    if (unsaved === undefined) {
+      return saved
+    }
+    // Git deletes a commit without a ref after some weeks.
+    if (unsaved === null || !runGit(run, ['cat-file', '-e', `${unsaved}^{commit}`]).ok) {
+      throw new Error('The end of this turn could not be saved, so its changes cannot be told apart from later ones.')
+    }
+    try {
+      saveRef(run, id, unsaved)
+    } catch {
+      // The next look tries again.
+    }
+    return unsaved
+  }
+
   /**
-   * A turn has no end when Carbonide closed during it or its end could not be saved. It ends where the next one starts, so
-   * its diff does not show the edits of later turns. Each end is a tree of its own, because it also has the files of its
-   * own start that a newer rule ignores.
+   * A turn has no end when Carbonide closed during it. It ends where the next one starts, so its diff does not show the
+   * edits of later turns. Each end is a tree of its own, because it also has the files of its own start that a newer rule
+   * ignores. When Carbonide was there at the end but could not save it, only that end is tried again.
    */
   function endEarlierTurns(run: RunWorkspace, id: string): void {
     if (id.endsWith(END)) {
@@ -405,9 +462,11 @@ export function createCheckpoints(): Checkpoints {
     const open = [...saved].filter((name) => name && name !== id && !name.endsWith(END) && !saved.has(endOf(name)))
     for (const name of open) {
       try {
-        saveFiles(run, endOf(name))
+        if (endOfTurn(run, name) === null) {
+          saveFiles(run, endOf(name))
+        }
       } catch {
-        // The next checkpoint tries again.
+        // The diff of that turn says that its end is missing.
       }
     }
   }
@@ -435,57 +494,20 @@ export function createCheckpoints(): Checkpoints {
     return entries
   }
 
-  function objectSizes(run: RunWorkspace, oids: string[]): Array<{ oid: string; size: number }> {
-    if (oids.length === 0) {
-      return []
-    }
-    const listed = check(runGit(run, ['cat-file', '--batch-check'], `${oids.join('\n')}\n`), UNREADABLE_FILE).split('\n')
-    return oids.map((oid, index) => {
-      const size = /^[0-9a-f]+ blob (\d+)$/.exec(listed[index] ?? '')?.[1]
-      if (size === undefined) {
-        throw new Error(UNREADABLE_FILE)
-      }
-      return { oid, size: Number(size) }
-    })
-  }
-
   /** Writes the objects to a folder first, so a read that fails changes no file of the run. */
   function stageObjects(run: RunWorkspace, oids: string[], folder: string): void {
     mkdirSync(folder, { recursive: true })
-    const batches: string[][] = []
-    let batchBytes = 0
-    for (const { oid, size } of objectSizes(run, oids)) {
-      if (size > RESTORE_BATCH_BYTES) {
-        const file = join(folder, oid)
-        const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
-        if (!written || lstatSync(file).size !== size) {
-          throw new Error(UNWRITTEN_FILE)
-        }
-        continue
-      }
-      const last = batches.at(-1)
-      if (last && last.length < RESTORE_BATCH && batchBytes + size <= RESTORE_BATCH_BYTES) {
-        last.push(oid)
-        batchBytes += size
-      } else {
-        batches.push([oid])
-        batchBytes = size
+    const objects = objectSizes(run, oids, UNREADABLE_FILE)
+    // Git writes a large file straight to the disk, so it is never in memory as a whole.
+    for (const { oid, size } of objects.filter((object) => object.size > READ_BATCH_BYTES)) {
+      const file = join(folder, oid)
+      const written = gitToFile(run.folder, [...repositoryArgs(run), 'cat-file', 'blob', oid], file)
+      if (!written || lstatSync(file).size !== size) {
+        throw new Error(UNWRITTEN_FILE)
       }
     }
-    for (const batch of batches) {
-      const output = gitBytes(run.folder, [...repositoryArgs(run), 'cat-file', '--batch'], `${batch.join('\n')}\n`)
-      let offset = 0
-      for (const oid of batch) {
-        const headerEnd = output?.indexOf('\n', offset) ?? -1
-        const header = headerEnd < 0 ? '' : output!.toString('utf8', offset, headerEnd)
-        const size = Number(/^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1] ?? NaN)
-        if (!output || Number.isNaN(size)) {
-          throw new Error(UNREADABLE_FILE)
-        }
-        writeFileSync(join(folder, oid), output.subarray(headerEnd + 1, headerEnd + 1 + size))
-        offset = headerEnd + 1 + size + 1
-      }
-    }
+    const small = objects.filter(({ size }) => size <= READ_BATCH_BYTES)
+    readObjects(run, small, UNREADABLE_FILE, (oid, content) => writeFileSync(join(folder, oid), content))
   }
 
   /** The first entry in a folder that a restore would have to delete without having a copy of it. */
@@ -587,7 +609,8 @@ export function createCheckpoints(): Checkpoints {
         applyCheckpoint(run, id, commit, changes)
         // All files are as the checkpoint has them, so an earlier restore that failed does not matter any more. While a
         // mark exists the run takes no message, so the checkpoint is older than that restore and lacks none of its files.
-        removeMarks(run.runDir)
+        // When a mark stays, this restore fails too. After one that worked, the message with the only way out would be gone.
+        removeMarks(run.runDir, changes)
         changes.forget()
         return { ok: true }
       } catch (error) {
@@ -605,6 +628,8 @@ export function createCheckpoints(): Checkpoints {
       }
     },
     commit: commitOf,
+    end: endOfTurn,
+    excludedAtEnd: readExcludedAtEnd,
     tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree
   }
 }
@@ -624,7 +649,11 @@ type FileChanges = {
    * files of the restore that could not be deleted.
    */
   undo: () => { lost: Array<{ path: string; kept: string }>; left: string[] }
-  /** Ends the restore and deletes what was taken. */
+  /** Marks the restore as finished, or throws when that fails and it can still be undone. */
+  end: () => void
+  /** Makes `forget` leave the folder with its mark, because the mark of an earlier restore that failed is lost. */
+  keepMark: () => void
+  /** Deletes what was taken, after the restore ended or was undone. */
   forget: () => void
 }
 
@@ -649,13 +678,32 @@ function restoreFolders(runDir: string): string[] {
     .map((name) => join(runDir, name))
 }
 
-function removeMarks(runDir: string): void {
-  for (const folder of restoreFolders(runDir)) {
-    try {
-      rmSync(join(folder, MARK), { force: true })
-    } catch {
-      // Accept stays refused, and the next restore that works tries again.
+/** Deletes the marks of all restores, the one of `last` at the end. When one cannot be deleted, the others are put back. */
+function removeMarks(runDir: string, last: FileChanges): void {
+  const removed: Array<{ mark: string; text: string }> = []
+  try {
+    for (const folder of markedFolders(runDir).filter((marked) => marked !== last.folder)) {
+      const mark = join(folder, MARK)
+      const text = readFileSync(mark, 'utf8')
+      try {
+        rmSync(mark, { force: true })
+      } catch (error) {
+        const reason = reasonOf(error, 'it is in use.')
+        throw new Error(`the mark of an earlier restore that failed, ${mark}, could not be deleted: ${reason}`)
+      }
+      removed.push({ mark, text })
     }
+    last.end()
+  } catch (error) {
+    for (const { mark, text } of removed) {
+      try {
+        writeFileSync(mark, text)
+      } catch {
+        // The undo makes the files incomplete again, so the mark of this restore has to keep the run from being accepted.
+        last.keepMark()
+      }
+    }
+    throw error
   }
 }
 
@@ -708,9 +756,11 @@ export function unfinishedRestore(runDir: string): string | null {
 function trackChanges(run: RunWorkspace): FileChanges {
   const id = randomUUID()
   const folder = join(run.runDir, `${RESTORE_PREFIX}${id}`)
+  const unused = join(run.runDir, `unused-${id}`)
   const taken = join(folder, TAKEN)
   /** `kept` is where the earlier file is, or null for a file that the restore wrote. */
   const steps: Array<{ path: string; kept: string | null }> = []
+  let markNeeded = false
 
   function take(path: string): void {
     const absolute = join(run.folder, path)
@@ -723,6 +773,15 @@ function trackChanges(run: RunWorkspace): FileChanges {
     steps.push({ path, kept })
   }
 
+  function end(): void {
+    try {
+      // On its own, because a file that is in use can keep the folder from being renamed or deleted.
+      rmSync(join(folder, MARK), { force: true })
+    } catch {
+      renameSync(folder, unused)
+    }
+  }
+
   return {
     folder,
     begin: () => writeFileSync(join(folder, MARK), ''),
@@ -733,7 +792,11 @@ function trackChanges(run: RunWorkspace): FileChanges {
         const parent = parts.slice(0, length).join('/')
         const stat = entryAt(join(run.folder, parent))
         // A file is never written through a link, because that can lead out of the isolated copy.
-        if (stat?.isSymbolicLink() || (stat?.isFile() && known.has(parent))) {
+        if (stat?.isSymbolicLink() || stat?.isFile()) {
+          if (!known.has(parent)) {
+            const kind = stat.isFile() ? 'file' : 'link'
+            throw new Error(`${parent} was a folder, and now it is a ${kind} that git ignores. Move that ${kind} first.`)
+          }
           take(parent)
         }
       }
@@ -774,24 +837,31 @@ function trackChanges(run: RunWorkspace): FileChanges {
       }
       return { lost, left: [...left] }
     },
+    end,
+    keepMark: () => {
+      markNeeded = true
+    },
     forget: () => {
-      try {
-        // First and on its own, because a file that is in use can keep the folder from being renamed or deleted.
-        rmSync(join(folder, MARK), { force: true })
-      } catch {
-        // Accept stays refused when the folder cannot be renamed or deleted either.
+      if (markNeeded) {
+        return
       }
-      let unused = join(run.runDir, `unused-${id}`)
+      try {
+        end()
+      } catch {
+        // Accept stays refused when the folder cannot be deleted either.
+      }
       try {
         // By another name first, so a folder that cannot be deleted now does not look like one that is needed.
         renameSync(folder, unused)
       } catch {
-        unused = folder
+        // It is deleted by its own name, or it already has the other one.
       }
-      try {
-        rmSync(unused, { recursive: true, force: true })
-      } catch {
-        // The folder is deleted with the run.
+      for (const left of [unused, folder]) {
+        try {
+          rmSync(left, { recursive: true, force: true })
+        } catch {
+          // The folder is deleted with the run.
+        }
       }
     }
   }

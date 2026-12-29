@@ -926,8 +926,47 @@ describe('agent runs in unusual projects', () => {
     expect(restarted.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
     expect(restarted.list()).toEqual([])
     expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    // The folder of the run stays, so a later start can still delete the references.
+    expect(existsSync(join(runsDir, id))).toBe(true)
     writeFileSync(join(project, '.git/HEAD'), head)
-    expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toContain(`${id}/first`)
+    const refs = (): string => git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])
+    expect(refs()).toContain(`${id}/first`)
+    rmSync(join(project, '.git/packed-refs.lock'), { force: true })
+    if (reason === 'a hook') {
+      git(project, ['config', '--remove-section', 'hook.demo'])
+    }
+    expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    expect(refs()).toBe('')
+    expect(existsSync(join(runsDir, id))).toBe(false)
+  })
+
+  it('tries to delete kept checkpoints again when the run is dismissed', () => {
+    const project = initGitProject('kept-refs-again')
+    const { host, runsDir, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    const lock = join(project, '.git/packed-refs.lock')
+    writeFileSync(lock, '')
+    expect(host.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
+    expect(host.list()).toMatchObject([{ refsKept: true }])
+    rmSync(lock)
+    expect(host.discard(id, false, undefined, project)).toEqual({ ok: true, run: null })
+    expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toBe('')
+    expect(existsSync(join(runsDir, id))).toBe(false)
+  })
+
+  it('keeps the folder of a run without a record until its checkpoints can be deleted', () => {
+    const project = initGitProject('leftover-refs')
+    const { runsDir, id, workspace, checkpoints } = openCheckpoints(project)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    rmSync(join(runsDir, id, 'run.json'))
+    const lock = join(project, '.git/packed-refs.lock')
+    writeFileSync(lock, '')
+    expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    expect(existsSync(join(runsDir, id))).toBe(true)
+    rmSync(lock)
+    expect(createAgentRunHost({ runsDir }).list()).toEqual([])
+    expect(existsSync(join(runsDir, id))).toBe(false)
+    expect(git(project, ['for-each-ref', '--format=%(refname)', 'refs/carbonide'])).toBe('')
   })
 
   it('names the checkpoints after discard when the repository is gone, until the run is dismissed', () => {

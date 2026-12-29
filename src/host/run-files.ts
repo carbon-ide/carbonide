@@ -1,4 +1,4 @@
-import { createHash, randomUUID, type Hash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
@@ -18,10 +18,11 @@ import {
   rmdirSync,
   rmSync,
   unlinkSync,
-  writeFileSync
+  writeFileSync,
+  type Stats
 } from 'node:fs'
 import * as nodePath from 'node:path'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
 
 export { isFolderIdentity, type FolderIdentity }
@@ -86,31 +87,101 @@ export type FollowedPath =
 const MAX_LINKS = 40
 
 /**
- * Follows the links in a path, but none that leads out of the roots. The target of each link is checked as text before
- * anything looks at it, because on Windows a mere look at a network path sends the login of the user to that host.
+ * Follows the links in a path, but none that leads out of the roots. Each step is checked as text before anything looks at
+ * it, because on Windows a mere look at a network path sends the login of the user to that host. A `..` in the target of a
+ * link goes up from the folder that the steps before it really led to, as on the disk.
  */
 export function followInside(roots: LinkRoot[], path: string): FollowedPath {
-  let start = startInside(roots, path)
-  for (let links = 0; start && links <= MAX_LINKS; links += 1) {
-    const { folder, parts } = start
-    const step = firstLink(folder, parts)
-    if (!step.link) {
-      return { ok: true, path: join(folder, ...parts), missing: step.missing }
-    }
-    const { at, rest } = step.link
-    const target = startInside(roots, resolve(dirname(at), readlinkSync(at)))
-    start = target && { folder: target.folder, parts: [...target.parts, ...rest] }
+  const outside: FollowedPath = { ok: false, reason: 'outside' }
+  const start = startInside(roots, path)
+  if (!start) {
+    return outside
   }
-  return { ok: false, reason: start ? 'loop' : 'outside' }
+  let at = start.folder
+  let rest = start.parts
+  /** The folder itself is looked at too, because an agent can also replace it. */
+  let isNew = true
+  /** Set while the last steps are outside of the roots, where nothing can tell whether one of them is a link. */
+  let unknown = false
+  let links = 0
+  for (;;) {
+    if (isNew) {
+      const stat = entryAt(at)
+      if (!stat || (stat.isFile() && rest.length > 0)) {
+        return { ok: true, path: join(at, ...rest), missing: true }
+      }
+      if (stat.isSymbolicLink()) {
+        links += 1
+        if (links > MAX_LINKS) {
+          return { ok: false, reason: 'loop' }
+        }
+        const target = readlinkSync(at)
+        // On Windows, a target such as `D:folder` also has a root, although it is not absolute.
+        if (parse(target).root) {
+          const next = startAtRoot(roots, target)
+          if (!next) {
+            return outside
+          }
+          at = next.folder
+          rest = [...next.parts, ...rest]
+          continue
+        }
+        at = dirname(at)
+        rest = [...partsOf(target), ...rest]
+      }
+      isNew = false
+    }
+    const [part, ...others] = rest
+    if (part === undefined) {
+      return isInRoots(roots, at) ? { ok: true, path: at, missing: false } : outside
+    }
+    rest = others
+    if (part === '..') {
+      if (unknown) {
+        return outside
+      }
+      at = dirname(at)
+      continue
+    }
+    const next = join(at, part)
+    const root = roots.find(({ folder, names = [] }) => [folder, ...names].some((name) => placeInside([name], next) === ''))
+    at = root?.folder ?? next
+    isNew = isInRoots(roots, at)
+    unknown = !isNew
+  }
 }
 
+function isInRoots(roots: LinkRoot[], path: string): boolean {
+  return placeInside(roots.map(({ folder }) => folder), path) !== null
+}
+
+/** Undefined when nothing is there, also when a file is in the place of a parent folder. */
+export function entryAt(path: string): Stats | undefined {
+  try {
+    return lstatSync(path)
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
+      return undefined
+    }
+    throw error
+  }
+}
+
+function partsOf(path: string): string[] {
+  return path.split(sep === '\\' ? /[\\/]/ : sep).filter((part) => part !== '' && part !== '.')
+}
+
+/**
+ * The names that lead to a root. The text of the folders is tried first, because their real path needs a look at the disk.
+ * The folder itself can be a link by now, so only the path to it is followed.
+ */
+const ROOT_NAMES = [
+  ({ folder, names = [] }: LinkRoot) => [folder, ...names],
+  ({ folder }: LinkRoot) => [join(canonicalPath(dirname(folder)), basename(folder))]
+]
+
 function startInside(roots: LinkRoot[], path: string): { folder: string; parts: string[] } | null {
-  // The text of the folders is tried first, because their real path needs a look at the disk. The folder itself can be a
-  // link by now, so only the path to it is followed.
-  for (const namesOf of [
-    ({ folder, names = [] }: LinkRoot) => [folder, ...names],
-    ({ folder }: LinkRoot) => [join(canonicalPath(dirname(folder)), basename(folder))]
-  ]) {
+  for (const namesOf of ROOT_NAMES) {
     for (const root of roots) {
       const place = placeInside(namesOf(root), path)
       if (place !== null) {
@@ -121,25 +192,21 @@ function startInside(roots: LinkRoot[], path: string): { folder: string; parts: 
   return null
 }
 
-/** The first link on the way, starting with the folder itself, which an agent can also replace. */
-function firstLink(
-  folder: string,
-  parts: string[]
-): { link: { at: string; rest: string[] } | null; missing: boolean } {
-  for (let length = 0; length <= parts.length; length += 1) {
-    const at = join(folder, ...parts.slice(0, length))
-    try {
-      if (lstatSync(at).isSymbolicLink()) {
-        return { link: { at, rest: parts.slice(length) }, missing: false }
+/** Like `startInside`, for the target of a link. It keeps each `..`, because the folder before it can be a link too. */
+function startAtRoot(roots: LinkRoot[], target: string): { folder: string; parts: string[] } | null {
+  const { root: top } = parse(target)
+  const parts = partsOf(target.slice(top.length))
+  const up = parts.indexOf('..')
+  for (const namesOf of ROOT_NAMES) {
+    for (const root of roots) {
+      for (let length = 0; length <= (up < 0 ? parts.length : up); length += 1) {
+        if (placeInside(namesOf(root), join(top, ...parts.slice(0, length))) === '') {
+          return { folder: root.folder, parts: parts.slice(length) }
+        }
       }
-    } catch (error) {
-      if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) {
-        return { link: null, missing: true }
-      }
-      throw error
     }
   }
-  return { link: null, missing: false }
+  return null
 }
 
 // The device number is left out because it can change when the computer restarts or a drive is mounted again.
@@ -208,8 +275,30 @@ export function hashFile(path: string, mode?: number | null): string | null {
   }
 }
 
+/**
+ * The hash of `hashFile` and the id that git has for the same bytes, from one read. Two reads could see two versions of a
+ * file that is written in between.
+ */
+export function hashFileAndBlob(path: string, algorithm: 'sha1' | 'sha256'): { hash: string; oid: string } | null {
+  let fd: number | undefined
+  try {
+    fd = openSync(path, 'r')
+    const { mode, size } = fstatSync(fd)
+    const hash = createHash('sha256').update(`mode:${mode & 0o777}\n`)
+    const blob = createHash(algorithm).update(`blob ${size}\0`)
+    addContent({ update: (chunk) => [hash, blob].forEach((each) => each.update(chunk)) }, fd)
+    return { hash: hash.digest('hex'), oid: blob.digest('hex') }
+  } catch {
+    return null
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd)
+    }
+  }
+}
+
 /** Returns the size of the content. */
-function addContent(hash: Hash, fd: number): number {
+function addContent(hash: { update: (chunk: Buffer) => unknown }, fd: number): number {
   const buffer = Buffer.alloc(64 * 1024)
   let size = 0
   for (;;) {

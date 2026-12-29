@@ -1,5 +1,5 @@
 import { isUtf8 } from 'node:buffer'
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync } from 'node:fs'
 import { extname, join, posix, relative, resolve, sep } from 'node:path'
 import type { FileKind, WorkspaceCall, WorkspaceFile, WorkspaceRequest, WorkspaceResult } from '../shared/workspace'
 import { folderIgnoredByGit, type AgentRunHost, type RunWorkspace } from './agent-runs'
@@ -235,6 +235,9 @@ export function createWorkspaceHost(options: WorkspaceHostOptions): WorkspaceHos
         const root = runId === null ? projectRoot() : (runFor(runId)?.cwd ?? null)
         if (root === null) {
           return failed(runId === null ? NO_PROJECT : RUN_GONE, RUN_GONE)
+        }
+        if (runId !== null && !existsSync(root)) {
+          return failed('The opened folder is missing in the isolated copy of this run, so it has no files to list.', '')
         }
         const paths = listFiles(root).sort()
         return { ok: true, paths: paths.slice(0, MAX_LISTED), ...(paths.length > MAX_LISTED ? { cut: true } : {}) }

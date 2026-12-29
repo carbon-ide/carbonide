@@ -944,9 +944,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!runId || !checkpointId) {
       return failed('The files were not saved before this message, so they cannot be reverted.')
     }
-    const run = belongsTo(root, runId) ? agentRuns.workspace(runId, root, true) : null
+    const isKnown = belongsTo(root, runId)
+    const run = isKnown ? agentRuns.workspace(runId, root) : null
     if (!run) {
-      return failed('The edits of this message were already accepted or discarded, so its files cannot be reverted.')
+      return failed(
+        isKnown
+          ? 'The isolated copy of this run no longer exists, so its files cannot be reverted.'
+          : 'The edits of this message were already accepted or discarded, so its files cannot be reverted.'
+      )
     }
     if (run.locked) {
       return failed(run.locked)
@@ -1059,7 +1064,14 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         // Another turn got the run while this waited, and its agent is at work there.
         return
       }
-      const reviewed = agentRuns.stop(runId, project()?.root)
+      let reviewed: ReturnType<AgentRunHost['stop']>
+      try {
+        reviewed = agentRuns.stop(runId, project()?.root)
+      } catch (error) {
+        // The turn is over also when the review could not be saved, and its diff must not get later edits.
+        endTurn(runId, turn)
+        throw error
+      }
       const folder = agentRuns.folder(runId)
       if (discardUnchanged && folder && sessions.worksIn(folder)) {
         openDiscards.set(runId, turn)

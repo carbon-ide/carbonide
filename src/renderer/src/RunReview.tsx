@@ -107,7 +107,7 @@ export function RunReview({
             ? run.copyKept
               ? `This run is finished. Its isolated copy stays until you remove it.${run.backups.length > 0 ? ' Removing it keeps the backups.' : ''}`
               : keptForRefs
-                ? 'This run is finished. Dismissing this message keeps the checkpoints.'
+                ? 'This run is finished. Dismissing this message tries to remove the hidden references again.'
                 : 'This run is finished. Remove the isolated copy.'
             : run.status === 'running'
               ? 'This run is editing an isolated copy. The open project stays unchanged until you accept.'

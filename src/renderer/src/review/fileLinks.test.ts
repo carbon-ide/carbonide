@@ -107,4 +107,11 @@ describe('parseCsv', () => {
     expect(parseCsv('a,"b,\n""c""",\r\nd')).toEqual([['a', 'b,\n"c"', ''], ['d']])
     expect(parseCsv('a\nb\nc', 2)).toEqual([['a'], ['b']])
   })
+
+  it('keeps a last row that is only a quoted empty field', () => {
+    expect(parseCsv('a\n""')).toEqual([['a'], ['']])
+    expect(parseCsv('""')).toEqual([['']])
+    expect(parseCsv('a\n""\n')).toEqual([['a'], ['']])
+    expect(parseCsv('a\n')).toEqual([['a']])
+  })
 })
