@@ -74,16 +74,17 @@ function firstLine(text: string): string {
 
 function objectOf(kind: Kind | undefined, { name, target }: Pick<ChatTool, 'name' | 'target'>): string {
   if (!kind) {
-    // Claude names a tool of an MCP server like this.
-    const [, server, tool] = /^mcp__(.+?)__(.+)$/.exec(name) ?? []
-    return tool ? `${tool} of ${server}` : [name, target && firstLine(target)].filter(Boolean).join(' ')
+    // Claude names a tool of an MCP server like this. With more underscores, it is not clear where the server ends.
+    const [prefix, server, tool, ...more] = name.split('__')
+    const isClear = prefix === 'mcp' && server && tool && !tool.startsWith('_') && more.length === 0
+    return isClear ? `${tool} of ${server}` : [name, target && firstLine(target)].filter(Boolean).join(' ')
   }
   if (!target?.trim()) {
     return kind.unknown
   }
   if (kind.target === 'file') {
-    // Codex names all files of one edit.
-    const files = target.split(', ')
+    // Codex names all files of one edit. Any other call has one file, and its name can have a comma.
+    const files = kind.done === 'Edited' ? target.split(', ') : [target]
     return files.length > 1 ? `${files.length} files` : fileName(target.replace(/[\\/]+$/, ''))
   }
   return kind.target === 'text' ? `"${firstLine(target)}"` : firstLine(target)

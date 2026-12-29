@@ -28,6 +28,10 @@ describe('a step of the agent', () => {
     ['Web search', 'next 16', 'Searched "next 16"'],
     ['Read', null, 'Read a file'],
     ['mcp__linear__get_issue', 'CAR-1', 'Used get_issue of linear'],
+    // The server can be `team` or `team__tracker`.
+    ['mcp__team__tracker__get_issue', null, 'Used mcp__team__tracker__get_issue'],
+    ['mcp__team___get_issue', null, 'Used mcp__team___get_issue'],
+    ['Read', '/tmp/notes, final.md', 'Read notes, final.md'],
     ['get_issue', 'linear', 'Used get_issue linear']
   ])('is a short line (%s %s)', (name, target, text) => {
     expect(stepText(call({ name, target }))).toBe(text)
