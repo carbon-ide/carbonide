@@ -213,6 +213,29 @@ describe('attachments', () => {
     expect(files.save).toHaveBeenCalledOnce()
   })
 
+  it('keeps the other files of a drop when one cannot be read, and names that one', async () => {
+    const { files } = await setup()
+    const readable = (name: string): File => {
+      const file = new File(['x'], name)
+      file.arrayBuffer = async () => new Uint8Array([1]).buffer
+      return file
+    }
+    const broken = readable('broken.png')
+    broken.arrayBuffer = () => Promise.reject(new Error('The disk is gone.'))
+    files.save.mockImplementationOnce(async () => {
+      throw new Error('The disk is full.')
+    })
+    paste({ files: [readable('unsaved.png'), broken, readable('good.png')] })
+    await attached('good.png')
+    expect(screen.getByText('unsaved.png could not be read. broken.png could not be read.')).toBeInTheDocument()
+
+    files.pathFor.mockImplementation((file) => (file.name === 'lost.txt' ? '/home/me/lost.txt' : ''))
+    files.describe.mockRejectedValueOnce(new Error('The disk is gone.'))
+    paste({ files: [readable('lost.txt'), readable('other.png')] })
+    await attached('other.png')
+    expect(screen.getByText('lost.txt could not be read.')).toBeInTheDocument()
+  })
+
   it('leaves a short paste to the text field', async () => {
     await setup()
     const input = message()
