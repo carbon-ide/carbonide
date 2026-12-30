@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useRef,useState, type ReactElement } from 'react'
 import { Button, Dialog, EmptyState, IconButton, SearchField } from '../ui'
 import { CloseIcon, PencilIcon } from '../ui/icons/Icon'
 import { SCREEN_CLASS } from './keys'
@@ -12,7 +12,8 @@ function ScreenView({ entry, shown }: { entry: TerminalEntry; shown: boolean }):
   const element = useRef<HTMLDivElement>(null)
   const { screen } = entry
 
-  useEffect(() => {
+  // The panel gives the keyboard to the screen in a layout effect, and by then the screen has to be on the page.
+  useLayoutEffect(() => {
     const around = element.current
     if (!around) {
       return
@@ -201,8 +202,9 @@ export function TerminalPanel({
   const screen = visible && problem === null ? (active?.screen ?? null) : null
 
   // Each request counts once, so a terminal that comes to the front by itself does not take the keyboard.
+  // The keyboard moves together with the change of the page, so no key is lost between the two.
   const focused = useRef(0)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (screen && focusAsked > focused.current) {
       focused.current = focusAsked
       screen.focus()
