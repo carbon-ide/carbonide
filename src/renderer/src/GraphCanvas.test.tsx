@@ -9,7 +9,7 @@ import type { Graph } from '../../shared/graph'
 import type { WorkspaceApi } from '../../shared/workspace'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import type { MapNode } from './map/MapCards'
-import { largeGraph, moduleNode, smallGraph } from './map/map.fixtures'
+import { largeGraph, link, moduleNode, smallGraph } from './map/map.fixtures'
 import type { RunControls } from './runRules'
 import { changesToReview } from './shell/fileTree'
 
@@ -202,6 +202,21 @@ describe('the cards of files', () => {
     const arrows = flowEdges.map(({ source, target, markerEnd }) => [source, target, markerEnd !== undefined])
     expect(arrows).toContainEqual(['app/page.tsx', GREET, true])
     expect(arrows).toContainEqual(['app/page.tsx', 'components/Button.tsx', false])
+    expect(document.querySelectorAll('.map-link--change path[marker-end]').length).toBeGreaterThan(0)
+  })
+
+  it('have lines with only right angles, which follow a card that moves', () => {
+    render(canvas())
+    const lines = (): Array<string | null> =>
+      [...document.querySelectorAll('.react-flow__edge-path')].map((path) => path.getAttribute('d'))
+    const before = lines()
+    expect(before).toHaveLength(flowEdges.length)
+    drag(GREET, -600, 300)
+    const after = lines()
+    expect(after).not.toEqual(before)
+    for (const line of [...before, ...after]) {
+      expect(line).toMatch(/^M[-\d.]+,[-\d.]+( [HV][-\d.]+)+$/)
+    }
   })
 })
 
@@ -413,6 +428,14 @@ describe('a large project', () => {
     expect(cardIds()).toHaveLength(3)
   })
 
+  it('has the count of each line on it, and marks the one to a change', () => {
+    // Every file of the folder before uses this one.
+    render(canvas({ snapshot: large }, [runOf('run-1', ['lib/orders/file0.ts'])]))
+    const counts = [...document.querySelectorAll('.map-link__count')]
+    expect(counts.map(({ textContent }) => textContent)).toEqual(['30', '30'])
+    expect(counts.map(({ classList }) => classList.contains('map-link__count--change'))).toEqual([false, true])
+  })
+
   it('names routes and endpoints on the card of their folder without quotes', () => {
     const [small, many] = [smallGraph(), largeGraph(['components/cart', 'lib/orders'], 40)]
     const graph: Graph = { nodes: [...small.nodes, ...many.nodes], edges: [...small.edges, ...many.edges], groups: [] }
@@ -444,6 +467,22 @@ describe('a large project', () => {
     expect(flowNodes).toHaveLength(2001)
     // Without a size, nothing is on screen in this test.
     expect(cardIds().length).toBeLessThan(200)
+    expect(performance.now() - started).toBeLessThan(3000)
+  })
+
+  it('moves the lines of a card with it, also with 2,000 files', () => {
+    const flat = largeGraph(['lib'], 2000)
+    const used = 'lib/file0.ts'
+    flat.edges = flat.nodes.slice(1).map(({ id }) => link(id, `file:${used}`))
+    render(canvas({ snapshot: snapshot(flat) }))
+    const sides = (): Set<unknown> => new Set(flowEdges.map(({ sourceHandle, targetHandle }) => `${sourceHandle} ${targetHandle}`))
+    expect(flowEdges).toHaveLength(1999)
+    const started = performance.now()
+    drag(used, 100_000, 0)
+    expect(position(used)).toEqual({ x: 100_000, y: 0 })
+    expect(sides()).toEqual(new Set(['out-right in-left']))
+    drag(used, -100_000, 0)
+    expect(sides()).toEqual(new Set(['out-left in-right']))
     expect(performance.now() - started).toBeLessThan(3000)
   })
 })

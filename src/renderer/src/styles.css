@@ -4604,21 +4604,25 @@ body,
   stroke: var(--color-function);
 }
 
-.graph-canvas .react-flow__edge-textbg {
-  stroke: var(--color-map-wire);
-}
-
-.graph-canvas .react-flow__edge-text {
+/* Above every line, so none runs through a number, and below the cards. */
+.map-link__count {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0 7px;
+  border: 1px solid var(--color-map-wire);
+  border-radius: 10px;
+  background: var(--color-map-background);
+  color: var(--color-text-muted);
   font-family: var(--font-ui);
   font-size: 10.5px;
+  line-height: 17px;
+  white-space: nowrap;
 }
 
-.graph-canvas .map-link--change .react-flow__edge-textbg {
-  stroke: var(--color-function);
-}
-
-.graph-canvas .map-link--change .react-flow__edge-text {
-  fill: var(--color-function);
+.map-link__count--change {
+  border-color: var(--color-function);
+  color: var(--color-function);
 }
 
 .graph-canvas .react-flow__minimap {
