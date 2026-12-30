@@ -90,7 +90,10 @@ export type Checkpoints = {
    * to convert them. `since` names the checkpoint that the tree is compared with.
    */
   tree: (run: RunWorkspace, since?: string) => string
-  /** The turns that started and ended with the files as they are now, by their checkpoint. Throws when git cannot tell. */
+  /**
+   * The turns that started and ended with the files as they are now, by their checkpoint. The exact permissions count only
+   * at the start, because nothing goes back to an end. Throws when git cannot tell.
+   */
   sameAsNow: (run: RunWorkspace) => string[]
   /** Saves the files as they are now as the start and the end of these turns. Throws when that fails. */
   repeat: (run: RunWorkspace, ids: string[]) => void
@@ -653,7 +656,16 @@ export function createCheckpoints(): Checkpoints {
       if (trees.size === 0) {
         return []
       }
-      const { tree } = currentTree(run)
+      const { tree, entries } = currentTree(run)
+      // A tree has only whether a file can be run. `repeat` would replace the other permissions that going back restores.
+      const hasSameAccess = (id: string): boolean => {
+        try {
+          const access = JSON.parse(readFileSync(accessFile(run, id), 'utf8')) as Record<string, number>
+          return [...entries].every(([path, entry]) => entry.access === null || access[path] === entry.access)
+        } catch {
+          return false
+        }
+      }
       const endsAsNow = (id: string): boolean => {
         const saved = trees.get(endOf(id))
         if (saved !== undefined) {
@@ -667,7 +679,9 @@ export function createCheckpoints(): Checkpoints {
           return false
         }
       }
-      return [...trees.keys()].filter((id) => !id.endsWith(END) && trees.get(id) === tree && endsAsNow(id))
+      return [...trees.keys()].filter(
+        (id) => !id.endsWith(END) && trees.get(id) === tree && hasSameAccess(id) && endsAsNow(id)
+      )
     },
     repeat: (run, ids) => {
       const [first] = ids

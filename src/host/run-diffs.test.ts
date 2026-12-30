@@ -125,6 +125,24 @@ describe('a turn whose end could not be saved', () => {
   })
 })
 
+describe('a turn without changes', () => {
+  // Windows keeps only whether a file can be written.
+  it.skipIf(process.platform === 'win32')('is not one that started with other permissions', () => {
+    const { cwd, workspace, checkpoints } = openCheckpoints(initGitProject('one'))
+    const page = join(cwd, 'app/page.tsx')
+    chmodSync(page, 0o600)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    chmodSync(page, 0o644)
+    expect(checkpoints.save(workspace(), endOf('first'))).toEqual({ ok: true })
+    expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(checkpoints.save(workspace(), endOf('second'))).toEqual({ ok: true })
+    // Git has the same tree for both turns.
+    expect(checkpoints.sameAsNow(workspace())).toEqual(['second'])
+    chmodSync(page, 0o600)
+    expect(checkpoints.sameAsNow(workspace())).toEqual(['first'])
+  })
+})
+
 describe('a new rule that ignores files', () => {
   it('does not make the ones that are still there look deleted', () => {
     const project = initGitProject('one')
