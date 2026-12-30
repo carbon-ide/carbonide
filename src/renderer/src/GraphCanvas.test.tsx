@@ -138,7 +138,10 @@ describe('the cards of files', () => {
   it('show their code and their file name, and open the file', async () => {
     const onOpenFile = vi.fn()
     render(<StrictMode>{canvas({ onOpenFile }, [runOf('run-1', [GREET])])}</StrictMode>)
-    expect(article('app/api/hello/route.ts')).toHaveTextContent('GET "/api/hello"route.ts')
+    expect(article('app/api/hello/route.ts')).toHaveTextContent('GET /api/helloroute.ts')
+    expect(card('app/about/page.tsx').textContent).toBe('/aboutpage.tsx')
+    expect(card('app/about/page.tsx')).toHaveAccessibleName(/^\/about, app\/about\/page\.tsx\. /)
+    expect(card('app/api/hello/route.ts')).toHaveAccessibleName(/^GET \/api\/hello, app\/api\/hello\/route\.ts\. /)
     expect(article(GREET)).toHaveTextContent('greet(name)greet.ts')
     for (const label of ['pages', 'api', 'before every request', 'shared']) {
       expect(screen.getByText(label)).toBeInTheDocument()
@@ -167,7 +170,10 @@ describe('the cards of files', () => {
       root: ROOT,
       hostId: 'host-a',
       settled: true,
-      briefs: { [`file:${GREET}`]: { status: 'stale', line: '<b>Builds</b> the text' } },
+      briefs: {
+        [`file:${GREET}`]: { status: 'stale', line: '<b>Builds</b> the text' },
+        'route:/about': { status: 'current', line: '// opens "the" https://example.com' }
+      },
       marks: [`file:${GREET}`],
       revision: 1,
       notices: []
@@ -176,10 +182,15 @@ describe('the cards of files', () => {
     expect(screen.queryByText(/No brief yet/)).not.toBeInTheDocument()
     const before = flowNodes
     rerender(canvas({ briefs }))
-    expect(article('app/page.tsx')).toHaveTextContent('// No brief yet')
-    expect(article('components/Button.tsx')).toHaveTextContent('// The one button we use')
+    const brief = (id: string): string | null | undefined => article(id).querySelector('.map-card__comment')?.textContent
+    expect(brief('app/page.tsx')).toBe('No brief yet')
+    expect(card('app/page.tsx')).toHaveAccessibleName(/^\/, app\/page\.tsx\. No brief yet\. /)
+    expect(brief('components/Button.tsx')).toBe('The one button we use')
+    // What the brief itself says stays as it is, also for a screen reader.
+    expect(brief('app/about/page.tsx')).toBe('// opens "the" https://example.com')
+    expect(card('app/about/page.tsx')).toHaveAccessibleName(expect.stringContaining('. // opens "the" https://example.com. '))
     // Markup in a brief is only text.
-    expect(article(GREET)).toHaveTextContent('// <b>Builds</b> the text')
+    expect(brief(GREET)).toBe('<b>Builds</b> the text')
     expect(article(GREET)).toHaveTextContent('Brief out of date')
     expect(card(GREET)).toHaveAccessibleName(/Brief out of date/)
     expect(flowNodes.map(({ position }) => position)).toEqual(before.map(({ position }) => position))
@@ -402,6 +413,15 @@ describe('a large project', () => {
     expect(cardIds()).toHaveLength(3)
   })
 
+  it('names routes and endpoints on the card of their folder without quotes', () => {
+    const [small, many] = [smallGraph(), largeGraph(['components/cart', 'lib/orders'], 40)]
+    const graph: Graph = { nodes: [...small.nodes, ...many.nodes], edges: [...small.edges, ...many.edges], groups: [] }
+    render(canvas({ snapshot: snapshot(graph) }))
+    const entries = [...document.querySelectorAll('.map-card__entry')].map(({ textContent }) => textContent)
+    expect(entries).toEqual(expect.arrayContaining(['/', '/about', 'GET /api/hello', 'greet']))
+    expect(entries.join('')).not.toMatch(/["]|\/\//)
+  })
+
   it('goes to a file inside a folder that is not open', async () => {
     const { rerender } = render(canvas({ snapshot: large }))
     rerender(canvas({ snapshot: large, target: { path: 'components/cart/file4.ts' } }))
@@ -437,6 +457,12 @@ describe('find on the map', () => {
     expect(field).toHaveFocus()
     await user.type(field, 'hello')
     expect(screen.getByRole('status')).toHaveTextContent('1 found')
+    await user.clear(field)
+    await user.type(field, 'GET /api')
+    expect(screen.getByRole('status')).toHaveTextContent('1 found')
+    await user.clear(field)
+    await user.type(field, '"/')
+    expect(screen.getByRole('status')).toHaveTextContent('Nothing found')
     await user.clear(field)
     await user.type(field, 'page.tsx{Enter}')
     expect(screen.getByRole('status')).toHaveTextContent('1 of 2')

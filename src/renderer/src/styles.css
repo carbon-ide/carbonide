@@ -2973,7 +2973,6 @@ body,
   overflow: hidden;
   color: var(--color-text-muted);
   font-size: 11px;
-  font-style: italic;
   line-height: 16px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
@@ -4360,7 +4359,6 @@ body,
   overflow: hidden;
   color: var(--color-text-muted);
   font-size: 11px;
-  font-style: italic;
   line-height: 16px;
   overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
