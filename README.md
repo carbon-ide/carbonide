@@ -253,6 +253,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 - `src/shared` — channel names, payloads, graph types, adapter types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
 - `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
+- `fixtures/bike-depot` — larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand
 - `fixtures/not-next` — folder used to check the non-Next reject path
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.

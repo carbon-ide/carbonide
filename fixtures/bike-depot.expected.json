@@ -1,0 +1,189 @@
+{
+  "about": [
+    "What a correct reading of fixtures/bike-depot must give. Written by hand from the code, not produced by the parser.",
+    "file and line say where it stands. code is a piece of that line, so a moved line is noticed.",
+    "label is the text or accessible name that the code gives. labelLine is the line of the label, if it is another one. label is null when the code gives none, and note says why.",
+    "kind is link (Link), a (plain a), push or replace (the router) or redirect (runs without a click).",
+    "query is the part of the address after the question mark. The link still opens the page in toPage.",
+    "group is reads (loads data), shows (a component), does (changes something) or shown instead (a file of Next.js in the folder of the page). Icons and other components from packages are not parts.",
+    "A connection goes from the part that gives or starts something to the part or page that gets it."
+  ],
+
+  "startPage": "/",
+
+  "pages": [
+    { "page": "/", "file": "app/page.tsx" },
+    { "page": "/login", "file": "app/login/page.tsx" },
+    { "page": "/help", "file": "app/help/page.tsx" },
+    { "page": "/stations", "file": "app/(depot)/stations/page.tsx" },
+    { "page": "/stations/[stationId]", "file": "app/(depot)/stations/[stationId]/page.tsx" },
+    { "page": "/stations/[stationId]/docks/[dockId]", "file": "app/(depot)/stations/[stationId]/docks/[dockId]/page.tsx" },
+    { "page": "/bikes", "file": "app/(depot)/bikes/page.tsx" },
+    { "page": "/bikes/new", "file": "app/(depot)/bikes/new/page.tsx" },
+    { "page": "/bikes/retired", "file": "app/(depot)/bikes/retired/page.tsx" },
+    { "page": "/bikes/[bikeId]", "file": "app/(depot)/bikes/[bikeId]/page.tsx" },
+    { "page": "/bikes/[bikeId]/rides", "file": "app/(depot)/bikes/[bikeId]/rides/page.tsx" },
+    { "page": "/repairs", "file": "app/(depot)/repairs/page.tsx" },
+    { "page": "/repairs/[repairId]", "file": "app/(depot)/repairs/[repairId]/page.tsx" },
+    { "page": "/riders", "file": "app/(depot)/riders/page.tsx" },
+    { "page": "/riders/invite", "file": "app/(depot)/riders/invite/page.tsx" },
+    { "page": "/riders/[riderId]", "file": "app/(depot)/riders/[riderId]/page.tsx" },
+    { "page": "/reports", "file": "app/(depot)/reports/page.tsx" },
+    { "page": "/settings", "file": "app/(depot)/settings/page.tsx" }
+  ],
+
+  "signInArea": {
+    "folder": "app/(depot)",
+    "sendsToPage": "/login",
+    "checks": [
+      { "file": "app/(depot)/layout.tsx", "line": 10, "code": "redirect('/login')", "note": "Runs when there is no user." },
+      { "file": "proxy.ts", "line": 6, "code": "new URL('/login', request.url)", "note": "Runs when there is no session cookie, for the addresses in the matcher from line 12." }
+    ],
+    "pages": [
+      "/stations",
+      "/stations/[stationId]",
+      "/stations/[stationId]/docks/[dockId]",
+      "/bikes",
+      "/bikes/new",
+      "/bikes/retired",
+      "/bikes/[bikeId]",
+      "/bikes/[bikeId]/rides",
+      "/repairs",
+      "/repairs/[repairId]",
+      "/riders",
+      "/riders/invite",
+      "/riders/[riderId]",
+      "/reports",
+      "/settings"
+    ]
+  },
+
+  "sidebar": {
+    "component": { "file": "components/Sidebar.tsx", "line": 10, "code": "function Sidebar" },
+    "shownBy": { "file": "app/(depot)/layout.tsx", "line": 14, "code": "<Sidebar />" },
+    "list": { "file": "components/Sidebar.tsx", "line": 15, "code": "href={item.href}", "note": "One Link for the three entries of dailyLinks. The entries below have the line in the list." },
+    "links": [
+      { "toPage": "/stations", "kind": "link", "label": "Stations", "fromList": true, "file": "components/Sidebar.tsx", "line": 5, "code": "/stations" },
+      { "toPage": "/bikes", "kind": "link", "label": "Bikes", "fromList": true, "file": "components/Sidebar.tsx", "line": 6, "code": "/bikes" },
+      { "toPage": "/repairs", "kind": "link", "label": "Repairs", "fromList": true, "file": "components/Sidebar.tsx", "line": 7, "code": "/repairs" },
+      { "toPage": "/riders", "kind": "link", "label": "Riders", "fromList": false, "file": "components/Sidebar.tsx", "line": 20, "code": "/riders" },
+      { "toPage": "/reports", "kind": "link", "label": "Reports", "fromList": false, "file": "components/Sidebar.tsx", "line": 21, "code": "/reports" },
+      { "toPage": "/settings", "kind": "link", "label": "Settings", "fromList": false, "file": "components/Sidebar.tsx", "line": 22, "code": "/settings", "note": "Only an icon. The label is its accessible name." }
+    ]
+  },
+
+  "links": [
+    { "fromPage": "/", "toPage": "/stations", "kind": "redirect", "label": null, "file": "app/page.tsx", "line": 8, "code": "/stations", "note": "No click, so no label. Runs when there is a user." },
+    { "fromPage": "/", "toPage": "/login", "kind": "redirect", "label": null, "file": "app/page.tsx", "line": 10, "code": "/login", "note": "No click, so no label. Runs when there is no user." },
+
+    { "fromPage": "/login", "toPage": "/stations", "kind": "replace", "label": "Sign in", "labelLine": 26, "file": "components/LoginForm.tsx", "line": 18, "code": "/stations", "note": "The label is the only button of the form that runs this. Runs only when signing in worked." },
+    { "fromPage": "/login", "toPage": "/help", "kind": "a", "label": "Help with signing in", "file": "app/login/page.tsx", "line": 9, "code": "/help" },
+    { "fromPage": "/help", "toPage": "/login", "kind": "link", "label": "Back to signing in", "file": "app/help/page.tsx", "line": 13, "code": "/login" },
+
+    { "fromPage": "/stations", "toPage": "/stations/[stationId]", "kind": "link", "label": null, "file": "components/StationTable.tsx", "line": 9, "code": "/stations/${station.id}", "note": "Around a table row. The cells show loaded data." },
+    { "fromPage": "/stations/[stationId]", "toPage": "/bikes", "query": "station=${stationId}", "kind": "link", "label": "Bikes at this station", "file": "app/(depot)/stations/[stationId]/page.tsx", "line": 17, "code": "/bikes?station=${stationId}" },
+    { "fromPage": "/stations/[stationId]", "toPage": "/stations/[stationId]/docks/[dockId]", "kind": "link", "label": null, "file": "app/(depot)/stations/[stationId]/page.tsx", "line": 21, "code": "/stations/${stationId}/docks/${dock.id}", "note": "The text is loaded: dock.name." },
+    { "fromPage": "/stations/[stationId]/docks/[dockId]", "toPage": "/bikes/[bikeId]", "kind": "link", "label": "Open bike", "file": "app/(depot)/stations/[stationId]/docks/[dockId]/page.tsx", "line": 17, "code": "/bikes/${dock.bikeId}" },
+
+    { "fromPage": "/bikes", "toPage": "/bikes", "query": "state=broken", "kind": "link", "label": "Only broken bikes", "file": "app/(depot)/bikes/page.tsx", "line": 13, "code": "/bikes?state=broken" },
+    { "fromPage": "/bikes", "toPage": "/bikes/new", "kind": "link", "label": "Add bike", "file": "app/(depot)/bikes/page.tsx", "line": 14, "code": "/bikes/new" },
+    { "fromPage": "/bikes", "toPage": "/bikes/[bikeId]", "kind": "link", "label": null, "file": "app/(depot)/bikes/page.tsx", "line": 18, "code": "/bikes/${bike.id}", "note": "The text is loaded: bike.name." },
+    { "fromPage": "/bikes/new", "toPage": "/bikes/[bikeId]", "kind": "redirect", "label": null, "file": "app/(depot)/bikes/new/actions.ts", "line": 12, "code": "/bikes/${bike.id}", "note": "No label of its own. Runs in the server action createBike, after saving." },
+
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/bikes", "kind": "link", "label": "All bikes", "file": "components/bike/BikeHeader.tsx", "line": 9, "code": "/bikes", "note": "Only an icon. The label is its accessible name." },
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/stations/[stationId]", "kind": "link", "label": "Home station", "file": "components/bike/BikeHeader.tsx", "line": 14, "code": "/stations/${bike.stationId}" },
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/bikes/[bikeId]/rides", "kind": "link", "label": "Rides", "file": "components/BikeTabs.tsx", "line": 6, "code": "/bikes/${bikeId}/rides" },
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/repairs", "query": "bike=${bikeId}", "kind": "link", "label": "Repairs of this bike", "file": "components/BikeTabs.tsx", "line": 7, "code": "/repairs?bike=${bikeId}" },
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/repairs/[repairId]", "kind": "redirect", "label": null, "file": "components/FlagForRepair.tsx", "line": 12, "code": "/repairs/${repair.id}", "note": "No label of its own. Runs in the server action startRepair, after saving." },
+    { "fromPage": "/bikes/[bikeId]/rides", "toPage": "/bikes/[bikeId]", "kind": "link", "label": "Back to the bike", "file": "app/(depot)/bikes/[bikeId]/rides/page.tsx", "line": 13, "code": "/bikes/${bikeId}" },
+    { "fromPage": "/bikes/[bikeId]/rides", "toPage": "/riders/[riderId]", "kind": "link", "label": null, "file": "app/(depot)/bikes/[bikeId]/rides/page.tsx", "line": 18, "code": "/riders/${ride.riderId}", "note": "The text is loaded: ride.riderName." },
+
+    { "fromPage": "/repairs", "toPage": "/repairs/[repairId]", "kind": "link", "label": null, "file": "app/(depot)/repairs/page.tsx", "line": 15, "code": "/repairs/${repair.id}", "note": "The text is loaded: repair.problem." },
+    { "fromPage": "/repairs/[repairId]", "toPage": "/bikes/[bikeId]", "kind": "link", "label": "Open bike", "file": "app/(depot)/repairs/[repairId]/page.tsx", "line": 18, "code": "/bikes/${repair.bikeId}" },
+
+    { "fromPage": "/riders", "toPage": "/riders/[riderId]", "kind": "link", "label": null, "file": "app/(depot)/riders/page.tsx", "line": 13, "code": "/riders/${rider.id}", "note": "The text is loaded: rider.name." },
+    { "fromPage": "/riders/[riderId]", "toPage": "/bikes/[bikeId]", "kind": "push", "label": "Show current bike", "file": "components/OpenBikeButton.tsx", "line": 7, "code": "/bikes/${bikeId}" },
+
+    { "fromPage": "/reports", "toPage": "/stations/[stationId]", "kind": "link", "label": null, "file": "components/BusyStations.tsx", "line": 9, "code": "/stations/${station.id}", "note": "The text is loaded: station.name." },
+    { "fromPage": "/settings", "toPage": "/help", "kind": "link", "label": "Help", "file": "app/(depot)/settings/page.tsx", "line": 8, "code": "/help" }
+  ],
+
+  "linksToNoPage": [
+    { "fromPage": "/help", "goesTo": "a part of the same page", "kind": "a", "label": "I lost my staff card", "file": "app/help/page.tsx", "line": 8, "code": "#lost-card" },
+    { "fromPage": "/help", "goesTo": "another website", "kind": "a", "label": "System status", "file": "app/help/page.tsx", "line": 12, "code": "https://status.example.com" }
+  ],
+
+  "linksThatCannotBeRead": [
+    { "fromPage": "/bikes/new", "kind": "push", "label": null, "file": "lib/leave-form.ts", "line": 6, "code": "router.push(address)", "note": "The address is an argument of leaveForm. The only call, in components/NewBikeForm.tsx, gives document.referrer." },
+    { "fromPage": "/stations", "kind": "link", "label": null, "file": "components/Notices.tsx", "line": 11, "code": "href={notice.address}", "note": "The address and the text are loaded by getNotices." }
+  ],
+
+  "pagesWithoutLink": [
+    { "page": "/bikes/retired", "file": "app/(depot)/bikes/retired/page.tsx" },
+    { "page": "/riders/invite", "file": "app/(depot)/riders/invite/page.tsx" }
+  ],
+
+  "apiRoutes": [
+    { "route": "/api/shift-notes", "method": "POST", "file": "app/api/shift-notes/route.ts", "line": 4, "code": "function POST", "calledBy": [{ "file": "components/ShiftNote.tsx", "line": 11, "code": "fetch('/api/shift-notes'" }] },
+    { "route": "/api/health", "method": "GET", "file": "app/api/health/route.ts", "line": 2, "code": "function GET", "calledBy": [] }
+  ],
+
+  "pageParts": [
+    {
+      "page": "/bikes/[bikeId]",
+      "parts": [
+        { "name": "getBike", "group": "reads", "file": "lib/bikes.ts", "line": 23, "code": "function getBike(", "asks": { "package": "postgres", "file": "lib/db.ts", "line": 3, "code": "postgres(" } },
+        { "name": "getPosition", "group": "reads", "file": "lib/tracker.ts", "line": 4, "code": "function getPosition(", "asks": { "address": "https://tracker.example.com/v1/positions", "file": "lib/tracker.ts", "line": 5, "code": "https://tracker.example.com/v1/positions" } },
+        { "name": "BikeHeader", "group": "shows", "file": "components/bike/BikeHeader.tsx", "line": 6, "code": "function BikeHeader(", "exportedThrough": { "file": "components/bike/index.ts", "line": 1, "code": "BikeHeader" } },
+        { "name": "BikeTabs", "group": "shows", "file": "components/BikeTabs.tsx", "line": 3, "code": "function BikeTabs(" },
+        { "name": "FactCard", "group": "shows", "file": "components/cards.tsx", "line": 1, "code": "function FactCard(", "note": "EmptyCard is in the same file, but this page does not use it." },
+        { "name": "PositionCard", "group": "shows", "file": "components/PositionCard.tsx", "line": 5, "code": "const PositionCard = memo(" },
+        { "name": "RideChart", "group": "shows", "file": "components/RideChart.tsx", "line": 2, "code": "function RideChart(", "alsoOnPages": ["/reports"] },
+        { "name": "BikeActions", "group": "shows", "file": "components/BikeActions.tsx", "line": 8, "code": "function BikeActions(" },
+        { "name": "FlagForRepair", "group": "shows", "file": "components/FlagForRepair.tsx", "line": 5, "code": "function FlagForRepair(" },
+        { "name": "restart", "group": "does", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 8, "code": "function restart(", "stopsEarly": { "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 10, "code": "if (!user)", "note": "When there is no user." } },
+        { "name": "renameBike", "group": "does", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 17, "code": "function renameBike(", "loadsAgain": { "page": "/bikes/[bikeId]", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 21, "code": "revalidatePath(`/bikes/${bikeId}`)" } },
+        { "name": "startRepair", "group": "does", "file": "components/FlagForRepair.tsx", "line": 6, "code": "function startRepair(", "note": "A server action inside the component." },
+        { "name": "loading.tsx", "group": "shown instead", "file": "app/(depot)/bikes/[bikeId]/loading.tsx", "line": 1, "code": "function BikeLoading(" },
+        { "name": "not-found.tsx", "group": "shown instead", "file": "app/(depot)/bikes/[bikeId]/not-found.tsx", "line": 2, "code": "function BikeNotFound(" }
+      ],
+      "connections": [
+        { "from": "getBike", "to": "BikeHeader", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 24, "code": "<BikeHeader bike={bike}" },
+        { "from": "getBike", "to": "FactCard", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 26, "code": "value={bike.frame}" },
+        { "from": "getPosition", "to": "PositionCard", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 27, "code": "<PositionCard position={position}" },
+        { "from": "getBike", "to": "RideChart", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 28, "code": "<RideChart days={bike.ridesPerDay}" },
+        { "from": "getBike", "to": "BikeActions", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 29, "code": "<BikeActions bike={bike}" },
+        { "from": "BikeActions", "to": "restart", "label": "Restart computer", "labelLine": 24, "file": "components/BikeActions.tsx", "line": 14, "code": "await restart(bike.id)" },
+        { "from": "BikeActions", "to": "renameBike", "label": "Rename", "labelLine": 29, "file": "components/BikeActions.tsx", "line": 26, "code": "action={renameBike}" },
+        { "from": "FlagForRepair", "to": "startRepair", "label": "Send to repair", "labelLine": 18, "file": "components/FlagForRepair.tsx", "line": 16, "code": "action={startRepair}" },
+        { "from": "BikeHeader", "toPage": "/bikes", "label": "All bikes", "file": "components/bike/BikeHeader.tsx", "line": 9, "code": "/bikes" },
+        { "from": "BikeHeader", "toPage": "/stations/[stationId]", "label": "Home station", "file": "components/bike/BikeHeader.tsx", "line": 14, "code": "/stations/${bike.stationId}" },
+        { "from": "BikeTabs", "toPage": "/bikes/[bikeId]/rides", "label": "Rides", "file": "components/BikeTabs.tsx", "line": 6, "code": "/bikes/${bikeId}/rides" },
+        { "from": "BikeTabs", "toPage": "/repairs", "label": "Repairs of this bike", "file": "components/BikeTabs.tsx", "line": 7, "code": "/repairs?bike=${bikeId}" },
+        { "from": "startRepair", "toPage": "/repairs/[repairId]", "label": null, "file": "components/FlagForRepair.tsx", "line": 12, "code": "/repairs/${repair.id}", "note": "Runs without a click, after saving." }
+      ],
+      "notConnections": [
+        { "from": "BikeActions", "to": "restart", "file": "components/BikeActions.tsx", "line": 16, "code": "countdown.restart()", "note": "A method of useCountdown with the same name as the imported restart." }
+      ]
+    },
+    {
+      "page": "/reports",
+      "parts": [
+        { "name": "getRidesPerDay", "group": "reads", "file": "lib/reports.ts", "line": 6, "code": "function getRidesPerDay(", "asks": { "package": "postgres", "file": "lib/db.ts", "line": 3, "code": "postgres(" } },
+        { "name": "getBusyStations", "group": "reads", "file": "lib/reports.ts", "line": 11, "code": "function getBusyStations(", "asks": { "package": "postgres", "file": "lib/db.ts", "line": 3, "code": "postgres(" } },
+        { "name": "RideChart", "group": "shows", "file": "components/RideChart.tsx", "line": 2, "code": "function RideChart(", "alsoOnPages": ["/bikes/[bikeId]"] },
+        { "name": "BusyStations", "group": "shows", "file": "components/BusyStations.tsx", "line": 4, "code": "function BusyStations(" },
+        { "name": "ShiftNote", "group": "shows", "file": "components/ShiftNote.tsx", "line": 6, "code": "function ShiftNote(" },
+        { "name": "POST /api/shift-notes", "group": "does", "file": "app/api/shift-notes/route.ts", "line": 4, "code": "function POST(", "stopsEarly": { "file": "app/api/shift-notes/route.ts", "line": 6, "code": "if (!user)", "note": "When there is no user." } },
+        { "name": "loading.tsx", "group": "shown instead", "file": "app/(depot)/reports/loading.tsx", "line": 1, "code": "function ReportsLoading(" }
+      ],
+      "connections": [
+        { "from": "getRidesPerDay", "to": "RideChart", "file": "app/(depot)/reports/page.tsx", "line": 13, "code": "<RideChart days={days}" },
+        { "from": "getBusyStations", "to": "BusyStations", "file": "app/(depot)/reports/page.tsx", "line": 14, "code": "<BusyStations stations={stations}" },
+        { "from": "ShiftNote", "to": "POST /api/shift-notes", "label": "Save note", "labelLine": 18, "file": "components/ShiftNote.tsx", "line": 11, "code": "fetch('/api/shift-notes'" },
+        { "from": "BusyStations", "toPage": "/stations/[stationId]", "label": null, "file": "components/BusyStations.tsx", "line": 9, "code": "/stations/${station.id}", "note": "The text is loaded: station.name." }
+      ],
+      "notConnections": []
+    }
+  ]
+}

@@ -1,0 +1,181 @@
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
+import { describe, expect, it } from 'vitest'
+import { inventory } from '../../graph/discover'
+import { loadProject } from './load'
+
+const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
+const root = join(fixturesDir, 'bike-depot')
+
+type Entry = { [key: string]: unknown }
+type Link = { fromPage?: string; toPage: string; label: string | null; note?: string }
+type Expected = {
+  startPage: string
+  pages: Array<{ page: string; file: string }>
+  signInArea: { folder: string; pages: string[] }
+  sidebar: { links: Link[] }
+  links: Link[]
+  linksThatCannotBeRead: Array<{ label: string | null; note?: string }>
+  pagesWithoutLink: Array<{ page: string }>
+  apiRoutes: Array<{ route: string; file: string }>
+  pageParts: Array<{
+    page: string
+    parts: Array<{ name: string; group: string }>
+    connections: Array<{ from: string; to?: string; toPage?: string }>
+    notConnections: Array<{ from: string; to: string }>
+  }>
+}
+
+const expected = JSON.parse(
+  readFileSync(join(fixturesDir, 'bike-depot.expected.json'), 'utf8')
+) as Expected
+
+/** Every object in the expected results, however deep. */
+function entries(value: unknown): Entry[] {
+  if (Array.isArray(value)) {
+    return value.flatMap(entries)
+  }
+  if (typeof value !== 'object' || value === null) {
+    return []
+  }
+  return [value as Entry, ...Object.values(value).flatMap(entries)]
+}
+
+function sourceLine(file: string, line: number): string | undefined {
+  return readFileSync(join(root, file), 'utf8').trimEnd().split('\n')[line - 1]
+}
+
+async function loadGraph() {
+  const loaded = await loadProject(root)
+  if (!loaded.ok) {
+    throw new Error(loaded.error)
+  }
+  return loaded
+}
+
+describe('the bike-depot fixture', () => {
+  it('loads without unreadable files', async () => {
+    const loaded = await loadGraph()
+    expect(loaded.unreadable).toEqual([])
+  })
+
+  it('has no syntax errors', () => {
+    const errors = inventory(root)
+      .files.filter((file) => /\.tsx?$/.test(file))
+      .flatMap((file) => {
+        const { diagnostics } = ts.transpileModule(readFileSync(join(root, file), 'utf8'), {
+          fileName: file,
+          reportDiagnostics: true,
+          compilerOptions: { jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 }
+        })
+        return (diagnostics ?? []).map((item) => `${file}: ${String(item.messageText)}`)
+      })
+    expect(errors).toEqual([])
+  })
+})
+
+describe('the expected results of bike-depot', () => {
+  it('name files and lines that exist and still hold the same code', () => {
+    const located = entries(expected).filter((entry) => 'file' in entry)
+    expect(located.length).toBeGreaterThan(0)
+    const wrong: string[] = []
+    for (const entry of located) {
+      const file = String(entry.file)
+      if (!existsSync(join(root, file))) {
+        wrong.push(`${file} does not exist`)
+        continue
+      }
+      if (entry.line === undefined) {
+        continue
+      }
+      const line = Number(entry.line)
+      const code = entry.code
+      if (typeof code !== 'string' || code === '' || !sourceLine(file, line)?.includes(code)) {
+        wrong.push(`${file}:${line} does not have ${String(code)}`)
+      }
+      if (typeof entry.label === 'string') {
+        const labelLine = Number(entry.labelLine ?? line)
+        if (!sourceLine(file, labelLine)?.includes(entry.label)) {
+          wrong.push(`${file}:${labelLine} does not have the label ${entry.label}`)
+        }
+      }
+    }
+    expect(wrong).toEqual([])
+  })
+
+  it('name exactly the pages and API routes of the project', async () => {
+    const { graph } = await loadGraph()
+    const inGraph = (kind: string) =>
+      graph.nodes.filter((node) => node.kind === kind).map((node) => node.id).sort()
+    expect(expected.pages.map(({ page }) => `route:${page}`).sort()).toEqual(inGraph('route'))
+    expect(expected.apiRoutes.map(({ route }) => `endpoint:${route}`).sort()).toEqual(
+      inGraph('endpoint')
+    )
+  })
+
+  it('name only pages from their own list of pages', () => {
+    const known = new Set(expected.pages.map(({ page }) => page))
+    const named = entries(expected).flatMap((entry) =>
+      Object.entries(entry)
+        .filter(([key]) => /pages?$/i.test(key))
+        .flatMap(([, value]) => value)
+        .filter((value) => typeof value === 'string')
+    )
+    expect(named.length).toBeGreaterThan(known.size)
+    expect(named.filter((page) => !known.has(page))).toEqual([])
+  })
+
+  it('cover every line of the project that can open a page', () => {
+    const { pageParts: _parts, ...withoutParts } = expected
+    const covered = new Set(entries(withoutParts).map((entry) => `${entry.file}:${entry.line}`))
+    const missing = inventory(root)
+      .files.filter((file) => /\.tsx?$/.test(file))
+      .flatMap((file) =>
+        readFileSync(join(root, file), 'utf8')
+          .split('\n')
+          .flatMap((text, index) =>
+            /\bhref(=|: )|router\.(push|replace)\(|\bredirect\(/.test(text)
+              ? [`${file}:${index + 1}`]
+              : []
+          )
+      )
+      .filter((place) => !covered.has(place))
+    expect(missing).toEqual([])
+  })
+
+  it('agree with themselves', () => {
+    const pages = expected.pages.map(({ page }) => page)
+    const opened = new Set([...expected.links, ...expected.sidebar.links].map((link) => link.toPage))
+    expect(expected.pagesWithoutLink.map(({ page }) => page)).toEqual(
+      pages.filter((page) => page !== expected.startPage && !opened.has(page))
+    )
+    expect(expected.signInArea.pages).toEqual(
+      expected.pages
+        .filter(({ file }) => file.startsWith(`${expected.signInArea.folder}/`))
+        .map(({ page }) => page)
+    )
+    for (const { parts, connections, notConnections } of expected.pageParts) {
+      const names = parts.map((part) => part.name)
+      for (const part of parts) {
+        expect(['reads', 'shows', 'does', 'shown instead']).toContain(part.group)
+      }
+      for (const { from, to, toPage } of [
+        ...connections,
+        ...notConnections.map((item) => ({ ...item, toPage: undefined }))
+      ]) {
+        expect(names).toContain(from)
+        if (toPage === undefined) {
+          expect(names).toContain(to)
+        }
+      }
+    }
+  })
+
+  it('say why when there is no label', () => {
+    const silent = [...expected.links, ...expected.sidebar.links, ...expected.linksThatCannotBeRead]
+      .filter((link) => link.label === null && !link.note)
+    expect(silent).toEqual([])
+  })
+})
