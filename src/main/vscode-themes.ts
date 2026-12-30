@@ -391,7 +391,8 @@ function extensionThemes(root: string): ExtensionTheme[] {
     const name = translated(entry.label) ?? plain(entry.id) ?? plain(basename(path, extname(path))) ?? extension
     const type: ThemeType = entry.uiTheme === 'vs' || entry.uiTheme === 'hc-light' ? 'light' : 'dark'
     // Two themes of an extension can have the same label.
-    const id = plain(entry.id) ?? relative(root, path)
+    // An id counts in full, and is never the same as the path of another theme.
+    const id = JSON.stringify(plain(entry.id) ? ['id', entry.id] : ['path', relative(root, path)])
     return [{ owner, id, theme: { name, type, extension }, source: { root, path, name, type } }]
   })
 }

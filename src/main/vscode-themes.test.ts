@@ -248,6 +248,19 @@ describe('createVsCodeThemes', () => {
     expect(paths.sort()).toEqual(['bright.json', 'nord.json', 'soft.json'].map((name) => join(folder, name)))
   })
 
+  it.each([
+    ['an id that is the path of another one', { id: join('themes', 'light.json') }, {}],
+    ['long ids that differ only at the end', { id: `${'x'.repeat(100)}-dark` }, { id: `${'x'.repeat(100)}-light` }]
+  ])('lists both themes of an extension with %s', (_name, dark, light) => {
+    const themes = [
+      { ...dark, label: 'Dark', path: './themes/dark.json' },
+      { ...light, label: 'Light', path: './themes/light.json' }
+    ]
+    const extensions = folderWith({ 'p.nord-1.0.0/package.json': extension({ contributes: { themes } }) })
+    const list = createVsCodeThemes([extensions]).list()
+    expect(list.map(({ name }) => name)).toEqual(['Dark', 'Light'])
+  })
+
   it('takes the later version when two editors have the same extension', () => {
     const manifest = extension({ contributes: { themes: [{ label: 'Nord', path: './nord.json' }] } })
     const later = folderWith({ 'p.nord-1.10.0/package.json': manifest })
