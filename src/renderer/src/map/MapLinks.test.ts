@@ -75,4 +75,19 @@ describe('the counts of folder links', () => {
     )
     expect(covered).toEqual([])
   })
+
+  it.each([17, 18, 40])('are never on each other when %i lines have the same middle', (total) => {
+    const card = (x: number, row: number): Card =>
+      ({ position: { x, y: row * 120 }, size: { width: 196, height: 100 } }) as Card
+    // The targets are in reverse order, so all lines have their middle at one height.
+    const links = Array.from({ length: total }, (_, row) => ({
+      source: card(0, row),
+      target: card(300, total - 1 - row),
+      count: 1
+    }))
+    const placed = boxes(links.flatMap(({ source, target }) => [source, target]), links)
+    expect(new Set(placed.map(({ x }) => x)).size).toBe(1)
+    const tops = placed.map(({ y }) => y).sort((a, b) => a - b)
+    expect(tops.slice(1).every((y, index) => y - tops[index]! >= 19)).toBe(true)
+  })
 })

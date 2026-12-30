@@ -47,13 +47,22 @@ export function linkSides(source: Card, target: Card): { from: Position; to: Pos
 const COUNT_HEIGHT = 19
 const COUNT_CHAR = 6.3
 const COUNT_PADDING = 16
-/** Where a count can go when its place is taken: the closest first, below before above. */
-const SHIFTS = [0, ...[1, 2, 3, 4, 5, 6, 7, 8].flatMap((step) => [step * (COUNT_HEIGHT + 2), -step * (COUNT_HEIGHT + 2)])]
+/** How far apart the places are where a count can go. */
+const COUNT_STEP = COUNT_HEIGHT + 2
 
 type Box = { x: number; y: number; width: number; height: number }
 
 function overlap(a: Box, b: Box): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+}
+
+/** The closest free place for a count, below before above. There always is one, past the last card and count. */
+function freeShift(isFree: (shift: number) => boolean): number {
+  if (isFree(0)) return 0
+  for (let shift = COUNT_STEP; ; shift += COUNT_STEP) {
+    if (isFree(shift)) return shift
+    if (isFree(-shift)) return -shift
+  }
 }
 
 /** How far each count moves up or down from the middle of its line, so that no card and no other count covers it. */
@@ -77,7 +86,7 @@ export function countShifts(links: Array<{ source: Card; target: Card; count: nu
       width,
       height: COUNT_HEIGHT
     })
-    const shift = SHIFTS.find((one) => !taken.some((box) => overlap(box, boxAt(one)))) ?? 0
+    const shift = freeShift((one) => !taken.some((box) => overlap(box, boxAt(one))))
     taken.push(boxAt(shift))
     return shift
   })
