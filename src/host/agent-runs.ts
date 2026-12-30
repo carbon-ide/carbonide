@@ -2309,6 +2309,11 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
     ) {
       return
     }
+    // An earlier start of this app can have saved the run of another instance as reviewed.
+    if (ownerStillRunning(record)) {
+      record.keptReason = OTHER_INSTANCE
+      return
+    }
     const before = { ...record }
     try {
       takeReview(record)

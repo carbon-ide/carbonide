@@ -329,11 +329,14 @@ describe('runs of an earlier start', () => {
     const saved = JSON.parse(readFileSync(record, 'utf8')) as object
     // The parent of this process runs for as long as the test does.
     writeFileSync(record, JSON.stringify({ ...saved, ownerPid: process.ppid }))
-    const next = createAgentRunHost({ runsDir: run.runsDir })
-    expect(next.list()).toEqual([
-      expect.objectContaining({ id: run.id, warning: expect.stringContaining('Another running app instance') })
-    ])
-    expect(existsSync(run.cwd)).toBe(true)
+    // The first start saves the run as reviewed, and the second one finds it like that.
+    for (let start = 0; start < 2; start += 1) {
+      const next = createAgentRunHost({ runsDir: run.runsDir })
+      expect(next.list()).toEqual([
+        expect.objectContaining({ id: run.id, warning: expect.stringContaining('Another running app instance') })
+      ])
+      expect(existsSync(run.cwd)).toBe(true)
+    }
   })
 
   it('let their thread go on with the earlier messages', async () => {
