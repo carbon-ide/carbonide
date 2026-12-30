@@ -59,6 +59,8 @@ export function ThemeCards({
   const cards = useRef(new Map<string, HTMLElement>())
   const [preview, setPreview] = useState<string | null>(null)
   const latestPreview = useRef<string | null>(null)
+  /** The last choice while it is saved. */
+  const saving = useRef<string | null>(null)
   const listed = themes.filter((theme) => theme.type === type)
   const active = listed.find((theme) => theme.id === (preview ?? chosen)) ?? listed[0]
 
@@ -80,12 +82,20 @@ export function ThemeCards({
   )
 
   const choose = (next: string): void => {
-    if (next === chosen) {
+    // `chosen` is the old theme until the save is done, so that one has to be saved again when the user goes back to it.
+    if (saving.current === null && next === chosen) {
       show(null)
       return
     }
     show(next)
+    if (saving.current === next) {
+      return
+    }
+    saving.current = next
     void onChoose(next).finally(() => {
+      if (saving.current === next) {
+        saving.current = null
+      }
       if (latestPreview.current === next) {
         show(null)
       }

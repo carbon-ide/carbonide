@@ -1,14 +1,15 @@
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { vi } from 'vitest'
+import { hasEnded } from './process-tree'
 
 /** Shorter than the limit of a test, so a wait that fails says what it waited for. */
 const READY_MS = 15_000
 
 /** Read before a test changes the platform. */
-const onLinux = process.platform === 'linux'
+const { platform } = process
 
 /**
  * A program that ignores its closed input, every message and SIGTERM. It starts another one like it, in a process group
@@ -32,8 +33,8 @@ function stubbornProgram(pidFile: string, withoutTags: boolean): string {
 }
 
 /**
- * A zombie does not count, as in the process list of the host. It has ended, but signal 0 still reaches it until its
- * parent reads the exit code. For an orphan that is the init process, which can be late on a busy computer.
+ * By the same rule as the process list of the host, a process that has ended does not count while its parent has not read
+ * the exit code. For an orphan that is the init process, which can be late on a busy computer.
  */
 export function isRunning(pid: number): boolean {
   try {
@@ -41,13 +42,18 @@ export function isRunning(pid: number): boolean {
   } catch {
     return false
   }
-  if (!onLinux) {
+  if (platform === 'win32') {
     return true
+  }
+  if (platform !== 'linux') {
+    const { stdout, status } = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' })
+    // Without a line it was removed after the signal. Without `ps` nothing shows that it ended.
+    return status === null || (stdout.trim() !== '' && !hasEnded(stdout.trim()))
   }
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, 'latin1')
     // The command is in parentheses and can contain spaces and parentheses itself.
-    return !/^[ZX]/.test(stat.slice(stat.lastIndexOf(')') + 2))
+    return !hasEnded(stat.slice(stat.lastIndexOf(')') + 2))
   } catch (error) {
     // It was removed after the signal. Any other failure does not show that it ended.
     return !['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')

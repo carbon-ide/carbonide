@@ -11,7 +11,8 @@ import { createCodexAdapter } from './adapters/codex'
 import { createCursorAdapter } from './adapters/cursor'
 import type { AgentAdapter } from './adapters/types'
 import { createAgentRunHost } from './agent-runs'
-import { createHostRuntime } from './runtime'
+import { detectProject } from './compilers'
+import { createHostRuntime, type HostRuntimeOptions } from './runtime'
 import { CLOSE_LIMIT_MS, CODEX_EXIT_GRACE_MS, EXIT_WAIT_MS, TERM_GRACE_MS } from './stop-times'
 import { isRunning, writeStubborn } from './stubborn.fixtures'
 
@@ -25,6 +26,19 @@ afterEach(async () => {
     await end()
   }
 })
+
+type HostMessage = { type?: string; event?: { type?: string; payload?: { type?: string } } }
+
+/** Whether each list of runs asked for a restart, and each refusal, in the order in which they were sent. */
+function orderOf(messages: HostMessage[]): string[] {
+  return messages.flatMap(({ type, event }) => {
+    if (event?.type === 'agent-run.updated') {
+      const { runs } = event.payload as unknown as AgentRunList
+      return runs.some(({ needsRestart }) => needsRestart) ? 'list with a restart' : 'list'
+    }
+    return type === 'agent-run.rejected' ? 'refusal' : []
+  })
+}
 
 /** Enough of the SDK for a turn that never ends. Like the real one, it starts Claude and only closes its input. */
 function claudeThatRuns(script: string): AgentAdapter {
@@ -60,7 +74,11 @@ function claudeThatRuns(script: string): AgentAdapter {
   })
 }
 
-async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
+async function openRun(
+  adapter: AgentAdapter,
+  sessionEndTimeoutMs?: number,
+  { detect, onMessage }: { detect?: HostRuntimeOptions['detect']; onMessage?: (message: HostMessage) => void } = {}
+) {
   const root = mkdtempSync(join(tmpdir(), 'carbonide-shutdown-'))
   mkdirSync(join(root, 'app'))
   writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { next: '15.0.0' } }))
@@ -70,17 +88,22 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
     runsDir,
     adapters: [adapter],
     sessionEndTimeoutMs,
+    detect,
     watch: () => ({ ready: Promise.resolve(), close: async () => undefined, failed: () => false })
   })
   cleanUp.push(() => host.stop())
   const answers: HostResponse[] = []
   let ended = 0
-  let runs: AgentRunList['runs'] = []
+  let receive = (_event: { data: unknown }): void => undefined
+  /** As the main process sends it, so it waits for the requests before it. */
+  const post = (request: HostRequest): void => receive({ data: { type: HOST_MESSAGE.request, request } })
+  let runs:AgentRunList['runs'] = []
   host.attachPort({
-    on: () => undefined,
+    on: (_event, listener) => (receive = listener),
     start: () => undefined,
     postMessage: (message) => {
-      const envelope = message as { type?: string; event?: { type?: string; payload?: { type?: string } } }
+      const envelope = message as HostMessage
+      onMessage?.(envelope)
       if (envelope.type !== HOST_MESSAGE.event) {
         answers.push(message as HostResponse)
       } else if (envelope.event?.type === 'agent-run.updated') {
@@ -103,7 +126,7 @@ async function openRun(adapter: AgentAdapter, sessionEndTimeoutMs?: number) {
   const work = (provider: AdapterProvider, prompt: string) =>
     respond({ id: 'work', type: 'adapter.start', provider, cwd, prompt, permissionMode: 'supervised' })
   const answer = (id: string): HostResponse | undefined => answers.find((entry) => entry.id === id)
-  return { host, root, runsDir, runId, cwd, respond, answer, work, ended: () => ended, runs: () => runs }
+  return { host, root, runsDir, runId, cwd, respond, post, answer, work, ended: () => ended, runs: () => runs }
 }
 
 describe('closing the host', () => {
@@ -200,6 +223,66 @@ describe('an agent process that outlives every wait', () => {
     expect(await run.respond({ id: 'late', type: 'agent-run.stop', runId: run.runId })).toMatchObject({
       type: 'agent-run.updated'
     })
+  })
+
+  it('sends the list that asks for a restart before the refusal', async () => {
+    const sent: HostMessage[] = []
+    const run = await openRun(cursorThatRefuses(new Promise(() => undefined)), 100, {
+      onMessage: (message) => sent.push(message)
+    })
+    await run.work('cursor', 'Work')
+    for (const type of ['agent-run.stop', 'agent-run.accept', 'agent-run.discard'] as const) {
+      sent.length = 0
+      await run.respond({ id: type, type, runId: run.runId })
+      expect(orderOf(sent)).toEqual(['list with a restart', 'refusal'])
+    }
+  })
+
+  it('takes the restart question back while another request is still running', async () => {
+    let close = (): void => undefined
+    let opening: Promise<void> = Promise.resolve()
+    const detect = vi.fn(async (root: string) => {
+      await opening
+      return detectProject(root)
+    })
+    const run = await openRun(cursorThatRefuses(new Promise((resolve) => (close = resolve))), 100, { detect })
+    await run.work('cursor', 'Work')
+    await run.respond({ id: 'early', type: 'agent-run.accept', runId: run.runId })
+    let open = (): void => undefined
+    opening = new Promise((resolve) => (open = resolve))
+    detect.mockClear()
+    run.post({ id: 'slow', type: 'project.open', path: run.root })
+    await vi.waitFor(() => expect(detect).toHaveBeenCalled())
+
+    close()
+    await vi.waitFor(() => expect(run.runs()[0]).not.toHaveProperty('needsRestart'))
+    expect(run.answer('slow')).toBeUndefined()
+    open()
+    await vi.waitFor(() => expect(run.answer('slow')).toMatchObject({ type: 'project.opened' }))
+  })
+
+  it('takes the restart question back only after the refusal, also when the agent closes just before it', async () => {
+    let close = (): void => undefined
+    // Unlike a promise, this passes the end on at once, so it surely comes before the refusal.
+    const closed = { then: (ended: () => void) => (close = ended) } as unknown as Promise<void>
+    const cursor = cursorThatRefuses(new Promise(() => undefined))
+    const adapter: AgentAdapter = {
+      ...cursor,
+      start: (context) => cursor.start({ ...context, hold: () => context.hold?.(closed) })
+    }
+    const sent: HostMessage[] = []
+    const run = await openRun(adapter, 100, {
+      onMessage: (message) => {
+        sent.push(message)
+        if (orderOf([message])[0] === 'list with a restart') {
+          close()
+        }
+      }
+    })
+    await run.work('cursor', 'Work')
+    sent.length = 0
+    await run.respond({ id: 'early', type: 'agent-run.accept', runId: run.runId })
+    await vi.waitFor(() => expect(orderOf(sent)).toEqual(['list with a restart', 'refusal', 'list']))
   })
 
   it('asks to restart the host for a Cursor session that never closes, and keeps its run until then', async () => {

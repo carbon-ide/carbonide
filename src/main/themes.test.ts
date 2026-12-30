@@ -357,6 +357,15 @@ describe('createThemes', () => {
     await vi.waitFor(() => expect(themes.state().active.id).toBe('carbonide-dark'), wait)
   })
 
+  it('says that the folder is watched also when its first watch was replaced before it was ready', async () => {
+    const { dir, save } = userFolder()
+    const { themes } = start(dir)
+    themes.restoreFolder()
+    await themes.watching
+    save('kelp.json', KELP)
+    await vi.waitFor(() => expect(themes.state().themes.map(({ name }) => name)).toContain('Kelp'), { timeout: 5000 })
+  })
+
   it.each([
     ['at once', false],
     ['later', true]

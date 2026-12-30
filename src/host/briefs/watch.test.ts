@@ -309,8 +309,9 @@ describe('watching briefs', () => {
     await project.host.handleRequest({ id: 'stop', type: 'agent-run.stop', runId })
 
     const confirm = (id: string): Promise<void> => {
-      const revision = project.latest()?.revision ?? 0
-      return project.host.handleRequest({ id, type: 'briefs.confirm', root, node: HI, line: 'Says hi', revision })
+      const { revision = 0, hostId = '' } = project.latest() ?? {}
+      const brief = { root, node: HI, line: 'Says hi', revision, hostId }
+      return project.host.handleRequest({ id, type: 'briefs.confirm', ...brief })
     }
     await Promise.all([project.host.handleRequest({ id: 'accept', type: 'agent-run.accept', runId }), confirm('early')])
     await waitFor(() => answer('accept') !== undefined && answer('early') !== undefined)
@@ -338,11 +339,22 @@ describe('watching briefs', () => {
     put(root, GREET_PATH, GREET.replace('"hi"', '"hello"'))
     await waitFor(() => project.latest()?.marks.includes(HI) === true)
 
-    const confirm = async (request: { root: string; line: string }): Promise<HostResponse | undefined> => {
-      const revision = project.latest()?.revision ?? 0
-      await project.host.handleRequest({ id: 'confirm', type: 'briefs.confirm', node: HI, revision, ...request })
+    const confirm = async (request: {
+      root: string
+      line: string
+      hostId?: string
+    }): Promise<HostResponse | undefined> => {
+      const { revision = 0, hostId = '' } = project.latest() ?? {}
+      const brief = { node: HI, revision, hostId, ...request }
+      await project.host.handleRequest({ id: 'confirm', type: 'briefs.confirm', ...brief })
       return project.responses.at(-1)
     }
+    // The window still shows the briefs of the last host, whose revisions say nothing about these.
+    expect(await confirm({ root, line: 'Says hi', hostId: 'last-host' })).toMatchObject({
+      type: 'briefs.confirmed',
+      result: { ok: false, error: expect.stringContaining('process was restarted') }
+    })
+    expect(project.latest()?.marks).toContain(HI)
     expect(await confirm({ root: `${root}-other`, line: 'Says hi' })).toMatchObject({
       type: 'briefs.confirmed',
       result: { ok: false, error: 'That project is no longer open.' }

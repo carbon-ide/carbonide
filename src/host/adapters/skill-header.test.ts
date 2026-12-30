@@ -28,6 +28,8 @@ describe('skillHeader', () => {
     ['a literal block', ['description: |+', '  Review', '    # the', '  code.', ''], 'Review\n  # the\ncode.'],
     ['a block with an indentation', ['description: |2-', '    Review', '  code.'], 'Review\ncode.'],
     ['a block that starts on the next line', ['description:', '  >-', '  Review', '  code.'], 'Review code.'],
+    ['a block that a comment with less indentation ends', ['description: |', '    Review', '    # the', '  # not this', '    code.'], 'Review\n# the'],
+    ['a folded block with an indentation that a comment ends', ['description: >4', '    Review', '    code.', '   # not this'], 'Review code.'],
     ['a quoted key', ['"description": Review code.'], 'Review code.'],
     ['no value', ['description:'], ''],
     ['null', ['description: ~'], '']

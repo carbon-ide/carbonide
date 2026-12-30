@@ -798,6 +798,10 @@ export function ProductWindow(): ReactElement {
       pushLine('The briefs are being read again. Ask again in a moment.')
       return
     }
+    if (known.ignoredUnknown) {
+      pushLine('Git could not say which files it ignores, so no agent was asked. Carbonide checks again soon.')
+      return
+    }
     const waiting = briefsToReview(runBriefs.current, listedRuns.current, manager.root)
     const request = briefRequest(map.graph, known.briefs, ids, waiting)
     if (!request) {
@@ -858,7 +862,7 @@ export function ProductWindow(): ReactElement {
     setError(null)
     const result = await api.briefs
       // The briefs of this render are the ones that the user saw.
-      .confirm(root, id, line, briefs.revision)
+      .confirm(root, id, line, briefs.revision, briefs.hostId)
       .catch((): BriefConfirmResult => ({ ok: false, error: 'The host did not answer.' }))
     if (!result.ok && currentProject.current === root) {
       setError(result.error)
@@ -1014,7 +1018,14 @@ export function ProductWindow(): ReactElement {
     setBusyRunIds((current) => (current.includes(run.id) ? current : [...current, run.id]))
     void api?.host
       .restart(restartToken)
-      .then(() => clearRunError(run.id))
+      .then((restarted) => {
+        if (restarted) {
+          clearRunError(run.id)
+        } else {
+          // An agent of the old process can still hold back the run, so its error stays.
+          pushLine('The background process was replaced before, so Carbonide did not restart it again.')
+        }
+      })
       .catch(() => pushLine('The background process could not be restarted.'))
       .finally(() => setBusyRunIds((current) => current.filter((id) => id !== run.id)))
   }
@@ -1398,6 +1409,11 @@ export function ProductWindow(): ReactElement {
         onOpenRecent={openRecent}
         onOpened={showCreated}
         onRecents={setRecents}
+        onCloneDropped={(name) => {
+          const text = `The clone of ${name} was canceled, because another project was opened.`
+          setError(text)
+          pushLine(text)
+        }}
       >
         {agentRuns.length > 0 || goneRunErrors.length > 0 ? (
           <details className="start-screen__runs">

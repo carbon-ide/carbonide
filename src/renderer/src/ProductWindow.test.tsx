@@ -189,7 +189,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         return () => undefined
       }),
       onNotice: vi.fn().mockReturnValue(() => undefined),
-      restart: vi.fn().mockResolvedValue(undefined)
+      restart: vi.fn().mockResolvedValue(true)
     },
     project: {
       open: vi.fn().mockImplementation(async () => {
@@ -528,6 +528,26 @@ describe('ProductWindow', () => {
     await user.click(screen.getByLabelText('Find in chat shortcut'))
     await user.keyboard('{Control>}b{/Control}')
     expect(document.getElementById('sidebar')).toBeVisible()
+  })
+
+  it('says that a clone was canceled when another project opens during it', async () => {
+    stubApi()
+    const { start } = window.carbonide
+    let finish = (): void => undefined
+    vi.mocked(start.clone).mockReturnValue(
+      new Promise((resolve) => (finish = () => resolve({ ok: false, canceled: true })))
+    )
+    vi.mocked(start.cancelClone).mockImplementation(async () => finish())
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    await user.click(await screen.findByRole('button', { name: 'Clone from GitHub' }))
+    await user.type(screen.getByLabelText('Repository address'), 'https://github.com/owner/shop')
+    await screen.findByText('/home/me/projects/shop')
+    await user.click(screen.getByRole('button', { name: 'Clone' }))
+    await openFolder(user)
+    const text = 'The clone of shop was canceled, because another project was opened.'
+    expect((await screen.findAllByText(text)).length).toBeGreaterThan(0)
+    expect(projectAt('/tmp/mini-next')).toBeInTheDocument()
   })
 
   it('wears a new theme while it is edited, and asks before it loses a text that was not saved', async () => {
@@ -1537,9 +1557,24 @@ describe('ProductWindow', () => {
         '/tmp/mini-next',
         'cap:pages',
         'Every page',
-        7
+        7,
+        briefsOf('/tmp/mini-next').hostId
       )
       expect((await screen.findAllByText('This brief changed.')).length).toBeGreaterThan(0)
+    })
+
+    it('asks no agent while git cannot say which files it ignores', async () => {
+      const { user, chat, update } = await openWithAgent()
+      update({ revision: 2, ignoredUnknown: true })
+      await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      expect(await screen.findByText(/Git could not say which files it ignores/)).toBeInTheDocument()
+      expect(chat.send).not.toHaveBeenCalled()
+
+      update({ revision: 3 })
+      await user.click(screen.getByRole('button', { name: 'Ask for briefs' }))
+      await user.click(await screen.findByRole('button', { name: 'Start chat' }))
+      await waitFor(() => expect(chat.send).toHaveBeenCalledOnce())
     })
   })
 
@@ -4134,8 +4169,16 @@ describe('ProductWindow', () => {
       expect(within(review).getByText(error)).toBeInTheDocument()
       expect(restart).not.toHaveBeenCalled()
 
+      // Another host has replaced it since, so the run can still be held back.
+      vi.mocked(restart).mockResolvedValueOnce(false)
+      await userEvent.click(stop())
+      await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Restart' }))
+      await waitFor(() => expect(stop()).toBeEnabled())
+      expect(within(review).getByText(error)).toBeInTheDocument()
+      vi.mocked(restart).mockClear()
+
       let finish = (): void => undefined
-      vi.mocked(restart).mockReturnValue(new Promise((resolve) => (finish = resolve)))
+      vi.mocked(restart).mockReturnValue(new Promise((resolve) => (finish = () => resolve(true))))
       await userEvent.click(stop())
       await userEvent.click(within(await screen.findByRole('dialog', question)).getByRole('button', { name: 'Restart' }))
       expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')

@@ -44,6 +44,7 @@ import {
   toMessage,
   withChip,
   withThreads,
+  watchStash,
   writeStash,
   type Draft,
   type StashedDraft
@@ -226,6 +227,14 @@ export function Composer({
     setStash(readStash(root))
     setStashOpen(false)
     setRecalled(null)
+    if (root === null) {
+      return
+    }
+    return watchStash(root, () => {
+      const next = readStash(root)
+      setStash(next)
+      setStashOpen((open) => open && next.length > 0)
+    })
   }, [root])
 
   // Something outside of the composer can put a part of the message there, and the user goes on in the text.
@@ -352,15 +361,26 @@ export function Composer({
       return
     }
     void reads(async () => {
-      const onDisk = dropped.map(filesApi.pathFor).filter(Boolean)
-      const results = onDisk.length > 0 ? [await filesApi.describe(onDisk)] : []
+      // A file that fails does not take the others with it.
+      const orFailed = (names: string[], read: () => Promise<FilesResult>): Promise<FilesResult> =>
+        read().catch(() => ({ files: [], errors: [`${names.join(', ')} could not be read.`] }))
+      const onDisk = dropped.filter((file) => filesApi.pathFor(file))
+      const results: FilesResult[] = []
+      if (onDisk.length > 0) {
+        results.push(
+          await orFailed(
+            onDisk.map(({ name }) => name),
+            () => filesApi.describe(onDisk.map(filesApi.pathFor))
+          )
+        )
+      }
       for (const file of dropped.filter((entry) => !filesApi.pathFor(entry))) {
         const name = file.name || 'pasted-file'
         const refused = fileProblem({ kind: mediaKind(name) ?? 'file', name, size: file.size })
         results.push(
           refused
             ? { files: [], errors: [refused] }
-            : await filesApi.save(name, new Uint8Array(await file.arrayBuffer()))
+            : await orFailed([name], async () => filesApi.save(name, new Uint8Array(await file.arrayBuffer())))
         )
       }
       const files = results.flatMap((result) => result.files)
@@ -575,14 +595,11 @@ export function Composer({
 
   /** The composer of a side chat changes the same stash, so each change starts from the saved one. */
   const changeStash = (change: (saved: StashedDraft[]) => StashedDraft[]): boolean => {
-    const next = change(readStash(root))
-    if (!root || !writeStash(root, next)) {
+    const stashed = root !== null && writeStash(root, change(readStash(root)))
+    if (!stashed) {
       setProblem('The draft could not be stashed.')
-      return false
     }
-    setStash(next)
-    setStashOpen((open) => open && next.length > 0)
-    return true
+    return stashed
   }
 
   const stashDraft = (): void => {

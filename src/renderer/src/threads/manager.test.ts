@@ -613,6 +613,49 @@ describe('a restart', () => {
     expect(itemsOf(restored)).toMatchObject([{ app: { html: page } }, { kind: 'visual', html: page }])
   })
 
+  it.each(['a reload of the window', 'another project that opens'])(
+    'keeps the open edit of a queued message after %s',
+    async (how) => {
+      const before = await setup()
+      const { manager } = before
+      const id = await before.talk('Work', null)
+      for (const text of ['First', 'Second']) {
+        manager.setDraft(id, { text })
+        manager.send(id)
+      }
+      const [first] = manager.getState().live[id]?.queue ?? []
+      manager.editQueued(id, first?.id ?? null)
+      // Everything until here is saved, so only the typed text can cause the next save.
+      await vi.advanceTimersByTimeAsync(5000)
+      manager.typeQueued(id, 'First, but better')
+      if (how === 'another project that opens') {
+        manager.dispose()
+      } else {
+        manager.flush()
+      }
+      const after = await setup({ store: memoryStore(before.store.saved) })
+      expect(after.get(id).draft.text).toBe('First, but better\n\nSecond')
+    }
+  )
+
+  it('sets the goal again with a message that a limit stopped before the restart', async () => {
+    const before = await setup({ agent: { ...CLAUDE, goals: true } })
+    before.manager.findAgent(before.openId())
+    await vi.advanceTimersByTimeAsync(0)
+    const id = before.openId()
+    expect(before.manager.setGoal(id, 'All tests pass')).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    before.emit(id, { type: 'session.ended', reason: 'error', error: 'Limit', usagePause: { resetsAt: null } })
+    before.manager.flush()
+
+    const { manager, api } = await setup({ store: memoryStore(before.store.saved) })
+    manager.resume(id)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({
+      prompt: 'Work on this goal: All tests pass',
+      goal: 'All tests pass'
+    })
+  })
+
   it('goes on with the request of a thread that a limit stopped before the restart', async () => {
     const before = await setup()
     const [began, never] = [await before.talk('Work', null), await before.talk('Look', null)]
@@ -1664,6 +1707,25 @@ describe('sending', () => {
       expect(rail.api.steer).not.toHaveBeenCalled()
       expect(rail.api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'With it', added: result.messages })
       expect(rail.get(id).leftOut).toBeUndefined()
+    })
+
+    it('is offered again and marked as not sent when it is a goal that was stopped while its skills were read', async () => {
+      const { manager, api, get, openId } = await setup({ agent: { ...CLAUDE, goals: true } })
+      manager.findAgent(openId())
+      await vi.advanceTimersByTimeAsync(0)
+      const id = openId()
+      let read: () => void = () => undefined
+      api.catalog.mockReturnValueOnce(new Promise((resolve) => (read = () => resolve({ files: [], skills: [] }))))
+      expect(manager.setGoal(id, 'Use $review')).toBe(true)
+      manager.stop(id)
+      read()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.send).not.toHaveBeenCalled()
+      expect(texts(get(id).items)).toEqual(['Work on this goal: Use $review', 'This message was not sent.', 'Stopped.'])
+      manager.resume(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(api.send.mock.lastCall?.[0]).toMatchObject({ prompt: 'Work on this goal: Use $review', goal: 'Use $review' })
+      expect(api.send.mock.lastCall?.[0]).not.toHaveProperty('history')
     })
 
     it('waits for the answer to the current message, not to one that was stopped while its skills were read', async () => {

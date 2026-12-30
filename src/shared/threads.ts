@@ -87,6 +87,8 @@ export type ThreadText = {
   draft?: ThreadDraft
   /** Set on a reply that was sent again. What it goes on with, oldest first: the request, then each such reply. */
   earlier?: string[]
+  /** The goal that a message of the user set, so it is set again when the message is sent again. */
+  goal?: string
   /** The result comes from a child thread and not from a side chat. */
   delegated?: true
 }
@@ -471,6 +473,7 @@ function isThreadItem(value: unknown): value is ThreadItem {
     (value.checkpoint === undefined || isThreadCheckpoint(value.checkpoint)) &&
     (value.draft === undefined || isThreadDraft(value.draft)) &&
     (value.earlier === undefined || isStrings(value.earlier)) &&
+    isOptionalString(value.goal) &&
     (value.delegated === undefined || value.delegated === true)
   )
 }

@@ -21,6 +21,8 @@ export type EditedThemeFile = {
   change: (text: string) => void
   takeTheirs: () => void
   keepMine: () => void
+  /** The editor closes. A save that runs is finished, but what waits for its end is not saved after it. */
+  discard: () => void
 }
 
 /**
@@ -138,6 +140,9 @@ export function createEditedThemeFile(api: Pick<ThemeApi, 'read' | 'save'>, id: 
         tell()
         void save()
       }
+    },
+    discard: () => {
+      draft = theirs = null
     }
   }
 }

@@ -230,6 +230,37 @@ describe('createVsCodeThemes', () => {
     expect(found.find(list[0]?.key ?? '')?.root).toBe(join(extensions, 'p.nord-1.10.0'))
   })
 
+  it('lists both themes of an extension that have the same label', () => {
+    const themes = [
+      { label: 'Nord', path: './nord.json' },
+      { label: 'Nord', path: './soft.json' },
+      { id: 'nord-bright', label: 'Nord', path: './soft.json' }
+    ]
+    // The later version moved the file of the theme that has an id.
+    const moved = [...themes.slice(0, 2), { ...themes[2], path: './bright.json' }]
+    const extensions = folderWith({
+      'p.nord-1.0.0/package.json': extension({ contributes: { themes } }),
+      'p.nord-2.0.0/package.json': extension({ contributes: { themes: moved } })
+    })
+    const found = createVsCodeThemes([extensions])
+    const paths = found.list().map(({ key }) => found.find(key)?.path)
+    const folder = join(extensions, 'p.nord-2.0.0')
+    expect(paths.sort()).toEqual(['bright.json', 'nord.json', 'soft.json'].map((name) => join(folder, name)))
+  })
+
+  it.each([
+    ['an id that is the path of another one', { id: join('themes', 'light.json') }, {}],
+    ['long ids that differ only at the end', { id: `${'x'.repeat(100)}-dark` }, { id: `${'x'.repeat(100)}-light` }]
+  ])('lists both themes of an extension with %s', (_name, dark, light) => {
+    const themes = [
+      { ...dark, label: 'Dark', path: './themes/dark.json' },
+      { ...light, label: 'Light', path: './themes/light.json' }
+    ]
+    const extensions = folderWith({ 'p.nord-1.0.0/package.json': extension({ contributes: { themes } }) })
+    const list = createVsCodeThemes([extensions]).list()
+    expect(list.map(({ name }) => name)).toEqual(['Dark', 'Light'])
+  })
+
   it('takes the later version when two editors have the same extension', () => {
     const manifest = extension({ contributes: { themes: [{ label: 'Nord', path: './nord.json' }] } })
     const later = folderWith({ 'p.nord-1.10.0/package.json': manifest })

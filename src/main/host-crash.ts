@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { stripVTControlCharacters } from 'node:util'
 
@@ -110,25 +110,31 @@ export function readHostOutput(host: {
   }
 }
 
-/** Writes one crash file and removes the oldest ones. Returns its path, or null when it could not be written. */
-export function writeCrashFile(folder: string, crash: { at: Date; code: number; output: string }): string | null {
+/**
+ * Writes one crash file and removes the oldest ones. Resolves with its path, or with null when it could not be written.
+ * A folder on a slow or lost drive can hold this up for as long as the system waits for it.
+ */
+export async function writeCrashFile(
+  folder: string,
+  crash: { at: Date; code: number; output: string }
+): Promise<string | null> {
   const time = crash.at.toISOString()
   const name = `host-crash-${time.replace(/[:.]/g, '-')}.log`
   const path = join(folder, name)
   try {
-    mkdirSync(folder, { recursive: true })
+    await mkdir(folder, { recursive: true })
     // The output can name files and projects, so other users may not read it.
-    writeFileSync(path, `Time: ${time}\nExit code: ${crash.code}\n\n${crash.output}`, { mode: 0o600 })
+    await writeFile(path, `Time: ${time}\nExit code: ${crash.code}\n\n${crash.output}`, { mode: 0o600 })
   } catch {
     return null
   }
   try {
     // The names sort by time. The new file stays also when the clock was set back.
-    const older = readdirSync(folder)
+    const older = (await readdir(folder))
       .filter((entry) => CRASH_FILE.test(entry) && entry !== name)
       .sort()
     for (const entry of older.slice(0, Math.max(0, older.length + 1 - MAX_CRASH_FILES))) {
-      rmSync(join(folder, entry), { force: true })
+      await rm(join(folder, entry), { force: true })
     }
   } catch {
     // The next crash tries again.

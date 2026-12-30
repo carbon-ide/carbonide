@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { build } from 'vite'
-import { HOST_TAG, processTree } from '../host/process-tree'
+import { HOST_TAG, processTree, type ProcessRoot } from '../host/process-tree'
 import { CLOSE_LIMIT_MS } from '../host/stop-times'
 import { isRunning, writeStubborn } from '../host/stubborn.fixtures'
 import { HOST_MESSAGE } from '../shared/ipc'
@@ -85,6 +85,10 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
     let pids: number[] = []
     /** The hosts that have reported their processes, which each does as soon as its program is loaded. */
     const loaded = new Set<ChildProcess>()
+    /** The last report of each host. */
+    const reports = new Map<ChildProcess, { agents: ProcessRoot[] }>()
+    const reported = (host: number): number[] =>
+      (hosts[host] ? reports.get(hosts[host])?.agents ?? [] : []).map(({ pid }) => pid)
     /** On a busy computer the last host can take longer to load than a request may take. */
     const hostLoaded = (): Promise<void> =>
       vi.waitFor(
@@ -127,6 +131,7 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
             ports.at(-1)?.emit('message', { data: message })
           } else {
             loaded.add(host)
+            reports.set(host, message as { agents: ProcessRoot[] })
             child.emit('message', message)
           }
         })
@@ -142,6 +147,9 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
     runtime.start()
     await hostLoaded()
     await runtime.heartbeat()
+    const working = new Promise<{ sessionId: string }>((resolve) => {
+      ports[0]?.on('message', ({ data }) => data.id === 'work' && resolve(data))
+    })
     ports[0]?.postMessage({
       type: HOST_MESSAGE.request,
       request: {
@@ -155,7 +163,13 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
     })
     pids = await stubborn.started()
     expect(pids.filter(isRunning)).toHaveLength(2)
-    return { runtime, hosts, tags, pids, runningAtFork, hostLoaded }
+    /** Asks the agent to stop. The host then remembers what it has started, before it ends the agent. */
+    const cancel = async (): Promise<void> => {
+      const { sessionId } = await working
+      const request = { id: 'cancel', type: 'adapter.cancel', sessionId }
+      ports[0]?.postMessage({ type: HOST_MESSAGE.request, request })
+    }
+    return { runtime, hosts, tags, pids, runningAtFork, hostLoaded, reported, cancel }
   }
 
   /** Lets neither the host nor this process end what the agent started. `endServer` ends it after all. */
@@ -243,14 +257,17 @@ describe('the agents of a real host process', { timeout: 60_000 }, () => {
   it.skipIf(process.platform === 'win32')(
     'hold up a restart also when the old host hangs before it reports what it could not end',
     async () => {
-      const { runtime, hosts, tags, pids, runningAtFork } = await startAgent({ withoutTags: true })
+      const { runtime, hosts, tags, pids, runningAtFork, reported, cancel } = await startAgent({ withoutTags: true })
       const { server, endServer } = protectServer(hosts[0], pids)
       const notices: string[] = []
       runtime.onNotice((text) => notices.push(text))
-      const restarting = runtime.restart(tags[0] ?? '')
-      // With the agent gone, nothing in the process list connects the other process to it any more.
-      await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([server]), { timeout: 10_000, interval: 5 })
+      // The agent ends before the restart. From then on nothing in the process list connects the other process to it, so
+      // only the host knows it.
+      await cancel()
+      await vi.waitFor(() => expect(pids.filter(isRunning)).toEqual([server]), { timeout: 15_000, interval: 20 })
+      await vi.waitFor(() => expect(reported(0)).toContain(server), { timeout: 5000, interval: 20 })
       hosts[0]?.kill('SIGSTOP')
+      const restarting = runtime.restart(tags[0] ?? '')
       await vi.waitFor(() => expect(notices).toEqual([expect.stringContaining('Carbonide keeps trying')]), { timeout: 15_000 })
       expect(hosts).toHaveLength(1)
 

@@ -89,11 +89,12 @@ import {
   refuseTurn,
   refuseWork,
   removeFile,
+  openEdit,
   saveEdit,
   sendsUrgent,
+  settlePause,
   startTurn,
   startWork,
-  staysPaused,
   stopCalls,
   taken,
   wholeText,
@@ -175,6 +176,7 @@ const CUT_OFF = 'Carbonide closed before this turn finished. The edits so far ar
 const GOES_ON_FROM = 'This thread goes on from'
 const CHAT_CLOSED = 'The chat was closed.'
 const LEFT_PROJECT = 'Stopped, because the project was closed.'
+const NOT_SENT = 'This message was not sent.'
 const BUSY_TURN = 'Wait for the current turn to finish, or stop it first.'
 const GOING_BACK = 'Wait until the thread went back to the earlier message.'
 
@@ -336,7 +338,7 @@ function savedRecovery(thread: Thread): Omit<ChatRecovery, 'pause'> | null {
   const earlier = request?.earlier ?? []
   return hasWork(items.slice(at)) || last.text === CONTINUE_PROMPT
     ? { draft: { ...EMPTY_MESSAGE, text: CONTINUE_PROMPT }, earlier: request ? [...earlier, request.text] : [] }
-    : { draft: draftOfItem(last), earlier }
+    : { draft: draftOfItem(last), earlier, goal: last.goal }
 }
 
 /** Several messages as one. */
@@ -351,9 +353,15 @@ function joinMessages(all: Draft[]): Draft {
   }
 }
 
-/** The messages that wait in the queue go back to the message that the user is writing when the thread is read again. */
+/**
+ * The messages that wait in the queue go back to the message that the user is writing when the thread is read again. The
+ * one that is open for editing goes with the text as it is now.
+ */
 function savedDraft(draft: ThreadDraft, live: Live | undefined): ThreadDraft {
-  const waiting = live?.queue.filter(({ id }) => !live.sending.some((sent) => sent.id === id)) ?? []
+  const edited = live && openEdit(live)
+  const waiting = (live?.queue ?? [])
+    .filter(({ id }) => !live?.sending.some((sent) => sent.id === id))
+    .map((entry) => (entry.id === edited?.id ? edited : entry))
   return waiting.length === 0
     ? draft
     : { ...draft, ...threadDraftOf(joinMessages([...waiting.map((entry) => entry.draft), draftOf(draft)])) }
@@ -557,7 +565,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
    * The message of each thread that starts a turn but still waits for the skills. The host does not know that turn, so
    * it cannot stop it.
    */
-  const unsent = new Map<string, ChatItem>()
+  const unsent = new Map<string, { item: ChatText; draft: Draft; composed: boolean; queued: boolean }>()
   /** Settles when the host was given the last steered message of a thread. */
   const steers = new Map<string, Promise<void>>()
   /** The model picker puts its rules here, because queued messages are sent without it. */
@@ -757,8 +765,13 @@ export function createThreadManager(options: ThreadManagerOptions) {
     return { activeAt: now(), settledAt: null, snoozedUntil: null, archivedAt: null }
   }
 
+  /** Every change of a chat goes through here, so a pause never outlives the messages that it holds back. */
+  function withLive(id: string, live: Live): ThreadsState['live'] {
+    return { ...state.live, [id]: settlePause(live) }
+  }
+
   function setLive(id: string, change: Partial<Live>): void {
-    set({ live: { ...state.live, [id]: { ...(state.live[id] ?? NOT_LIVE), ...change } } })
+    set({ live: withLive(id, { ...(state.live[id] ?? NOT_LIVE), ...change }) })
   }
 
   function updateChat(id: string, change: (chat: ChatState) => ChatState, fields: Partial<Thread> = {}): void {
@@ -773,7 +786,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           ? settleRest({ ...entry, items: next.items, running: next.status !== 'idle', ...fields }, next.began)
           : entry
       ),
-      live: { ...state.live, [id]: liveOf(next, state.live[id]?.hostAgent ?? null) }
+      live: withLive(id, liveOf(next, state.live[id]?.hostAgent ?? null))
     })
   }
 
@@ -1043,6 +1056,16 @@ export function createThreadManager(options: ThreadManagerOptions) {
       )
   }
 
+  /** Puts a message that the agent did not get back into the draft. Neither the transcript nor a retry has it then. */
+  function returnToDraft(id: string, draft: Draft, item: ChatItem): void {
+    reshapeChat(id, (current) => ({
+      ...current,
+      items: current.items.filter((other) => other !== item),
+      recovery: current.recovery?.draft === draft ? null : current.recovery
+    }))
+    update(id, (current) => ({ ...current, draft: joinDrafts(sourceOf(draft), current.draft) }))
+  }
+
   /** Starts a turn with a message. Without a choice, it goes to the model that the thread has. */
   function post(
     id: string,
@@ -1119,7 +1142,8 @@ export function createThreadManager(options: ThreadManagerOptions) {
       ...sentItem(draft, refused),
       ...(linked.length > 0 ? { linked } : {}),
       // After a restart, only the transcript can tell that this is not a request of its own.
-      ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {})
+      ...(earlier.length > 0 && prompt !== CONTINUE_PROMPT ? { earlier } : {}),
+      ...(goal === undefined ? {} : { goal })
     }
     turn.promptId = item.id
     /** A message that waited in the queue is not one that the user writes now. */
@@ -1149,11 +1173,11 @@ export function createThreadManager(options: ThreadManagerOptions) {
       }
     )
     set({ waiting: [...state.waiting, id] })
-    unsent.set(id, item)
+    unsent.set(id, { item, draft, composed, queued: queuedId !== undefined })
     request(
       id,
       deliver(id, draft, item, async (message) => {
-        if (unsent.get(id) !== item) {
+        if (unsent.get(id)?.item !== item) {
           // Stop already ended this turn here, and another one may run by now.
           return { ok: false, error: 'The turn was stopped.' }
         }
@@ -1201,13 +1225,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
           ends ? { unread: !stopped && !isSeen(id), ...(stopped ? {} : { snoozedUntil: null }) } : {}
         )
         if (keepMessage && composed) {
-          // The message is in the draft again, so neither the transcript nor a retry has it too.
-          reshapeChat(id, (current) => ({
-            ...current,
-            items: current.items.filter((other) => other !== item),
-            recovery: current.recovery?.draft === draft ? null : current.recovery
-          }))
-          update(id, (current) => ({ ...current, draft: joinDrafts(sourceOf(draft), current.draft) }))
+          returnToDraft(id, draft, item)
         }
         if (turns.get(id) === turn) {
           markCheckpoint(id)
@@ -1340,15 +1358,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
     } else {
       updateChat(
         id,
-        (current) => {
-          const startedId = current.sending.find(({ item }) => item === current.starting)?.id
-          return {
-            ...current,
-            queue: [...current.queue, entry],
-            // A pause that holds nothing back any more must not hold back this message. After Stop, it must.
-            paused: current.status === 'stopping' ? current.paused : staysPaused(current, startedId)
-          }
-        },
+        (current) => ({ ...current, queue: [...current.queue, entry] }),
         broughtBack()
       )
     }
@@ -1409,16 +1419,28 @@ export function createThreadManager(options: ThreadManagerOptions) {
       unsent.delete(id)
       endWait(id, turn)
       held.delete(id)
+      const { item, draft, composed, queued } = waiting
       reshapeChat(
         id,
-        (current) =>
-          applyChatEvent(stopped(giveBack(current, waiting)), {
+        (current) => {
+          const { request: asked } = current
+          const ended = applyChatEvent(stopped(giveBack(current, item)), {
             type: 'session.ended',
             sessionId: '',
             reason: 'cancelled'
-          }),
+          })
+          if (composed || queued || !asked) {
+            return ended
+          }
+          // It has no other place to go back to, so the transcript says what became of it, and Retry sends it.
+          const { earlier, goal } = asked
+          return { ...withNotesAfter(ended, item, [NOT_SENT]), recovery: { draft, earlier, goal, pause: null } }
+        },
         { activeAt: now() }
       )
+      if (composed) {
+        returnToDraft(id, draft, item)
+      }
       return
     }
     updateChat(id, stopped)
@@ -1510,8 +1532,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
         ...current,
         status: 'running',
         changingGoal: true,
-        request: null,
-        paused: staysPaused(current)
+        request: null
       }))
     }
     // The end of the session can arrive as an event first, and a queued message may have started by then.
@@ -1904,9 +1925,7 @@ export function createThreadManager(options: ThreadManagerOptions) {
    */
   function pauseQueues(id: string): void {
     for (const thread of state.threads.filter((entry) => entry.id === id || entry.parentId === id)) {
-      if (staysPaused({ ...chatState(state, thread), paused: true })) {
-        setLive(thread.id, { paused: true })
-      }
+      setLive(thread.id, { paused: true })
     }
   }
 
@@ -2324,7 +2343,9 @@ export function createThreadManager(options: ThreadManagerOptions) {
       })
       advance(id)
     },
-    typeQueued: (id: string, text: string): void => setLive(id, { editingText: text }),
+    /** The open edit is saved with the draft of the thread, so this has to change the thread. */
+    typeQueued: (id: string, text: string): void =>
+      updateChat(id, (current) => ({ ...current, editingText: text })),
     saveQueued: (id: string): void => {
       updateChat(id, (current) => saveEdit(current) ?? current)
       advance(id)

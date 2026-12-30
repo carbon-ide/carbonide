@@ -96,10 +96,15 @@ export function acceptFiles(files: ChatFile[], result: FilesResult): { accepted:
   return { accepted, problem: problems.length > 0 ? [...new Set(problems)].join(' ') : null }
 }
 
-/** Refers to other threads of the project. The agent gets their messages with this one. */
+/** Refers to other threads of the project, to each one only once. The agent gets their messages with this one. */
 export function withThreads(draft: Draft, links: ThreadLink[]): Draft {
-  const { threads = [] } = draft
-  return { ...draft, threads: [...threads, ...links.filter((link) => !threads.some(({ id }) => id === link.id))] }
+  const threads = [...(draft.threads ?? [])]
+  for (const link of links) {
+    if (!threads.some(({ id }) => id === link.id)) {
+      threads.push(link)
+    }
+  }
+  return { ...draft, threads }
 }
 
 /** The names after a `$`. A name can have spaces, so the longest skill that fits is the one that is meant. */
@@ -331,12 +336,30 @@ export function readStash(root: string | null): StashedDraft[] {
   }
 }
 
+const stashListeners = new Set<(root: string) => void>()
+
+/** Tells about each change of the stash of a project. A project can have several composers. Returns how to end it. */
+export function watchStash(root: string, onChange: () => void): () => void {
+  const listener = (changed: string): void => {
+    if (changed === root) {
+      onChange()
+    }
+  }
+  stashListeners.add(listener)
+  return () => {
+    stashListeners.delete(listener)
+  }
+}
+
 /** Returns false when there is no room left, so the caller can keep the draft. */
 export function writeStash(root: string, stash: StashedDraft[]): boolean {
   try {
     localStorage.setItem(stashKey(root), JSON.stringify(stash))
-    return true
   } catch {
     return false
   }
+  for (const listener of [...stashListeners]) {
+    listener(root)
+  }
+  return true
 }

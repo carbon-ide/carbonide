@@ -1,5 +1,5 @@
 import { useState, type ReactElement } from 'react'
-import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CARBONIDE_DARK, CARBONIDE_LIGHT, type ThemeImport, type ThemeState } from '../../../shared/themes'
@@ -104,6 +104,21 @@ describe('ThemeCards', () => {
     expect(onChoose).toHaveBeenLastCalledWith('graphite')
   })
 
+  it('saves the old theme again when the user goes back to it while another choice is saved', async () => {
+    const saves: Array<() => void> = []
+    const onChoose = vi.fn(() => new Promise<undefined>((resolve) => saves.push(() => resolve(undefined))))
+    const { user, card } = show(onChoose)
+    await user.click(card(/Kelp/))
+    await user.click(card(/Carbonide Dark/))
+    expect(onChoose.mock.calls).toEqual([['kelp'], ['carbonide-dark']])
+    await act(async () => saves[0]?.())
+    expect(shownText()).toBe(CARBONIDE_DARK.colors.text)
+    await act(async () => saves[1]?.())
+    // It is saved now, so there is nothing to do.
+    await user.click(card(/Carbonide Dark/))
+    expect(onChoose).toHaveBeenCalledTimes(2)
+  })
+
   it('does not end the preview of new cards when a choice of closed ones is saved', async () => {
     let saved: () => void = () => undefined
     const { user, unmount } = show(vi.fn(() => new Promise<undefined>((resolve) => (saved = () => resolve(undefined)))))
@@ -186,6 +201,29 @@ describe('ThemeEditor', () => {
     await waitFor(() => expect(JSON.parse(disk.text)).toMatchObject({ author: 'me', code: { keyword: expect.any(String) } }))
     fireEvent.change(screen.getByRole('slider', { name: 'Hue' }), { target: { value: '0' } })
     await waitFor(() => expect(hexToHsv(JSON.parse(disk.text).code.keyword).h).toBe(0))
+  })
+
+  it('does not save a text that waited behind a running save once the editor is closed', async () => {
+    const { disk } = openEditor()
+    const text = await field()
+    const saves: Array<() => void> = []
+    theme.api.save = vi.fn(
+      (_id: string, next: string) =>
+        new Promise<{ ok: true; text: string; path: string }>((resolve) => {
+          saves.push(() => {
+            disk.text = next
+            resolve({ ok: true, text: next, path: '/data/themes/kelp.json' })
+          })
+        })
+    )
+    const [first, second] = ['One', 'Two'].map((name) => FILE.replace('Kelp', name))
+    fireEvent.change(text, { target: { value: first } })
+    fireEvent.change(text, { target: { value: second } })
+    expect(theme.api.save).toHaveBeenCalledOnce()
+    cleanup()
+    await act(async () => saves[0]?.())
+    expect(theme.api.save).toHaveBeenCalledOnce()
+    expect(disk.text).toBe(first)
   })
 
   it('closes the picker with Escape, which does not stop the turn, also when the focus left it or with two presses', async () => {
