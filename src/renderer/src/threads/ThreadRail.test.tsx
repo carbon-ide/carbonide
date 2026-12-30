@@ -378,6 +378,27 @@ describe('the runs to review', () => {
     expect(within(screen.getByRole('region', { name: 'Side chat' })).getByText('The disk is full.')).toBeInTheDocument()
   })
 
+  it('open without a thread next to a subagent in the main view, but the ones of its hidden thread do not', async () => {
+    const rail = await setupRail('/tmp/one', memoryStore(), { runs: [run('a'), run('none')] })
+    const id = await rail.send('Work')
+    rail.publish({ chatId: id, event: { type: 'chat.started', runId: 'a', provider: 'claude', branch: null } })
+    rail.emit(id, { type: 'subagent', subagentId: 's', status: 'running', description: 'Find callers' })
+    rail.emit(id, { type: 'text', text: 'Reading b.ts.', subagentId: 's' })
+    await rail.user.click(screen.getByRole('button', { name: /Subagent Find callers/ }))
+    await rail.user.click(screen.getByRole('button', { name: 'Open subagent' }))
+    const chat = within(screen.getByRole('complementary', { name: 'Chat' }))
+    const changes = () => chat.queryByRole('region', { name: 'Changes and files' })
+    await rail.user.click(chat.getByRole('button', { name: 'Open changes' }))
+    expect(changes()).toBeInTheDocument()
+    await rail.user.click(screen.getByRole('button', { name: 'Open in main view' }))
+    expect(changes()).not.toBeInTheDocument()
+
+    const loose = within(screen.getByRole('region', { name: 'Runs without a thread' }))
+    await rail.user.click(loose.getByRole('button', { name: 'Open changes' }))
+    expect(changes()).toBeInTheDocument()
+    expect(rail.workspace.diff).toHaveBeenLastCalledWith(expect.objectContaining({ runId: 'none' }))
+  })
+
   it.each(['Stop', 'Discard'])('turn off the resume at the reset when %s ends a turn that still starts', async (action) => {
     const rail = await setupRail('/tmp/one', memoryStore(), { runs: [{ ...run('a'), status: 'running' }] })
     const id = await rail.send('Work')

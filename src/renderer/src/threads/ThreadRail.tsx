@@ -203,7 +203,7 @@ export function ThreadRail({
   )
   /** The thread that a run without one is reviewed next to. */
   const reviewer = useRef<string | undefined>(undefined)
-  reviewer.current = (panes?.main ?? panes?.side)?.id
+  reviewer.current = (panes?.main ?? panes?.side ?? subagent?.thread)?.id
   useEffect(() => {
     if (reviewRequest && reviewer.current) {
       openReview(reviewer.current, { runId: reviewRequest.runId })
@@ -211,8 +211,14 @@ export function ThreadRail({
   }, [reviewRequest, openReview])
   const onScreen = (threadId: string | undefined): Thread | undefined =>
     [panes?.main, panes?.side].find((entry) => entry?.id === threadId) ?? undefined
-  /** The thread that the pane belongs to. The pane hides while that thread is not on screen. */
-  const reviewed = opened ? onScreen(opened.threadId) : undefined
+  const isLoose = state !== null && runsWithoutThread(runs, state).some((run) => run.id === opened?.target.runId)
+  /**
+   * The thread that the pane belongs to. The pane hides while that thread is not on screen. A run without a thread also
+   * shows next to a subagent of it, which can be the only thing on screen.
+   */
+  const reviewed = opened
+    ? (onScreen(opened.threadId) ?? (isLoose && subagent?.thread.id === opened.threadId ? subagent.thread : undefined))
+    : undefined
   const previewedId = onScreen(preview?.threadId)?.id
   // Without a run of its own, the pane follows the run of the thread, which can start or change later.
   // A run that was accepted or discarded has no copy to review any more.
