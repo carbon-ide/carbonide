@@ -25,6 +25,7 @@ import { ChatTranscript } from './ChatRail'
 import { Composer } from './Composer'
 import { FilePreviewDialog } from './FilePreview'
 import { Markdown } from './markdown'
+import { MAX_MEDIA_BYTES, MAX_MEDIA_READS } from './mediaStore'
 import { memoryStore } from './threads/rail.fixture'
 import { useThreadChat } from './threads/useThreadChat'
 import { useThreads } from './threads/useThreads'
@@ -211,6 +212,29 @@ describe('attachments', () => {
     await attached('clip.mp4')
     expect(files.describe).toHaveBeenCalledWith(['/home/me/clip.mp4'])
     expect(files.save).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the other files of a drop when one cannot be read, and names that one', async () => {
+    const { files } = await setup()
+    const readable = (name: string): File => {
+      const file = new File(['x'], name)
+      file.arrayBuffer = async () => new Uint8Array([1]).buffer
+      return file
+    }
+    const broken = readable('broken.png')
+    broken.arrayBuffer = () => Promise.reject(new Error('The disk is gone.'))
+    files.save.mockImplementationOnce(async () => {
+      throw new Error('The disk is full.')
+    })
+    paste({ files: [readable('unsaved.png'), broken, readable('good.png')] })
+    await attached('good.png')
+    expect(screen.getByText('unsaved.png could not be read. broken.png could not be read.')).toBeInTheDocument()
+
+    files.pathFor.mockImplementation((file) => (file.name === 'lost.txt' ? '/home/me/lost.txt' : ''))
+    files.describe.mockRejectedValueOnce(new Error('The disk is gone.'))
+    paste({ files: [readable('lost.txt'), readable('other.png')] })
+    await attached('other.png')
+    expect(screen.getByText('lost.txt could not be read.')).toBeInTheDocument()
   })
 
   it('leaves a short paste to the text field', async () => {
@@ -1117,6 +1141,75 @@ describe('follow-ups', () => {
     await waitFor(() => expect(sent(api)).toEqual(['Work', 'Print $HOME here']))
   })
 
+  it.each(['sent now', 'removed', 'accepted'] as const)(
+    'ends the pause when the last message from before Stop is %s',
+    async (how) => {
+      const rail = await setup()
+      const { api, user, begin, end, nameTurn } = rail
+      let accept: (result: ChatResult) => void = () => undefined
+      if (how === 'accepted') {
+        // Only a steered message that has no answer yet keeps the pause.
+        await begin()
+        api.steer.mockReturnValueOnce(new Promise((resolve) => (accept = resolve)))
+        await user.type(message(), 'Before{Control>}{Enter}{/Control}')
+        await user.click(button('Stop turn'))
+        end('cancelled')
+        await user.type(message(), 'Direct{Enter}')
+      } else {
+        await startUnnamed(rail, 'Before')
+      }
+      nameTurn('turn-2')
+      if (how === 'sent now') {
+        await sendNow(user, 'Before')
+        await waitFor(() => expect(steered(api)).toEqual(['Before']))
+      } else if (how === 'removed') {
+        await user.click(within(queue()).getByRole('button', { name: 'Remove' }))
+      } else {
+        await act(async () => accept({ ok: true }))
+      }
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+
+      api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+      await user.type(message(), 'Later{Control>}{Enter}{/Control}')
+      await waitFor(() => expect(waiting()).toEqual(['Later']))
+      expect(screen.queryByRole('button', { name: 'Resume' })).not.toBeInTheDocument()
+      end()
+      await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'Later']))
+    }
+  )
+
+  it('keeps a queued message paused after Stop during a goal change', async () => {
+    const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
+    await begin()
+    emit({ type: 'goal', objective: 'All tests pass', status: 'active' })
+    await user.type(message(), 'Next{Enter}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), '/goal clear{Enter}')
+    await waitFor(() => expect(lines()).toContain('The goal was cleared.'))
+    expect(waiting()).toEqual(['Next'])
+    expect(sent(api)).toEqual(['Work'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Next']))
+  })
+
+  it('lets a steered message wait for Resume when it is refused after Stop and an ordinary message', async () => {
+    const { api, user, begin, end } = await setup()
+    await begin()
+    let refuse: (result: ChatResult) => void = () => undefined
+    api.steer.mockReturnValueOnce(new Promise((resolve) => (refuse = resolve)))
+    await user.type(message(), 'Before{Control>}{Enter}{/Control}')
+    await user.click(button('Stop turn'))
+    end('cancelled')
+    await user.type(message(), 'Direct{Enter}')
+    await act(async () => refuse({ ok: false, error: 'The turn is over.' }))
+    expect(waiting()).toEqual(['Before'])
+    end()
+    expect(sent(api)).toEqual(['Work', 'Direct'])
+    await user.click(button('Resume'))
+    await waitFor(() => expect(sent(api)).toEqual(['Work', 'Direct', 'Before']))
+  })
+
   it('sends a message queued during a goal change by itself after a Stop with an empty queue', async () => {
     const { api, user, begin, emit, end } = await setup({ capabilities: { goals: true } })
     await begin()
@@ -1590,21 +1683,30 @@ describe('pickers', () => {
     await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ context })))
   })
 
-  it('does not send a message that was stopped while the skills were read', async () => {
-    const { api, user } = await setup()
+  it('returns a message to the composer that was stopped while the skills were read', async () => {
+    const { api, files, user } = await setup()
     let answer: (catalog: ChatCatalog) => void = () => undefined
     api.catalog.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    files.pick.mockResolvedValueOnce({ files: [fileOf('/tmp/a.txt')], errors: [] })
+    await user.click(button('Attach files'))
+    await attached('a.txt')
     fireEvent.change(message(), { target: { value: 'Print $HOME here' } })
     await user.click(button('Send'))
+    expect(lines()).toContain('Print $HOME here')
+    fireEvent.change(message(), { target: { value: 'Typed since' } })
     await user.click(button('Stop turn'))
     expect(api.stop).not.toHaveBeenCalled()
-    expect(lines()).toEqual(['Print $HOME here', 'Stopped.'])
+    // The agent never got it, so the transcript does not show it as sent.
+    expect(lines()).toEqual(['Stopped.'])
+    expect(message()).toHaveValue('Print $HOME here\n\nTyped since')
+    await attached('a.txt')
 
-    await user.type(message(), 'Something else{Enter}')
+    fireEvent.change(message(), { target: { value: 'Something else' } })
+    await user.click(button('Send'))
     await act(async () => answer({ files: [], skills: [] }))
     expect(api.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Something else' }))
     // The late answer leaves the new turn alone, and the host can stop that one.
-    expect(lines()).toEqual(['Print $HOME here', 'Stopped.', 'Something else'])
+    expect(lines()).toEqual(['Stopped.', 'Something else'])
     await user.click(button('Stop turn'))
     expect(api.stop).toHaveBeenCalledOnce()
   })
@@ -1973,6 +2075,26 @@ describe('commands', () => {
     ])
   })
 
+  it.each([
+    ['/new', 'typed'],
+    ['/reset', 'typed'],
+    ['/ne', 'picked'],
+    ['/res', 'picked']
+  ])('opens an empty thread for %s when it is %s, and sends nothing to the agent', async (command) => {
+    const { api, user, begin, end } = await setup()
+    await begin('Explain pages')
+    await user.type(message(), `${command}{Enter}`)
+    expect(lines().at(-1)).toBe('Wait for the current turn to finish, or stop it first.')
+    end()
+    await user.clear(message())
+    await user.type(message(), `${command}{Enter}`)
+    expect(lines()).toEqual([])
+    expect(message()).toHaveValue('')
+    expect(api.send).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+    expect(api.control).not.toHaveBeenCalled()
+  })
+
   it('forks the conversation into a new chat', async () => {
     const { api, user, begin, end } = await setup()
     await begin('Explain pages')
@@ -2304,6 +2426,137 @@ describe('the thread', () => {
     expect(dialog).toHaveTextContent('Outside the project, read-only.')
     expect(within(dialog).getByRole('heading', { name: 'Notes' })).toBeInTheDocument()
     expect(within(dialog).getByRole('listitem')).toHaveTextContent('one')
+  })
+
+  it('frees a video far away that broke while it played', async () => {
+    const reports: Array<(isIntersecting: boolean) => void> = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        report: IntersectionObserverCallback
+        constructor(report: IntersectionObserverCallback) {
+          this.report = report
+        }
+        observe(target: Element): void {
+          reports.push((isIntersecting) =>
+            this.report([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)
+          )
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+    )
+    try {
+      const { files, begin, emit } = await setup()
+      const data = new Uint8Array([1])
+      files.preview.mockImplementation(async ({ path }) => ({
+        ok: true,
+        preview: { kind: 'video', path, name: path, outside: false, mimeType: 'video/mp4', data }
+      }))
+      await begin()
+      emit({ type: 'media', path: 'clip.mp4' })
+      const scroll = (isIntersecting: boolean): void => act(() => reports.forEach((report) => report(isIntersecting)))
+      scroll(true)
+      const video = await screen.findByLabelText('clip.mp4')
+      fireEvent.play(video)
+      scroll(false)
+      expect(video).toBeInTheDocument()
+      fireEvent.error(video)
+      expect(video).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('opens a chat with 200 large pictures without reading them all, and stays within the memory limit', async () => {
+    const SIZE = 12 * 1024 * 1024
+    const PICTURES = 200
+    /** How many pictures are on screen. */
+    const SCREEN = 5
+    type Observer = { margin: number; elements: Element[]; report: IntersectionObserverCallback }
+    const observers = new Set<Observer>()
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        own: Observer
+        constructor(report: IntersectionObserverCallback, { scrollMargin = '0%' }: { scrollMargin?: string } = {}) {
+          this.own = { margin: Number.parseInt(scrollMargin) / 100, elements: [], report }
+          observers.add(this.own)
+        }
+        observe(element: Element): void {
+          this.own.elements.push(element)
+        }
+        unobserve(element: Element): void {
+          this.own.elements = this.own.elements.filter((other) => other !== element)
+        }
+        disconnect(): void {
+          observers.delete(this.own)
+        }
+      }
+    )
+    try {
+      const { files, begin, emit } = await setup()
+      /** The pictures that take memory now, and the most there ever were. */
+      const live = new Set<string>()
+      const most = { live: 0, reads: 0 }
+      let reads = 0
+      let made = 0
+      URL.createObjectURL = vi.fn(() => {
+        const url = `blob:${(made += 1)}`
+        live.add(url)
+        most.live = Math.max(most.live, live.size)
+        return url
+      })
+      URL.revokeObjectURL = vi.fn((url: string) => void live.delete(url))
+      // Only its size counts here, so the test does not take the memory itself.
+      const data = { byteLength: SIZE } as Uint8Array<ArrayBuffer>
+      files.preview.mockImplementation(async ({ path }) => {
+        reads += 1
+        most.reads = Math.max(most.reads, reads)
+        await Promise.resolve()
+        reads -= 1
+        return { ok: true, preview: { kind: 'image', path, name: path, outside: false, mimeType: 'image/png', data } }
+      })
+      await begin()
+      for (let index = 0; index < PICTURES; index += 1) {
+        emit({ type: 'media', path: `${index}.png` })
+      }
+      const boxes = [...log().querySelectorAll('.chat-media')]
+      expect(boxes).toHaveLength(PICTURES)
+
+      /** Shows the pictures from `first` on, as the browser would report it. */
+      const scrollTo = (first: number): Promise<void> =>
+        act(async () => {
+          for (const { margin, elements, report } of observers) {
+            const isNear = (at: number): boolean => at >= first - margin * SCREEN && at < first + (1 + margin) * SCREEN
+            const changes = elements.map((target) => ({ target, isIntersecting: isNear(boxes.indexOf(target)) }))
+            report(changes as IntersectionObserverEntry[], {} as IntersectionObserver)
+          }
+        })
+      const visible = (first: number): Array<string | null> =>
+        boxes.slice(first, first + SCREEN).map((box) => box.querySelector('img')?.getAttribute('alt') ?? null)
+      const names = (first: number): string[] => Array.from({ length: SCREEN }, (_, at) => `${first + at}.png`)
+
+      await scrollTo(0)
+      await waitFor(() => expect(visible(0)).toEqual(names(0)))
+      // The screen itself, and one more below it.
+      expect(files.preview).toHaveBeenCalledTimes(2 * SCREEN)
+
+      for (let first = SCREEN; first < PICTURES; first += SCREEN) {
+        await scrollTo(first)
+        await waitFor(() => expect(visible(first)).toEqual(names(first)))
+      }
+      expect(most.reads).toBeLessThanOrEqual(MAX_MEDIA_READS)
+      expect(most.live * SIZE).toBeLessThanOrEqual(MAX_MEDIA_BYTES)
+      expect(visible(0)).toEqual(Array(SCREEN).fill(null))
+      // The first ones went away, and come back when the user goes back to them.
+      await scrollTo(0)
+      await waitFor(() => expect(visible(0)).toEqual(names(0)))
+      // Each picture has the same box all along.
+      expect([...log().querySelectorAll('.chat-media')]).toEqual(boxes)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('previews an HTML page in a sandbox that allows nothing', async () => {

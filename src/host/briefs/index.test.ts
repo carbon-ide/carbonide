@@ -1806,6 +1806,17 @@ describe('git operations', () => {
     expect(await index.save(request)).toEqual({ ok: true, kept: [] })
   })
 
+  it.skipIf(process.platform === 'win32')('says when git could not name the ignored files, until it can again', async () => {
+    const root = makeProject()
+    put(root, '.gitignore', `${GREET_PATH}\n`)
+    commitAll(root)
+    interruptGit('*"check-ignore -z"*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(index.snapshot()?.ignoredUnknown).toBe(true)
+    await waitFor(() => index.snapshot()?.ignoredUnknown === undefined)
+    expect(ignoredIds(index)).toContain(HI)
+  })
+
   it.skipIf(process.platform === 'win32')('looks at HEAD again on its own when only that check failed', async () => {
     const root = makeProject()
     commitAll(root)

@@ -32,6 +32,12 @@ type FakeSdkOptions = {
   servers?: Array<{ name: string; status: string }>
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
+  /** The session id that Claude reports in each turn. Without one, all turns belong to the same session. */
+  sessions?: string[]
+  /** The turns in which Claude resets the conversation before it replays the prompt. */
+  resetStarts?: number[]
+  /** The turns in which Claude does not replay the prompt. */
+  silentStarts?: number[]
   /** Code of a real process that stands in for Claude. The adapter starts it, as it does for the real SDK. */
   process?: string
   /** What the settings files hold. Without it they cannot be read. */
@@ -95,8 +101,9 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         }
       })
     }
+    let session = 'claude-session'
     const send = (message: Record<string, unknown>): void => {
-      outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
+      outbox.push({ session_id: session, parent_tool_use_id: null, ...message } as unknown as SDKMessage)
       notify()
     }
     const until = async <T>(read: () => T | undefined): Promise<T> => {
@@ -141,7 +148,9 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         prompts.push(message)
         if (prompts.length === 1) {
           turns.push(turn)
-          if (settings.failedStarts?.includes(turns.length - 1)) {
+          const index = turns.length - 1
+          session = settings.sessions?.[index] ?? session
+          if (settings.failedStarts?.includes(index)) {
             send({
               type: 'result',
               subtype: 'error_during_execution',
@@ -158,8 +167,13 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
             permissionMode: settings.initMode ?? options.permissionMode,
             ...(settings.servers ? { mcp_servers: settings.servers } : {})
           })
-          send({ ...message, isReplay: true })
-          void settings.script?.(turn, turns.length - 1)
+          if (settings.resetStarts?.includes(index)) {
+            send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+          }
+          if (!settings.silentStarts?.includes(index)) {
+            send({ ...message, isReplay: true })
+          }
+          void settings.script?.(turn, index)
         }
       }
     })()
@@ -376,28 +390,55 @@ describe('createClaudeAdapter', () => {
     expect(turns.map((options) => options.promptSuggestions)).toEqual([undefined, true, true])
   })
 
-  it('answers a message that arrives while it waits for a suggestion', async () => {
+  it('answers a message that arrives while it waits for a suggestion, also when that takes longer than the wait', async () => {
+    const WAIT_MS = 60_000
+    let answer: () => void = () => undefined
     const { host, events, waitFor, start } = setup(
       {
-        script: async (turn, index) => {
-          await turn.nextPrompt()
+        script: (turn, index) => {
           turn.result()
-          if (index === 1) {
-            await turn.nextPrompt()
-            turn.send(delta('Second answer'))
+          answer = () => {
+            turn.send(delta(`Second answer in turn ${index + 1}`))
             turn.result()
           }
         }
       },
-      { suggestionWaitMs: 60 }
+      { suggestionWaitMs: WAIT_MS }
     )
     const sessionId = await start()
     await waitFor('session.ended')
-    await host.resume({ sessionId, prompt: 'More' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
-    await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
-    await waitFor('session.ended', 2)
-    expect(events.some((event) => event.type === 'text' && event.text === 'Second answer')).toBe(true)
+    const ended = () => events.filter((event) => event.type === 'session.ended').length
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const timers = vi.spyOn(globalThis, 'setTimeout')
+      /** Lets the messages of Claude arrive, which takes no time on the clock. */
+      const until = async (count: number, read: () => number): Promise<void> => {
+        for (let tries = 0; tries < 1000 && read() !== count; tries += 1) {
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        expect(read()).toBe(count)
+      }
+      const untilWait = (count: number): Promise<void> =>
+        until(count, () => timers.mock.calls.filter(([, ms]) => ms === WAIT_MS).length)
+      await host.resume({ sessionId, prompt: 'More' })
+      await untilWait(1)
+      vi.advanceTimersByTime(WAIT_MS / 2)
+      await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
+      // The first wait would be over by now.
+      vi.advanceTimersByTime(WAIT_MS)
+      expect(ended()).toBe(1)
+      answer()
+      await untilWait(2)
+      expect(events).toContainEqual({ type: 'text', sessionId, text: 'Second answer in turn 2' })
+      expect(ended()).toBe(1)
+      vi.advanceTimersByTime(WAIT_MS)
+      await until(2, ended)
+      expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'completed' })
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
   })
 
   it('says which server a tool belongs to, and what it answered', async () => {
@@ -1567,6 +1608,82 @@ describe('createClaudeAdapter', () => {
         error: 'That checkpoint is no longer available.'
       })
     }
+  })
+
+  const UNAVAILABLE = { ok: false, error: 'That checkpoint is no longer available.' }
+
+  it.each([
+    ['starts another session', { sessions: ['claude-session', 'next'] }],
+    ['resets the conversation', { resetStarts: [1] }]
+  ])('saves no point for a prompt when Claude %s before it replays that prompt', async (_name, change) => {
+    const { host, turns, events, waitFor, start } = setup({
+      ...change,
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    // Its point would name an entry of the session before.
+    expect(events.filter((event) => event.type === 'checkpoint')).toHaveLength(1)
+    expect(host.rewind(sessionId, turns[1]?.prompts[0]?.uuid ?? '')).toEqual(UNAVAILABLE)
+  })
+
+  it('does not go on from an entry of the session before after it went back to a message', async () => {
+    const { host, calls, waitFor, start } = setup({
+      sessions: ['claude-session', 'claude-session', 'next', 'next'],
+      silentStarts: [2],
+      script: (turn, index) => {
+        if (index !== 2) {
+          turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    const { checkpointId } = await waitFor('checkpoint', 2)
+    expect(host.rewind(sessionId, checkpointId)).toEqual({ ok: true })
+
+    // This turn has no message of the user or the agent that would name a newer entry.
+    await host.resume({ sessionId, prompt: 'Third' })
+    expect(calls.at(-1)).toMatchObject({ resume: 'claude-session', resumeSessionAt: 'reply-0' })
+    await waitFor('session.ended', 3)
+    await host.resume({ sessionId, prompt: 'Fourth' })
+    expect(calls.at(-1)).toMatchObject({ resume: 'next' })
+    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
+    await waitFor('session.ended', 4)
+  })
+
+  it('cannot go back to the first message after a reset, because no entry comes before it', async () => {
+    const { host, turns, events, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        if (index === 1) {
+          turn.send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    for (const [index, prompt] of ['Reset', 'First after it', 'Second after it'].entries()) {
+      await host.resume({ sessionId, prompt })
+      await waitFor('session.ended', index + 2)
+    }
+    const prompts = turns.map((turn) => turn.prompts[0]?.uuid ?? '')
+    expect(events.flatMap((event) => (event.type === 'checkpoint' ? [event.checkpointId] : []))).toEqual([
+      prompts[0],
+      prompts[1],
+      prompts[3]
+    ])
+    expect(host.rewind(sessionId, prompts[2] ?? '')).toEqual(UNAVAILABLE)
+    expect(host.rewind(sessionId, prompts[3] ?? '')).toEqual({ ok: true })
   })
 
   it('refuses to rewind a session while its turn runs', async () => {

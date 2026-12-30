@@ -448,6 +448,30 @@ describe('the model picker', () => {
     expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
   })
 
+  it.each([
+    ['joins the turn when it names the model of that turn', 'Opus', true],
+    ['waits in the queue when it names another model', 'Haiku', false]
+  ])('sends a message into the running turn with the shortcut, which %s', async (_name, model, joins) => {
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), `@${model.toLowerCase()}`)
+    await user.click(await screen.findByRole('option', { name: new RegExp(model) }))
+    await user.type(screen.getByLabelText('Message'), 'Use tabs{Control>}{Enter}{/Control}')
+    if (joins) {
+      expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use tabs' }))
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+    } else {
+      expect(api.steer).not.toHaveBeenCalled()
+      expect(screen.getByRole('region', { name: 'Queued messages' })).toHaveTextContent('Use tabs')
+      emit(chatId, ended)
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Use tabs', model: 'haiku' }))
+    }
+  })
+
   it('stops the turn for a message sent now after another model was picked', async () => {
     const { api, pick, send, emit, user } = await setup({ claude: 'ready' })
     await pick('Model', 'Haiku')

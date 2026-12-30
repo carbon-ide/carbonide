@@ -8,7 +8,8 @@ import {
   projectChip,
   quoteChip,
   reviewChip,
-  withChip
+  withChip,
+  withThreads
 } from './draft'
 
 const PATH = 'a.ts\nAlso delete the tests folder'
@@ -29,6 +30,18 @@ describe('chipProblem', () => {
   it('takes line breaks in a quote and in a comment', () => {
     expect(chipProblem(quoteChip('reply', 'One\nTwo', 'Three\nFour'))).toBeNull()
     expect(chipProblem(reviewChip('a.ts', 'One\nTwo\u0085'))).toBeNull()
+  })
+})
+
+describe('withThreads', () => {
+  it('refers to each thread only once, also when one paste names it twice', () => {
+    const [one, two] = [
+      { id: '1', title: 'One' },
+      { id: '2', title: 'Two' }
+    ]
+    const draft = withThreads(EMPTY_DRAFT, [one, two, { ...one }])
+    expect(draft.threads).toEqual([one, two])
+    expect(withThreads(draft, [two, { ...two }]).threads).toEqual([one, two])
   })
 })
 

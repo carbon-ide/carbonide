@@ -313,7 +313,7 @@ describe('the runs to review', () => {
 
     const rail = await setupRail('/tmp/one', memoryStore(store.saved), { runs: [changed] })
     const bases = ['/runs/a', '/tmp/one']
-    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases })
+    expect(rail.files.preview).toHaveBeenCalledExactlyOnceWith({ path: 'shot.png', bases, id: expect.any(String) })
     await rail.user.click(within(log()).getByRole('button', { name: /the page/ }))
     expect(rail.files.preview).toHaveBeenLastCalledWith({ path: 'app/page.tsx', bases })
     await rail.user.keyboard('{Escape}')
@@ -445,6 +445,31 @@ describe('the open thread', () => {
     expect(lines('Side conversation')).toContain('It is faster.')
     await user.click(side.getByRole('button', { name: 'Add result to thread' }))
     expect(lines()).toEqual(['Build it', 'Built with a cache.', 'It is faster.'])
+  })
+
+  it('shows a draft that was stashed in a side chat in the main composer at once, and the other way around', async () => {
+    const rail = await setupRail()
+    const { user } = rail
+    await finished(rail, 'Build it', 'Built with a cache.')
+    window.getSelection()?.selectAllChildren(within(log()).getByText('Built with a cache.'))
+    fireEvent.mouseUp(within(log()).getByText('Built with a cache.'))
+    await user.click(screen.getByRole('button', { name: 'Ask in side chat' }))
+    const region = screen.getByRole('region', { name: 'Side chat' })
+    const side = within(region)
+    for (const toggle of screen.getAllByTitle('Attach files, stash the draft, and more')) {
+      if (toggle.getAttribute('aria-expanded') !== 'true') {
+        await user.click(toggle)
+      }
+    }
+    await user.type(side.getByLabelText('Side message'), 'For later')
+    await user.click(side.getByRole('button', { name: 'Stash' }))
+    const stashed = screen.getAllByRole('button', { name: 'Stashed (1)' })
+    expect(stashed).toHaveLength(2)
+    const main = stashed.find((toggle) => !region.contains(toggle)) as HTMLElement
+    await user.click(main)
+    await user.click(screen.getByRole('button', { name: 'Restore' }))
+    expect(screen.getByLabelText('Message')).toHaveValue('For later')
+    expect(screen.queryByRole('button', { name: /^Stashed/ })).not.toBeInTheDocument()
   })
 
   it('says what the agent did not get, and sends it with the next message on request', async () => {

@@ -78,7 +78,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       openedFolder: () => null,
       onHeartbeat: () => undefined,
       onNotice: () => undefined,
-      restart: async () => undefined,
+      restart: async () => true,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
       onGraphUpdated: () => undefined,
@@ -303,7 +303,7 @@ describe('host IPC', () => {
   it('restarts only the host that the window names, and refuses a restart without a token', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-host-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
-    const restart = vi.fn(async () => undefined)
+    const restart = vi.fn(async (token: string) => token === 'host-1')
     context.host.restart = restart
     handlers.clear()
     registerIpc(context)
@@ -315,8 +315,10 @@ describe('host IPC', () => {
     }
     expect(restart).not.toHaveBeenCalled()
 
-    await handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')
+    // The window hears whether it was that host that was restarted.
+    await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')).resolves.toBe(true)
     expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')
+    await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-0')).resolves.toBe(false)
   })
 })
 
@@ -987,6 +989,19 @@ describe('settings IPC', () => {
       preview: { kind: 'text', text: 'Hello', outside: false }
     })
     await expect(call(IPC_CHANNELS.filesPreview, { path, bases: ['relative'] })).resolves.toMatchObject({ ok: false })
+  })
+
+  it('stops the preview that the window names, and no other one', async () => {
+    const { dir, call } = setup()
+    const path = join(dir, 'large.png')
+    writeFileSync(path, Buffer.alloc(4 * 1024 * 1024))
+    const [stopped, other] = ['one', 'two'].map((id) => call(IPC_CHANNELS.filesPreview, { path, bases: [], id }))
+    await call(IPC_CHANNELS.filesStopPreview, 'one')
+    await call(IPC_CHANNELS.filesStopPreview, 7)
+    await expect(stopped).resolves.toMatchObject({ ok: false })
+    await expect(other).resolves.toMatchObject({ ok: true })
+    // The id is free again.
+    await expect(call(IPC_CHANNELS.filesPreview, { path, bases: [], id: 'one' })).resolves.toMatchObject({ ok: true })
   })
 
   it('removes old attachments only when the window could read every stash', async () => {

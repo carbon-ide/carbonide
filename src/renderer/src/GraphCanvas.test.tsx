@@ -690,6 +690,17 @@ describe('the actions for briefs', () => {
     expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
   })
 
+  it('offer no request while git cannot say which files it ignores', () => {
+    const stale = { [`file:${GREET}`]: { status: 'stale', line: 'Old' } } as const
+    const { rerender } = render(withActions(briefsOf(stale, { ignoredUnknown: true }), actions()))
+    click(GREET)
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+    // This needs no agent.
+    expect(button('Still correct')).toBeInTheDocument()
+    rerender(withActions(briefsOf(stale), actions()))
+    expect(button('Ask agent to update 1 brief')).toBeInTheDocument()
+  })
+
   it('count only what is in the open folder', () => {
     const does = actions()
     const files = ['app/shop/file1.ts', 'lib/orders/file1.ts', 'lib/orders/file2.ts']

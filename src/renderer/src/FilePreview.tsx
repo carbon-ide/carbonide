@@ -1,6 +1,7 @@
-import { useEffect, useState, type ReactElement } from 'react'
+import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { FilePreview, FilesApi, PreviewResult } from '../../shared/chat'
 import { Markdown } from './markdown'
+import { mediaStore, watchDistance, type Media, type MediaEntry } from './mediaStore'
 import { Button, Dialog } from './ui'
 
 /** Together these allow at most 50,000 cells, because each one is an element of the page. */
@@ -212,7 +213,10 @@ export function FileMedia({
   )
 }
 
-/** An image or video in the conversation. It opens large with a click. */
+/**
+ * An image or video in the conversation. It opens large with a click. Only the ones near the visible part are loaded, and
+ * the box has the same height with and without its media, so nothing around it moves.
+ */
 export function InlineMedia({
   files,
   path,
@@ -224,15 +228,42 @@ export function InlineMedia({
   bases: string[]
   onPreview?: (path: string) => void
 }): ReactElement {
-  const result = usePreview(files, path, bases)
-  const preview = result?.ok ? result.preview : null
-  const url = useBlobUrl(preview)
-  if (preview?.kind === 'video' && url) {
-    return <video className="chat-media" src={url} controls aria-label={preview.name} />
-  }
+  const box = useRef<HTMLDivElement>(null)
+  const entry = useRef<MediaEntry | null>(null)
+  const [media, setMedia] = useState<Media | null>(null)
+  const baseKey = bases.join('\0')
+  useEffect(() => {
+    if (!files || !box.current) {
+      return
+    }
+    const added = mediaStore.add(files, { path, bases: baseKey ? baseKey.split('\0') : [] }, setMedia)
+    entry.current = added
+    const stop = watchDistance(box.current, { setNear: added.setNear, onFar: added.free })
+    return () => {
+      stop()
+      added.remove()
+      entry.current = null
+      setMedia(null)
+    }
+  }, [baseKey, files, path])
+  const setBusy = (busy: boolean): void => entry.current?.setBusy(busy)
   return (
-    <button type="button" className="chat-media chat-link" onClick={() => onPreview?.(path)}>
-      {preview?.kind === 'image' && url ? <img src={url} alt={preview.name} /> : path}
-    </button>
+    <div ref={box} className="chat-media">
+      {media?.kind === 'video' && media.url ? (
+        <video
+          src={media.url}
+          controls
+          aria-label={media.name}
+          onPlay={() => setBusy(true)}
+          onPause={() => setBusy(false)}
+          // A video that breaks while it plays reports no pause.
+          onError={() => setBusy(false)}
+        />
+      ) : (
+        <button type="button" className="chat-link" onClick={() => onPreview?.(path)}>
+          {media?.kind === 'image' && media.url ? <img src={media.url} alt={media.name} decoding="async" /> : path}
+        </button>
+      )}
+    </div>
   )
 }

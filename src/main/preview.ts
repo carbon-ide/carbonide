@@ -6,6 +6,7 @@ import { isInside, reachesNetwork } from './links'
 
 const MAX_TEXT_BYTES = 1024 * 1024
 const MAX_ZIP_ENTRIES = 2000
+const MAX_READ_PART = 1024 * 1024
 
 const BINARY_TYPES: Record<string, { kind: 'image' | 'video' | 'pdf'; mimeType: string }> = {
   '.png': { kind: 'image', mimeType: 'image/png' },
@@ -62,11 +63,14 @@ export function zipEntries(data: Buffer): { entries: Array<{ name: string; size:
   return { entries, truncated: total > entries.length }
 }
 
-async function readStart(file: FileHandle, bytes: number): Promise<Buffer<ArrayBuffer>> {
+/** Reads in parts, so a read that nobody needs any more can end between them. */
+async function readStart(file: FileHandle, bytes: number, signal?: AbortSignal): Promise<Buffer<ArrayBuffer>> {
+  signal?.throwIfAborted()
   const buffer = Buffer.alloc(bytes)
   let offset = 0
   while (offset < bytes) {
-    const { bytesRead } = await file.read(buffer, offset, bytes - offset, offset)
+    signal?.throwIfAborted()
+    const { bytesRead } = await file.read(buffer, offset, Math.min(bytes - offset, MAX_READ_PART), offset)
     if (bytesRead === 0) {
       break
     }
@@ -94,8 +98,11 @@ async function openFirst(paths: string[], bases: string[]): Promise<{ file: File
   return null
 }
 
-/** `bases` gives access to network folders, so it may hold only folders that this process knows the user opened. */
-export async function readPreview({ path, bases }: PreviewRequest): Promise<PreviewResult> {
+/**
+ * `bases` gives access to network folders, so it may hold only folders that this process knows the user opened. After
+ * `signal`, the answer is an error, because nobody waits for the file any more.
+ */
+export async function readPreview({ path, bases }: PreviewRequest, signal?: AbortSignal): Promise<PreviewResult> {
   const candidates = isAbsolute(path) ? [path] : bases.map((base) => resolve(base, path))
   const opened = await openFirst(candidates, bases)
   if (!opened) {
@@ -118,16 +125,16 @@ export async function readPreview({ path, bases }: PreviewRequest): Promise<Prev
       return { ok: true, preview: { ...about, kind: 'unsupported', reason } }
     }
     if (binary) {
-      return { ok: true, preview: { ...about, ...binary, data: new Uint8Array(await readStart(file, size)) } }
+      return { ok: true, preview: { ...about, ...binary, data: new Uint8Array(await readStart(file, size, signal)) } }
     }
     if (extension === '.zip') {
-      const listed = zipEntries(await readStart(file, size))
+      const listed = zipEntries(await readStart(file, size, signal))
       const preview: FilePreview = listed
         ? { ...about, kind: 'zip', ...listed }
         : { ...about, kind: 'unsupported', reason: 'This ZIP file could not be read.' }
       return { ok: true, preview }
     }
-    const start = await readStart(file, Math.min(size, MAX_TEXT_BYTES))
+    const start = await readStart(file, Math.min(size, MAX_TEXT_BYTES), signal)
     if (start.includes(0)) {
       return { ok: true, preview: { ...about, kind: 'unsupported', reason: 'This type of file cannot be shown here.' } }
     }

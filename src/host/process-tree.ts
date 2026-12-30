@@ -71,6 +71,14 @@ const CLOCK_SLACK_MS = 1000
  */
 const REUSED_AFTER_MS = 10_000
 
+/**
+ * Whether a process with this state, as `/proc` and `ps` show it, does nothing any more. It only waits for its parent
+ * to read the exit code, and signal 0 still reaches it until then.
+ */
+export function hasEnded(state = ''): boolean {
+  return /^[ZX]/.test(state)
+}
+
 function hasTag(pid: string, tags: string[]): boolean {
   try {
     const environment = readFileSync(`/proc/${pid}/environ`, 'latin1').split('\0')
@@ -97,8 +105,7 @@ function listFromProc(tags: string[], pids?: number[]): ProcessEntry[] | null {
       const stat = readFileSync(`/proc/${name}/stat`, 'latin1')
       // The command is in parentheses and can contain spaces and parentheses itself.
       const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ')
-      // A zombie does nothing any more. It only waits for its parent to read the exit code.
-      if (fields[0] === 'Z' || fields[0] === 'X') {
+      if (hasEnded(fields[0])) {
         continue
       }
       entries.push({
@@ -121,7 +128,7 @@ function listFromProc(tags: string[], pids?: number[]): ProcessEntry[] | null {
 export function parsePs(output: string, tags: string[]): ProcessEntry[] {
   return output.split('\n').flatMap((line) => {
     const match = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)(.*)$/.exec(line)
-    if (!match || match[4]?.startsWith('Z')) {
+    if (!match || hasEnded(match[4])) {
       return []
     }
     const words = (match[6] ?? '').trim().split(/\s+/)
@@ -412,7 +419,8 @@ export type ProcessTree = {
   onlyRefused: () => boolean
 }
 
-export function processTree(target: () => ProcessTarget): ProcessTree {
+/** `onLeft` runs each time a complete list shows other processes of the target than the last one, so `left` changed. */
+export function processTree(target: () => ProcessTarget, onLeft?: () => void): ProcessTree {
   const known = new Map<number, string>()
   /** The processes that got SIGTERM. A second one makes some programs give up their cleanup. */
   const asked = new Set<string>()
@@ -497,7 +505,12 @@ export function processTree(target: () => ProcessTarget): ProcessTree {
       followed = found.map(toRoot)
     }
     sure.forEach(({ pid, started }) => known.set(pid, started))
+    const namesOf = (entries: ProcessEntry[]): string => entries.map(({ pid, started }) => `${pid} ${started}`).join()
+    const isNew = namesOf(found) !== namesOf(leftover)
     leftover = found
+    if (isNew) {
+      onLeft?.()
+    }
     return { found, sure }
   }
 

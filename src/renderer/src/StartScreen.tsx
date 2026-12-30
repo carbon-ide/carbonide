@@ -407,6 +407,7 @@ export function StartScreen({
   onOpenRecent,
   onOpened,
   onRecents,
+  onCloneDropped,
   children
 }: {
   api: CarbonideApi | undefined
@@ -424,6 +425,8 @@ export function StartScreen({
   /** Shows the project, or why there is none. */
   onOpened: (result: ProjectOpenResult, first?: FirstMessage) => Promise<unknown>
   onRecents: (paths: string[]) => void
+  /** A clone was canceled because another project took the place of this screen. */
+  onCloneDropped: (name: string) => void
   /** The reviews of all runs, because the project of a run can be one that does not open any more. */
   children?: ReactNode
 }): ReactElement {
@@ -436,6 +439,10 @@ export function StartScreen({
   const working = useRef<Work | null>(null)
   const [progress, setProgress] = useState<CloneProgress | null>(null)
   const [canceling, setCanceling] = useState(false)
+  /** The user pressed Cancel, so nobody has to tell them that the clone is gone. */
+  const cancelAsked = useRef(false)
+  /** This screen went away during a clone that the user did not cancel. */
+  const left = useRef(false)
   const [cloneOpen, setCloneOpen] = useState(false)
   const [address, setAddress] = useState('')
   const [dragged, setDragged] = useState(false)
@@ -477,6 +484,7 @@ export function StartScreen({
   useEffect(
     () => () => {
       if (working.current?.kind === 'clone') {
+        left.current = !cancelAsked.current
         void api?.start.cancelClone()
       }
     },
@@ -585,7 +593,15 @@ export function StartScreen({
   const clone = (from: string, path: string, name: string): void => {
     setCloneOpen(false)
     if (api) {
-      void run({ kind: 'clone', name }, async () => onOpened(await api.start.clone(from, path)))
+      cancelAsked.current = false
+      void run({ kind: 'clone', name }, async () => {
+        const result = await api.start.clone(from, path)
+        // A clone that was complete already still opens, so only the result tells whether it was canceled.
+        if (left.current && !result.ok && result.canceled) {
+          onCloneDropped(name)
+        }
+        await onOpened(result)
+      })
     }
   }
   const cancelClone = (): void => {
@@ -593,6 +609,7 @@ export function StartScreen({
       return
     }
     setCanceling(true)
+    cancelAsked.current = true
     void api?.start.cancelClone().catch(() => setCanceling(false))
   }
 

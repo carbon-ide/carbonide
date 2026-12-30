@@ -37,6 +37,26 @@ function setup() {
 }
 
 describe('readPreview', () => {
+  it('ends a read between two parts of the file when nobody needs it any more', async () => {
+    const { project } = setup()
+    writeFileSync(join(project, 'large.png'), Buffer.alloc(3 * 1024 * 1024))
+    const request = { path: 'large.png', bases: [project] }
+    const stop = new AbortController()
+    // Aborts at the third look at the signal, which is after the first part.
+    let looks = 0
+    const { signal } = stop
+    signal.throwIfAborted = () => {
+      looks += 1
+      if (looks === 3) {
+        throw new Error('Stopped.')
+      }
+    }
+    await expect(readPreview(request, signal)).resolves.toMatchObject({ ok: false })
+    expect(looks).toBe(3)
+    await expect(readPreview(request, AbortSignal.abort())).resolves.toMatchObject({ ok: false })
+    await expect(readPreview(request, new AbortController().signal)).resolves.toMatchObject({ ok: true })
+  })
+
   it.each([
     ['shot.png', 'image'],
     ['clip.webm', 'video'],

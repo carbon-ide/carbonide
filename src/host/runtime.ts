@@ -255,18 +255,32 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   })
   /** The runs for which the window was asked to offer a restart, until their agent has ended. */
   const stuckRuns = new Set<string>()
-  sessions.onWorkChanged(() => {
+  /** The ones of them whose refusal is not sent yet. */
+  const refusing = new Set<string>()
+  sessions.onWorkChanged(publishFreedRuns)
+
+  /**
+   * Nothing else about the run has to change, so only this list tells the window that no restart is needed any more. It
+   * does not wait for the other requests, which can take long. Before the refusal it would be of no use, because the
+   * window only asks once it has that.
+   */
+  function publishFreedRuns(): void {
     const freed = [...stuckRuns].filter((runId) => {
       const folder = agentRuns.folder(runId)
-      return !folder || !sessions.needsRestart(folder)
+      return !refusing.has(runId) && (!folder || !sessions.needsRestart(folder))
     })
     if (freed.length === 0) {
       return
     }
     freed.forEach((runId) => stuckRuns.delete(runId))
-    // Nothing else about the run has to change, so only this tells the window that no restart is needed any more.
-    void inProjectQueue(publishRuns).catch(() => undefined)
-  })
+    publishRuns()
+  }
+
+  function refuseBusyRun(id: string, runId: string, busy: { error: string; asksToRestart?: true }): void {
+    send({ id, type: 'agent-run.rejected', ...busy })
+    refusing.delete(runId)
+    publishFreedRuns()
+  }
   const heartbeatTimer = setInterval(() => {
     count += 1
     send({
@@ -317,6 +331,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     // The window compares later lists with this one, so it has to arrive before the answer.
     stuckRuns.add(runId)
+    refusing.add(runId)
     publishRuns()
     return { error, asksToRestart: true }
   }
@@ -830,7 +845,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', ...busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
         const stopped = agentRuns.stop(request.runId, currentRoot)
@@ -856,7 +871,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const busy =
           currentRoot && !runBelongsToOtherProject(request.runId) ? await endRunSessions(request.runId) : null
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', ...busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
         const accepted = agentRuns.accept(request.runId, currentRoot)
@@ -890,7 +905,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', ...busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
         const { runId, copyQuestionShown, discardToken: shownToken } = request
@@ -1090,7 +1105,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     node: string
     line: string
     revision: number
+    hostId: string
   }): Promise<BriefConfirmResult> {
+    if (request.hostId !== hostId) {
+      // The revisions start again with each host, so this one can have other briefs with the same revision.
+      return { ok: false, error: 'The background process was restarted, so the briefs were read again. Look at the brief again first.' }
+    }
     try {
       // An open or an Accept that was asked for before this request has to finish first.
       const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
@@ -1336,7 +1356,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     if (request.type === 'briefs.confirm') {
       return (
-        [request.root, request.node, request.line].every((text) => typeof text === 'string') &&
+        [request.root, request.node, request.line, request.hostId].every((text) => typeof text === 'string') &&
         typeof request.revision === 'number'
       )
     }

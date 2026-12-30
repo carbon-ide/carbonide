@@ -13,9 +13,19 @@ let agents: ProcessRoot[] = []
 /** What this host could not end before its exit. */
 let left: ProcessRoot[] = []
 
-/** The main process ends these if this host crashes, hangs or cannot end them itself. */
+/**
+ * The main process ends these if this host crashes, hangs or cannot end them itself. What an agent left behind is in
+ * every report, because once that agent is gone the main process cannot connect it to anything.
+ */
 function reportProcesses(): void {
-  process.parentPort?.postMessage({ type: HOST_MESSAGE.processes, host: self, agents: [...agents, ...left] })
+  const isAgent = ({ pid, started }: ProcessRoot): boolean =>
+    agents.some((agent) => agent.pid === pid && agent.started === started)
+  const leftovers = agentLeftovers().filter((root) => !isAgent(root))
+  process.parentPort?.postMessage({
+    type: HOST_MESSAGE.processes,
+    host: self,
+    agents: [...agents, ...leftovers, ...left]
+  })
 }
 
 /** Ends the agents, and then everything else below this process, such as a command that the Cursor SDK started. */

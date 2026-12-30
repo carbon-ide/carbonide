@@ -634,8 +634,13 @@ function GraphCanvasInner({
     const own = card?.type === 'file' ? ownBrief(card.file, briefs) : undefined
     const isWholeProject = scopeId(scope) === '' && filter === 'all'
     const ids = boardBriefs(snapshot.graph, project, board, own?.id ?? null, isWholeProject)
+    const current = card && own ? { ...own, path: card.id } : null
+    if (briefs.ignoredUnknown) {
+      // A request could name files that the copy of the agent does not have.
+      return { current, ids, ofCard: null, ofBoard: null, allWait: false }
+    }
     return {
-      current: card && own ? { ...own, path: card.id } : null,
+      current,
       ids,
       ofCard: own ? briefRequest(snapshot.graph, briefs.briefs, [own.id], waitingBriefs) : null,
       ofBoard: briefRequest(snapshot.graph, briefs.briefs, ids, waitingBriefs),

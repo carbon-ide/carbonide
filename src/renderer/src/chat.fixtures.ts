@@ -55,6 +55,7 @@ export function stubFilesApi() {
     pick: vi.fn<FilesApi['pick']>(async () => ({ files: [], errors: [] })),
     export: vi.fn<FilesApi['export']>(async () => ({ ok: true })),
     preview: vi.fn<FilesApi['preview']>(async () => ({ ok: false, error: 'No preview.' })),
+    stopPreview: vi.fn<FilesApi['stopPreview']>(async () => undefined),
     removeOld: vi.fn<FilesApi['removeOld']>(async () => undefined)
   }
 }

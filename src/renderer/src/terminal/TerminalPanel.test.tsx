@@ -209,6 +209,27 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
+  it('gives the keyboard to the next terminal in the same moment that the closed one goes', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    let closed: (result: { closed: true; left: string[] }) => void = () => undefined
+    stub.api.close.mockReturnValueOnce(new Promise((resolve) => (closed = resolve)))
+    await user.click(screen.getByRole('button', { name: 'Close shell 2' }))
+    // It runs right after the change of the page, before any later work of React.
+    let focused: Element | null | undefined
+    const observer = new MutationObserver(() => {
+      if (focused === undefined && names().length === 1) {
+        focused = document.activeElement
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
+    closed({ closed: true, left: [] })
+    await waitFor(() => expect(focused).toBeDefined())
+    observer.disconnect()
+    expect(focused).toBe(field('shell'))
+  })
+
   it('removes a shell that ended, and keeps one that failed with its output', async () => {
     render(<Panel />)
     await add()
