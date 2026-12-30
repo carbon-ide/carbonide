@@ -187,6 +187,10 @@ export function createCarbonideApi(): CarbonideApi {
       stop: () => ipcRenderer.invoke(IPC_CHANNELS.testsStop),
       onUpdated: (listener) => subscribe<{ root: string; run: TestRun }>(IPC_CHANNELS.testsUpdated, listener)
     },
+    search: {
+      find: (request) => ipcRenderer.invoke(IPC_CHANNELS.searchFind, request),
+      cancel: () => ipcRenderer.invoke(IPC_CHANNELS.searchCancel)
+    },
     app: {
       about: () => ipcRenderer.invoke(IPC_CHANNELS.appAbout)
     }

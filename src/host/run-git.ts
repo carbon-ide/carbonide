@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import { closeSync, openSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
@@ -71,6 +71,31 @@ export function gitUntrimmed(
         : (result.stderr || result.error?.message || '').trim(),
     missing: errorCode === 'ENOENT' || (result.status !== 0 && gitIsMacosStub(result.stderr ?? ''))
   }
+}
+
+/** Like `gitUntrimmed`, but the host goes on with other work meanwhile. Rejects when the signal ends it. */
+export function gitInBackground(repoCwd: string, args: string[], signal: AbortSignal, timeout = 20_000): Promise<GitResult> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      'git',
+      ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args],
+      { cwd: tmpdir(), env: gitEnv({}), encoding: 'utf8', timeout, signal, maxBuffer: MAX_OUTPUT_BYTES, windowsHide: true },
+      (error, stdout, stderr) => {
+        if (signal.aborted) {
+          reject(signal.reason)
+          return
+        }
+        const status = !error ? 0 : typeof error.code === 'number' ? error.code : null
+        resolve({
+          ok: !error,
+          status,
+          stdout,
+          stderr: error?.killed ? `Git was stopped before it was done.` : (stderr || error?.message || '').trim(),
+          missing: (error as NodeJS.ErrnoException | null)?.code === 'ENOENT' || (error !== null && gitIsMacosStub(stderr))
+        })
+      }
+    )
+  })
 }
 
 /** Like `git`, for output that is not text. Null when git failed. */

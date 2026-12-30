@@ -39,6 +39,7 @@ import { parseChatKeys, type ChatKeyChanges } from './keys'
 import { parseHiddenSkills, parseMcpServers, type McpApi, type SavedMcpServer } from './mcp'
 import { isChatAppRequest, type ChatAppRequest, type ChatAppResult } from './mcp-apps'
 import { parsePanels, type PanelLayout } from './panels'
+import type { SearchApi, SearchHostRequest, SearchResult } from './search'
 import type { SkillsApi, SkillsHostRequest, SkillsRefusal, SkillsResult, SkillsState } from './skills'
 import type {
   ChatAgentResult,
@@ -229,7 +230,9 @@ export const IPC_CHANNELS = {
   testsGet: 'carbonide:tests:get',
   testsRun: 'carbonide:tests:run',
   testsStop: 'carbonide:tests:stop',
-  testsUpdated: 'carbonide:tests:updated'
+  testsUpdated: 'carbonide:tests:updated',
+  searchFind: 'carbonide:search:find',
+  searchCancel: 'carbonide:search:cancel'
 } as const
 
 export type HeartbeatPayload = {
@@ -473,6 +476,8 @@ export type CarbonideApi = {
   files: FilesApi
   terminal: TerminalApi
   tests: TestsApi
+  /** Finds text in the files of the open project. */
+  search: SearchApi
   app: {
     about: () => Promise<void>
   }
@@ -497,6 +502,7 @@ export type HostRequest =
   | { id: string; type: 'briefs.get' }
   | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string; revision: number; hostId: string }
   | ({ id: string } & SkillsHostRequest)
+  | ({ id: string } & SearchHostRequest)
   | { id: string; type: 'agent-run.start' }
   | { id: string; type: 'agent-run.stop'; runId: string }
   | { id: string; type: 'agent-run.list' }
@@ -565,6 +571,7 @@ export type HostResponse =
   | { id: string; type: 'briefs.confirmed'; result: BriefConfirmResult }
   | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
   | { id: string; type: 'skills.done'; result: SkillsResult }
+  | { id: string; type: 'search.done'; result: SearchResult }
   | { id: string; type: 'agent-run.started'; run: AgentRunSnapshot }
   | {
       id: string

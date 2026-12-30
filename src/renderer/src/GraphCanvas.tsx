@@ -91,8 +91,8 @@ type GraphCanvasProps = {
   changes?: FileChanges
   review?: RunControls
   workspace?: Pick<WorkspaceApi, 'diff'>
-  /** The file to go to. A new object goes there again. */
-  target?: { path: string } | null
+  /** The file to go to. A new object goes there again. With a run, its card opens with the changes of that run. */
+  target?: { path: string; runId?: string } | null
   /** The files of a run to bring on screen together. Each new object does it once. */
   reveal?: { files: string[] } | null
   /** Opens a file, in the version of the run that its card shows. */
@@ -426,7 +426,12 @@ function GraphCanvasInner({
   }, [])
   useEffect(() => {
     if (target) {
-      goToFile(target.path, true)
+      const { path, runId } = target
+      if (runId !== undefined) {
+        setChosen((current) => new Map(current).set(path, true))
+        setChosenRuns((current) => new Map(current).set(path, runId))
+      }
+      goToFile(path, true)
     }
   }, [goToFile, target])
 

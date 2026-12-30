@@ -5,6 +5,7 @@ import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type Carbon
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import { smallGraph } from './map/map.fixtures'
 import { ProductWindow } from './ProductWindow'
+import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubTestsApi } from './tests/tests.fixtures'
@@ -84,6 +85,7 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     threads: memoryStore(),
     files: stubFilesApi(),
     tests: stubTestsApi().api,
+    search: stubSearchApi(),
     app: { about: vi.fn() }
   }
   window.carbonide = api as unknown as CarbonideApi
@@ -130,6 +132,35 @@ it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from 
     }
     cleanup()
   }
+})
+
+it('lists what waits in the sidebar, and opens a file on the map with the changes of the chosen run', async () => {
+  const other: AgentRunSnapshot = { ...RUN, id: '22222222-bbbb', cwd: '/copies/2' }
+  const { api, user } = await openWindow([RUN, other])
+  await openCard(GREET)
+  expect(selected()).toBe('greet.ts, changed')
+  const icon = screen.getByRole('tab', { name: 'Changes, 1 file to review' })
+  expect(icon.querySelector('.changed-dot')).toBeInTheDocument()
+
+  await user.keyboard('{Control>}k{/Control}Go to changes{Enter}')
+  expect(icon).toHaveAttribute('aria-selected', 'true')
+  const list = within(screen.getByRole('region', { name: 'Changes to review' }))
+  expect(list.getAllByRole('treeitem')[0]).toHaveFocus()
+  await user.click(within(list.getByRole('region', { name: 'Run 22222222' })).getByRole('treeitem'))
+  expect(selected()).toBe('map')
+  expect(onMap().getByRole('region', { name: `Changes to ${GREET}` })).toHaveTextContent('Run 22222222, 2 of 2')
+  await waitFor(() => expect(card(GREET)).toHaveFocus())
+
+  // A card that the user closed opens again.
+  await user.click(onMap().getByRole('button', { name: `Hide the changes to ${GREET}` }))
+  await user.click(within(list.getByRole('region', { name: 'Run 11111111' })).getByRole('treeitem'))
+  expect(onMap().getByRole('region', { name: `Changes to ${GREET}` })).toHaveTextContent('Run 11111111, 1 of 2')
+
+  await user.click(list.getByRole('button', { name: 'Accept the file of Run 22222222' }))
+  expect(vi.mocked(api.agentRun.accept).mock.calls.map(([id]) => id)).toEqual([other.id])
+  await act(async () => emitRuns({ runs: [] }))
+  expect(screen.getByRole('tab', { name: 'Changes' }).querySelector('.changed-dot')).not.toBeInTheDocument()
+  expect(list.getByText('No changes wait for your review.')).toBeInTheDocument()
 })
 
 it('takes the change away from the map, the tab and the chat once it is accepted', async () => {

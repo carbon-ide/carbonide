@@ -22,6 +22,7 @@ import {
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import type { ChatSetup } from '../shared/chat'
+import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
@@ -54,6 +55,7 @@ import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
+import { createProjectSearch } from './search'
 import {
   addIgnoredNotice,
   addSkills,
@@ -216,6 +218,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     projectRoot: () => canonicalCurrentRoot ?? currentRoot,
     openedRoot: () => currentRoot
   })
+  const search = createProjectSearch()
   const chat = createChatHost({
     sessions,
     agentRuns,
@@ -537,6 +540,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function closeWatcher(): Promise<void> {
     invalidateLoads()
+    search.cancel()
     const closing = watcher
     const root = currentRoot
     watcher = null
@@ -678,6 +682,23 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       }
       const catalog = await readChatCatalog(currentRoot, options.home)
       send({ id: request.id, type: 'chat.cataloged', catalog })
+      return
+    }
+
+    if (request.type === 'search.cancel') {
+      search.cancel()
+      send({ id: request.id, type: 'search.done', result: { ok: false, canceled: true } })
+      return
+    }
+
+    if (request.type === 'search.find') {
+      const { id, root, text, matchCase, wholeWord } = request
+      const folder = root === currentRoot ? canonicalCurrentRoot : null
+      const result =
+        folder === null
+          ? ({ ok: false, canceled: false, error: 'That project is not open.' } as const)
+          : await search.find(folder, { text, matchCase, wholeWord })
+      send({ id, type: 'search.done', result })
       return
     }
 
@@ -1317,10 +1338,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'project.close' ||
       request.type === 'graph.get' ||
       request.type === 'briefs.get' ||
+      request.type === 'search.cancel' ||
       request.type === 'agent-run.start' ||
       request.type === 'agent-run.list'
     ) {
       return true
+    }
+    if (request.type === 'search.find') {
+      return isSearchRequest(request)
     }
     if (
       request.type === 'agent-run.stop' ||
