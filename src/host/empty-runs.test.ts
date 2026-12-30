@@ -246,6 +246,33 @@ describe('clearing a run', () => {
     }
   })
 
+  it('keeps new files in tool folders outside the opened folder, but not for the ones from the start', () => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    writeNextFiles(join(repo, 'apps/web'), 'one')
+    writeFiles(repo, { 'libs/ui/.carbonide/old.txt': 'old\n' })
+    commitAll(repo)
+    const empty = startRun(join(repo, 'apps/web'))
+    stopRun(empty)
+    expect(empty.host.clear(empty.id)).toBe(true)
+
+    const run = startRun(join(repo, 'apps/web'))
+    writeFiles(join(run.cwd, '../..'), { 'libs/ui/.carbonide/note.txt': 'x\n' })
+    stopRun(run)
+    expect(run.host.clear(run.id)).toBe(false)
+    const warning = 'outside the opened folder: libs/ui/.carbonide/note.txt.'
+    expect(run.host.list()[0]).toMatchObject({ changed: [], warning: expect.stringContaining(warning) })
+
+    // An older version did not save which files were there at the start, so none of them is deleted.
+    const record = join(run.runsDir, run.id, 'run.json')
+    const { worktreeStartSkippedFiles, ...saved } = JSON.parse(readFileSync(record, 'utf8')) as Record<string, unknown>
+    expect(worktreeStartSkippedFiles).toEqual(['libs/ui/.carbonide/old.txt'])
+    writeFileSync(record, JSON.stringify(saved))
+    rmSync(join(run.cwd, '../../libs/ui/.carbonide/note.txt'))
+    const [listed] = createAgentRunHost({ runsDir: run.runsDir }).list()
+    expect(listed?.warning).toContain('libs/ui/.carbonide/old.txt')
+    expect(existsSync(run.cwd)).toBe(true)
+  })
+
   it('keeps commits that are on no branch', () => {
     const run = startRun(newProject(PROJECT, { git: true }))
     git(run.cwd, ['commit', '--allow-empty', '-m', 'mine'])

@@ -192,6 +192,8 @@ type RunRecord = {
   ignoredFiles: string[] | null
   /** Files in tool folders, which are never reviewed or accepted: at the start, and the new ones at the review. */
   startSkippedFiles: string[]
+  /** The same at the start for the whole worktree. Null without an opened subfolder, and for a run of an older version. */
+  worktreeStartSkippedFiles: string[] | null
   skippedFiles: string[] | null
   ownerPid: number | null
   startedAt: number | null
@@ -1409,6 +1411,21 @@ function newSkippedFiles(record: RunRecord): string[] {
   return filesInSkippedFolders(record.cwd).filter((path) => !started.has(path))
 }
 
+/**
+ * The new files in tool folders of a monorepo outside the opened folder. A run that an older version started has no list
+ * of the earlier ones, so all of them count, because an edit of the agent can be among them.
+ */
+function newSkippedOutside(record: RunRecord): string[] {
+  const prefix = worktreePrefix(record)
+  if (!record.worktreeRoot || !prefix) {
+    return []
+  }
+  const started = new Set(record.worktreeStartSkippedFiles)
+  return filesInSkippedFolders(record.worktreeRoot).filter(
+    (path) => !insideOpenedFolder(prefix, path) && !started.has(path)
+  )
+}
+
 function skippedFilesWarning(record: RunRecord): string | null {
   const folders = new Map<string, string[]>()
   for (const path of record.skippedFiles ?? newSkippedFiles(record)) {
@@ -1470,6 +1487,11 @@ function findNew(record: RunRecord): { found: boolean; reason: string | null } {
     }
     if (extraWorktreeChanges(record).length > 0 || newSkippedFiles(record).length > 0) {
       return { found: true, reason: null }
+    }
+    const outside = newSkippedOutside(record)
+    if (outside.length > 0) {
+      const reason = `The isolated copy has files in tool folders outside the opened folder: ${shortPathList(outside)}. Accept leaves them out, and they are deleted with the copy.`
+      return { found: true, reason }
     }
     const ignored = ignoredEntriesFor(record, 'worktree')
     if (ignored.length > 0) {
@@ -1568,6 +1590,10 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       startSkippedFiles: Array.isArray(raw.startSkippedFiles) && raw.startSkippedFiles.every((path) => typeof path === 'string')
         ? raw.startSkippedFiles
         : [],
+      worktreeStartSkippedFiles:
+        Array.isArray(raw.worktreeStartSkippedFiles) && raw.worktreeStartSkippedFiles.every((path) => typeof path === 'string')
+          ? raw.worktreeStartSkippedFiles
+          : null,
       skippedFiles: Array.isArray(raw.skippedFiles) && raw.skippedFiles.every((path) => typeof path === 'string')
         ? raw.skippedFiles
         : null,
@@ -2349,6 +2375,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
         outsideChanges: null,
         ignoredFiles: null,
         startSkippedFiles: [],
+        worktreeStartSkippedFiles: null,
         skippedFiles: null,
         ownerPid: process.pid,
         startedAt: Date.now(),
@@ -2423,6 +2450,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
         if (record.worktreeRoot && gitInfo?.prefix && gitInfo.prefix !== '.') {
           record.worktreeStartLinks = walkTree(record.worktreeRoot, record.worktreeRoot, { files: [], links: {} }, true).links
           record.worktreeSnapshot = snapshotRecordTree(record, record.worktreeRoot, 'worktree', true)
+          record.worktreeStartSkippedFiles = filesInSkippedFolders(record.worktreeRoot)
         }
         // Accept compares against these copies. They also hold the edits that were not committed when the run started.
         for (const path of Object.keys(record.snapshot)) {
