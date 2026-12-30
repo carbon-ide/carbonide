@@ -59,8 +59,8 @@ export const CURSOR_LOGIN_HINT =
  * keeps out any tool that Cursor adds later.
  *
  * `mcp` has one exception. The SDK runs the MCP tools on the user's Cursor team allowlist without
- * calling the approval handler, because it checks that list before the approval mode. The README
- * tells the user.
+ * calling the approval handler, because it checks that list before the approval mode. The guide
+ * (docs/guide.md) tells the user.
  */
 export const SUPERVISED_TOOLS = [
   'shell',
@@ -335,7 +335,7 @@ function permissionOptions(
     // Auto-review decides first. The handler receives only the calls it blocks. A team admin can
     // turn Auto-review off, and the SDK then uses the mode the team allows, which can be Run
     // Everything. The SDK does not report this. Forcing its sandbox on would contain it, but a run
-    // fails on a computer that cannot sandbox, so the README tells the user instead.
+    // fails on a computer that cannot sandbox, so docs/guide.md tells the user instead.
     return { local: { autoReview: true, onToolApproval } }
   }
   if (mode === 'full-access') {
