@@ -422,9 +422,14 @@ describe('runs of an earlier start', () => {
     // The first start saves the run as reviewed, and the second one finds it like that.
     for (let start = 0; start < 2; start += 1) {
       const next = createAgentRunHost({ runsDir: run.runsDir })
-      expect(next.list()).toEqual([
+      const kept = [
         expect.objectContaining({ id: run.id, warning: expect.stringContaining('Another running app instance') })
-      ])
+      ]
+      expect(next.list()).toEqual(kept)
+      // A Stop here does not end the agent of the other instance.
+      expect(next.stop(run.id)).toMatchObject({ ok: true })
+      expect(next.clear(run.id)).toBe(false)
+      expect(next.list()).toEqual(kept)
       expect(existsSync(run.cwd)).toBe(true)
     }
   })

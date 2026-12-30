@@ -2334,6 +2334,11 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
     if (record.settled || record.status !== 'review' || record.accept || record.acceptUnreadable) {
       return false
     }
+    // This host lists the run of another instance as reviewed, but an agent can still work in its copy there.
+    if (ownerStillRunning(record)) {
+      record.keptReason = OTHER_INSTANCE
+      return false
+    }
     const unfinished = waitsForRestore(record)
     const { found, reason } = unfinished === null ? findNew(record) : { found: true, reason: unfinished }
     record.keptReason = reason
