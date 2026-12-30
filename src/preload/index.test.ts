@@ -129,6 +129,18 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.testsStop)
   })
 
+  it('gives the window only named actions for the search', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+    const { search } = createCarbonideApi()
+
+    const request = { root: '/tmp/shop', text: '-e', matchCase: true, wholeWord: false }
+    await search.find(request)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.searchFind, request)
+    await search.cancel()
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.searchCancel)
+  })
+
   it('passes the project root on layout reads and saves', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')

@@ -96,6 +96,8 @@ export const MinimizeIcon = lineIcon('M3 8H13', THIN_LINE_WIDTH)
 export const MaximizeIcon = lineIcon('M3.5 3.5H12.5V12.5H3.5Z', THIN_LINE_WIDTH)
 export const RestoreIcon = lineIcon('M3 5.5H10.5V13H3ZM5.5 5.5V3H13V10.5H10.5', THIN_LINE_WIDTH)
 export const ChatIcon = lineIcon('M3 3H13A1 1 0 0 1 14 4V10A1 1 0 0 1 13 11H7L4 13.5V11H3A1 1 0 0 1 2 10V4A1 1 0 0 1 3 3Z')
+/** A plus above a minus, for added and removed lines. */
+export const ChangesIcon = lineIcon('M8 2.5V9.5M4.5 6H11.5M4.5 13H11.5')
 export const MapIcon = lineIcon('M2 2.5H7V6.5H2ZM9 9.5H14V13.5H9ZM4.5 6.5V10.5A1 1 0 0 0 5.5 11.5H9')
 export const BranchIcon = lineIcon(
   'M6 3.5A1.5 1.5 0 1 1 3 3.5A1.5 1.5 0 1 1 6 3.5ZM6 12.5A1.5 1.5 0 1 1 3 12.5A1.5 1.5 0 1 1 6 12.5Z' +

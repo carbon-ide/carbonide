@@ -12,7 +12,9 @@ import { TreeItem, type TreeItemKind } from './TreeItem'
 
 export type TreeNode = {
   id: string
-  label: string
+  label: ReactNode
+  /** Shown while the pointer rests on the row. */
+  title?: string
   kind?: TreeItemKind
   children?: TreeNode[]
   disabled?: boolean
@@ -267,6 +269,7 @@ export function Tree({
                 }
               }}
               label={item.node.label}
+              title={item.node.title}
               meta={item.node.meta}
               changed={item.node.changed}
               className={item.node.className}
