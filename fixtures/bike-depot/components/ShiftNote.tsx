@@ -14,7 +14,7 @@ export function ShiftNote() {
 
   return (
     <section>
-      <textarea aria-label="Note" value={text} onChange={(event) => setText(event.target.value)} />
+      <textarea aria-label="Note" value={text} onChange={(event) => { setText(event.target.value); setSaved(false) }} />
       <button onClick={save}>Save note</button>
       {saved ? <p>Saved</p> : null}
     </section>
