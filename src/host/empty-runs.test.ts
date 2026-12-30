@@ -309,6 +309,24 @@ describe('clearing a run', () => {
     expect(run.host.renew(run.id, project)).toMatchObject({ ok: true, run: { id: run.id, cwd: run.cwd } })
     expect(readFileSync(join(run.cwd, 'a.txt'), 'utf8')).toBe('a\n')
   })
+
+  it.each([true, false])('makes it again in the same folder when the project got or lost git (had git: %s)', (hadGit) => {
+    const project = newProject(PROJECT, { git: hadGit })
+    const run = startRun(project)
+    stopRun(run)
+    expect(run.host.clear(run.id)).toBe(true)
+    if (hadGit) {
+      rmSync(join(project, '.git'), { recursive: true })
+    } else {
+      commitAll(project)
+    }
+    const again = { id: run.id, cwd: run.cwd, isolation: 'copy' }
+    expect(run.host.renew(run.id, project)).toMatchObject({ ok: true, run: again })
+    writeFiles(run.cwd, { 'a.txt': 'b\n' })
+    expect(stopRun(run).changed).toEqual(['a.txt'])
+    expect(run.host.accept(run.id, project)).toMatchObject({ ok: true, changed: ['a.txt'] })
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('b\n')
+  })
 })
 
 describe('runs of an earlier start', () => {

@@ -18,6 +18,9 @@ export const NO_COMMITS_WARNING =
 export const IGNORED_FOLDER_WARNING =
   'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit.'
 
+export const SAME_FOLDER_WARNING =
+  'The git repository of this folder changed since this conversation started. So that the conversation can go on in its folder, Carbonide copied the files the agent may edit instead of creating a worktree.'
+
 /** The answer to an action on a run that the host does not have. It can have finished an Accept of it by itself. */
 export const RUN_NOT_AVAILABLE =
   'This agent run is no longer available. Its edits may already have been applied, so check the project.'

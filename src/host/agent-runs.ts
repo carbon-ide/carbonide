@@ -20,6 +20,7 @@ import {
   NO_COMMITS_WARNING,
   NON_GIT_WARNING,
   RUN_NOT_AVAILABLE,
+  SAME_FOLDER_WARNING,
   ignoredFilesWarning,
   isAgentRunIsolation,
   isAgentRunStatus,
@@ -104,13 +105,13 @@ export type RunWorkspace = {
 
 export type AgentRunHost = {
   /**
-   * `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. Only `renew` names the run
-   * with an `id`, which also gives its place.
+   * `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. Only `renew` names an
+   * `earlier` run, whose id and working folder the new one gets.
    */
   start: (
     projectRoot: string,
     canonicalRoot?: string,
-    id?: string
+    earlier?: { id: string; cwd: string }
   ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   /** With the open folder, a run whose project was moved there can still read its git data. */
   stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
@@ -2351,7 +2352,8 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
   }
 
   const host: AgentRunHost = {
-    start: (projectRoot, canonicalRoot = projectRoot, id = randomUUID()) => {
+    start: (projectRoot, canonicalRoot = projectRoot, earlier) => {
+      const id = earlier?.id ?? randomUUID()
       const runDir = join(runsDir, id)
       const canonicalProject = canonicalPath(canonicalRoot)
       const probed = gitRootFor(canonicalProject)
@@ -2361,7 +2363,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
         projectRoot,
         canonicalRoot: canonicalProject,
         rootIdentity: folderIdentity(canonicalProject),
-        cwd: join(runDir, 'workspace'),
+        cwd: earlier?.cwd ?? join(runDir, 'workspace'),
         isolation: 'copy',
         warning: probed && 'missing' in probed ? GIT_MISSING_WARNING : NON_GIT_WARNING,
         status: 'running',
@@ -2402,13 +2404,17 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
         let skipped: string[] = []
         let dirty = new Set<string>()
         const ignoredFolder = Boolean(gitInfo?.hasHead && folderIgnoredByGit(gitInfo.root, canonicalProject))
-        if (gitInfo?.hasHead && !ignoredFolder) {
-          const tree = join(runDir, 'tree')
+        const tree = join(runDir, 'tree')
+        const treeCwd = gitInfo?.prefix ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean)) : tree
+        // The project can have become a git repository, or part of another one, since the earlier run. A worktree would
+        // then have the working folder at another path, but a plain copy can be anywhere.
+        const isMoved = earlier !== undefined && earlier.cwd !== treeCwd
+        if (gitInfo?.hasHead && !ignoredFolder && !isMoved) {
           record.isolation = 'worktree'
           record.warning = null
           record.gitRoot = gitInfo.root
           record.worktreeRoot = tree
-          record.cwd = gitInfo.prefix ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean)) : tree
+          record.cwd = treeCwd
           persist(record)
           if (localGitFilters(gitInfo.root).length > 0) {
             throw new Error(
@@ -2436,6 +2442,8 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
             record.warning = IGNORED_FOLDER_WARNING
           } else if (gitInfo && !gitInfo.hasHead) {
             record.warning = NO_COMMITS_WARNING
+          } else if (gitInfo) {
+            record.warning = SAME_FOLDER_WARNING
           }
           persist(record)
           mkdirSync(record.cwd, { recursive: true })
@@ -2558,7 +2566,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
       if (!earlier || relationTo(earlier.record, canonicalRoot) !== 'own') {
         return null
       }
-      const started = host.start(projectRoot, canonicalRoot, runId)
+      const started = host.start(projectRoot, canonicalRoot, earlier.record)
       const record = runs.get(runId)
       if (started.ok && record) {
         cleared.delete(runId)
