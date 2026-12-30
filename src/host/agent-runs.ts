@@ -1427,6 +1427,32 @@ function newSkippedOutside(record: RunRecord): string[] {
   )
 }
 
+/**
+ * The uncommitted edits of files in tool folders that git tracks, in the whole copy. They were there at the start in their
+ * committed version, and no snapshot has them.
+ */
+function editedToolFiles(record: RunRecord): string[] {
+  if (!record.worktreeRoot) {
+    return []
+  }
+  // A filter can be added after the start, and `git status` would run its command in the host.
+  if (localGitFilters(record.worktreeRoot).length > 0) {
+    throw new Error("The project's own git config now defines a git filter, hook, or conditional include.")
+  }
+  const status = git(
+    record.worktreeRoot,
+    ['status', '--porcelain', '-z', '-uno', '--no-renames', '--ignore-submodules=dirty'],
+    GIT_STATUS_TIMEOUT_MS
+  )
+  if (!status.ok) {
+    throw new Error(status.stderr || 'The files in tool folders could not be compared.')
+  }
+  return status.stdout
+    .split('\0')
+    .map((entry) => entry.slice(3))
+    .filter((path) => path && pathSkipped(path))
+}
+
 function skippedFilesWarning(record: RunRecord): string | null {
   const folders = new Map<string, string[]>()
   for (const path of record.skippedFiles ?? newSkippedFiles(record)) {
@@ -1492,6 +1518,11 @@ function findNew(record: RunRecord): { found: boolean; reason: string | null } {
     const outside = newSkippedOutside(record)
     if (outside.length > 0) {
       const reason = `The isolated copy has files in tool folders outside the opened folder: ${shortPathList(outside)}. Accept leaves them out, and they are deleted with the copy.`
+      return { found: true, reason }
+    }
+    const edited = editedToolFiles(record)
+    if (edited.length > 0) {
+      const reason = `This run changed committed files in tool folders: ${shortPathList(edited)}. Accept leaves them out, and they are deleted with the isolated copy.`
       return { found: true, reason }
     }
     const ignored = ignoredEntriesFor(record, 'worktree')

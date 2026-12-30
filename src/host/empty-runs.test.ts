@@ -273,6 +273,51 @@ describe('clearing a run', () => {
     expect(existsSync(run.cwd)).toBe(true)
   })
 
+  it.each([
+    ['an edit in the opened folder', 'apps/web/.vercel/project.json', 'two\n'],
+    ['an edit outside the opened folder', 'libs/ui/.carbonide/old.txt', 'two\n'],
+    ['an edit in a committed package', 'node_modules/lib/index.js', 'two\n'],
+    ['a deletion', 'libs/ui/.carbonide/old.txt', null]
+  ])('keeps %s of a committed file in a tool folder', (_name, path, text) => {
+    const repo = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    writeNextFiles(join(repo, 'apps/web'), 'one')
+    writeFiles(repo, {
+      'apps/web/.vercel/project.json': 'one\n',
+      'libs/ui/.carbonide/old.txt': 'one\n',
+      'node_modules/lib/index.js': 'one\n'
+    })
+    commitAll(repo)
+    const empty = startRun(join(repo, 'apps/web'))
+    stopRun(empty)
+    expect(empty.host.clear(empty.id)).toBe(true)
+
+    const run = startRun(join(repo, 'apps/web'))
+    const copy = join(run.cwd, '../..')
+    if (text === null) {
+      rmSync(join(copy, path))
+    } else {
+      writeFiles(copy, { [path]: text })
+    }
+    stopRun(run)
+    expect(run.host.clear(run.id)).toBe(false)
+    const warning = `committed files in tool folders: ${path}.`
+    expect(run.host.list()[0]).toMatchObject({ changed: [], warning: expect.stringContaining(warning) })
+    expect(existsSync(run.cwd)).toBe(true)
+  })
+
+  it('does not run a git filter that was added during the run', () => {
+    const project = newProject({ ...PROJECT, '.vercel/project.json': 'one\n' }, { git: true })
+    const run = startRun(project)
+    const marker = join(run.runsDir, 'filter-ran')
+    git(project, ['config', 'filter.demo.clean', `touch "${marker}"; cat`])
+    writeFiles(project, { '.git/info/attributes': '*.json filter=demo\n' })
+    writeFiles(run.cwd, { '.vercel/project.json': 'two\n' })
+    stopRun(run)
+    expect(run.host.clear(run.id)).toBe(false)
+    expect(run.host.list()[0]?.warning).toContain('now defines a git filter')
+    expect(existsSync(marker)).toBe(false)
+  })
+
   it('keeps commits that are on no branch', () => {
     const run = startRun(newProject(PROJECT, { git: true }))
     git(run.cwd, ['commit', '--allow-empty', '-m', 'mine'])
