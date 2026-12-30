@@ -106,6 +106,23 @@ describe('a turn whose end could not be saved', () => {
     expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
     expect(changesIn(restarted, turn)).toEqual(lost)
   })
+
+  it.each(['the reference', 'the files'])('is not one without changes after its edits are undone (%s)', (unsaved) => {
+    const { project, cwd, workspace, checkpoints, lock } = openTurn()
+    if (unsaved === 'the reference') {
+      writeFileSync(lock, '')
+    } else {
+      git(project, ['config', 'hook.demo.event', 'post-index-change'])
+    }
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    if (unsaved === 'the files') {
+      git(project, ['config', '--remove-section', 'hook.demo'])
+    }
+    rmSync(join(cwd, 'mine.txt'))
+    expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    // The second turn has no end yet, and its files are the ones it started with.
+    expect(checkpoints.sameAsNow(workspace())).toEqual(['second'])
+  })
 })
 
 describe('a new rule that ignores files', () => {

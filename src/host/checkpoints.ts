@@ -654,9 +654,20 @@ export function createCheckpoints(): Checkpoints {
         return []
       }
       const { tree } = currentTree(run)
-      return [...trees.keys()].filter(
-        (id) => !id.endsWith(END) && trees.get(id) === tree && (trees.get(endOf(id)) ?? tree) === tree
-      )
+      const endsAsNow = (id: string): boolean => {
+        const saved = trees.get(endOf(id))
+        if (saved !== undefined) {
+          return saved === tree
+        }
+        try {
+          const end = endOfTurn(run, id)
+          return end === null || check(runGit(run, ['rev-parse', `${end}^{tree}`]), UNREADABLE_FILE) === tree
+        } catch {
+          // The end was lost, so the turn can have had changes.
+          return false
+        }
+      }
+      return [...trees.keys()].filter((id) => !id.endsWith(END) && trees.get(id) === tree && endsAsNow(id))
     },
     repeat: (run, ids) => {
       const [first] = ids
