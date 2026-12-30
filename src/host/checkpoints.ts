@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -94,10 +94,16 @@ export type Checkpoints = {
    * The turns that started and ended with the files as they are now, by their checkpoint. The exact permissions count only
    * at the start, because nothing goes back to an end. Throws when git cannot tell.
    */
-  sameAsNow: (run: RunWorkspace) => string[]
-  /** Saves the files as they are now as the start and the end of these turns. Throws when that fails. */
-  repeat: (run: RunWorkspace, ids: string[]) => void
+  sameAsNow: (run: RunWorkspace) => SameTurns
+  /**
+   * Saves the files as they are now as the start and the end of these turns. Throws when that fails, or when the files are
+   * not the ones that the turns had.
+   */
+  repeat: (run: RunWorkspace, turns: SameTurns) => void
 }
+
+/** Turns by their checkpoint, and a hash of the files that all of them started and ended with. */
+export type SameTurns = { ids: string[]; files: string }
 
 const END = '-end'
 
@@ -168,6 +174,12 @@ export function quotedPath(path: string): string | null {
     return names[char] ?? (code < 0x20 || code === 0x7f ? `\\${code.toString(8).padStart(3, '0')}` : char)
   })
   return `"${quoted.join('')}"`
+}
+
+/** The same for two copies only when all files have the same bytes and permissions. */
+function hashEntries(entries: Map<string, FileEntry>): string {
+  const files = [...entries].map(([path, { mode, oid, access }]) => JSON.stringify([path, mode, oid, access])).sort()
+  return createHash('sha256').update(files.join('\n')).digest('hex')
 }
 
 function reasonOf(error: unknown, fallback: string): string {
@@ -640,7 +652,7 @@ export function createCheckpoints(): Checkpoints {
     tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree,
     sameAsNow: (run) => {
       if (run.isolation === 'copy' && !existsSync(privateRepository(run))) {
-        return []
+        return { ids: [], files: '' }
       }
       const prefix = `${REFS}/${run.id}/`
       const listed = check(
@@ -654,7 +666,7 @@ export function createCheckpoints(): Checkpoints {
           .map((line) => line.slice(prefix.length).split(' ') as [string, string])
       )
       if (trees.size === 0) {
-        return []
+        return { ids: [], files: '' }
       }
       const { tree, entries } = currentTree(run)
       // A tree has only whether a file can be run. `repeat` would replace the other permissions that going back restores.
@@ -679,14 +691,18 @@ export function createCheckpoints(): Checkpoints {
           return false
         }
       }
-      return [...trees.keys()].filter(
+      const ids = [...trees.keys()].filter(
         (id) => !id.endsWith(END) && trees.get(id) === tree && hasSameAccess(id) && endsAsNow(id)
       )
+      return { ids, files: hashEntries(entries) }
     },
-    repeat: (run, ids) => {
+    repeat: (run, { ids, files }) => {
       const [first] = ids
       if (first === undefined) {
         return
+      }
+      if (hashEntries(readFiles(run, null)) !== files) {
+        throw new Error('The files are not the ones that these turns had.')
       }
       saveFiles(run, first)
       const commit = check(

@@ -121,7 +121,7 @@ describe('a turn whose end could not be saved', () => {
     rmSync(join(cwd, 'mine.txt'))
     expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
     // The second turn has no end yet, and its files are the ones it started with.
-    expect(checkpoints.sameAsNow(workspace())).toEqual(['second'])
+    expect(checkpoints.sameAsNow(workspace()).ids).toEqual(['second'])
   })
 })
 
@@ -137,9 +137,13 @@ describe('a turn without changes', () => {
     expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
     expect(checkpoints.save(workspace(), endOf('second'))).toEqual({ ok: true })
     // Git has the same tree for both turns.
-    expect(checkpoints.sameAsNow(workspace())).toEqual(['second'])
+    const turns = checkpoints.sameAsNow(workspace())
+    expect(turns.ids).toEqual(['second'])
     chmodSync(page, 0o600)
-    expect(checkpoints.sameAsNow(workspace())).toEqual(['first'])
+    expect(checkpoints.sameAsNow(workspace()).ids).toEqual(['first'])
+    expect(() => checkpoints.repeat(workspace(), turns)).toThrow('not the ones')
+    chmodSync(page, 0o644)
+    expect(() => checkpoints.repeat(workspace(), turns)).not.toThrow()
   })
 })
 

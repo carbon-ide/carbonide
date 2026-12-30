@@ -189,6 +189,22 @@ describe('going back after a cleanup', () => {
     }
   })
 
+  it.each([true, false])('does not give an earlier turn what the project got since (git: %s)', async (hasGit) => {
+    const root = hasGit ? initGitProject('one') : mkdtempSync(join(tmpdir(), 'carbonide-plain-'))
+    if (!hasGit) {
+      writeNextFiles(root, 'one')
+    }
+    const agent = steps(answer, edit('new.txt'))
+    const { turn, rewind } = await open(agent, root)
+    const first = await turn('What is this?')
+    writeFileSync(join(root, PAGE), 'mine\n')
+    const second = await turn('Add a file')
+    expect(await rewind(first)).toEqual({ ok: false, error: expect.stringContaining('no longer exists') })
+    expect(existsSync(join(agent.turns[1]!.context.cwd, 'new.txt'))).toBe(true)
+    // The turn that started with the new files still goes back to them.
+    expect(await rewind(second)).toMatchObject({ ok: true })
+  })
+
   it('gives the vendor the folder of the session to rewind and compact, and removes it again', async () => {
     const seen: string[] = []
     const control = vi.fn(async ({ cwd }: { cwd: string }, { type }: { type: string }) => {

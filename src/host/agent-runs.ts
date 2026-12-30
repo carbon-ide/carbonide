@@ -45,7 +45,13 @@ import {
   type AcceptRun,
   type AcceptState
 } from './accept'
-import { createCheckpoints, removeCheckpointRefs, unfinishedRestore, type Checkpoints } from './checkpoints'
+import {
+  createCheckpoints,
+  removeCheckpointRefs,
+  unfinishedRestore,
+  type Checkpoints,
+  type SameTurns
+} from './checkpoints'
 import { readContainedFile } from './contained-file'
 import { canMergeLines, countChangedLines } from './merge'
 import {
@@ -1908,7 +1914,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
   /** The runs that `clear` removed, with the turns that started and ended with the files that the copy had then. */
-  const cleared = new Map<string, { record: RunRecord; checkpointIds: string[] }>()
+  const cleared = new Map<string, { record: RunRecord; turns: SameTurns }>()
 
   let unreadable: string[] | null = []
 
@@ -2345,9 +2351,9 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
     if (found) {
       return false
     }
-    let checkpointIds: string[] = []
+    let turns: SameTurns = { ids: [], files: '' }
     try {
-      checkpointIds = checkpoints.sameAsNow(workspaceOf(record))
+      turns = checkpoints.sameAsNow(workspaceOf(record))
     } catch {
       // The earlier turns then say that their checkpoint is gone.
     }
@@ -2355,7 +2361,7 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
     if (!host.discard(record.id).ok || runs.has(record.id)) {
       return false
     }
-    cleared.set(record.id, { record, checkpointIds })
+    cleared.set(record.id, { record, turns })
     return true
   }
 
@@ -2607,16 +2613,17 @@ export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Ch
       if (started.ok && record) {
         cleared.delete(runId)
         try {
-          checkpoints.repeat(workspaceOf(record), earlier.checkpointIds)
+          checkpoints.repeat(workspaceOf(record), earlier.turns)
         } catch {
-          // The earlier turns then say that their checkpoint is gone.
+          // The earlier turns then say that their checkpoint is gone. That is also so when the project changed since the
+          // cleanup, because this copy then does not have their files.
         }
       }
       return started
     },
     isCleared: (runId, checkpointId) => {
       const earlier = cleared.get(runId)
-      return earlier !== undefined && (checkpointId === undefined || earlier.checkpointIds.includes(checkpointId))
+      return earlier !== undefined && (checkpointId === undefined || earlier.turns.ids.includes(checkpointId))
     },
     list: () => [...runs.values()].map(snapshotOf),
     unreadable: () => unreadable,
