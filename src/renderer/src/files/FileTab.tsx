@@ -4,7 +4,7 @@ import type { ContextChip } from '../../../shared/threads'
 import type { WorkspaceResult } from '../../../shared/workspace'
 import { linesChip } from '../draft'
 import { FileMedia } from '../FilePreview'
-import { briefOf, NO_BRIEF, type ProjectFiles } from '../map/files'
+import { briefOf, briefText, type ProjectFiles } from '../map/files'
 import { FileEntry } from '../map/MapCards'
 import { preview } from '../review/previews'
 import { useLoaded } from '../review/useLoaded'
@@ -102,7 +102,7 @@ function About({ path, ...links }: Links & { path: string }): ReactElement {
       <section>
         <h3>What this file does</h3>
         <p className={brief?.text ? undefined : 'file-tab__weak'}>
-          {brief ? (brief.text ?? NO_BRIEF) : 'The map has only code, so it knows nothing about this file.'}
+          {brief ? briefText(brief, briefs !== null) : 'The map has only code, so it knows nothing about this file.'}
         </p>
         {brief?.mark === 'stale' ? <p className="map-card__stale">Brief out of date</p> : null}
       </section>

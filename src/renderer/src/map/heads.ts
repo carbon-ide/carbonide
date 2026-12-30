@@ -108,15 +108,15 @@ export function mainSymbol(path: string, symbols: GraphNode[]): GraphNode | null
   )
 }
 
-/** The head of a file's card, which reads like the code that the file stands for. */
+/** The head of a file's card, which names the route, method or code that the file stands for. */
 export function headOf(node: GraphNode, symbols: GraphNode[]): CodePart[] {
   const path = node.file ?? node.label
   switch (node.kind) {
     case 'route':
-      return [{ text: `"${node.label}"`, tone: 'string' }]
+      return [{ text: node.label, tone: 'plain' }]
     case 'endpoint': {
       const methods = node.badges.filter((badge) => METHODS.has(badge)).join(' ')
-      const url: CodePart = { text: `"${node.label}"`, tone: 'string' }
+      const url: CodePart = { text: node.label, tone: 'plain' }
       return methods ? [{ text: methods, tone: 'keyword' }, { text: ' ', tone: 'plain' }, url] : [url]
     }
     case 'layout':
@@ -141,7 +141,7 @@ export function headOf(node: GraphNode, symbols: GraphNode[]): CodePart[] {
   }
 }
 
-/** Cuts the parts to a number of characters. A string keeps its last quote. */
+/** Cuts the parts to a number of characters. */
 export function shortenParts(parts: CodePart[], max: number): CodePart[] {
   if (textOf(parts).length <= max) {
     return parts
@@ -154,8 +154,7 @@ export function shortenParts(parts: CodePart[], max: number): CodePart[] {
       left -= part.text.length
       continue
     }
-    const end = part.tone === 'string' ? '…"' : '…'
-    kept.push({ ...part, text: part.text.slice(0, Math.max(0, left - end.length)) + end })
+    kept.push({ ...part, text: `${part.text.slice(0, Math.max(0, left - 1))}…` })
     break
   }
   return kept

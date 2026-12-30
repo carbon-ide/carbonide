@@ -76,7 +76,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 
 ### Map and files
 
-- **Cards.** Each file is a card with its route, method or function, its file name and its brief. The lines show which files use each other. A line to a changed file has an arrow and another color.
+- **Cards.** Each file is a card with its route, method or function, its file name and its brief. The lines have only right angles and show which files use each other. A line to a changed file has an arrow and another color.
 - **Changes.** A file that waits for a review opens on the map with its changes. **Accept** and **Discard** are the same as in the chat and count for the whole run, so they say how many files that is. **This change** hides every file that the change does not touch, that uses none of the changed files, and that none of them uses.
 - **Large projects.** With more than 60 files, folders become cards. The number on a line says how many links it stands for. Open a folder to see what is inside. The path above the map leads back.
 - **Keyboard.** The arrow keys go from card to card, and Enter opens one. Shift with an arrow key moves a card. `+` and `-` zoom, and `0` shows the whole map.

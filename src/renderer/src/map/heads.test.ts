@@ -21,7 +21,7 @@ function node(change: Partial<GraphNode>): GraphNode {
 }
 
 describe('the head of a card', () => {
-  it('reads like code', () => {
+  it('names what the file stands for, without quotes', () => {
     const heads = [
       node({ kind: 'route', label: '/about' }),
       node({ kind: 'endpoint', label: '/api/hello', badges: ['server', 'GET', 'POST'] }),
@@ -31,14 +31,14 @@ describe('the head of a card', () => {
       node({ kind: 'config', label: 'next.config.ts', file: 'next.config.ts' })
     ].map((entry) => headOf(entry, []))
     expect(heads.map(textOf)).toEqual([
-      '"/about"',
-      'GET POST "/api/hello"',
+      '/about',
+      'GET POST /api/hello',
       'Layout',
       '@modal',
       'middleware',
       'next.config.ts'
     ])
-    expect(heads[1]!.map(({ tone }) => tone)).toEqual(['keyword', 'plain', 'string'])
+    expect(heads[1]!.map(({ tone }) => tone)).toEqual(['keyword', 'plain', 'plain'])
   })
 
   it('shows the function that has the name of the file, else the first that is exported', () => {
@@ -82,6 +82,13 @@ describe('long names', () => {
       expect(pixels(fitted)).toBeLessThanOrEqual(width - 14)
       expect(fitted.file).toMatch(/\.tsx$/)
     }
+    const url = `/api/${'products/'.repeat(9)}[id]`
+    for (const kind of ['route', 'endpoint'] as const) {
+      const fitted = fitHead(headOf(node({ kind, label: url, badges: ['GET'] }), []), 'route.ts', width)
+      expect(pixels(fitted)).toBeLessThanOrEqual(width - 14)
+      expect(textOf(fitted.head)).toMatch(/^(GET )?\/api\/pro.*[^"]…$/)
+      expect(fitted.file).toBe('route.ts')
+    }
   })
 
   it('stay as they are when they fit', () => {
@@ -89,9 +96,9 @@ describe('long names', () => {
     expect(fitHead(head, 'page.tsx', width)).toEqual({ head, file: 'page.tsx' })
   })
 
-  it('keep the quote of a string and the extension of a file', () => {
+  it('end with one mark, and keep the extension of a file', () => {
     const parts = headOf(node({ kind: 'endpoint', label: '/api/products/[id]', badges: ['GET'] }), [])
-    expect(textOf(shortenParts(parts, 14))).toBe('GET "/api/pr…"')
+    expect(textOf(shortenParts(parts, 14))).toBe('GET /api/prod…')
     expect(shortenName('product-recommendations.test.tsx', 16)).toBe('product-rec….tsx')
   })
 })
