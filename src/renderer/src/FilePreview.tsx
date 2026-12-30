@@ -256,6 +256,8 @@ export function InlineMedia({
           aria-label={media.name}
           onPlay={() => setBusy(true)}
           onPause={() => setBusy(false)}
+          // A video that breaks while it plays reports no pause.
+          onError={() => setBusy(false)}
         />
       ) : (
         <button type="button" className="chat-link" onClick={() => onPreview?.(path)}>

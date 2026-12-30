@@ -146,7 +146,10 @@ export function createMediaStore({ maxReads = MAX_MEDIA_READS, maxBytes = MAX_ME
             return
           }
           entry.near = near
-          entry.far = false
+          // The two observers report in any order, so what is no longer near can be known as far already.
+          if (near) {
+            entry.far = false
+          }
           // The end of the list has what was near last, so the oldest ones are freed first.
           entries.delete(entry)
           entries.add(entry)

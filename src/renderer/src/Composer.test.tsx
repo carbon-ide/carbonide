@@ -2428,6 +2428,46 @@ describe('the thread', () => {
     expect(within(dialog).getByRole('listitem')).toHaveTextContent('one')
   })
 
+  it('frees a video far away that broke while it played', async () => {
+    const reports: Array<(isIntersecting: boolean) => void> = []
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        report: IntersectionObserverCallback
+        constructor(report: IntersectionObserverCallback) {
+          this.report = report
+        }
+        observe(target: Element): void {
+          reports.push((isIntersecting) =>
+            this.report([{ target, isIntersecting } as IntersectionObserverEntry], {} as IntersectionObserver)
+          )
+        }
+        unobserve(): void {}
+        disconnect(): void {}
+      }
+    )
+    try {
+      const { files, begin, emit } = await setup()
+      const data = new Uint8Array([1])
+      files.preview.mockImplementation(async ({ path }) => ({
+        ok: true,
+        preview: { kind: 'video', path, name: path, outside: false, mimeType: 'video/mp4', data }
+      }))
+      await begin()
+      emit({ type: 'media', path: 'clip.mp4' })
+      const scroll = (isIntersecting: boolean): void => act(() => reports.forEach((report) => report(isIntersecting)))
+      scroll(true)
+      const video = await screen.findByLabelText('clip.mp4')
+      fireEvent.play(video)
+      scroll(false)
+      expect(video).toBeInTheDocument()
+      fireEvent.error(video)
+      expect(video).not.toBeInTheDocument()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('opens a chat with 200 large pictures without reading them all, and stays within the memory limit', async () => {
     const SIZE = 12 * 1024 * 1024
     const PICTURES = 200

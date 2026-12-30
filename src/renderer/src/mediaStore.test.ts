@@ -146,6 +146,20 @@ describe('the media store', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce()
   })
 
+  it('frees a paused video that was reported as far away before it was reported as not near', async () => {
+    const { add, answer, loaded, store } = setup({ maxReads: 1, maxBytes: 10 })
+    const a = add('a')
+    a.setNear(true)
+    await answer('a', 4)
+    a.setBusy(true)
+    a.free()
+    a.setNear(false)
+    expect(loaded()).toEqual(['a'])
+    a.setBusy(false)
+    expect(loaded()).toEqual([])
+    expect(store.keptBytes()).toBe(0)
+  })
+
   it('goes on after a file that cannot be read', async () => {
     const { add, answer, loaded, reading } = setup({ maxReads: 1, maxBytes: 10 })
     const [a, b] = [add('a'), add('b')]
