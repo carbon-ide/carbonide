@@ -46,6 +46,7 @@ import { isFolderIdentity } from '../shared/folder'
 import { isMcpServerInput, parseHiddenSkills, type McpResult } from '../shared/mcp'
 import { isChatAppRequest, isFileData, safeFileName, type ChatAppResult } from '../shared/mcp-apps'
 import { parsePanelLayout } from '../shared/panels'
+import { isSearchRequest, type SearchResult } from '../shared/search'
 import { APP_NAME } from '../shared/shell'
 import {
   SKILLS_CHECK_FAILED,
@@ -674,6 +675,23 @@ export function registerIpc(context: IpcContext): void {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : 'The host could not read the files.' }
     }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.searchFind, async (_event, request: unknown): Promise<SearchResult> => {
+    if (!isSearchRequest(request)) {
+      return { ok: false, canceled: false, error: 'That search is not valid.' }
+    }
+    try {
+      return await context.host.findText(request)
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'The host could not search the project.'
+      return { ok: false, canceled: false, error: reason }
+    }
+  })
+
+  ipcMain.handle(IPC_CHANNELS.searchCancel, async (): Promise<void> => {
+    // A host that is gone has no search left to cancel.
+    await context.host.cancelSearch().catch(() => undefined)
   })
 
   ipcMain.handle(IPC_CHANNELS.chatApp, async (_event, request: unknown): Promise<ChatAppResult> => {

@@ -22,7 +22,7 @@ import {
   type Stats
 } from 'node:fs'
 import * as nodePath from 'node:path'
-import { basename, dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, posix, relative, resolve, sep } from 'node:path'
 import { isFolderIdentity, type FolderIdentity } from '../shared/folder'
 
 export { isFolderIdentity, type FolderIdentity }
@@ -165,6 +165,21 @@ export function entryAt(path: string): Stats | undefined {
     }
     throw error
   }
+}
+
+/**
+ * Says whether a folder of the project, with slashes in its path, is a real folder and in no link. It looks at each folder
+ * once.
+ */
+export function realFolders(root: string): (path: string) => boolean {
+  const folders = new Map([['.', true]])
+  const isFolder = (path: string): boolean => {
+    const known =
+      folders.get(path) ?? (isFolder(posix.dirname(path)) && entryAt(join(root, path))?.isDirectory() === true)
+    folders.set(path, known)
+    return known
+  }
+  return isFolder
 }
 
 function partsOf(path: string): string[] {

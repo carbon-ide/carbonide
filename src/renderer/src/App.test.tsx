@@ -5,6 +5,7 @@ import { App } from './App'
 import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { writeStash } from './draft'
 import { Galleries, shouldShowGalleries } from './Galleries'
+import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { stubTerminalApi } from './terminal/terminal.fixtures'
@@ -72,6 +73,7 @@ function stubApi(): void {
     threads: memoryStore(),
     terminal: stubTerminalApi().api,
     tests: stubTestsApi().api,
+    search: stubSearchApi(),
     app: {
       about: vi.fn()
     }

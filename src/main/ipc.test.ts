@@ -110,6 +110,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       chatAgent: async () => ({ ok: false, error: 'No agent is ready.' }),
       rewindChat: async () => ({ ok: true, note: null }),
       workspace: async () => ({ ok: true, paths: [] }),
+      findText: async () => ({ ok: true, files: [], more: false, tooLarge: 0 }),
+      cancelSearch: async () => undefined,
       onChatEvent: () => undefined,
       provideChatSetup: () => undefined
     }
@@ -1092,6 +1094,36 @@ describe('workspace IPC', () => {
     await expect(rewind({ ...request, checkpointId: 'HEAD' })).resolves.toMatchObject({ ok: false })
     await expect(rewind({ ...request, keptCheckpoints: ['HEAD'] })).resolves.toMatchObject({ ok: false })
     expect(rewindChat).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('search IPC', () => {
+  it('passes a valid search to the host as it is, and refuses the others', async () => {
+    const context = contextFor(mkdtempSync(join(tmpdir(), 'carbonide-ipc-')), async () => ({ ok: true, root: '/tmp/one' }))
+    const findText = vi.spyOn(context.host, 'findText')
+    handlers.clear()
+    registerIpc(context)
+    const call = (request: unknown) => handlers.get(IPC_CHANNELS.searchFind)?.({}, request)
+    const request = { root: '/tmp/one', text: '--output=x', matchCase: false, wholeWord: true }
+
+    await expect(call(request)).resolves.toMatchObject({ ok: true })
+    expect(findText).toHaveBeenCalledExactlyOnceWith(request)
+    for (const wrong of [
+      null,
+      { ...request, root: 7 },
+      { ...request, text: '' },
+      { ...request, text: ['-e'] },
+      { ...request, text: 'x'.repeat(1001) },
+      { ...request, wholeWord: undefined }
+    ]) {
+      await expect(call(wrong)).resolves.toMatchObject({ ok: false, canceled: false })
+    }
+    expect(findText).toHaveBeenCalledOnce()
+
+    findText.mockRejectedValueOnce(new Error('Host process exited'))
+    await expect(call(request)).resolves.toEqual({ ok: false, canceled: false, error: 'Host process exited' })
+    vi.spyOn(context.host, 'cancelSearch').mockRejectedValueOnce(new Error('Host process exited'))
+    await expect(handlers.get(IPC_CHANNELS.searchCancel)?.({})).resolves.toBeUndefined()
   })
 })
 
