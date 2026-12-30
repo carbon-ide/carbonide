@@ -1,4 +1,6 @@
 import * as ts from 'typescript'
+import { detachFromSource } from './detach'
+import { declarationDoc, fileHeaderDoc } from './docs'
 
 export type ParsedFn = {
   name: string
@@ -6,11 +8,13 @@ export type ParsedFn = {
   isMethod: boolean
   signature: string
   calls: string[]
+  doc: string | null
 }
 
 export type ParsedClass = {
   name: string
   signature: string
+  doc: string | null
 }
 
 export type ParsedFile = {
@@ -20,26 +24,33 @@ export type ParsedFile = {
   functions: ParsedFn[]
   classes: ParsedClass[]
   httpMethods: string[]
+  doc: string | null
 }
 
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] as const
 
+/** The result shares no text with `source`, so keeping it does not keep the source in memory. */
 export function parseFile(path: string, source: string): ParsedFile {
+  return detachFromSource(parseSource(path, source))
+}
+
+function parseSource(path: string, source: string): ParsedFile {
+  const kind = scriptKind(path)
+  const sourceFile =
+    kind === undefined ? undefined : ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   const parsed: ParsedFile = {
     path,
     client: false,
     imports: [],
     functions: [],
     classes: [],
-    httpMethods: []
+    httpMethods: [],
+    doc: fileHeaderDoc(path, source, sourceFile)
   }
 
-  const kind = scriptKind(path)
-  if (kind === undefined) {
+  if (!sourceFile) {
     return parsed
   }
-
-  const sourceFile = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
   parsed.client = isClientDirective(sourceFile)
   const exported = new Set<string>()
   for (const statement of sourceFile.statements) {
@@ -163,7 +174,8 @@ function collectDeclarator(
     className: null,
     isMethod: false,
     signature: snippet(sourceFile, decl),
-    calls: collectCalls(decl.initializer)
+    calls: collectCalls(decl.initializer),
+    doc: declarationDoc(sourceFile, statementFor(decl) ?? decl)
   })
 }
 
@@ -174,7 +186,8 @@ function collectClass(sourceFile: ts.SourceFile, node: ts.ClassDeclaration, pars
   }
   parsed.classes.push({
     name,
-    signature: snippet(sourceFile, node)
+    signature: snippet(sourceFile, node),
+    doc: declarationDoc(sourceFile, node)
   })
   for (const member of node.members) {
     if (
@@ -204,8 +217,91 @@ function pushFunction(
     className,
     isMethod,
     signature: snippet(sourceFile, node),
-    calls: collectCalls(node)
+    calls: collectCalls(node),
+    doc: declarationDoc(sourceFile, node) ?? overloadDoc(sourceFile, node)
   })
+}
+
+function overloadDoc(
+  sourceFile: ts.SourceFile,
+  node: ts.FunctionDeclaration | ts.MethodDeclaration
+): string | null {
+  const name = node.name ? overloadNameKey(node.name) : null
+  if (!name) {
+    return null
+  }
+  const siblings: readonly ts.Node[] = ts.isMethodDeclaration(node)
+    ? ts.isClassLike(node.parent)
+      ? node.parent.members
+      : []
+    : sourceFile.statements
+  const index = siblings.indexOf(node)
+  const signatures: Array<ts.FunctionDeclaration | ts.MethodDeclaration> = []
+  for (let idx = index - 1; idx >= 0; idx -= 1) {
+    const sibling = siblings[idx]
+    const signature = sibling ? overloadSignature(sibling, name) : null
+    if (!signature) {
+      break
+    }
+    signatures.push(signature)
+  }
+  for (const signature of signatures.reverse()) {
+    const doc = declarationDoc(sourceFile, signature)
+    if (doc) {
+      return doc
+    }
+  }
+  return null
+}
+
+function overloadSignature(
+  node: ts.Node,
+  name: string
+): ts.FunctionDeclaration | ts.MethodDeclaration | null {
+  if (
+    (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) &&
+    !node.body &&
+    node.name &&
+    overloadNameKey(node.name) === name
+  ) {
+    return node
+  }
+  return null
+}
+
+/** Equal for names that declare the same member, so `'load'` matches `load` but not `#load` or `[load]`. */
+export function overloadNameKey(name: ts.PropertyName): string {
+  const value = ts.isComputedPropertyName(name) ? name.expression : name
+  if (ts.isStringLiteralLike(value) || ts.isNumericLiteral(value)) {
+    return `name:${value.text}`
+  }
+  if (ts.isComputedPropertyName(name)) {
+    return `computed:${tokenTexts(value).join(' ')}`
+  }
+  return ts.isPrivateIdentifier(name) ? `private:${name.text}` : `name:${name.text}`
+}
+
+/** Token texts without the whitespace and comments between them. Literals keep their exact text. */
+function tokenTexts(node: ts.Node): string[] {
+  if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
+    return []
+  }
+  const children = node.getChildren()
+  if (children.length > 0) {
+    return children.flatMap(tokenTexts)
+  }
+  return node.kind === ts.SyntaxKind.SyntaxList ? [] : [node.getText()]
+}
+
+function statementFor(node: ts.Node): ts.Node | undefined {
+  let current: ts.Node | undefined = node.parent
+  while (current) {
+    if (ts.isVariableStatement(current)) {
+      return current
+    }
+    current = current.parent
+  }
+  return undefined
 }
 
 function collectCalls(node: ts.Node): string[] {

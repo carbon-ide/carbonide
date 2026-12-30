@@ -6,9 +6,9 @@ import {
   rememberRecentProject,
   type CarbonideSettings,
   type SettingsPatch,
-  type ThemeName,
   type WindowBounds
 } from '../shared/ipc'
+import type { SavedMcpServer } from '../shared/mcp'
 
 export function settingsPath(userDataDir: string): string {
   return join(userDataDir, 'carbonide-state.json')
@@ -36,17 +36,45 @@ export function updateSettings(
   patch: SettingsPatch & {
     lastProjectPath?: string | null
     recentProjects?: string[]
+    projectsOpenedAt?: Record<string, number>
+    newProjectsFolder?: string
     windowBounds?: WindowBounds | null
-    theme?: ThemeName
+    mcpServers?: SavedMcpServer[]
   }
 ): CarbonideSettings {
   const current = readSettings(userDataDir)
+  const { permissionMode, delegateApproval, hiddenSkills } = patch
   const next: CarbonideSettings = {
-    theme: patch.theme ?? current.theme,
+    theme: { ...current.theme, ...patch.theme },
+    appearance: { ...current.appearance, ...patch.appearance },
+    composer: { ...current.composer, ...patch.composer },
     lastProjectPath:
       patch.lastProjectPath === undefined ? current.lastProjectPath : patch.lastProjectPath,
     recentProjects: patch.recentProjects ?? current.recentProjects,
-    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds
+    projectsOpenedAt: patch.projectsOpenedAt ?? current.projectsOpenedAt,
+    newProjectsFolder: patch.newProjectsFolder ?? current.newProjectsFolder,
+    windowBounds: patch.windowBounds === undefined ? current.windowBounds : patch.windowBounds,
+    chat: patch.chat ?? current.chat,
+    chatView: { ...current.chatView, ...patch.chatView },
+    terminal: { ...current.terminal, ...patch.terminal },
+    diffView: { ...current.diffView, ...patch.diffView },
+    permissionModes: permissionMode
+      ? {
+          ...current.permissionModes,
+          [permissionMode.root]: { mode: permissionMode.mode, folder: permissionMode.folder }
+        }
+      : current.permissionModes,
+    delegateApprovals: delegateApproval
+      ? Object.fromEntries([
+          ...Object.entries(current.delegateApprovals).filter(([root]) => root !== delegateApproval.root),
+          ...(delegateApproval.folder ? [[delegateApproval.root, delegateApproval.folder] as const] : [])
+        ])
+      : current.delegateApprovals,
+    panels: patch.panels ? { ...current.panels, [patch.panels.root]: patch.panels.layout } : current.panels,
+    mcpServers: patch.mcpServers ?? current.mcpServers,
+    hiddenSkills: hiddenSkills
+      ? { ...current.hiddenSkills, [hiddenSkills.root]: hiddenSkills.names }
+      : current.hiddenSkills
   }
   writeSettings(userDataDir, next)
   return next
@@ -54,8 +82,32 @@ export function updateSettings(
 
 export function rememberOpenedProject(userDataDir: string, path: string): CarbonideSettings {
   const current = readSettings(userDataDir)
+  const recentProjects = rememberRecentProject(current.recentProjects, path)
   return updateSettings(userDataDir, {
     lastProjectPath: path,
-    recentProjects: rememberRecentProject(current.recentProjects, path)
+    recentProjects,
+    projectsOpenedAt: timesOf(recentProjects, { ...current.projectsOpenedAt, [path]: Date.now() })
   })
+}
+
+function timesOf(paths: string[], times: Record<string, number>): Record<string, number> {
+  return Object.fromEntries(Object.entries(times).filter(([path]) => paths.includes(path)))
+}
+
+/** Takes a project off the list of recent ones. */
+export function forgetRecentProject(userDataDir: string, path: string): void {
+  const current = readSettings(userDataDir)
+  const recentProjects = current.recentProjects.filter((entry) => entry !== path)
+  updateSettings(userDataDir, {
+    recentProjects,
+    projectsOpenedAt: timesOf(recentProjects, current.projectsOpenedAt),
+    ...(current.lastProjectPath === path ? { lastProjectPath: null } : {})
+  })
+}
+
+/** Clears the saved project only if it is still `path`. Nothing can be saved between the check and the write. */
+export function forgetLastProject(userDataDir: string, path: string): void {
+  if (readSettings(userDataDir).lastProjectPath === path) {
+    updateSettings(userDataDir, { lastProjectPath: null })
+  }
 }

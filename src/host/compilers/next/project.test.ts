@@ -1,9 +1,10 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { DETECT_CODE } from '../types'
+import { loadProject } from './load'
 import { inspectNextProject, isNextProject } from './project'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
@@ -36,6 +37,45 @@ describe('isNextProject', () => {
       code: DETECT_CODE.missingPackageJson,
       error: 'This folder has no package.json. Open a Next.js app.'
     })
+  })
+
+  it('rejects a package.json that is a link to a file outside the folder', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-manifest-link-'))
+    symlinkSync(join(fixturesDir, 'mini-next/package.json'), join(root, 'package.json'))
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+  })
+
+  it('accepts a new git repository without code, and nothing else without a package.json', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-new-'))
+    mkdirSync(join(root, '.git'))
+    expect(isNextProject(root)).toBe(true)
+    expect(await loadProject(root)).toMatchObject({ ok: true, graph: { nodes: [], edges: [] }, unreadable: [] })
+    // The brief skills can be added before the agent has written any code.
+    mkdirSync(join(root, '.carbon'))
+    writeFileSync(join(root, 'AGENTS.md'), '')
+    expect(isNextProject(root)).toBe(true)
+
+    writeFileSync(join(root, 'main.py'), '')
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+  })
+
+  it('accepts a new git repository with only documents and dotfiles, and rejects one with code', () => {
+    const root = mkdtempSync(join(tmpdir(), 'carbonide-new-docs-'))
+    mkdirSync(join(root, '.git'))
+    mkdirSync(join(root, '.vscode'))
+    for (const name of ['SPEC.md', '.env.local', 'README.md', 'LICENSE', 'notice', 'Notes.TXT', '.gitignore']) {
+      writeFileSync(join(root, name), '')
+    }
+    expect(isNextProject(root)).toBe(true)
+
+    for (const folder of ['src', 'docs.md']) {
+      mkdirSync(join(root, folder))
+      expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
+      rmdirSync(join(root, folder))
+    }
+    expect(isNextProject(root)).toBe(true)
+    writeFileSync(join(root, 'main.py'), '')
+    expect(inspectNextProject(root)).toMatchObject({ ok: false, code: DETECT_CODE.missingPackageJson })
   })
 
   it('rejects a missing package.json, invalid JSON, and a folder without next', () => {

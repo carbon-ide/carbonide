@@ -1,21 +1,13 @@
-import { closeSync, openSync, readdirSync, readFileSync } from 'node:fs'
+import { readdirSync } from 'node:fs'
 import { join } from 'node:path'
+import { CARBON_DIR } from '../briefs/format'
+import { isMissingError } from '../contained-file'
 import { SKIP_DIRS } from '../project'
 
 export type Inventory = {
   files: string[]
   unreadable: string[]
 }
-
-export type ReadTextResult =
-  | { status: 'ok'; text: string }
-  | { status: 'missing' }
-  | { status: 'unreadable' }
-
-export type ProbeReadableResult =
-  | { status: 'ok' }
-  | { status: 'missing' }
-  | { status: 'unreadable' }
 
 export function inventory(root: string): Inventory {
   const files: string[] = []
@@ -64,7 +56,8 @@ export function shouldSkipDirectory(name: string, atRoot: boolean): boolean {
   if (ROOT_OUTPUT_DIRS.has(name)) {
     return atRoot
   }
-  return (SKIP_DIRS as readonly string[]).includes(name)
+  // Not in SKIP_DIRS, because the watcher still follows the briefs at the project root.
+  return name === CARBON_DIR || (SKIP_DIRS as readonly string[]).includes(name)
 }
 
 export function relativeInventoryPath(
@@ -79,39 +72,6 @@ export function relativeInventoryPath(
   return rel.replace(/^\//, '')
 }
 
-export function readText(path: string): string | null {
-  const result = readTextResult(path)
-  return result.status === 'ok' ? result.text : null
-}
-
-export function readTextResult(path: string): ReadTextResult {
-  try {
-    return { status: 'ok', text: readFileSync(path, 'utf8') }
-  } catch (error) {
-    if (isMissingError(error)) {
-      return { status: 'missing' }
-    }
-    return { status: 'unreadable' }
-  }
-}
-
-export function probeReadable(path: string): ProbeReadableResult {
-  let fd: number | undefined
-  try {
-    fd = openSync(path, 'r')
-    return { status: 'ok' }
-  } catch (error) {
-    if (isMissingError(error)) {
-      return { status: 'missing' }
-    }
-    return { status: 'unreadable' }
-  } finally {
-    if (fd !== undefined) {
-      closeSync(fd)
-    }
-  }
-}
-
 export function isCode(path: string): boolean {
   return /\.(ts|tsx|js|jsx|mjs|cjs)$/.test(path)
 }
@@ -122,17 +82,4 @@ export function isStyle(path: string): boolean {
 
 export function isAsset(path: string): boolean {
   return /\.(svg|png|jpg|jpeg|gif|webp|avif|ico)$/.test(path)
-}
-
-function isMissingError(error: unknown): boolean {
-  const code = errorCode(error)
-  return code === 'ENOENT' || code === 'ENOTDIR'
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (!error || typeof error !== 'object' || !('code' in error)) {
-    return undefined
-  }
-  const code = (error as { code: unknown }).code
-  return typeof code === 'string' ? code : undefined
 }

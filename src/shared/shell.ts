@@ -2,7 +2,6 @@ export const APP_NAME = 'Carbonide'
 
 export type { CarbonideApi } from './ipc'
 
-export const GRAPHITE_BACKGROUND = '#101114'
 export const DEFAULT_WINDOW_WIDTH = 1440
 export const DEFAULT_WINDOW_HEIGHT = 900
 export const MIN_WINDOW_WIDTH = 960

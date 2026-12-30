@@ -24,8 +24,7 @@ export function FormsGallery(): ReactElement {
     <section className="forms-gallery" aria-labelledby="forms-gallery-title">
       <h1 id="forms-gallery-title">A4.F1 — Forms & inputs</h1>
       <p className="forms-gallery__lead">
-        Button · IconButton · Field · SearchField · Toggle · Checkbox · Select — Phosphor 12/16 ·
-        Switzer · graphite
+        Button · IconButton · Field · SearchField · Toggle · Checkbox · Select — icons 12/16
       </p>
 
       <section className="forms-gallery__section">
@@ -49,7 +48,7 @@ export function FormsGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>IconButton (Phosphor plus)</h2>
+        <h2>IconButton</h2>
         <div className="forms-gallery__row">
           <IconButton label="Add">
             <PlusIcon size={16} />
@@ -72,14 +71,14 @@ export function FormsGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>SearchField (Phosphor magnifying-glass)</h2>
+        <h2>SearchField</h2>
         <div className="forms-gallery__row">
           <SearchField value={query} onChange={(event) => setQuery(event.target.value)} />
         </div>
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Toggle (no teal — graphite On)</h2>
+        <h2>Toggle</h2>
         <div className="forms-gallery__row">
           <Toggle checked={enabled} onCheckedChange={setEnabled}>
             Enabled
@@ -88,7 +87,7 @@ export function FormsGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Checkbox (Phosphor check)</h2>
+        <h2>Checkbox</h2>
         <div className="forms-gallery__row">
           <Checkbox checked={accepted} onChange={(event) => setAccepted(event.target.checked)}>
             Accept
@@ -97,7 +96,7 @@ export function FormsGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Select (Phosphor caret-down)</h2>
+        <h2>Select</h2>
         <div className="forms-gallery__row">
           <Select label="Theme" options={THEME_OPTIONS} value={theme} onValueChange={setTheme} />
         </div>

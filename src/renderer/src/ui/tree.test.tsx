@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { DataGallery } from './DataGallery'
@@ -219,6 +219,20 @@ describe('Tree', () => {
       'aria-selected',
       'true'
     )
+  })
+
+  it('moves the focus to the nearest row when its row goes away, and only then', () => {
+    const files = (...ids: string[]): TreeNode[] => ids.map((id) => ({ id, label: id }))
+    const { rerender } = render(<Tree nodes={files('a', 'b', 'c')} />)
+    act(() => screen.getByRole('treeitem', { name: 'b' }).focus())
+    rerender(<Tree nodes={files('a', 'c')} />)
+    expect(screen.getByRole('treeitem', { name: 'c' })).toHaveFocus()
+    rerender(<Tree nodes={files('a')} />)
+    expect(screen.getByRole('treeitem', { name: 'a' })).toHaveFocus()
+
+    act(() => screen.getByRole('treeitem', { name: 'a' }).blur())
+    rerender(<Tree nodes={files('d')} />)
+    expect(document.body).toHaveFocus()
   })
 
   it('renders an empty tree without rows', () => {

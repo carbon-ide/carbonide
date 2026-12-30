@@ -11,7 +11,7 @@ export function FeedbackGallery(): ReactElement {
     <section className="forms-gallery feedback-gallery" aria-labelledby="feedback-gallery-title">
       <h1 id="feedback-gallery-title">A4.F2 — Feedback & status</h1>
       <p className="forms-gallery__lead">
-        Badge · Spinner · Status · EmptyState — Phosphor 12/16/20 · Loader2 · Switzer · graphite
+        Badge · Spinner · Status · EmptyState — icons 12/16/20
       </p>
 
       <section className="forms-gallery__section">
@@ -28,7 +28,7 @@ export function FeedbackGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Spinner (Loader2 · Sm 12 · Md 16 · Lg 20)</h2>
+        <h2>Spinner (Sm 12 · Md 16 · Lg 20)</h2>
         <div className="feedback-gallery__panel">
           <div className="forms-gallery__row">
             <Spinner size="sm" />
@@ -39,7 +39,7 @@ export function FeedbackGallery(): ReactElement {
       </section>
 
       <section className="forms-gallery__section">
-        <h2>Status (shell line · Phosphor 12)</h2>
+        <h2>Status (shell line · icon 12)</h2>
         <div className="feedback-gallery__panel">
           <div className="feedback-gallery__status">
             <Status kind="idle" />

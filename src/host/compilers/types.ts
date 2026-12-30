@@ -1,4 +1,5 @@
 import type { Graph } from '../../shared/graph'
+import type { SourceHashes } from '../graph/sourceHash'
 
 export const DETECT_CODE = {
   missingPackageJson: 'missing-package-json',
@@ -14,7 +15,15 @@ export type DetectResult =
   | { ok: false; code: DetectCode; error: string }
 
 export type LoadResult =
-  | { ok: true; graph: Graph; unreadable: string[] }
+  | {
+      ok: true
+      graph: Graph
+      unreadable: string[]
+      /** Hashes the text this load read and releases it. It runs after the publish, so the graph never waits for it. */
+      hashes?: () => SourceHashes
+      /** Does a part of the work of `hashes`. Returns false when no part is left. */
+      hashNext?: () => boolean
+    }
   | { ok: false; error: string; code?: DetectCode }
 
 export interface GraphCompiler {

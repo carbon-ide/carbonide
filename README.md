@@ -3,27 +3,32 @@
 </p>
 
 <p align="center">
-  <strong>See your codebase as a live map.</strong><br>
-  A desktop app that opens a Next.js project and draws how its pages, API routes, and shared code connect.
+  <strong>Keep up with your agents.</strong><br>
+  A desktop app that draws your Next.js project as a live map, and lets you review what coding agents change before it reaches your files.
 </p>
 
 <p align="center">
   <a href="https://github.com/carbon-ide/carbonide-app/actions/workflows/ci.yml"><img src="https://github.com/carbon-ide/carbonide-app/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-555555?labelColor=111111" alt="License: MIT"></a>
+  <a href="#quick-start"><img src="https://img.shields.io/badge/node-22.13%2B%20%7C%2024%20%7C%2026%2B-555555?labelColor=111111&logo=nodedotjs&logoColor=white" alt="Node.js 22.13 or later, 24, or 26 or later"></a>
+  <a href="https://www.electronjs.org"><img src="https://img.shields.io/badge/electron-45-555555?labelColor=111111&logo=electron&logoColor=white" alt="Electron 45"></a>
+  <a href="https://www.typescriptlang.org"><img src="https://img.shields.io/badge/typescript-5.9-555555?labelColor=111111&logo=typescript&logoColor=white" alt="TypeScript 5.9"></a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="#using-the-map">Using the map</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#agents">Agents</a> ·
   <a href="#development">Development</a> ·
-  <a href="#architecture">Architecture</a>
+  <a href="docs/guide.md">Full guide</a>
 </p>
 
 > [!NOTE]
-> Carbonide is in early development. It supports Next.js projects today. Agents, the editor, and the terminal come later.
+> Carbonide is in early development and opens Next.js projects only.
 
 ## Quick start
 
-You need npm and Node.js `^22.12.0`, `^24.0.0`, or `>=26.0.0`. Odd-numbered releases such as 23 and 25 are not supported.
+You need npm and Node.js `^22.13.0`, `^24.0.0`, or `>=26.0.0`. Odd-numbered releases such as 23 and 25 are not supported.
 
 ```bash
 git clone https://github.com/carbon-ide/carbonide-app.git
@@ -32,7 +37,7 @@ npm install
 npm run launch
 ```
 
-Choose **Open project** and pick a Next.js folder. To try it without a project of your own, open `fixtures/mini-next`.
+Choose **Open a folder** and pick a Next.js project, or choose **Try the sample project** to look around first.
 
 On WSL, the launcher asks whether to start the Linux or the native Windows app. Pass `--linux` or `--windows` to skip the question:
 
@@ -40,12 +45,26 @@ On WSL, the launcher asks whether to start the Linux or the native Windows app. 
 npm run launch -- --windows
 ```
 
-## Using the map
+## Features
 
-- **Start wide.** The canvas opens on three groups: Pages, API, and Shared.
-- **Zoom in.** Click a capability, then a feature, a file, and a function. Breadcrumbs take you back up.
-- **Keep coding.** Save a file in the project and the map rebuilds.
-- **Arrange it your way.** Drag the cards where you want them. Positions are saved in the project's `.carbonide/layout.json`.
+- **A map of your code.** Each file is a card with its route or function and a one-line brief. Lines show which files use each other, and the map updates when you save.
+- **Agents in their own copy.** An agent works in an isolated copy of the project. Your files change only when you choose **Accept**.
+- **Changes on the map.** Files that wait for review open on the map with their edits, next to the files they affect.
+- **Several threads at once.** Give each task its own thread, fork a conversation, or go back to an earlier message.
+- **Terminal and tests.** Run your own shell and your project's test script in the bottom panel.
+- **Themes.** Use a built-in theme, write your own, or bring one from VS Code.
+
+The [full guide](docs/guide.md) covers each of these in detail.
+
+## Agents
+
+Carbonide works with the agents you already use. It has no sign-in of its own and does not read their credential files.
+
+| Agent | How to connect it |
+| --- | --- |
+| [Claude](docs/guide.md#claude) | Sign in with Claude Code, or set `ANTHROPIC_API_KEY` |
+| [Codex](docs/guide.md#codex) | Install Codex and run `codex login` |
+| [Cursor](docs/guide.md#cursor) | Set `CURSOR_API_KEY`, or sign in through the Cursor SDK |
 
 ## Development
 
@@ -57,38 +76,20 @@ npm run launch -- --windows
 | `npm run typecheck` | Typecheck main, host, preload, and renderer |
 | `npm run build` | Compile everything to `out/` |
 | `npm run preview` | Start the production build |
-| `npm run fonts` | Download the interface fonts again |
-
-`./scripts/run-wsl.sh` runs the same launcher as `npm run launch`.
-
-During development, add `?gallery=1` to the renderer URL to see the component galleries.
-
-## Architecture
 
 Carbonide is built with TypeScript, Electron, React, and XYFlow.
 
 | Path | Role |
 | --- | --- |
-| `src/main` | Electron main process: window, dialogs, persistence, and IPC broker |
-| `src/host` | Utility process: project detection, file watching, graph loading, and the layout file |
+| `src/main` | Electron main process: window, dialogs, terminals, tests, and IPC |
+| `src/host` | Background process: project graph, file watching, and agent sessions |
 | `src/preload` | Isolated bridge, exposed as `window.carbonide` |
-| `src/shared` | Channel names, payloads, graph types, and `CarbonideApi` |
-| `src/renderer` | Vite and React UI, scene focus, and the canvas |
-| `fixtures` | Sample projects: `mini-next`, and `not-next` for the rejection path |
+| `src/shared` | Types and messages that the processes share |
+| `src/renderer` | React interface and the map |
+| `fixtures` | Sample projects |
 
-The renderer runs with context isolation on and Node integration off. It reaches the host only through the main process, which brokers the window, native dialogs, and IPC.
-
-<details>
-<summary><strong>Design tokens and fonts</strong></summary>
-
-<br>
-
-Shared tokens live in `src/renderer/src/tokens.css`, which `styles.css` imports. Dark graphite is the default (`:root` or `[data-theme="graphite"]`). Light docs mode is `[data-theme="docs"]`.
-
-The interface uses Switzer, the wordmark uses Supreme Regular, and the console uses JetBrains Mono. `npm install` downloads Switzer and Supreme from Fontshare into `src/renderer/src/fonts/`. Those font files stay local and are not committed.
-
-</details>
+See [Project layout](docs/guide.md#project-layout) for how the processes work together, and [Node briefs](docs/guide.md#node-briefs) for how the one-line descriptions are written and stored.
 
 ## License
 
-Carbonide is released under the [MIT License](LICENSE). Bundled fonts and icons keep their own licenses, which sit beside them in `src/renderer/src/fonts/` and `src/renderer/src/ui/icons/`.
+Carbonide is released under the [MIT License](LICENSE). The Spline Sans Mono font keeps its own license, the [SIL Open Font License 1.1](src/renderer/public/licenses/SplineSansMono-OFL.txt).

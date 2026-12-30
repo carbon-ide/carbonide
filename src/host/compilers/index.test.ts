@@ -32,10 +32,14 @@ describe('compiler list', () => {
                 snippet: '',
                 badges: [],
                 parent: null,
-                showOnApp: true
+                showOnApp: true,
+                group: null,
+                doc: null,
+                symbol: null
               }
             ],
-            edges: []
+            edges: [],
+            groups: []
           },
           unreadable: []
         }

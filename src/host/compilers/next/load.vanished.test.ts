@@ -5,21 +5,15 @@ import { describe, expect, it, vi } from 'vitest'
 
 const vanished = new Set<string>()
 
-vi.mock('../../graph/discover', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../graph/discover')>()
+vi.mock('../../contained-file', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contained-file')>()
   return {
     ...actual,
-    readTextResult: (path: string) => {
-      if ([...vanished].some((name) => path.endsWith(name))) {
+    readContainedFile: (...args: Parameters<typeof actual.readContainedFile>) => {
+      if ([...vanished].some((name) => args[1].endsWith(name))) {
         return { status: 'missing' as const }
       }
-      return actual.readTextResult(path)
-    },
-    probeReadable: (path: string) => {
-      if ([...vanished].some((name) => path.endsWith(name))) {
-        return { status: 'missing' as const }
-      }
-      return actual.probeReadable(path)
+      return actual.readContainedFile(...args)
     }
   }
 })

@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react'
+import { useState, type ReactElement } from 'react'
+import { act, createEvent, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { Breadcrumbs } from './Breadcrumbs'
@@ -65,6 +66,110 @@ describe('Tabs', () => {
     )
 
     expect(screen.getByRole('tabpanel')).toHaveTextContent('Nodes panel')
+  })
+
+  it('closes a tab with its button or Delete, and leaves the focus alone when the tab stays', async () => {
+    const user = userEvent.setup()
+    const ask = vi.fn()
+    function Closing(): ReactElement {
+      const [open, setOpen] = useState(['code', 'nodes'])
+      const [, render] = useState(0)
+      const items = open.map((id) => ({
+        id,
+        label: id,
+        onClose: () => (id === 'code' ? ask() : setOpen((now) => now.filter((entry) => entry !== id)))
+      }))
+      return (
+        <>
+          <Tabs items={[{ id: 'canvas', label: 'canvas' }, ...items]} value={open.at(-1)} />
+          <button onClick={() => render((count) => count + 1)}>Again</button>
+        </>
+      )
+    }
+    render(<Closing />)
+    expect(screen.queryByRole('button', { name: 'Close canvas' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close code' }))
+    expect(ask).toHaveBeenCalledOnce()
+    await user.click(screen.getByRole('button', { name: 'Again' }))
+    expect(screen.getByRole('button', { name: 'Again' })).toHaveFocus()
+
+    act(() => screen.getByRole('tab', { name: 'nodes' }).focus())
+    await user.keyboard('{Delete}')
+    expect(screen.queryByRole('tab', { name: 'nodes' })).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: 'code' })).toHaveFocus()
+  })
+
+  function Movable(): ReactElement {
+    const [open, setOpen] = useState(['one', 'two', 'three'])
+    const [shown, setShown] = useState('one')
+    const close = (id: string): void => setOpen((now) => now.filter((entry) => entry !== id))
+    return (
+      <Tabs
+        items={[
+          { id: 'map', label: 'map' },
+          ...open.map((id) => ({
+            id,
+            label: id,
+            changed: id === 'two',
+            panel: <button onClick={() => close(id)}>End {id}</button>,
+            onClose: () => close(id)
+          }))
+        ]}
+        value={open.includes(shown) ? shown : 'map'}
+        onValueChange={setShown}
+        onMove={(id, target, after) =>
+          setOpen((now) => {
+            const rest = now.filter((entry) => entry !== id)
+            rest.splice(rest.indexOf(target) + Number(after), 0, id)
+            return rest
+          })
+        }
+      />
+    )
+  }
+  const names = (): Array<string | null> => screen.getAllByRole('tab').map(({ textContent }) => textContent)
+
+  it('moves a tab with the keyboard, keeps the focus on it and says where it is', async () => {
+    const user = userEvent.setup()
+    render(<Movable />)
+    expect(names()).toEqual(['map', 'one', 'two, changed', 'three'])
+    act(() => screen.getByRole('tab', { name: 'one' }).focus())
+    await user.keyboard('{Control>}{Shift>}{ArrowRight}{/Shift}{/Control}')
+    expect(names()).toEqual(['map', 'two, changed', 'one', 'three'])
+    expect(screen.getByRole('tab', { name: 'one' })).toHaveFocus()
+    expect(screen.getByText('one is now tab 3 of 4')).toHaveAttribute('aria-live', 'polite')
+    // The first tab cannot be closed, and nothing goes before it.
+    await user.keyboard('{Control>}{Shift>}{ArrowLeft}{ArrowLeft}{ArrowLeft}{/Shift}{/Control}')
+    expect(names()).toEqual(['map', 'one', 'two, changed', 'three'])
+  })
+
+  it('moves a tab by dragging it', () => {
+    render(<Movable />)
+    const box = (name: string): HTMLElement => screen.getByRole('tab', { name }).parentElement!
+    const drag = (from: string, to: string, clientX: number): void => {
+      const [source, target] = [box(from), box(to)]
+      target.getBoundingClientRect = () => ({ left: 100, width: 80 }) as DOMRect
+      const dataTransfer = { setData: vi.fn() }
+      fireEvent.dragStart(source, { dataTransfer })
+      const over = createEvent.dragOver(target, { dataTransfer })
+      // The events of this DOM have no place on the screen.
+      Object.defineProperty(over, 'clientX', { value: clientX })
+      fireEvent(target, over)
+      fireEvent.drop(target, { dataTransfer })
+    }
+    drag('one', 'three', 170)
+    expect(names()).toEqual(['map', 'two, changed', 'three', 'one'])
+    drag('one', 'three', 110)
+    expect(names()).toEqual(['map', 'two, changed', 'one', 'three'])
+  })
+
+  it('gives the focus to the tab that is shown next when a panel closes its own', async () => {
+    const user = userEvent.setup()
+    render(<Movable />)
+    await user.click(screen.getByRole('tab', { name: 'three' }))
+    await user.click(screen.getByRole('button', { name: 'End three' }))
+    expect(names()).toEqual(['map', 'one', 'two, changed'])
+    expect(screen.getByRole('tab', { name: 'map' })).toHaveFocus()
   })
 })
 

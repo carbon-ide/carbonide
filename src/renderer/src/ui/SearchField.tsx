@@ -1,8 +1,9 @@
-import { useId, type InputHTMLAttributes, type ReactElement } from 'react'
+import { useId, type InputHTMLAttributes, type ReactElement, type Ref } from 'react'
 import { MagnifyingGlassIcon } from './icons/Icon'
 
 export type SearchFieldProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'type'> & {
   label?: string
+  ref?: Ref<HTMLInputElement>
 }
 
 export function SearchField({
