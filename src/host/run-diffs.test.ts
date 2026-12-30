@@ -106,6 +106,45 @@ describe('a turn whose end could not be saved', () => {
     expect(restarted.checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
     expect(changesIn(restarted, turn)).toEqual(lost)
   })
+
+  it.each(['the reference', 'the files'])('is not one without changes after its edits are undone (%s)', (unsaved) => {
+    const { project, cwd, workspace, checkpoints, lock } = openTurn()
+    if (unsaved === 'the reference') {
+      writeFileSync(lock, '')
+    } else {
+      git(project, ['config', 'hook.demo.event', 'post-index-change'])
+    }
+    expect(checkpoints.save(workspace(), endOf('first'))).toMatchObject({ ok: false })
+    if (unsaved === 'the files') {
+      git(project, ['config', '--remove-section', 'hook.demo'])
+    }
+    rmSync(join(cwd, 'mine.txt'))
+    expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    // The second turn has no end yet, and its files are the ones it started with.
+    expect(checkpoints.sameAsNow(workspace()).ids).toEqual(['second'])
+  })
+})
+
+describe('a turn without changes', () => {
+  // Windows keeps only whether a file can be written.
+  it.skipIf(process.platform === 'win32')('is not one that started with other permissions', () => {
+    const { cwd, workspace, checkpoints } = openCheckpoints(initGitProject('one'))
+    const page = join(cwd, 'app/page.tsx')
+    chmodSync(page, 0o600)
+    expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
+    chmodSync(page, 0o644)
+    expect(checkpoints.save(workspace(), endOf('first'))).toEqual({ ok: true })
+    expect(checkpoints.save(workspace(), 'second')).toEqual({ ok: true })
+    expect(checkpoints.save(workspace(), endOf('second'))).toEqual({ ok: true })
+    // Git has the same tree for both turns.
+    const turns = checkpoints.sameAsNow(workspace())
+    expect(turns.ids).toEqual(['second'])
+    chmodSync(page, 0o600)
+    expect(checkpoints.sameAsNow(workspace()).ids).toEqual(['first'])
+    expect(() => checkpoints.repeat(workspace(), turns)).toThrow('not the ones')
+    chmodSync(page, 0o644)
+    expect(() => checkpoints.repeat(workspace(), turns)).not.toThrow()
+  })
 })
 
 describe('a new rule that ignores files', () => {

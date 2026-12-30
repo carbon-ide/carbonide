@@ -190,6 +190,8 @@ type Turn = {
   answered: boolean
   /** The session reported its start, so it also reports its end. */
   began: boolean
+  /** The files that the turn left behind were saved, so later edits are not part of it. */
+  ended: boolean
   /** What the request of this turn added to the history of the chat. Empty until a session gets it. */
   request: HistoryMessage[]
   /** The message that the agent is writing. Null when its next text starts a new one. */
@@ -459,20 +461,20 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   const turns = new Map<string, Turn>()
   /** The last turn that got each run. Only that one may make the run ready for review. */
   const owners = new Map<string, Turn>()
-  /** The turns that did not start, by run, while their agent is still open and can write in the run. */
-  const openDiscards = new Map<string, Turn>()
+  /** The turns that ended, by run, while an agent is still open there and can write in the run. */
+  const openRuns = new Map<string, Turn>()
   /** The context window of each model that has reported it. */
   const windows = new Map<string, number>()
   /** What the settings gave the last message. A child thread gets the same when they cannot be read again. */
   let lastSetup: ChatSetup = {}
 
   sessions.onWorkChanged(() => {
-    for (const [runId, turn] of [...openDiscards]) {
+    for (const [runId, turn] of [...openRuns]) {
       const folder = agentRuns.folder(runId)
       if (!folder || !sessions.worksIn(folder)) {
-        openDiscards.delete(runId)
-        // Reads the run again, because the agent can have written to it since the turn failed.
-        void reviewRun(runId, turn, true)
+        openRuns.delete(runId)
+        // Reads the run again, because the agent can have written to it since the turn ended.
+        void reviewRun(runId, turn)
       }
     }
   })
@@ -674,12 +676,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     return failed(`No agent is ready. ${problems.join(' ')}`)
   }
 
-  /** The run of the earlier turns, or a new one when that run was accepted, discarded, or belongs elsewhere. */
+  /**
+   * The run of the earlier turns, or a new one when that run was accepted, discarded, or belongs elsewhere. A run that was
+   * cleared because it changed nothing is `renewed` in the same folder, so the session of the chat can go on there.
+   */
   function openRun(
     chat: Chat,
     openedRoot: string,
     savedRunId: string | undefined
-  ): { ok: true; id: string; cwd: string; reused: boolean } | Extract<ChatResult, { ok: false }> {
+  ):
+    | { ok: true; id: string; cwd: string; reused: boolean; renewed: boolean }
+    | Extract<ChatResult, { ok: false }> {
     // Two chats must never edit the same copy.
     const taken = [...chats.values()].some((other) => other !== chat && other.session?.runId === savedRunId)
     const previous = chat.session?.runId ?? (taken ? undefined : savedRunId)
@@ -692,15 +699,17 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       }
       const reopened = agentRuns.resume(previous)
       if (reopened.ok) {
-        return { ok: true, id: previous, cwd: reopened.run.cwd, reused: true }
+        return { ok: true, id: previous, cwd: reopened.run.cwd, reused: true, renewed: false }
       }
       if (!reopened.finished) {
         // The run still has the earlier edits, so the chat keeps it and the user can try again.
         return { ...failed(reopened.error), ...(reopened.keepMessage ? { keepMessage: true } : {}) }
       }
     }
-    const started = agentRuns.start(chat.root, openedRoot)
-    return started.ok ? { ok: true, id: started.run.id, cwd: started.run.cwd, reused: false } : started
+    const again = previous ? agentRuns.renew(previous, chat.root, openedRoot) : null
+    const started = again ?? agentRuns.start(chat.root, openedRoot)
+    const renewed = again !== null
+    return started.ok ? { ok: true, id: started.run.id, cwd: started.run.cwd, reused: renewed, renewed } : started
   }
 
   /** Saves the files before the agent gets the message. Without it the turn still runs, but cannot be reverted. */
@@ -744,7 +753,6 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return run
     }
     owners.set(run.id, turn)
-    publishRuns()
     const { history: earlier = [], original } = request
     if (chat.history.length === 0) {
       // The conversation can be older than this host or this chat, for example after a restart or in a fork.
@@ -794,7 +802,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       try {
         text = withHistory(chat, text, agent)
       } catch {
-        void reviewRun(run.id, turn, !run.reused)
+        void reviewRun(run.id, turn)
         return failed('The earlier messages could not be saved for the agent, so the prompt was not sent.')
       }
     }
@@ -820,7 +828,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     const setup: Setup = {
       agent: agentSetup(provider, run.cwd, home, chat.root),
       // A new session in the same copy still lacks what changed in the project, so the next turn has to say so.
-      project: handingOff && run.reused && previous ? previous.setup.project : offered,
+      project: handingOff && run.reused && !run.renewed && previous ? previous.setup.project : offered,
       settings: settingsKey(request),
       askedForNext: knowsNext || asksForNext
     }
@@ -837,7 +845,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       handedOff: handingOff || passesHistory || asked !== prompt,
       usedTokens: resuming ? previous.usedTokens : null,
       // A resumed agent knows the new setup only once it took the turn. Until then, a retry has to tell it again.
-      setup: resuming ? previous.setup : setup
+      setup: resuming ? { ...previous.setup, ...(run.renewed ? { project: offered } : {}) } : setup
     }
     // The history got the whole of a message when its first part was sent.
     turn.request = [visible, ...toHistory((request.added ?? []).filter(({ rest }) => !rest))]
@@ -852,6 +860,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
         ...(checkpoint.id ? { checkpointId: checkpoint.id } : {})
       }
     })
+    // After the event that names its thread, so the window never shows it as a run without one.
+    publishRuns()
     const note = (text: string): void =>
       publish({ chatId: chat.id, event: { type: 'warning', sessionId, message: text } })
     if (checkpoint.problem && checkpoint.problem !== chat.checkpointProblem) {
@@ -876,7 +886,8 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       if (reloaded) {
         note(reloadedNote(provider, settingsChanged))
       }
-      const { skills, servers } = previous.setup.project
+      // A copy that was made again has them as they are in the project now.
+      const { skills, servers } = run.renewed ? offered : previous.setup.project
       const changed = [
         ...(skills !== offered.skills ? ['skills'] : []),
         ...(servers !== offered.servers && loadsProjectServers(provider, run.cwd, home, chat.root)
@@ -946,6 +957,12 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     }
     const isKnown = belongsTo(root, runId)
     const run = isKnown ? agentRuns.workspace(runId, root) : null
+    if (agentRuns.isCleared(runId)) {
+      // The next copy starts with the files of these turns, so there is nothing to put back.
+      return agentRuns.isCleared(runId, checkpointId)
+        ? { ok: true }
+        : failed('The checkpoint of this message no longer exists, so no file was changed.')
+    }
     if (!run) {
       return failed(
         isKnown
@@ -982,12 +999,22 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     if (!session?.answered || index < 1 || !ownsAll || dropped.some(({ control }) => control)) {
       return false
     }
-    const checkpoint = dropped[0]?.vendorCheckpoint
-    if (checkpoint) {
-      return sessions.rewind(session.id, checkpoint).ok
+    const copy = await renewCopy(chat)
+    if (!copy.ok) {
+      return false
     }
-    const count = dropped.reduce((sum, { vendorTurns }) => sum + Math.max(vendorTurns, 1), 0)
-    return (await sessions.control(session.id, { type: 'rewind', turns: count })).ok
+    try {
+      const checkpoint = dropped[0]?.vendorCheckpoint
+      if (checkpoint) {
+        return sessions.rewind(session.id, checkpoint).ok
+      }
+      const count = dropped.reduce((sum, { vendorTurns }) => sum + Math.max(vendorTurns, 1), 0)
+      return (await sessions.control(session.id, { type: 'rewind', turns: count })).ok
+    } finally {
+      if (copy.runId) {
+        await clearIdle(copy.runId)
+      }
+    }
   }
 
   async function rewindChat(request: ChatRewindRequest): Promise<ChatRewindResult> {
@@ -1048,6 +1075,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
             : null
       }
     } finally {
+      if (request.revertFiles && request.runId && belongsTo(request.root, request.runId)) {
+        // Going back can leave a run without edits.
+        await clearIdle(request.runId)
+      }
       if (chat) {
         chat.rewinding = false
       }
@@ -1055,10 +1086,10 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
   }
 
   /**
-   * Reads the edits of a turn that ended, so the user can accept or discard them. With `discardUnchanged` a run without
-   * edits goes away, but only once no agent is open in it any more.
+   * Reads the edits of a turn that ended, so the user can accept or discard them. A run without edits goes away, but only
+   * once no agent is open in it any more.
    */
-  async function reviewRun(runId: string, turn: Turn, discardUnchanged = false): Promise<void> {
+  async function reviewRun(runId: string, turn: Turn): Promise<void> {
     await inProjectQueue(() => {
       if (owners.get(runId) !== turn) {
         // Another turn got the run while this waited, and its agent is at work there.
@@ -1067,22 +1098,59 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       let reviewed: ReturnType<AgentRunHost['stop']>
       try {
         reviewed = agentRuns.stop(runId, project()?.root)
-      } catch (error) {
+      } finally {
         // The turn is over also when the review could not be saved, and its diff must not get later edits.
-        endTurn(runId, turn)
-        throw error
+        if (!turn.ended) {
+          turn.ended = true
+          endTurn(runId, turn)
+        }
       }
-      const folder = agentRuns.folder(runId)
-      if (discardUnchanged && folder && sessions.worksIn(folder)) {
-        openDiscards.set(runId, turn)
-      } else if (discardUnchanged && reviewed.ok && agentRuns.unchanged(runId)) {
-        agentRuns.discard(runId)
-      } else {
-        endTurn(runId, turn)
+      if (reviewed.ok && isBusy(runId)) {
+        openRuns.set(runId, turn)
+      }
+      if (reviewed.ok) {
+        agentRuns.clear(runId, isBusy(runId))
       }
       publishRuns()
     }).catch(() => {
       // The run stays listed as running, and its own Stop can try again.
+    })
+  }
+
+  function isBusy(runId: string): boolean {
+    const folder = agentRuns.folder(runId)
+    return folder !== null && sessions.worksIn(folder)
+  }
+
+  /** Removes a run that no turn works in, when it has no edits. */
+  async function clearIdle(runId: string): Promise<void> {
+    await inProjectQueue(() => {
+      if (agentRuns.stop(runId, project()?.root).ok) {
+        agentRuns.clear(runId, isBusy(runId))
+      }
+      publishRuns()
+    }).catch(() => {
+      // The run stays listed, and its own buttons can try again.
+    })
+  }
+
+  /**
+   * Makes the copy of the chat again when it was cleared, because a vendor also needs the folder of its session to change
+   * the conversation. Resolves with the run when it did.
+   */
+  async function renewCopy(chat: Chat): Promise<{ ok: true; runId: string | null } | { ok: false; error: string }> {
+    const runId = chat.session?.runId
+    if (!runId || !agentRuns.isCleared(runId)) {
+      return { ok: true, runId: null }
+    }
+    return inProjectQueue(() => {
+      const open = project()
+      if (chat.released || open?.root !== chat.root || isReplaced(chat)) {
+        return failed(OTHER_PROJECT)
+      }
+      const renewed = agentRuns.renew(runId, chat.root, open.canonicalRoot)
+      publishRuns()
+      return renewed && !renewed.ok ? renewed : { ok: true, runId: renewed && runId }
     })
   }
 
@@ -1183,8 +1251,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
     // A session that ended with an event already told the user why. The rail still has to know whether the agent got the
     // message, because a queued one stays in the queue when it did not.
     const reported = !turns.delete(started.sessionId)
-    // An empty run goes away, unless the chat still goes on in it.
-    void reviewRun(started.runId, turn, !began && chat.session?.runId !== started.runId)
+    void reviewRun(started.runId, turn)
     return reported && turn.answered ? received : failed(turn.cancelled ? STOPPED : result.error)
   }
 
@@ -1205,6 +1272,7 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       cancelled: false,
       answered: false,
       began: false,
+      ended: false,
       request: [],
       reply: null,
       subagentCalls: new Set(),
@@ -1233,8 +1301,15 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       // Claude connects to its servers again to compact, also a long time after the last message.
       const setup = control.type === 'compact' ? await readSetup(chat.root) : null
       const logins = Object.entries(setup?.mcpServers ?? {}).filter(([name]) => setup?.mcpLogins?.includes(name))
-      result =
-        turn.cancelled || chat.released
+      const copy = await renewCopy(chat)
+      if (copy.ok && copy.runId) {
+        // The end of this turn then removes the copy again.
+        turn.runId = copy.runId
+        owners.set(copy.runId, turn)
+      }
+      result = !copy.ok
+        ? copy
+        : turn.cancelled || chat.released
           ? failed(STOPPED)
           : await sessions.control(sessionId, control, Object.fromEntries(logins))
     } catch (error) {
@@ -1248,6 +1323,9 @@ export function createChatHost(options: ChatHostOptions): ChatHost {
       return result
     }
     turns.delete(sessionId)
+    if (turn.runId) {
+      void reviewRun(turn.runId, turn)
+    }
     if (chat.turn === turn) {
       chat.turn = null
     }

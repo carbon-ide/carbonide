@@ -159,7 +159,10 @@ export async function openChat(
   const waitFor = <Type extends AdapterEvent['type']>(type: Type, nth = 0) => until(() => events(type)[nth])
   const runs = async () => {
     const listed = await request({ type: 'agent-run.list' })
-    return listed.type === 'agent-run.state' ? listed.runs : []
+    if (listed.type !== 'agent-run.state') {
+      throw new Error(`Unexpected ${listed.type}`)
+    }
+    return listed.runs
   }
 
   await request({ type: 'project.open', path: root })

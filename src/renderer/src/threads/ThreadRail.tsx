@@ -19,8 +19,9 @@ import { useModelChoices, type ModelChoices } from '../modelChoice'
 import { selectedSource } from '../ReplyText'
 import { ReviewPane, type ReviewTarget } from '../review/ReviewPane'
 import { HiddenRunMessage, RunReview, type RunMessage } from '../RunReview'
-import type { RunAction } from '../runRules'
+import { filesOnMap, type RunAction } from '../runRules'
 import { tabId } from '../ui'
+import { runsWithoutThread } from './LooseRuns'
 import { statusOf, threadSections, threadToStop, visiblePanes } from './manager'
 import { isPrompt, titleFrom } from './model'
 import { ThreadTabs } from './ThreadTabs'
@@ -48,6 +49,8 @@ export function ThreadRail({
   onHideRunError,
   onHideCopyQuestion,
   onRunAction,
+  looseRunsShown = false,
+  reviewRequest = null,
   mapFiles,
   onShowOnMap,
   notice
@@ -79,6 +82,10 @@ export function ThreadRail({
   onHideRunError: (runId: string) => void
   onHideCopyQuestion: (runId: string) => void
   onRunAction: (run: AgentRunSnapshot, action: RunAction, copyQuestionShown?: boolean) => void
+  /** The sidebar shows the runs without a thread now, with their errors and questions. */
+  looseRunsShown?: boolean
+  /** Opens the changes of a run without a thread. Each request is a new object. */
+  reviewRequest?: { runId: string } | null
   /** The paths of the files that have a card on the map. */
   mapFiles?: ReadonlySet<string>
   /** Brings the cards of these files on screen. */
@@ -194,10 +201,24 @@ export function ThreadRail({
       setOpened((current) => ({ threadId, target, nonce: (current?.nonce ?? 0) + 1 })),
     []
   )
+  /** The thread that a run without one is reviewed next to. */
+  const reviewer = useRef<string | undefined>(undefined)
+  reviewer.current = (panes?.main ?? panes?.side ?? subagent?.thread)?.id
+  useEffect(() => {
+    if (reviewRequest && reviewer.current) {
+      openReview(reviewer.current, { runId: reviewRequest.runId })
+    }
+  }, [reviewRequest, openReview])
   const onScreen = (threadId: string | undefined): Thread | undefined =>
     [panes?.main, panes?.side].find((entry) => entry?.id === threadId) ?? undefined
-  /** The thread that the pane belongs to. The pane hides while that thread is not on screen. */
-  const reviewed = opened ? onScreen(opened.threadId) : undefined
+  const isLoose = state !== null && runsWithoutThread(runs, state).some((run) => run.id === opened?.target.runId)
+  /**
+   * The thread that the pane belongs to. The pane hides while that thread is not on screen. A run without a thread also
+   * shows next to a subagent of it, which can be the only thing on screen.
+   */
+  const reviewed = opened
+    ? (onScreen(opened.threadId) ?? (isLoose && subagent?.thread.id === opened.threadId ? subagent.thread : undefined))
+    : undefined
   const previewedId = onScreen(preview?.threadId)?.id
   // Without a run of its own, the pane follows the run of the thread, which can start or change later.
   // A run that was accepted or discarded has no copy to review any more.
@@ -225,11 +246,8 @@ export function ThreadRail({
   const worksIn = (of: Chat, run: AgentRunSnapshot): boolean => run.cwd === folderOf(of)
   const reviewedChat = [chat, sideChat].find(({ activeId }) => activeId !== null && activeId === reviewed?.id)
   const takesComments = !reviewRun || (reviewedChat !== undefined && worksIn(reviewedChat, reviewRun))
-  const showOnMap = ({ settled, projectRoot, canonicalRoot, changes }: AgentRunSnapshot): (() => void) | undefined => {
-    const files =
-      !settled && root !== null && (projectRoot === root || canonicalRoot === root)
-        ? changes.map(({ path }) => path).filter((path) => mapFiles?.has(path))
-        : []
+  const showOnMap = (run: AgentRunSnapshot): (() => void) | undefined => {
+    const files = filesOnMap(run, root, mapFiles)
     return onShowOnMap && files.length > 0 ? () => onShowOnMap(files) : undefined
   }
   const reviewIn = (of: Chat, run: AgentRunSnapshot): ReactElement => (
@@ -255,17 +273,13 @@ export function ThreadRail({
       onShowOnMap={showOnMap(run)}
     />
   )
-  // A run of another thread is reviewed there. A run without a thread must stay in reach, so every thread shows it.
-  // Without a manager no other thread can be opened, so only the side chat on screen still shows its own run.
-  const elsewhere = new Set(
-    state?.threads.flatMap((entry) =>
-      entry !== thread && entry.runId && (manager || entry === besideThread) ? [entry.runId] : []
-    )
-  )
-  const threadRuns = runs.filter((run) => !elsewhere.has(run.id))
+  // A run of another thread is reviewed there, and one without a thread in the sidebar. Without a manager no other
+  // thread can be opened and the sidebar has no runs, so only what the side chat shows is left out here.
+  const threadRuns = runs.filter((run) => (manager ? run.id === thread?.runId : run.id !== besideThread?.runId))
   const besideRuns = besideThread ? runs.filter((run) => run.id === besideThread.runId) : []
   // What is open in the main view hides the thread, and the reviews in it.
-  const shownRuns = new Set([...(wide ? [] : threadRuns), ...besideRuns].map((run) => run.id))
+  const looseRuns = state && manager && looseRunsShown ? runsWithoutThread(runs, state) : []
+  const shownRuns = new Set([...(wide ? [] : threadRuns), ...besideRuns, ...looseRuns].map((run) => run.id))
   /** The errors and questions of runs whose review is not on screen, also because another thread has it. */
   const hiddenRunMessages = [
     ...Object.values(runErrors).map((message) => ({ ...message, kind: 'error', hide: onHideRunError })),

@@ -865,8 +865,10 @@ describe('agent runs in unusual projects', () => {
     'leaves no checkpoint in a repository that was moved, used and moved back before $action, restarts: $restarts, opened: $opened',
     ({ action, restarts, opened }) => {
       const project = initGitProject(`moved-back-${action}`)
-      const { host: first, runsDir, id, workspace, checkpoints } = openCheckpoints(project)
+      const { host: first, runsDir, id, cwd, workspace, checkpoints } = openCheckpoints(project)
       let host = first
+      // The next host removes a run without edits by itself.
+      writeFileSync(join(cwd, 'edit.txt'), 'edit\n')
       expect(checkpoints.save(workspace(), 'first')).toEqual({ ok: true })
       const moved = `${project}-moved`
       renameSync(project, moved)

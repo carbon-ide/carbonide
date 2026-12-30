@@ -179,6 +179,8 @@ describe('an agent process that outlives every wait', () => {
 
   async function expectAccepted(run: Awaited<ReturnType<typeof openRun>>): Promise<void> {
     await vi.waitFor(() => expect(run.ended()).toBe(1), { timeout: 10_000 })
+    // Without an edit, Stop removes the run.
+    writeFileSync(join(run.cwd, 'edit.txt'), 'edit\n')
     expect(await run.respond({ id: 'stop', type: 'agent-run.stop', runId: run.runId })).toMatchObject({
       type: 'agent-run.updated'
     })

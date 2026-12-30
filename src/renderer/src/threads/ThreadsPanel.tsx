@@ -1,4 +1,4 @@
-import { useCallback, type ReactElement } from 'react'
+import { useCallback, type ReactElement, type ReactNode } from 'react'
 import type { AgentRunSnapshot, CarbonideApi } from '../../../shared/ipc'
 import { Button } from '../ui'
 import { ThreadList } from './ThreadList'
@@ -11,7 +11,8 @@ export function ThreadsPanel({
   open,
   runs,
   notice,
-  onOpen
+  onOpen,
+  children
 }: {
   api: Pick<CarbonideApi, 'files'> | undefined
   /** The open project. */
@@ -22,6 +23,8 @@ export function ThreadsPanel({
   notice: (text: string) => void
   /** The user chose a thread, started one or dropped files on one, so the chat should be on screen. */
   onOpen?: () => void
+  /** What comes under the threads. */
+  children?: ReactNode
 }): ReactElement {
   const pathOf = useCallback((file: File) => api?.files.pathFor(file) || null, [api])
   const manager = open?.manager
@@ -29,22 +32,25 @@ export function ThreadsPanel({
     return <p className="sidebar__empty">{root ? 'Reading the threads' : 'Open a project to see its threads.'}</p>
   }
   return (
-    <ThreadList
-      manager={manager}
-      state={open.state}
-      runs={runs}
-      pathOf={pathOf}
-      onOpen={onOpen}
-      onAttach={(id, paths) => {
-        if (api) {
-          void manager.attach(id, () => api.files.describe(paths))
-          onOpen?.()
-        }
-      }}
-      onCopy={(text) => {
-        void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
-      }}
-    />
+    <div className="threads-panel">
+      <ThreadList
+        manager={manager}
+        state={open.state}
+        runs={runs}
+        pathOf={pathOf}
+        onOpen={onOpen}
+        onAttach={(id, paths) => {
+          if (api) {
+            void manager.attach(id, () => api.files.describe(paths))
+            onOpen?.()
+          }
+        }}
+        onCopy={(text) => {
+          void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
+        }}
+      />
+      {children}
+    </div>
   )
 }
 

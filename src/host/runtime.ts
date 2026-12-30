@@ -853,6 +853,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
           return
         }
+        // Without edits there is nothing to review.
+        agentRuns.clear(request.runId)
         publishRuns()
         send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
       } catch (error) {

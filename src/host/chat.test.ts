@@ -36,7 +36,7 @@ import { folderIdentity } from './run-files'
 import type { HostRuntimeOptions } from './runtime'
 
 describe('a chat turn', () => {
-  it('sends, streams, takes answers, and leaves the run ready for review', async () => {
+  it('sends, streams, takes answers, and leaves no run when the agent changed nothing', async () => {
     const { chat, send, events, waitFor, runs, chatEvents, adapterEvents } = await openChat([createFakeAdapter()])
     await expect(send('Explain the /blog/[slug] node')).resolves.toEqual({ ok: true })
 
@@ -51,7 +51,7 @@ describe('a chat turn', () => {
 
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'completed' })
     expect(events('text').at(-1)?.text).toContain(`Updated ${PAGE}`)
-    expect((await runs())[0]).toMatchObject({ status: 'review' })
+    expect(await runs()).toEqual([])
     expect(chatEvents.every((event) => event.chatId === CHAT)).toBe(true)
     expect(adapterEvents).toEqual([])
   })
@@ -63,7 +63,7 @@ describe('a chat turn', () => {
     await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toEqual({ ok: true })
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
     await expect(chat({ type: 'chat.stop', chatId: CHAT })).resolves.toMatchObject({ ok: false })
-    expect((await runs())[0]).toMatchObject({ status: 'review', changed: [] })
+    expect(await runs()).toEqual([])
   })
 
   it('takes the answer to an early request once the start is confirmed', async () => {
@@ -372,13 +372,13 @@ describe('a chat turn', () => {
     const { send, events, waitFor, runs } = await openChat([agent])
     await expect(send('First')).resolves.toEqual({ ok: true })
     expect(events('session.ended')).toHaveLength(1)
-    expect(await runs()).toEqual([expect.objectContaining({ status: 'review', changed: [], cwd: first?.cwd })])
+    expect(await runs()).toEqual([])
 
     await expect(send('Second')).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
     expect(agent.turns.map(({ kind }) => kind)).toEqual(['resume'])
     expect(agent.turns[0]?.context).toMatchObject({ sessionId: first?.sessionId, cwd: first?.cwd })
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
     expect(events('warning')).toEqual([])
   })
 
@@ -410,13 +410,13 @@ describe('a chat turn', () => {
     }
     const { send, waitFor, runs } = await openChat([agent])
     await send('First')
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
     await send('Second')
     await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ error: 'The agent hangs.' })
     expect(await runs()).toEqual([])
   })
 
-  it('goes on in the same run after a Stop before Codex saved the thread', async () => {
+  it('goes on in the same folder after a Stop before Codex saved the thread', async () => {
     const home = mkdtempSync(join(tmpdir(), 'carbonide-chat-codex-'))
     const codex = createCodexAdapter({
       command: process.execPath,
@@ -429,17 +429,22 @@ describe('a chat turn', () => {
     await expect(send('unsaved')).resolves.toEqual({ ok: true })
     await chat({ type: 'chat.stop', chatId: CHAT })
     await expect(waitFor('session.ended')).resolves.toMatchObject({ reason: 'cancelled' })
-    const [run] = await runs()
+    expect(await runs()).toEqual([])
 
     await expect(send('Go on')).resolves.toEqual({ ok: true })
     await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ reason: 'completed' })
     expect(events('text').map(({ text }) => text).join('')).toBe('Hello café')
-    expect(events('session.started').map(({ cwd }) => cwd)).toEqual([run?.cwd, run?.cwd])
-    expect(await runs()).toHaveLength(1)
+    const [first, second, ...others] = events('session.started').map(({ cwd }) => cwd)
+    expect(second).toBe(first)
+    expect(others).toEqual([])
+    expect(await runs()).toEqual([])
   })
 
   it('keeps its session when the run cannot be saved, so the message can be sent again', async () => {
-    const agent = scripted((context) => say(context, 'Hi'))
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Hi')
+    })
     const agentRuns = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-chat-runs-')) })
     const { send, events, waitFor, runs } = await openChat([agent], { agentRuns })
     await send('First')
@@ -524,7 +529,11 @@ describe('a chat turn', () => {
   it.skipIf(!canCreateSymlink())('is refused when the path leads to another folder, until that one is opened', async () => {
     const link = join(mkdtempSync(join(tmpdir(), 'carbonide-chat-link-')), 'project')
     symlinkSync(initGitProject('one'), link)
-    const agent = scripted((context) => say(context, 'Hi'))
+    const pages: string[] = []
+    const agent = scripted((context) => {
+      pages.push(readFileSync(join(context.cwd, PAGE), 'utf8'))
+      say(context, 'Hi')
+    })
     const { request, send, waitFor, chatEvents } = await openChat([agent], {}, link)
     const released = () => chatEvents.filter(({ event }) => event.type === 'chat.released')
     await send('First')
@@ -548,7 +557,7 @@ describe('a chat turn', () => {
     await expect(send('Work', { chatId: 'chat-2' })).resolves.toEqual({ ok: true })
     await waitFor('session.ended', 1)
     expect(agent.turns[1]?.kind).toBe('start')
-    expect(readFileSync(join(agent.turns[1]?.context.cwd ?? '', PAGE), 'utf8')).toContain('two')
+    expect(pages[1]).toContain('two')
   })
 
   it.skipIf(!canCreateSymlink())('finds no project open when a failed open goes back to a path that leads elsewhere', async () => {
@@ -1210,7 +1219,10 @@ describe('a missing folder', () => {
   })
 
   it('of the agent is reported, and the turn can be sent again once the folder is back', async () => {
-    const agent = scripted((context) => say(context, 'Hi'))
+    const agent = scripted((context) => {
+      writeFileSync(join(context.cwd, 'made.txt'), 'x\n')
+      say(context, 'Hi')
+    })
     const { send, waitFor, runs } = await openChat([agent])
     await send('First')
     await waitFor('session.ended')
@@ -1375,7 +1387,7 @@ describe('switching the model of a thread', () => {
     expect(events('warning').map(({ message }) => message)).toEqual(
       resumes ? [] : [expect.stringContaining('could keep the model')]
     )
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
   })
 
   it('hands the visible messages to another provider, which goes on in the same folder', async () => {
@@ -1393,7 +1405,7 @@ describe('switching the model of a thread', () => {
     expect(context?.sessionId).not.toBe(claude.turns[0]?.context.sessionId)
     expect(context?.prompt).toMatch(/Build the page[\s\S]*claude answers[\s\S]*<\/thread_history>\n\nNow add a test$/)
     expect(context?.prompt).not.toContain('tool-only.ts')
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
     expect(events('warning')).toEqual([expect.objectContaining({ message: expect.stringContaining('Codex goes on') })])
 
     // The next turn is an ordinary one, and a switch back hands off again.
@@ -1739,7 +1751,7 @@ describe('switching the model of a thread', () => {
     expect(codex.turns.map(({ kind }) => kind)).toEqual(['start', 'start'])
     expect(codex.turns[1]?.context.prompt).toMatch(/Build the page[\s\S]*claude answers[\s\S]*Add a test[\s\S]*Go on$/)
     expect(events('warning').at(-1)?.message).toContain('ended before the agent answered')
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
 
     await send('More', { provider: 'codex' })
     await waitFor('session.ended', 3)
@@ -1838,7 +1850,7 @@ describe('switching the model of a thread', () => {
     expect(codex.turns).toEqual([])
     await send('Try cursor', { provider: 'cursor' })
     await expect(waitFor('session.ended', 1)).resolves.toMatchObject({ error: 'Cursor crashed.' })
-    expect(await runs()).toHaveLength(1)
+    expect(await runs()).toEqual([])
 
     await send('Second', { provider: 'claude' })
     await waitFor('session.ended', 2)
@@ -2670,7 +2682,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(1)
 
     endFirst()
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
+    await vi.waitFor(async () => expect(await runs()).toEqual([]), { timeout: WAIT_MS })
     await expect(send('Second', { runId })).resolves.toEqual({ ok: true })
     expect(agent.turns[1]?.context.cwd).toBe(agent.turns[0]?.context.cwd)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
@@ -2700,7 +2712,7 @@ describe('coming back to a saved run whose earlier turn is still stopping', () =
     expect(agent.turns).toHaveLength(2)
     expect(await runs()).toEqual([expect.objectContaining({ id: runId, status: 'running' })])
     await chat({ type: 'chat.stop', chatId: CHAT })
-    await vi.waitFor(async () => expect((await runs())[0]?.status).toBe('review'), { timeout: WAIT_MS })
+    await vi.waitFor(async () => expect(await runs()).toEqual([]), { timeout: WAIT_MS })
   })
 })
 

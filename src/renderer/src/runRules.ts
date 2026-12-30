@@ -32,6 +32,17 @@ export function runChoices(run: AgentRunSnapshot, canAccept: boolean): RunChoice
   }
 }
 
+/** The changed files of a run that have a card on the map of the open project. */
+export function filesOnMap(
+  { settled, projectRoot, canonicalRoot, changes }: AgentRunSnapshot,
+  root: string | null,
+  mapFiles: ReadonlySet<string> | undefined
+): string[] {
+  return !settled && root !== null && (projectRoot === root || canonicalRoot === root)
+    ? changes.map(({ path }) => path).filter((path) => mapFiles?.has(path))
+    : []
+}
+
 /** The runs with the state of their actions, for every place where the user can accept or discard them. */
 export type RunControls = {
   runs: AgentRunSnapshot[]

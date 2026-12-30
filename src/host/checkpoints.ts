@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -90,7 +90,20 @@ export type Checkpoints = {
    * to convert them. `since` names the checkpoint that the tree is compared with.
    */
   tree: (run: RunWorkspace, since?: string) => string
+  /**
+   * The turns that started and ended with the files as they are now, by their checkpoint. The exact permissions count only
+   * at the start, because nothing goes back to an end. Throws when git cannot tell.
+   */
+  sameAsNow: (run: RunWorkspace) => SameTurns
+  /**
+   * Saves the files as they are now as the start and the end of these turns. Throws when that fails, or when the files are
+   * not the ones that the turns had.
+   */
+  repeat: (run: RunWorkspace, turns: SameTurns) => void
 }
+
+/** Turns by their checkpoint, and a hash of the files that all of them started and ended with. */
+export type SameTurns = { ids: string[]; files: string }
 
 const END = '-end'
 
@@ -161,6 +174,12 @@ export function quotedPath(path: string): string | null {
     return names[char] ?? (code < 0x20 || code === 0x7f ? `\\${code.toString(8).padStart(3, '0')}` : char)
   })
   return `"${quoted.join('')}"`
+}
+
+/** The same for two copies only when all files have the same bytes and permissions. */
+function hashEntries(entries: Map<string, FileEntry>): string {
+  const files = [...entries].map(([path, { mode, oid, access }]) => JSON.stringify([path, mode, oid, access])).sort()
+  return createHash('sha256').update(files.join('\n')).digest('hex')
 }
 
 function reasonOf(error: unknown, fallback: string): string {
@@ -630,7 +649,77 @@ export function createCheckpoints(): Checkpoints {
     commit: commitOf,
     end: endOfTurn,
     excludedAtEnd: readExcludedAtEnd,
-    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree
+    tree: (run, since) => currentTree(run, since === undefined ? null : commitOf(run, since)).tree,
+    sameAsNow: (run) => {
+      if (run.isolation === 'copy' && !existsSync(privateRepository(run))) {
+        return { ids: [], files: '' }
+      }
+      const prefix = `${REFS}/${run.id}/`
+      const listed = check(
+        runGit(run, ['for-each-ref', '--format=%(refname) %(tree)', prefix]),
+        'The checkpoints could not be read.'
+      )
+      const trees = new Map(
+        listed
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => line.slice(prefix.length).split(' ') as [string, string])
+      )
+      if (trees.size === 0) {
+        return { ids: [], files: '' }
+      }
+      const { tree, entries } = currentTree(run)
+      // A tree has only whether a file can be run. `repeat` would replace the other permissions that going back restores.
+      const hasSameAccess = (id: string): boolean => {
+        try {
+          const access = JSON.parse(readFileSync(accessFile(run, id), 'utf8')) as Record<string, number>
+          return [...entries].every(([path, entry]) => entry.access === null || access[path] === entry.access)
+        } catch {
+          return false
+        }
+      }
+      const endsAsNow = (id: string): boolean => {
+        const saved = trees.get(endOf(id))
+        if (saved !== undefined) {
+          return saved === tree
+        }
+        try {
+          const end = endOfTurn(run, id)
+          return end === null || check(runGit(run, ['rev-parse', `${end}^{tree}`]), UNREADABLE_FILE) === tree
+        } catch {
+          // The end was lost, so the turn can have had changes.
+          return false
+        }
+      }
+      const ids = [...trees.keys()].filter(
+        (id) => !id.endsWith(END) && trees.get(id) === tree && hasSameAccess(id) && endsAsNow(id)
+      )
+      return { ids, files: hashEntries(entries) }
+    },
+    repeat: (run, { ids, files }) => {
+      const [first] = ids
+      if (first === undefined) {
+        return
+      }
+      if (hashEntries(readFiles(run, null)) !== files) {
+        throw new Error('The files are not the ones that these turns had.')
+      }
+      saveFiles(run, first)
+      const commit = check(
+        runGit(run, ['rev-parse', '--verify', `${REFS}/${run.id}/${first}^{commit}`]),
+        'The checkpoint could not be saved.'
+      )
+      const names = ids.flatMap((id) => [id, endOf(id)])
+      for (const name of names.slice(1)) {
+        copyFile(accessFile(run, first), accessFile(run, name))
+      }
+      if (run.isolation === 'worktree') {
+        ids.forEach((id) => saveExcluded(run, endOf(id)))
+      }
+      // One command for all of them, because a long thread can have many turns without changes.
+      const updates = names.map((name) => `update ${REFS}/${run.id}/${name} ${commit}\n`).join('')
+      check(runGit(run, ['update-ref', '--stdin'], updates), 'The checkpoint could not be saved.')
+    }
   }
 }
 

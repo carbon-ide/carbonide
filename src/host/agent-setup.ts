@@ -28,7 +28,8 @@ const MAX_DEPTH = 4
 /** Vendors keep their history in some of these files, so they can grow to many megabytes. */
 const MAX_FILE_BYTES = 32 * 1024 * 1024
 
-function hashFolder(hash: Hash, dir: string, budget: { left: number }, depth = 0): void {
+/** With `byContent`, the times of the files do not count, because a copy that is made again has new ones. */
+function hashFolder(hash: Hash, dir: string, budget: { left: number }, byContent: boolean, depth = 0): void {
   let entries: string[]
   try {
     entries = readdirSync(dir).sort()
@@ -45,10 +46,10 @@ function hashFolder(hash: Hash, dir: string, budget: { left: number }, depth = 0
       // This follows a link, because a skill is often a link to a shared folder.
       const stat = statSync(path)
       if (!stat.isDirectory()) {
-        hash.update(`${path}\0${stat.size}\0${stat.mtimeMs}\n`)
+        hash.update(`${path}\0${stat.size}\0${byContent ? readText(path) : stat.mtimeMs}\n`)
       } else if (depth < MAX_DEPTH) {
         hash.update(`${path}\n`)
-        hashFolder(hash, path, budget, depth + 1)
+        hashFolder(hash, path, budget, byContent, depth + 1)
       }
     } catch {
       // A file that is gone by now shows up as a change the next time.
@@ -101,11 +102,11 @@ function codexFields(toml: string, fields: string[]): string {
   }
 }
 
-function hashFolders(root: string, dirs: string[]): string {
+function hashFolders(root: string, dirs: string[], byContent = false): string {
   const hash = createHash('sha256')
   const budget = { left: MAX_ENTRIES }
   for (const dir of dirs) {
-    hashFolder(hash, join(root, dir), budget)
+    hashFolder(hash, join(root, dir), budget, byContent)
   }
   return hash.digest('hex')
 }
@@ -176,7 +177,7 @@ export function agentSetup(
   projectRoot: string = cwd
 ): string {
   const { project, user } = LOADED_SKILL_DIRS[provider]
-  const parts = [hashFolders(cwd, [...TOLD_SKILL_DIRS, ...project]), hashFolders(home, user)]
+  const parts = [hashFolders(cwd, [...TOLD_SKILL_DIRS, ...project], true), hashFolders(home, user)]
   if (provider === 'claude') {
     parts.push(
       readText(join(home, '.claude/plugins/installed_plugins.json')),

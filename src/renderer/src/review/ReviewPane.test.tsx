@@ -222,11 +222,11 @@ describe('review comments', () => {
   })
 
   it('cannot be written about a run that the agent of the thread does not work in', async () => {
-    // No thread has this run any more, so every thread shows it.
+    // No thread has this run any more, so the sidebar shows it.
     const { user, workspace, click, file, pane } = await setup(['Rename it'], [RUN, { ...RUN, id: 'lost', cwd: '/runs/lost' }])
     workspace.history.mockResolvedValue({ ok: true, git: true, commits: [], bases: ['main'], base: 'main' })
     workspace.read.mockResolvedValue({ ok: true, file: textFile('one\ntwo\n') })
-    const [own, lost] = screen.getAllByRole('button', { name: 'Open changes' })
+    const [lost, own] = screen.getAllByRole('button', { name: 'Open changes' })
     const comments = () => pane().queryAllByRole('button', { name: /^Comment/ })
     await user.click(own!)
     expect(workspace.diff.mock.lastCall?.[0].runId).toBe('run')
