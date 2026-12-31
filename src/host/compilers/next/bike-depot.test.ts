@@ -170,12 +170,17 @@ describe('the expected results of bike-depot', () => {
     const shape = (path: string) => path.replace(/\$\{[^}]*\}|\[[^\]]*\]/g, '*')
     const links = entries(expected).filter((entry) => typeof entry.toPage === 'string')
     expect(links.length).toBeGreaterThan(expected.links.length)
-    const wrong = links.flatMap(({ file, line, toPage }) => {
+    const wrong = links.flatMap((entry) => {
+      const { file, line, toPage } = entry
       const text = sourceLine(String(file), Number(line)) ?? ''
       const address = /(["'`])(\/.*?)\1/.exec(text)?.[2] ?? ''
-      return shape(address).split('?')[0] === shape(String(toPage))
-        ? []
-        : [`${file}:${line} opens ${address}, not ${toPage}`]
+      const ending = entry.query === undefined ? '' : `?${entry.query}`
+      // The connections in pageParts do not list the query.
+      const same =
+        'from' in entry
+          ? shape(address).split('?')[0] === shape(String(toPage))
+          : shape(address) === shape(`${toPage}${ending}`) && address.endsWith(ending)
+      return same ? [] : [`${file}:${line} opens ${address}, not ${toPage}${ending}`]
     })
     expect(wrong).toEqual([])
   })
