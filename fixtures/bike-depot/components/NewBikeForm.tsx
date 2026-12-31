@@ -8,7 +8,7 @@ export function NewBikeForm() {
   const router = useRouter()
 
   function cancel() {
-    leaveForm(router, document.referrer)
+    leaveForm(router, document.referrer.startsWith(`${location.origin}/bikes?`) ? document.referrer : '/bikes')
   }
 
   return (

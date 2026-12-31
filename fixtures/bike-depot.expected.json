@@ -114,7 +114,7 @@
   ],
 
   "linksThatCannotBeRead": [
-    { "fromPage": "/bikes/new", "kind": "push", "label": null, "file": "lib/leave-form.ts", "line": 6, "code": "router.push(address)", "note": "The address is an argument of leaveForm. The only call, in components/NewBikeForm.tsx, gives document.referrer." },
+    { "fromPage": "/bikes/new", "kind": "push", "label": null, "file": "lib/leave-form.ts", "line": 6, "code": "router.push(address)", "note": "The address is an argument of leaveForm. The only call, in components/NewBikeForm.tsx, chooses between document.referrer and /bikes when it runs." },
     { "fromPage": "/stations", "kind": "link", "label": null, "file": "components/Notices.tsx", "line": 11, "code": "href={notice.address}", "note": "The address and the text are loaded by getNotices." }
   ],
 
