@@ -168,7 +168,11 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
    * some visitors leaves the others to the next one.
    */
   const movedTo = (addresses: readonly string[]): Destination | null => {
-    const matching = moved.filter(({ pattern }) => addresses.some((address) => pattern.test(address)))
+    // Sending some visitors to another website does not change which page the others get.
+    const matching = moved.filter(
+      ({ pattern, isSure, found }) =>
+        (isSure || found.to !== 'elsewhere') && addresses.some((address) => pattern.test(address))
+    )
     const taken = matching.slice(0, matching.findIndex(({ isSure }) => isSure) + 1)
     const [first] = taken
     if (!first) {

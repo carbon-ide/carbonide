@@ -631,6 +631,19 @@ describe('a redirect of the config', () => {
     expect(unreadable(graph)).toHaveLength(gaps)
   })
 
+  it('for one host to another website leaves the ones after it as they are', () => {
+    const graph = withRedirects(
+      [
+        '{ source: "/:path*", has: [{ type: "host", value: "www.example.com" }], destination: "https://example.com/:path*" }',
+        '{ source: "/", destination: "/dashboard" }',
+        '{ source: "/old", destination: "/bikes" }'
+      ],
+      { ...pages('', 'bikes'), 'app/dashboard/page.tsx': linking('/old') }
+    )
+    expect(distancesOf(graph)).toEqual(['0 /', '0 / > /dashboard', '1 / > /dashboard > /bikes'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
   it('from outside of the base path leads into the app, and moves none of its pages', () => {
     const graph = graphOf({
       ...pages('', '[slug]', 'bikes'),
