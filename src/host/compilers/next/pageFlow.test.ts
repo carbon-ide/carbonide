@@ -112,6 +112,10 @@ describe('the sign-in rule', () => {
     ['a present user', 'const user = await getUser(); if (user) redirect("/login")'],
     ['some other user', 'const { id } = await params; const user = await getUser(id); if (!user) redirect("/login")'],
     ['some other user by options', 'const options = { id: params.id }; const user = await getUser(options); if (!user) redirect("/login")'],
+    [
+      'some other user by a call in options',
+      'const options = { where: eq(users.slug, params.slug) }; const user = await getUser(options); if (!user) redirect("/login")'
+    ],
     ['a user from the database', 'const user = await db.user.findFirst(); if (!user) redirect("/login")'],
     ['the first row of a query', 'const rows = await load(); const user = rows[0]; if (!user) redirect("/login")'],
     ['the first row of a query in a pattern', 'const [user] = await loadUsers(); if (!user) redirect("/login")'],

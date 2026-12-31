@@ -201,12 +201,16 @@ export function createSignInRule(reader: Reader) {
     if (seen.has(argument)) {
       return false
     }
-    // In options that a name leads to, a call such as `GitHub({ clientId: … })` says nothing about which user is meant.
+    // In options that a name leads to, the names of properties in a call such as `GitHub({ clientId: … })` say nothing
+    // about which user is meant. The `params` in `eq(users.slug, params.slug)` still do.
     const isOptions = seen.size > 0 && ts.isObjectLiteralExpression(unwrap(argument as ts.Expression))
     seen.add(argument)
     return contains(argument, (inner) => {
-      if (!ts.isIdentifier(inner) || (isOptions && isInCall(inner, argument))) {
+      if (!ts.isIdentifier(inner)) {
         return false
+      }
+      if (isOptions && isInCall(inner, argument)) {
+        return !isPropertyName(inner) && !ts.isShorthandPropertyAssignment(inner.parent) && LOOKS_UP.test(inner.text)
       }
       const found = steps < MAX_STEPS && !isPropertyName(inner) ? reader.initializerOf(inner, env) : null
       return LOOKS_UP.test(inner.text) || (found !== null && looksUp(found.node, found.env, steps + 1, seen))
