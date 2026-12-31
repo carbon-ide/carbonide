@@ -85,6 +85,7 @@ describe('the sign-in rule', () => {
     ['the else of a present user', 'const user = await getUser(); if (user) { log() } else { redirect("/login") }'],
     ['one of several answers', 'const [user, bikes] = await Promise.all([getUser(), getBikes()]); if (!user) redirect("/login")'],
     ['the answer of a hook in a pattern', 'const [user] = useAuthState(auth); if (!user) redirect("/login")'],
+    ['the answer of a hook in a constant', 'const state = useAuthState(auth); const [user] = state; if (!user) redirect("/login")'],
     [
       'a session with options in the same file',
       'const authOptions = { providers: [GitHub({ clientId: process.env.GITHUB_ID })] }; const session = await getServerSession(authOptions); if (!session) redirect("/login")'
@@ -115,6 +116,9 @@ describe('the sign-in rule', () => {
     ['the first row of a query', 'const rows = await load(); const user = rows[0]; if (!user) redirect("/login")'],
     ['the first row of a query in a pattern', 'const [user] = await loadUsers(); if (!user) redirect("/login")'],
     ['the first row of an answer', 'const { data } = await load(); const user = data[0]; if (!user) redirect("/login")'],
+    ['the first row of a constant in a pattern', 'const result = await load(); const [user] = result; if (!user) redirect("/login")'],
+    ['the first row of an answer in a pattern', 'const { data } = await load(); const [user] = data; if (!user) redirect("/login")'],
+    ['the first row of a method called all', 'const [user] = await User.all(); if (!user) redirect("/login")'],
     ['a row of a tagged query', 'const [user] = await sql`select * from users`; if (!user) redirect("/login")'],
     ['names that lead back to each other', 'const user = session; const session = user; if (!user) redirect("/login")'],
     ['the user of something else', 'const post = await getPost(); if (!post.user) redirect("/login")'],

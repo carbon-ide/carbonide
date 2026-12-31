@@ -116,9 +116,8 @@ export function createSignInRule(reader: Reader) {
       const found = reader.initializerOf(node, env)
       const named = stateOfName(node.text)
       if (named) {
-        // `const [user] = await load()` is an entry of a list, like `rows[0]`. The answers of `Promise.all` are not.
-        const isEntry =
-          found?.key === '' && ts.isAwaitExpression(unwrap(found.node)) && nameOf(withoutAwait(found.node)) !== 'all'
+        // `const [user] = await load()` is an entry of a list, like `rows[0]`.
+        const isEntry = found?.key === '' && !givesVisitor(found.node, found.env, steps + 1)
         // Without the steps, `const user = session; const session = user` would never end.
         return isEntry || (found && isOther(found.node, found.env, steps + 1)) ? null : named
       }
@@ -143,6 +142,22 @@ export function createSignInRule(reader: Reader) {
       return name === null || isOther(node, env, steps + 1) ? null : stateOfName(name)
     }
     return null
+  }
+
+  /** Whether the entries of a list can be the visitor: only those of `Promise.all` and of hooks such as `useAuthState`. */
+  function givesVisitor(list: ts.Expression, env: Env, steps: number): boolean {
+    const node = unwrap(list)
+    if (ts.isIdentifier(node)) {
+      const found = steps < MAX_STEPS ? reader.initializerOf(node, env) : null
+      return found?.key === null && givesVisitor(found.node, found.env, steps + 1)
+    }
+    const call = withoutAwait(node)
+    if (!ts.isCallExpression(call)) {
+      return false
+    }
+    return ts.isAwaitExpression(node)
+      ? unwrap(call.expression).getText() === 'Promise.all'
+      : /^use[A-Z]/.test(nameOf(call) ?? '')
   }
 
   /** `cookies().get('depot-session')` */
