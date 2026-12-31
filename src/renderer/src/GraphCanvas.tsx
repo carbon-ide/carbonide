@@ -33,7 +33,7 @@ import { ownBrief, projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, placeOfFiles, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
-import { countShifts, edgeTypes, linkSides, type LinkFlowEdge } from './map/MapLinks'
+import { countShifts, edgeTypes, linkRoutes, linkSides, type LinkFlowEdge } from './map/MapLinks'
 import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
@@ -145,9 +145,13 @@ function flowNodes(board: Board, openPaths: ReadonlySet<string>): MapNode[] {
 function flowEdges(board: Board): LinkFlowEdge[] {
   const cards = new Map(board.cards.map((card) => [card.id, card]))
   const isFolders = board.cards[0]?.type === 'folder'
-  const links = board.links.map((link) => ({ ...link, source: cards.get(link.from)!, target: cards.get(link.to)! }))
-  const shifts = isFolders ? countShifts(links, board.cards) : []
-  return links.map(({ id, source, target, count, toChange }, index) => {
+  // The last line is on top, so no grey one hides the way to a change. A `zIndex` would lift lines above the cards.
+  const inOrder = [...board.links.filter(({ toChange }) => !toChange), ...board.links.filter(({ toChange }) => toChange)]
+  const ends = inOrder.map((link) => ({ ...link, source: cards.get(link.from)!, target: cards.get(link.to)! }))
+  const routes = linkRoutes(ends, board.cards, isFolders)
+  const links = ends.map((link, index) => ({ ...link, route: routes[index]! }))
+  const counts = isFolders ? countShifts(links, board.cards) : []
+  return links.map(({ id, source, target, count, toChange, route }, index) => {
     const { from, to } = linkSides(source, target)
     return {
       id,
@@ -157,7 +161,7 @@ function flowEdges(board: Board): LinkFlowEdge[] {
       sourceHandle: `out-${from}`,
       targetHandle: `in-${to}`,
       className: toChange ? 'map-link map-link--change' : 'map-link',
-      data: { toChange, countShift: shifts[index] ?? 0 },
+      data: { toChange, route, count: counts[index] ?? null },
       // The arrow says the same as the color.
       ...(toChange
         ? { markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--color-function)', width: 14, height: 14 } }
