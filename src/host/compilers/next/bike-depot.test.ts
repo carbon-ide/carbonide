@@ -19,7 +19,7 @@ type Expected = {
   links: Link[]
   linksThatCannotBeRead: Array<{ label: string | null; note?: string }>
   pagesWithoutLink: Array<{ page: string }>
-  apiRoutes: Array<{ route: string; file: string }>
+  apiRoutes: Array<{ route: string; method: string; file: string }>
   pageParts: Array<{
     page: string
     parts: Array<{ name: string; group: string }>
@@ -45,6 +45,28 @@ function entries(value: unknown): Entry[] {
 
 function sourceLine(file: string, line: number): string | undefined {
   return readFileSync(join(root, file), 'utf8').trimEnd().split('\n')[line - 1]
+}
+
+/** The names that a file imports from `@/`, without types. */
+function projectImports(file: string): string[] {
+  const text = readFileSync(join(root, file), 'utf8')
+  return ts
+    .createSourceFile(file, text, ts.ScriptTarget.ES2022)
+    .statements.filter(ts.isImportDeclaration)
+    .flatMap(({ importClause, moduleSpecifier }) => {
+      const fromProject = ts.isStringLiteral(moduleSpecifier) && moduleSpecifier.text.startsWith('@/')
+      if (!fromProject || !importClause || importClause.isTypeOnly) {
+        return []
+      }
+      const { name, namedBindings } = importClause
+      const named =
+        namedBindings && ts.isNamedImports(namedBindings)
+          ? namedBindings.elements
+              .filter((element) => !element.isTypeOnly)
+              .map((element) => (element.propertyName ?? element.name).text)
+          : []
+      return name ? [name.text, ...named] : named
+    })
 }
 
 async function loadGraph() {
@@ -108,12 +130,26 @@ describe('the expected results of bike-depot', () => {
 
   it('name exactly the pages and API routes of the project', async () => {
     const { graph } = await loadGraph()
-    const inGraph = (kind: string) =>
-      graph.nodes.filter((node) => node.kind === kind).map((node) => node.id).sort()
-    expect(expected.pages.map(({ page }) => `route:${page}`).sort()).toEqual(inGraph('route'))
-    expect(expected.apiRoutes.map(({ route }) => `endpoint:${route}`).sort()).toEqual(
-      inGraph('endpoint')
-    )
+    const routes = graph.nodes.filter((node) => node.kind === 'route').map((node) => node.id)
+    expect(expected.pages.map(({ page }) => `route:${page}`).sort()).toEqual(routes.sort())
+    const methods = graph.nodes
+      .filter((node) => node.kind === 'endpoint')
+      .flatMap(({ id, badges }) =>
+        badges.filter((badge) => badge !== 'server').map((method) => `${method} ${id}`)
+      )
+    expect(
+      expected.apiRoutes.map(({ route, method }) => `${method} endpoint:${route}`).sort()
+    ).toEqual(methods.sort())
+  })
+
+  it('name every part that a page with parts imports from the project', () => {
+    for (const { page, parts } of expected.pageParts) {
+      const file = expected.pages.find((item) => item.page === page)?.file ?? ''
+      const imported = projectImports(file)
+      expect(imported.length).toBeGreaterThan(0)
+      const names = parts.map((part) => part.name)
+      expect(imported.filter((name) => !names.includes(name))).toEqual([])
+    }
   })
 
   it('name only pages from their own list of pages', () => {
