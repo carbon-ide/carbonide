@@ -116,7 +116,8 @@ export function createSignInRule(reader: Reader) {
       const found = reader.initializerOf(node, env)
       const named = stateOfName(node.text)
       if (named) {
-        return found && isOther(found.node, found.env) ? null : named
+        // Without the steps, `const user = session; const session = user` would never end.
+        return found && isOther(found.node, found.env, steps + 1) ? null : named
       }
       const answer = found?.key ? stateOf(found.node, found.env, steps + 1) : null
       // `const { data, error } = await getUser()`
@@ -136,7 +137,7 @@ export function createSignInRule(reader: Reader) {
       if (name === 'get' || name === 'has') {
         return isSessionCookie(node, env) ? 'signed-in' : null
       }
-      return name === null || isOther(node, env) ? null : stateOfName(name)
+      return name === null || isOther(node, env, steps + 1) ? null : stateOfName(name)
     }
     return null
   }
@@ -153,8 +154,16 @@ export function createSignInRule(reader: Reader) {
   }
 
   /** Whether a value is some user that the code looks up, or belongs to something else, as in `const { user } = post`. */
-  function isOther(expression: ts.Expression, env: Env, steps = 0): boolean {
+  function isOther(expression: ts.Expression, env: Env, steps: number): boolean {
     const node = withoutAwait(expression)
+    if (ts.isElementAccessExpression(node)) {
+      // `session['user']` is like `session.user`, but `rows[0]` is an entry of a list.
+      return !ts.isStringLiteralLike(node.argumentExpression) || isOther(node.expression, env, steps + 1)
+    }
+    if (ts.isTaggedTemplateExpression(node)) {
+      // A query, such as sql`select …`.
+      return true
+    }
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
       return !HOLDERS.test(nameOf(node) ?? '') && stateOf(node, env, steps + 1) === null
     }
