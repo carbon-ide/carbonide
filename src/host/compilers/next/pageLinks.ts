@@ -406,6 +406,19 @@ function readOrigin(
     guards = before
   }
 
+  /** Whether code was not read yet with what stands around it now, because that also tells about its links. */
+  function isNewAround(key: string): boolean {
+    // Only `middleware` and `proxy`, which have a trail, know the open address.
+    const unread = trail && unreadPathOf(guards)
+    const keyAround = [key, whenOf(guards), inSidebar, unread ? reader.idOf(unread) : ''].join('\0')
+    if (visitedAround.has(keyAround)) {
+      return false
+    }
+    visited.add(key)
+    visitedAround.add(keyAround)
+    return true
+  }
+
   function enter(fn: FunctionValue, values: readonly Value[] | null, context: Context, isRepeated = false): void {
     ran.add(reader.keyOf(fn))
     trail?.reach(fn.node, at)
@@ -428,10 +441,7 @@ function readOrigin(
     const key = [id, isStarted, label.from, label.text, action === fn.node].join('\0')
     const wasInSidebar = inSidebar
     inSidebar = isSidebar(nameOfFunction(fn.node), fn.env.path) ?? inSidebar
-    const keyAround = [key, whenOf(guards), inSidebar].join('\0')
-    if (!visitedAround.has(keyAround)) {
-      visited.add(key)
-      visitedAround.add(keyAround)
+    if (isNewAround(key)) {
       inside.push(fn.node)
       if (ts.isBlock(body)) {
         walk(body, env, context)
@@ -581,10 +591,8 @@ function readOrigin(
   function walkFileJsx(value: Value, context: Context): void {
     for (const option of optionsOf(value)) {
       if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside) {
-        const key = `jsx ${reader.keyOf(option)}`
         trail?.reach(option.node, at)
-        if (!visited.has(key)) {
-          visited.add(key)
+        if (isNewAround(`jsx ${reader.keyOf(option)}`)) {
           walk(option.node, option.env, context)
         }
       }

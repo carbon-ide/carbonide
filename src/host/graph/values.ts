@@ -82,7 +82,13 @@ type Writes = {
 
 export type Reader = ReturnType<typeof createReader>
 
-type Declaration = { variable: ts.VariableDeclaration } | { node: ts.Node } | { import: string } | 'other'
+/** `changing` is a variable that can get another value, as with `let`. */
+type Declaration =
+  | { variable: ts.VariableDeclaration }
+  | { changing: ts.VariableDeclaration }
+  | { node: ts.Node }
+  | { import: string }
+  | 'other'
 
 export const UNKNOWN: UnknownValue = { is: 'unknown', holds: [] }
 /** Stands for an answer that is still being worked out. */
@@ -91,6 +97,8 @@ export const UNDEFINED: Value = { is: 'plain', value: undefined }
 
 const MAX_OPTIONS = 32
 const MAX_DEPTH = 150
+/** How far `originalOf` goes back. */
+const MAX_STEPS = 12
 /** How often a function can be inside itself. */
 export const MAX_SELF = 5
 /** Calls that give back the function that they get. */
@@ -486,23 +494,59 @@ export function createReader(
 
   /**
    * The code that gives a constant its value. `key` is what is taken out of it, as in `const { data } = …`, and null for
-   * the whole value.
+   * the whole value. With `isFirst`, it also gives the first value of a variable that can get another one.
    */
-  function initializerOf(name: ts.Identifier, env: Env): { node: ts.Expression; env: Env; key: string | null } | null {
+  function initializerOf(
+    name: ts.Identifier,
+    env: Env,
+    isFirst = false
+  ): { node: ts.Expression; env: Env; key: string | null } | null {
     const found = locate(name.text, name, env)
-    if ('is' in found || typeof found.declaration === 'string' || !('variable' in found.declaration)) {
+    if ('is' in found || typeof found.declaration === 'string') {
       return null
     }
-    const { variable } = found.declaration
-    if (!variable.initializer) {
+    const { declaration } = found
+    const variable =
+      'variable' in declaration ? declaration.variable : isFirst && 'changing' in declaration ? declaration.changing : null
+    if (!variable?.initializer) {
       return null
     }
     const key = ts.isIdentifier(variable.name) ? null : keyIn(variable.name, name.text)
     return { node: variable.initializer, env: found.env, key }
   }
 
+  /**
+   * What an expression was before the code changed it. `evaluate` knows nothing about `url` or `request` in a file with
+   * `url.pathname = '/login'` or `request.nextUrl.pathname = '/login'`.
+   */
+  function originalOf(expression: ts.Expression, env: Env, steps = 0): Value {
+    const node = unwrap(expression)
+    const value = evaluate(node, env)
+    if (value.is !== 'unknown' || steps >= MAX_STEPS) {
+      return value
+    }
+    if (ts.isIdentifier(node)) {
+      const found = locate(node.text, node, env)
+      if ('is' in found) {
+        return found
+      }
+      const first = initializerOf(node, env, true)
+      const start = first ? originalOf(first.node, first.env, steps + 1) : UNKNOWN
+      return first?.key ? member(start, first.key) : first?.key === null ? start : UNKNOWN
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      return member(originalOf(node.expression, env, steps + 1), node.name.text)
+    }
+    const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null
+    const isCopy = callee && ts.isPropertyAccessExpression(callee) && callee.name.text === 'clone'
+    // `request.nextUrl.clone()` and `new URL(request.url)`
+    const source = isCopy ? callee.expression : ts.isNewExpression(node) ? node.arguments?.[0] : undefined
+    const start = source ? originalOf(source, env, steps + 1) : UNKNOWN
+    return isRequestAddress(start) ? start : value
+  }
+
   function declared(name: string, declaration: Declaration, env: Env): Value {
-    if (declaration === 'other') {
+    if (declaration === 'other' || 'changing' in declaration) {
       return UNKNOWN
     }
     if ('import' in declaration) {
@@ -1230,6 +1274,7 @@ export function createReader(
     exported,
     evaluate,
     initializerOf,
+    originalOf,
     callOf,
     resultOf,
     entryArguments,
@@ -1403,7 +1448,7 @@ function findDeclarations(node: ts.Node): Map<string, Declaration> {
     if (ts.isVariableStatement(statement)) {
       const isConst = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
       for (const declaration of statement.declarationList.declarations) {
-        addAll(declaration.name, isConst ? { variable: declaration } : 'other')
+        addAll(declaration.name, isConst ? { variable: declaration } : { changing: declaration })
       }
     } else if (ts.isFunctionDeclaration(statement)) {
       if (statement.body) {
@@ -1540,14 +1585,14 @@ function findWrites(source: ts.SourceFile): Writes {
   return { assigned, changed, moved }
 }
 
-/** Whether the code of a node has such a node, without the functions inside it. */
-export function contains(node: ts.Node, test: (inner: ts.Node) => boolean): boolean {
+/** Whether the code of a node has such a node, without the functions inside it unless `isDeep` is set. */
+export function contains(node: ts.Node, test: (inner: ts.Node) => boolean, isDeep = false): boolean {
   const open: ts.Node[] = [node]
   for (let current = open.pop(); current; current = open.pop()) {
     if (test(current)) {
       return true
     }
-    if (current === node || !ts.isFunctionLike(current)) {
+    if (isDeep || current === node || !ts.isFunctionLike(current)) {
       ts.forEachChild(current, (child) => {
         open.push(child)
       })

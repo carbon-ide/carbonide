@@ -100,24 +100,57 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     return (kept[key] ??= rule.partsOf(condition, holds, env).map((part) => {
       const reading = rule.read(part.node, part.holds, part.env)
       // Only a redirect asks for this, and most conditions have none behind them.
-      const unreadPath = (): ts.Node | null => (reading === null && checksPath(part.node, part.env) ? part.node : null)
+      let unread: ts.Node | null | undefined
+      const unreadPath = (): ts.Node | null => {
+        if (unread === undefined) {
+          unread = reading === null && checksPath(part.node, part.env) ? part.node : null
+        }
+        return unread
+      }
       return { reading, isSentAway, unreadPath }
     }))
   }
 
   /** Whether a condition is about the address that is open, in `middleware` or `proxy`. */
   function checksPath(node: ts.Node, env: Env, depth = 0): boolean {
-    return contains(node, (inner) => {
-      if (ts.isPropertyAccessExpression(inner) && inner.name.text === 'pathname') {
-        return isRequestAddress(reader.evaluate(inner.expression, env))
+    const isPath = (inner: ts.Node): boolean => {
+      if (ts.isPropertyAccessExpression(inner)) {
+        return isPathOf(inner.name.text, inner, inner.expression, env)
       }
-      const from = ts.isIdentifier(inner) && depth < MAX_SELF ? reader.initializerOf(inner, env) : null
-      if (!from) {
-        return false
+      if (ts.isCallExpression(inner) && isRouteMatcher(inner.expression, env)) {
+        return true
       }
-      const isPath = from.key === 'pathname' && isRequestAddress(reader.evaluate(from.node, from.env))
-      return isPath || checksPath(from.node, from.env, depth + 1)
-    })
+      const from = ts.isIdentifier(inner) && depth < MAX_SELF ? reader.initializerOf(inner, env, true) : null
+      return (
+        ts.isIdentifier(inner) &&
+        from !== null &&
+        ((from.key !== null && isPathOf(from.key, inner, from.node, from.env)) || checksPath(from.node, from.env, depth + 1))
+      )
+    }
+    // Also in callbacks, as in `paths.some((path) => pathname.startsWith(path))`.
+    return contains(node, isPath, true)
+  }
+
+  /** Whether `read` gives the text of the open address, as a property of `object` with this name. */
+  function isPathOf(name: string, read: ts.Expression, object: ts.Expression, env: Env): boolean {
+    if (name === 'pathname' || name === 'href') {
+      return isRequestAddress(reader.originalOf(object, env))
+    }
+    // `new URL('/api/user', request.url)` only makes another address from it.
+    const isInUrl = ts.isNewExpression(read.parent)
+    const request = name === 'url' && !isInUrl ? reader.originalOf(object, env) : UNKNOWN
+    return request.is === 'object' && isRequestAddress(request.props.get('url') ?? UNKNOWN)
+  }
+
+  /** `createRouteMatcher(['/admin(.*)'])` of Clerk gives a function that checks the path of a request. */
+  function isRouteMatcher(callee: ts.Expression, env: Env): boolean {
+    const from = ts.isIdentifier(callee) ? reader.initializerOf(callee, env) : null
+    const made = from?.key === null ? unwrap(from.node) : null
+    if (!from || !made || !ts.isCallExpression(made)) {
+      return false
+    }
+    const maker = reader.evaluate(made.expression, from.env)
+    return maker.is === 'package' && maker.name.endsWith('#createRouteMatcher')
   }
 
   /** How a statement always ends the code around it. Null when the code after it can run. */

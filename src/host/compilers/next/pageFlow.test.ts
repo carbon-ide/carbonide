@@ -315,6 +315,46 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
   })
 
+  const isAdmin = 'if (isAdmin(path) && !request.cookies.has("session"))'
+  it.each([
+    ['a changed copy', `const url = request.nextUrl.clone(); ${isAdmin.replace('path', 'url.pathname')} { url.pathname = "/login"; return NextResponse.redirect(url) }`],
+    ['a changed request', `${isAdmin.replace('path', 'request.nextUrl.pathname')} { request.nextUrl.pathname = "/login"; return NextResponse.redirect(request.nextUrl) }`],
+    ['the whole address', `${isAdmin.replace('path', 'request.url')} ${toLogin}`],
+    ['the text of nextUrl', `${isAdmin.replace('path', 'request.nextUrl.href')} ${toLogin}`],
+    ['a variable', `let path = request.nextUrl.pathname; ${isAdmin} ${toLogin}`],
+    ['a callback', `const path = request.nextUrl.pathname; if (PATHS.some((item) => path.startsWith(item))) ${toLogin}`],
+    ['a route matcher', `if (isPrivate(request)) ${toLogin}`]
+  ])('count for no page when a path check with %s cannot be read, and it is listed', (_name, body) => {
+    const graph = proxy(
+      [body],
+      ["import { createRouteMatcher } from '@clerk/nextjs/server'", 'const isPrivate = createRouteMatcher(["/bikes(.*)"])']
+    )
+    expect(areasOf(graph)).toEqual([])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
+  })
+
+  it('do not take an address that is made from the request for a path check', () => {
+    const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
+    expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it('read a function again when only one of its calls is behind a path check that cannot be read', () => {
+    const graph = graphOf({
+      ...all,
+      'proxy.ts': [
+        ANSWER,
+        `function leave(request) { ${toLogin} }`,
+        'export function proxy(request) {',
+        '  if (!isAllowed(request.nextUrl.pathname)) return leave(request)',
+        '  if (isBlocked(request)) return leave(request)',
+        '}'
+      ]
+    })
+    expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:2'])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:4'])
+  })
+
   it('are read with a changed address, one condition for all, and a function around them', () => {
     const graph = graphOf({
       ...all,
@@ -372,6 +412,11 @@ describe('the menu of a layout', () => {
   ])('is only a menu in %s', (_name, jsx) => {
     const top = ["import { SidebarInset, SidebarProvider } from 'some-ui'"]
     expect(menusOf(withMenu(jsx, top))).toEqual(['layout:app/layout.tsx menu in the layout: /bikes /riders'])
+  })
+
+  it('counts the same links in a sidebar and outside of it', () => {
+    const jsx = '<nav>{links}</nav><aside>{links}<Link href="/">Start</Link></aside>'
+    expect(menusOf(withMenu(jsx, [`const links = <>${nav}</>`]))).toEqual(['layout:app/layout.tsx sidebar: /bikes /riders /'])
   })
 
   it('can be several, also nested, and is missing without links', () => {
