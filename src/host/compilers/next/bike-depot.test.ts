@@ -132,11 +132,13 @@ describe('the expected results of bike-depot', () => {
     const { graph } = await loadGraph()
     const routes = graph.nodes.filter((node) => node.kind === 'route').map((node) => node.id)
     expect(expected.pages.map(({ page }) => `route:${page}`).sort()).toEqual(routes.sort())
-    const methods = graph.nodes
-      .filter((node) => node.kind === 'endpoint')
-      .flatMap(({ id, badges }) =>
-        badges.filter((badge) => badge !== 'server').map((method) => `${method} ${id}`)
-      )
+    const endpoints = graph.nodes.filter((node) => node.kind === 'endpoint')
+    // The parser finds no method for some routes, so the addresses are compared too.
+    const addresses = new Set(expected.apiRoutes.map(({ route }) => `endpoint:${route}`))
+    expect([...addresses].sort()).toEqual(endpoints.map(({ id }) => id).sort())
+    const methods = endpoints.flatMap(({ id, badges }) =>
+      badges.filter((badge) => badge !== 'server').map((method) => `${method} ${id}`)
+    )
     expect(
       expected.apiRoutes.map(({ route, method }) => `${method} endpoint:${route}`).sort()
     ).toEqual(methods.sort())
