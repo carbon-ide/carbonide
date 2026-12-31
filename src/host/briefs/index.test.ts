@@ -16,6 +16,7 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { briefRequest } from '../../shared/brief-request'
 import type { BriefConfirmResult, BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
 import { createAgentRunHost } from '../agent-runs'
@@ -241,6 +242,27 @@ describe('marking briefs', () => {
     put(root, GREET_PATH, CHANGED)
     await index.refresh()
     expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+  })
+
+  it('has no brief for wrapped functions and functions inside others, and asks for none', async () => {
+    const card = [
+      "import { memo } from 'react'",
+      'export const Card = memo(() => null)',
+      'export function Panel() { function open() {} return <a onClick={open} /> }'
+    ].join('\n')
+    const root = makeProject({ 'components/Card.tsx': card })
+    writeBriefs(root, 'components/Card.tsx', {
+      brief: { line: 'Cards' },
+      symbols: { Panel: { line: 'Opens' } }
+    })
+    let graph: Graph | undefined
+    const index = await open(root, 60000, (loaded) => (graph = loaded))
+    const ids = graph?.nodes.filter(({ file }) => file === 'components/Card.tsx').map(({ id }) => id) ?? []
+    const [panel, wrapped, inner] = ['Panel', 'Card', 'open'].map((name) => `fn:components/Card.tsx::${name}:0`)
+    expect(ids).toEqual(expect.arrayContaining([panel, wrapped, inner]))
+    expect(['file:components/Card.tsx', panel!].map(index.status)).toEqual(['current', 'current'])
+    expect([wrapped!, inner!].map(index.status)).toEqual([undefined, undefined])
+    expect(briefRequest(graph!, index.snapshot()?.briefs ?? {}, ids)).toBeNull()
   })
 
   it('stays current when only the line endings change', async () => {

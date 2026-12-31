@@ -316,7 +316,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "About"
+      "symbol": "About",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/@modal/page.tsx::Modal:0",
@@ -332,7 +339,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "Modal"
+      "symbol": "Modal",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/api/hello/route.ts::GET:0",
@@ -348,7 +362,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "GET"
+      "symbol": "GET",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/api/hello/route.ts::POST:0",
@@ -364,7 +385,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "POST"
+      "symbol": "POST",
+      "code": {
+        "line": 5,
+        "endLine": 7,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/blog/[slug]/page.tsx::Post:0",
@@ -380,7 +408,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "Post"
+      "symbol": "Post",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/layout.tsx::RootLayout:0",
@@ -396,7 +431,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "RootLayout"
+      "symbol": "RootLayout",
+      "code": {
+        "line": 1,
+        "endLine": 7,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:app/page.tsx::Page:0",
@@ -412,7 +454,45 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "Page"
+      "symbol": "Page",
+      "code": {
+        "line": 4,
+        "endLine": 20,
+        "exported": true,
+        "serverAction": false,
+        "uses": [
+          {
+            "kind": "calls",
+            "text": "greet",
+            "line": 7,
+            "to": "fn:lib/greet.ts::greet:0"
+          },
+          {
+            "kind": "calls",
+            "text": "greet",
+            "line": 9,
+            "to": "fn:lib/greet.ts::greet:0"
+          },
+          {
+            "kind": "calls",
+            "text": "greet",
+            "line": 12,
+            "to": "fn:lib/greet.ts::greet:0"
+          },
+          {
+            "kind": "calls",
+            "text": "greet",
+            "line": 17,
+            "to": "fn:lib/greet.ts::greet:0"
+          },
+          {
+            "kind": "shows",
+            "text": "Button",
+            "line": 19,
+            "to": "fn:components/Button.tsx::Button:0"
+          }
+        ]
+      }
     },
     {
       "id": "fn:components/Button.tsx::Button:0",
@@ -428,7 +508,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "Button"
+      "symbol": "Button",
+      "code": {
+        "line": 5,
+        "endLine": 7,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:lib/greet.ts::greet:0",
@@ -442,7 +529,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "greet"
+      "symbol": "greet",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     },
     {
       "id": "fn:middleware.ts::middleware:0",
@@ -456,7 +550,14 @@
       "showOnApp": false,
       "group": null,
       "doc": null,
-      "symbol": "middleware"
+      "symbol": "middleware",
+      "code": {
+        "line": 1,
+        "endLine": 3,
+        "exported": true,
+        "serverAction": false,
+        "uses": []
+      }
     }
   ],
   "edges": [
@@ -572,6 +673,12 @@
       "kind": "calls",
       "from": "fn:app/page.tsx::Page:0",
       "to": "fn:lib/greet.ts::greet:0",
+      "label": ""
+    },
+    {
+      "kind": "shows",
+      "from": "fn:app/page.tsx::Page:0",
+      "to": "fn:components/Button.tsx::Button:0",
       "label": ""
     }
   ],

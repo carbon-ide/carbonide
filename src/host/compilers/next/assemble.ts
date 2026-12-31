@@ -1,19 +1,19 @@
-import type { EdgeKind, Graph, GraphEdge, GraphNode, NodeKind } from '../../../shared/graph'
+import type { Graph, GraphEdge, GraphNode, NodeKind, NodeUse } from '../../../shared/graph'
 import { isAsset, isCode, isStyle } from '../../graph/discover'
 import { detachFromSource } from '../../graph/detach'
 import { fileHeaderDoc } from '../../graph/docs'
+import { createLinker } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
+import type { ParsedUse } from '../../graph/uses'
 import { applyNextGroups } from './groups'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
   id: string
-  parent: string
   file: string
   fun: ParsedFn
-  symbol: string
-  doc: string | null
+  symbol: string | null
 }
 
 export function assemble(
@@ -114,11 +114,17 @@ export function assemble(
   }
 
   const resolvedImports = new Map<string, string[]>()
+  /** The file behind the text of each import, by the file that has the import. */
+  const fileBySpec = new Map<string, Map<string, string | null>>()
   for (const file of parsed) {
-    const resolved = file.imports
-      .map((spec) => resolveImport(file.path, spec, aliases, known))
-      .filter((path): path is string => path !== null)
-    resolvedImports.set(file.path, resolved)
+    const bySpec = new Map(
+      file.imports.map((spec) => [spec, resolveImport(file.path, spec, aliases, known)])
+    )
+    fileBySpec.set(file.path, bySpec)
+    resolvedImports.set(
+      file.path,
+      [...bySpec.values()].filter((path) => path !== null)
+    )
   }
 
   for (const file of structuralFiles) {
@@ -169,7 +175,11 @@ export function assemble(
   }
 
   const functions: PlacedFn[] = []
+  /** The ids of the functions of each file, in the order of `ParsedFile.functions`. */
+  const idsByFile = new Map<string, string[]>()
   for (const file of parsed) {
+    const ids: string[] = []
+    idsByFile.set(file.path, ids)
     const seen = new Map<string, number>()
     const classIndex = new Map<string, number>()
     const symbols = listBriefSymbols(file)
@@ -193,7 +203,14 @@ export function assemble(
         showOnApp: false,
         group: null,
         doc: cls.doc,
-        symbol: listed?.symbol ?? cls.name
+        symbol: listed?.symbol ?? cls.name,
+        code: {
+          line: cls.line,
+          endLine: cls.endLine,
+          exported: cls.exported,
+          serverAction: false,
+          uses: []
+        }
       })
       pushEdge({ kind: 'contains', from: `file:${file.path}`, to: id, label: '' })
     }
@@ -203,73 +220,73 @@ export function assemble(
       const idx = seen.get(key) ?? 0
       seen.set(key, idx + 1)
       const id = `fn:${file.path}:${parentName}:${fun.name}:${idx}`
-      const parent = fun.className
-        ? (nodes.get(`class:${file.path}:${fun.className}:0`)?.id ?? `file:${file.path}`)
-        : `file:${file.path}`
-      const listed = symbols[functionSymbol]
-      functionSymbol += 1
-      functions.push({
-        id,
-        parent,
-        file: file.path,
-        fun,
-        symbol: listed?.symbol ?? fun.name,
-        doc: fun.doc
-      })
+      ids.push(id)
+      let symbol: string | null = null
+      if (fun.hasBrief) {
+        symbol = symbols[functionSymbol]?.symbol ?? fun.name
+        functionSymbol += 1
+      }
+      functions.push({ id, file: file.path, fun, symbol })
     }
   }
 
-  for (const placed of functions) {
-    const kind: NodeKind = placed.fun.isMethod ? 'method' : 'function'
+  const link = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
+  const useOf = (file: string, { kind, text, line, target }: ParsedUse): NodeUse => {
+    const found = link(file, target)
+    let to: string | null = null
+    if (found && 'fn' in found) {
+      to = idsByFile.get(found.path)?.[found.fn] ?? null
+    } else if (found && kind === 'shows') {
+      // A class can be shown as a component, but it cannot be called.
+      to = `class:${found.path}:${found.class}:0`
+    }
+    return { kind, text, line, to }
+  }
+
+  const useEdges: GraphEdge[] = []
+  for (const { id, file, fun, symbol } of functions) {
     const badges: string[] = []
-    if (/^[A-Z]/.test(placed.fun.name)) {
+    if (/^[A-Z]/.test(fun.name)) {
       badges.push('component')
     }
+    const around =
+      fun.parent === null
+        ? nodes.get(`class:${file}:${fun.className}:0`)?.id
+        : idsByFile.get(file)?.[fun.parent]
+    const parent = around ?? `file:${file}`
+    const uses = fun.uses
+      .map((use) => useOf(file, use))
+      // Most names that are only mentioned turn out to be values of other files.
+      .filter(({ kind, to }) => kind !== 'passes' || to !== null)
     pushNode({
-      id: placed.id,
-      kind,
+      id,
+      kind: fun.isMethod ? 'method' : 'function',
       role: '',
-      label: placed.fun.name,
-      file: placed.file,
-      snippet: placed.fun.signature,
+      label: fun.name,
+      file,
+      snippet: fun.signature,
       badges,
-      parent: placed.parent,
+      parent,
       showOnApp: false,
       group: null,
-      doc: placed.doc,
-      symbol: placed.symbol
+      doc: fun.doc,
+      symbol,
+      code: {
+        line: fun.line,
+        endLine: fun.endLine,
+        exported: fun.exported,
+        serverAction: fun.serverAction,
+        uses
+      }
     })
-    pushEdge({ kind: 'contains', from: placed.parent, to: placed.id, label: '' })
-  }
-
-  const byName = new Map<string, Array<{ file: string; id: string }>>()
-  for (const placed of functions) {
-    const list = byName.get(placed.fun.name) ?? []
-    list.push({ file: placed.file, id: placed.id })
-    byName.set(placed.fun.name, list)
-  }
-  for (const placed of functions) {
-    for (const call of placed.fun.calls) {
-      const candidates = byName.get(call)
-      if (!candidates) {
-        continue
-      }
-      const sameFile = candidates.filter((item) => item.file === placed.file)
-      let target: string | undefined
-      if (sameFile.length === 1) {
-        target = sameFile[0]?.id
-      } else if (sameFile.length === 0) {
-        const imported = new Set(resolvedImports.get(placed.file) ?? [])
-        const matches = candidates.filter((item) => imported.has(item.file))
-        if (matches.length === 1) {
-          target = matches[0]?.id
-        }
-      }
-      if (target && target !== placed.id) {
-        pushEdge({ kind: 'calls', from: placed.id, to: target, label: '' })
+    pushEdge({ kind: 'contains', from: parent, to: id, label: '' })
+    for (const { kind, to } of uses) {
+      if (to !== null && to !== id) {
+        useEdges.push({ kind, from: id, to, label: '' })
       }
     }
   }
+  useEdges.forEach(pushEdge)
 
   return applyNextGroups(graph)
 }

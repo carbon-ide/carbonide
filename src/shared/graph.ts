@@ -17,7 +17,12 @@ export const NODE_KINDS = [
 
 export type NodeKind = (typeof NODE_KINDS)[number]
 
-export const EDGE_KINDS = ['wraps', 'imports', 'calls', 'styles', 'contains'] as const
+/** `shows` is a component in JSX. `passes` hands a function over without calling it, as in `action={save}`. */
+export const USE_KINDS = ['calls', 'shows', 'passes'] as const
+
+export type UseKind = (typeof USE_KINDS)[number]
+
+export const EDGE_KINDS = ['wraps', 'imports', 'styles', 'contains', ...USE_KINDS] as const
 
 export type EdgeKind = (typeof EDGE_KINDS)[number]
 
@@ -37,7 +42,9 @@ export const ROOT_FEATURE = '(root)'
  * - Symbols: `class:<path>:<name>:<index>`, `fn:<path>:<class>:<name>:<index>`
  *
  * Repeated names in one file are numbered by position, starting at 0. Methods use the
- * class name; free functions use an empty class segment.
+ * class name; free functions use an empty class segment. Functions inside others and functions
+ * that a call such as `memo` wraps are numbered after all others, so they never change an id
+ * that a brief is kept under. They have no brief, so their `symbol` is null.
  *
  * When two files claim the same URL, the first path in sorted inventory order is kept.
  */
@@ -54,6 +61,27 @@ export type GraphNode = {
   group: string | null
   doc: string | null
   symbol: string | null
+  /** Only functions, methods and classes have it. */
+  code?: NodeCode
+}
+
+export type NodeCode = {
+  line: number
+  endLine: number
+  /** Whether other files can import it. A method goes with its class. */
+  exported: boolean
+  serverAction: boolean
+  /** In the order of the code. The functions inside this one have their own. */
+  uses: NodeUse[]
+}
+
+export type NodeUse = {
+  kind: UseKind
+  /** What the code names, such as `restart`, `client.restart` or `Card.Title`. */
+  text: string
+  line: number
+  /** The id of the function or class. Null when the code does not show which one it is, or when it is not in the project. */
+  to: string | null
 }
 
 export type GraphEdge = {
@@ -129,8 +157,42 @@ export function isGraphNode(value: unknown): value is GraphNode {
     typeof node.showOnApp === 'boolean' &&
     (node.group === null || (typeof node.group === 'string' && node.group.length > 0)) &&
     (node.doc === null || typeof node.doc === 'string') &&
-    (node.symbol === null || (typeof node.symbol === 'string' && node.symbol.length > 0))
+    (node.symbol === null || (typeof node.symbol === 'string' && node.symbol.length > 0)) &&
+    (node.code === undefined || (isSymbol(node.kind) && isNodeCode(node.code)))
   )
+}
+
+function isNodeCode(value: unknown): value is NodeCode {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const code = value as NodeCode
+  return (
+    isLine(code.line) &&
+    isLine(code.endLine) &&
+    code.endLine >= code.line &&
+    typeof code.exported === 'boolean' &&
+    typeof code.serverAction === 'boolean' &&
+    Array.isArray(code.uses) &&
+    code.uses.every(isNodeUse)
+  )
+}
+
+function isNodeUse(value: unknown): value is NodeUse {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const use = value as NodeUse
+  return (
+    (USE_KINDS as readonly string[]).includes(use.kind) &&
+    typeof use.text === 'string' &&
+    isLine(use.line) &&
+    (use.to === null || (typeof use.to === 'string' && use.to.length > 0))
+  )
+}
+
+function isLine(value: unknown): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 export function isGraphEdge(value: unknown): value is GraphEdge {

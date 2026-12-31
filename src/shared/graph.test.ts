@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { EMPTY_GRAPH, isGraph, type Graph, type GraphNode } from './graph'
+import { EMPTY_GRAPH, isGraph, type Graph, type GraphNode, type NodeCode } from './graph'
 
 function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'label'>): GraphNode {
   return {
@@ -129,6 +129,45 @@ describe('isGraph', () => {
     delete incomplete[field]
     graph.nodes[0] = incomplete as unknown as GraphNode
     expect(isGraph(graph)).toBe(false)
+  })
+
+  describe('the code of a node', () => {
+    const CODE: NodeCode = {
+      line: 1,
+      endLine: 3,
+      exported: true,
+      serverAction: false,
+      uses: [
+        { kind: 'shows', text: 'Header', line: 2, to: 'fn:Header.tsx::Header:0' },
+        { kind: 'calls', text: 'client.restart', line: 2, to: null }
+      ]
+    }
+    const withCode = (code: unknown, kind: GraphNode['kind'] = 'function'): unknown => ({
+      ...EMPTY_GRAPH,
+      nodes: [{ ...node({ id: 'fn:a.ts::a:0', kind, label: 'a' }), code }]
+    })
+
+    it('is accepted on functions, with known and unknown uses', () => {
+      expect(isGraph(withCode(CODE))).toBe(true)
+      expect(isGraph(withCode(undefined))).toBe(true)
+    })
+
+    it.each([
+      ['no lines', { ...CODE, line: undefined }],
+      ['a line of zero', { ...CODE, line: 0 }],
+      ['an end before its start', { ...CODE, line: 4 }],
+      ['no uses', { ...CODE, uses: undefined }],
+      ['a use of another kind', { ...CODE, uses: [{ ...CODE.uses[0], kind: 'wraps' }] }],
+      ['a use without a line', { ...CODE, uses: [{ kind: 'calls', text: 'a', to: null }] }],
+      ['a use without a target', { ...CODE, uses: [{ kind: 'calls', text: 'a', line: 1 }] }],
+      ['null', null]
+    ])('is rejected with %s', (_name, code) => {
+      expect(isGraph(withCode(code))).toBe(false)
+    })
+
+    it('is rejected on a file', () => {
+      expect(isGraph(withCode(CODE, 'module'))).toBe(false)
+    })
   })
 
   it('rejects group ids the canvas cannot draw', () => {

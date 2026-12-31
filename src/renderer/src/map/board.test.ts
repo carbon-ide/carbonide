@@ -8,7 +8,7 @@ import { buildBoard, nextCard, type Board, type BoardInput, type Card, type Fold
 import { briefOf, briefText, projectFiles, touchedFiles, withChanged } from './files'
 import { MAX_FILE_CARDS, placeOfFiles, scopeOfFile, WHOLE_PROJECT } from './folders'
 import { textOf } from './heads'
-import { largeGraph, link, moduleNode, smallGraph } from './map.fixtures'
+import { fileNode, largeGraph, link, moduleNode, smallGraph } from './map.fixtures'
 
 function board(graph: Graph, change: Partial<BoardInput> = {}, changed: string[] = []): Board {
   return buildBoard({
@@ -50,6 +50,24 @@ describe('the files of a project', () => {
       'shared greet(name) lib/greet.ts',
       'before middleware middleware.ts'
     ])
+  })
+
+  it('keep their head when a function without a symbol name has the name of the file', () => {
+    const graph = smallGraph()
+    graph.nodes.push(
+      fileNode('fn:lib/greet.ts::Greet:0', 'function', 'lib/greet.ts', 'Greet', {
+        parent: 'file:lib/greet.ts',
+        snippet: 'export default memo(() => null)'
+      }),
+      moduleNode('components/Card.tsx'),
+      fileNode('fn:components/Card.tsx::Card:0', 'function', 'components/Card.tsx', 'Card', {
+        parent: 'file:components/Card.tsx',
+        snippet: 'Card = memo((props) => null)'
+      })
+    )
+    const { files } = projectFiles(graph)
+    expect(textOf(files.get('lib/greet.ts')!.head)).toBe('greet(name)')
+    expect(files.get('components/Card.tsx')?.head).toEqual([{ text: 'Card', tone: 'plain' }])
   })
 
   it('are all there for the example project, also with what they use', () => {

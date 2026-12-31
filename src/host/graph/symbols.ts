@@ -16,7 +16,11 @@ export function methodSymbol(className: string, name: string): string {
   return `${className}.${name}`
 }
 
-/** Symbols in the same order the graph creates class nodes, then function and method nodes. */
+/**
+ * Symbols in the same order the graph creates class nodes, then function and method nodes. Wrapped functions and
+ * functions inside others are left out: the agents' script refuses their names, and their code is already part of the
+ * brief of the file or of the function around them.
+ */
 export function listBriefSymbols(parsed: ParsedFile): BriefSymbol[] {
   const counts = new Map<string, number>()
   const symbols: BriefSymbol[] = []
@@ -24,7 +28,9 @@ export function listBriefSymbols(parsed: ParsedFile): BriefSymbol[] {
     symbols.push(classSymbol(cls, counts))
   }
   for (const fun of parsed.functions) {
-    symbols.push(functionSymbol(fun, counts))
+    if (fun.hasBrief) {
+      symbols.push(functionSymbol(fun, counts))
+    }
   }
   return symbols
 }
