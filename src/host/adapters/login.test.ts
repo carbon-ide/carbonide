@@ -130,6 +130,13 @@ describe('detectVendorLogin', () => {
     })
   })
 
+  it('waits for a program that starts slowly', async () => {
+    const run = vi.fn<CommandRunner>(async (_command, _args, { timeoutMs }) =>
+      timeoutMs < 10_000 ? result({ timedOut: true, code: null }) : result({ stdout: '{"loggedIn":false}' })
+    )
+    await expect(detectVendorLogin('claude', { env: {}, run })).resolves.toMatchObject({ state: 'missing' })
+  })
+
   it('reports a failed status probe as unavailable instead of a missing login', async () => {
     const run = vi.fn<CommandRunner>(async () => result({ timedOut: true, code: null }))
     await expect(detectVendorLogin('claude', { env: {}, run })).resolves.toEqual({

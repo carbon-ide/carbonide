@@ -9,7 +9,8 @@ import {
 import { taskkill } from '../process-tree'
 import type { CommandResult, CommandRunner } from './types'
 
-const STATUS_TIMEOUT_MS = 4000
+/** A program that was just added can need several seconds for its first start. It stays below the limit of the host. */
+const STATUS_TIMEOUT_MS = 15_000
 
 const VENDOR_STATUS: Record<VendorProvider, { command: string; args: string[] }> = {
   claude: { command: 'claude', args: ['auth', 'status'] },
