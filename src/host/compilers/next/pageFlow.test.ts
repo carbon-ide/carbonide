@@ -645,15 +645,18 @@ describe('a redirect of the config', () => {
   })
 
   const everywhere = '{ source: "/((?!closed).*)", destination: "/closed", permanent: false }'
+  const withBody = (body: string): string => `export default { async redirects() { ${body} } }`
   it.each([
-    ['a spread', `return [...(process.env.CLOSED === "1" ? [${everywhere}] : [])]`],
-    ['another list', `if (process.env.OPEN) return []; return [${everywhere}]`],
-    ['another entry', `return [process.env.OPEN ? { source: "/x", destination: "/closed" } : ${everywhere}]`]
-  ])('moves nobody for sure when %s can leave it out', (_name, body) => {
+    ['a spread', withBody(`return [...(process.env.CLOSED === "1" ? [${everywhere}] : [])]`)],
+    ['another list', withBody(`if (process.env.OPEN) return []; return [${everywhere}]`)],
+    ['another entry', withBody(`return [process.env.OPEN ? { source: "/x", destination: "/closed" } : ${everywhere}]`)],
+    ['another config', `export default (phase) => (phase === "dev" ? {} : { async redirects() { return [${everywhere}] } })`],
+    ['another function', `export default { redirects: process.env.CLOSED ? async () => [${everywhere}] : async () => [] }`]
+  ])('moves nobody for sure when %s can leave it out', (_name, config) => {
     const graph = graphOf({
       ...pages('closed', 'bikes'),
       'app/page.tsx': linking('/missing'),
-      'next.config.ts': [`export default { async redirects() { ${body} } }`]
+      'next.config.ts': [config]
     })
     expect(new Set(redirectsOf(graph))).toEqual(new Set(['config:next.config.ts -> /closed']))
     expect(distancesOf(graph)).toEqual(['0 /'])
