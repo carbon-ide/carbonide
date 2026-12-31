@@ -408,6 +408,41 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual(Array(gaps).fill('middleware:proxy.ts proxy.ts:3'))
   })
 
+  it('may send visitors away after a condition inside a path check lets some of them go on', () => {
+    const graph = proxy([
+      'if (request.nextUrl.pathname.startsWith("/bikes")) { if (request.nextUrl.searchParams.has("token")) return NextResponse.next() }',
+      noSession
+    ])
+    expect(areasOf(graph)).toEqual([
+      'null needed -> /login: / /riders at proxy.ts:4',
+      'bikes may -> /login: /bikes /bikes/[id] at proxy.ts:4'
+    ])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it.each([
+    ['a nested condition', 'if (isOpen()) { if (request.headers.has("a")) return NextResponse.next() }'],
+    ['the other part of a condition', 'if (isOpen()) { if (isNew()) return NextResponse.next() } else { throw new Error() }'],
+    ['a loop', 'for (const name of NAMES) { if (request.headers.has(name)) return NextResponse.next() }'],
+    ['a switch', 'switch (request.method) { case "POST": return NextResponse.next() }'],
+    ['a try', 'try { if (await isOpen()) return NextResponse.next() } catch {}']
+  ])('may send visitors away after %s lets some of them go on', (_name, body) => {
+    const graph = proxy([body, noSession])
+    expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:4'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it.each([
+    ['a nested condition', 'if (isOpen()) { if (isPublic(request.nextUrl.pathname)) return NextResponse.next() }'],
+    ['a loop', 'for (const path of PUBLIC) { if (request.nextUrl.pathname === path) return NextResponse.next() }'],
+    ['a switch', 'switch (request.nextUrl.pathname) { case "/riders": return NextResponse.next() }'],
+    ['a try', 'try { if (isPublic(request.nextUrl.pathname)) return NextResponse.next() } catch {}']
+  ])('count for no page after a path check in %s that cannot be read, and it is listed', (_name, body) => {
+    const graph = proxy([body, noSession])
+    expect(areasOf(graph)).toEqual([])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
+  })
+
   it('do not take an address that is made from the request for a path check', () => {
     const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
     expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])

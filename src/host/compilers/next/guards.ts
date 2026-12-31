@@ -262,18 +262,68 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     return from && call && ts.isCallExpression(call) && isAnswer(call, from.env) ? { call, env: from.env } : null
   }
 
-  /** What is known after an `if` that ends the code in one of its cases. */
+  /** What is known after a statement that ends the code in some cases. */
   function guardsAfter(statement: ts.Statement | undefined, env: Env): Guard[] {
-    if (!statement || !ts.isIfStatement(statement) || truthOf(reader.evaluate(statement.expression, env)) !== null) {
+    if (!statement || ts.isVariableStatement(statement) || ts.isExpressionStatement(statement)) {
       return []
     }
-    const { expression, thenStatement, elseStatement } = statement
-    const then = endOf(thenStatement, env)
-    const other = endOf(elseStatement, env)
-    if (then) {
-      return other ? [] : [...guardsOf(expression, false, env, then !== 'back'), ...guardsAfter(elseStatement, env)]
+    if (ts.isBlock(statement)) {
+      return statement.statements.flatMap((inner) => guardsAfter(inner, env))
     }
-    return other ? guardsOf(expression, true, env, other !== 'back') : []
+    if (ts.isIfStatement(statement)) {
+      const { expression, thenStatement, elseStatement } = statement
+      const truth = truthOf(reader.evaluate(expression, env))
+      if (truth !== null) {
+        return guardsAfter(truth ? thenStatement : elseStatement, env)
+      }
+      const then = endOf(thenStatement, env)
+      const other = endOf(elseStatement, env)
+      if (then && other) {
+        return []
+      }
+      if (then) {
+        return [...guardsOf(expression, false, env, then !== 'back'), ...guardsAfter(elseStatement, env)]
+      }
+      if (other) {
+        return [...guardsOf(expression, true, env, other !== 'back'), ...guardsAfter(thenStatement, env)]
+      }
+    }
+    // The code does not show clearly which visitors went back, as in a loop.
+    const isClear = endOf(statement, env) !== null || !canGoBack(statement, env)
+    return isClear ? [] : [{ ...UNCLEAR, unreadPath: () => unreadPathIn(statement, env) }]
+  }
+
+  function canGoBack(statement: ts.Statement, env: Env): boolean {
+    const found = new Set<End>()
+    collectEnds(statement, env, 0, found)
+    return found.has('back')
+  }
+
+  /** The check of the open address that decides whether a statement goes back, when it cannot be read. */
+  function unreadPathIn(statement: ts.Statement | undefined, env: Env): ts.Node | null {
+    if (!statement || ts.isReturnStatement(statement) || !canGoBack(statement, env)) {
+      return null
+    }
+    if (ts.isBlock(statement)) {
+      for (const inner of statement.statements) {
+        const node = unreadPathIn(inner, env)
+        if (node) {
+          return node
+        }
+      }
+      return null
+    }
+    if (ts.isIfStatement(statement)) {
+      const { expression, thenStatement, elseStatement } = statement
+      const truth = truthOf(reader.evaluate(expression, env))
+      if (truth !== null) {
+        return unreadPathIn(truth ? thenStatement : elseStatement, env)
+      }
+      return checksPath(expression, env)
+        ? expression
+        : (unreadPathIn(thenStatement, env) ?? unreadPathIn(elseStatement, env))
+    }
+    return checksPath(statement, env) ? statement : null
   }
 
   /** What an answer sends visitors to. The code often changes the path of the open address first. */
