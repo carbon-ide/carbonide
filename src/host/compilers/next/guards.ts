@@ -22,6 +22,16 @@ export const UNCLEAR: Guard = { reading: null, isSentAway: false, unreadPath: ()
 /** Calls that end the code around them, so what follows is only for the others. */
 const ENDS = /^next\/navigation#(redirect|permanentRedirect|notFound|unauthorized|forbidden)$/
 
+/**
+ * How code ends the code around it. What is `thrown`, as by `redirect`, also ends the code that called it. What is
+ * `answered`, as with `NextResponse.redirect`, sends the visitor away only when the caller gives it back too. After
+ * `back`, the visitor stays.
+ */
+type End = 'thrown' | 'answered' | 'back'
+
+/** Code that can end in several ways does only what all of them do. */
+const WEAKEST_FIRST: readonly End[] = ['back', 'answered', 'thrown']
+
 // After some visitors are sent away, the code is for everyone who is left, unless that says who is signed in.
 const counts = ({ reading, isSentAway }: Guard): boolean => reading !== 'ready' && !(isSentAway && reading === null)
 
@@ -107,58 +117,82 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     })
   }
 
-  /** How a statement always ends the code around it: by sending the visitor away, by going back, or not at all. */
-  function endOf(statement: ts.Statement | undefined, env: Env, depth = 0): 'away' | 'back' | null {
-    if (!statement) {
-      return null
-    }
-    if (ts.isBlock(statement)) {
-      for (const inner of statement.statements) {
-        const end = endOf(inner, env, depth)
-        if (end) {
-          return end
-        }
-      }
-      return null
-    }
-    if (ts.isThrowStatement(statement)) {
-      return 'away'
-    }
-    if (ts.isReturnStatement(statement)) {
-      return statement.expression && isSending(statement.expression, env, depth) ? 'away' : 'back'
-    }
-    if (ts.isExpressionStatement(statement)) {
-      return isEnding(statement.expression, env, depth) ? 'away' : null
-    }
-    if (ts.isIfStatement(statement)) {
-      const then = endOf(statement.thenStatement, env, depth)
-      const other = endOf(statement.elseStatement, env, depth)
-      return then && other ? (then === other ? then : 'back') : null
-    }
-    return null
+  /** How a statement always ends the code around it. Null when the code after it can run. */
+  function endOf(statement: ts.Statement | undefined, env: Env, depth = 0): End | null {
+    const found = new Set<End>()
+    return collectEnds(statement, env, depth, found) ? (WEAKEST_FIRST.find((end) => found.has(end)) ?? null) : null
   }
 
-  /** A call of `redirect`, or of a function that always ends with one. */
-  function isEnding(expression: ts.Expression, env: Env, depth: number): boolean {
+  /** Collects the ways in which a statement can end the code. True when the code after it is never reached. */
+  function collectEnds(statement: ts.Statement | undefined, env: Env, depth: number, found: Set<End>): boolean {
+    if (!statement) {
+      return false
+    }
+    if (ts.isBlock(statement)) {
+      return statement.statements.some((inner) => collectEnds(inner, env, depth, found))
+    }
+    if (ts.isThrowStatement(statement)) {
+      found.add('thrown')
+      return true
+    }
+    if (ts.isReturnStatement(statement)) {
+      found.add(endOfReturn(statement.expression, env, depth))
+      return true
+    }
+    if (ts.isExpressionStatement(statement)) {
+      // An answer that a call gives back is lost here, so only what is thrown ends the code.
+      const isThrown = endOfCall(statement.expression, env, depth) === 'thrown'
+      if (isThrown) {
+        found.add('thrown')
+      }
+      return isThrown
+    }
+    if (ts.isIfStatement(statement)) {
+      const truth = truthOf(reader.evaluate(statement.expression, env))
+      const then = truth !== false && collectEnds(statement.thenStatement, env, depth, found)
+      const other = truth !== true && collectEnds(statement.elseStatement, env, depth, found)
+      return (then || truth === false) && (other || truth === true)
+    }
+    if (!ts.isFunctionDeclaration(statement)) {
+      contains(statement, (node) => {
+        if (ts.isReturnStatement(node)) {
+          found.add(endOfReturn(node.expression, env, depth))
+        }
+        return false
+      })
+    }
+    return false
+  }
+
+  /** How a call of `redirect`, or of a function of the project, always ends. */
+  function endOfCall(expression: ts.Expression, env: Env, depth: number): End | null {
     const outer = unwrap(expression)
     const call = ts.isAwaitExpression(outer) ? unwrap(outer.expression) : outer
     if (!ts.isCallExpression(call) || depth >= MAX_SELF) {
-      return false
+      return null
     }
     const callee = reader.evaluate(call.expression, env)
     if (callee.is === 'package') {
-      return ENDS.test(callee.name)
+      return ENDS.test(callee.name) ? 'thrown' : null
     }
-    const body = callee.is === 'function' ? callee.node.body : undefined
-    return callee.is === 'function' && !!body && ts.isBlock(body) && endOf(body, reader.callOf(callee, null), depth + 1) === 'away'
+    if (callee.is !== 'function' || !callee.node.body) {
+      return null
+    }
+    const { body } = callee.node
+    const inner = reader.callOf(callee, null)
+    return ts.isBlock(body) ? endOf(body, inner, depth + 1) : endOfReturn(body as ts.Expression, inner, depth + 1)
   }
 
-  function isSending(expression: ts.Expression, env: Env, depth: number): boolean {
-    const value = unwrap(expression)
-    if (ts.isObjectLiteralExpression(value)) {
-      return dataFunctions.has(env.node) && value.properties.some((item) => item.name?.getText() === 'redirect')
+  function endOfReturn(expression: ts.Expression | undefined, env: Env, depth: number): End {
+    const value = expression && unwrap(expression)
+    if (!value) {
+      return 'back'
     }
-    return (ts.isCallExpression(value) && isAnswer(value, env)) || isEnding(value, env, depth)
+    if (ts.isObjectLiteralExpression(value)) {
+      const isSent = dataFunctions.has(env.node) && value.properties.some((item) => item.name?.getText() === 'redirect')
+      return isSent ? 'answered' : 'back'
+    }
+    return ts.isCallExpression(value) && isAnswer(value, env) ? 'answered' : (endOfCall(value, env, depth) ?? 'back')
   }
 
   /** `NextResponse.redirect(…)` */
@@ -182,9 +216,9 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     const then = endOf(thenStatement, env)
     const other = endOf(elseStatement, env)
     if (then) {
-      return other ? [] : [...guardsOf(expression, false, env, then === 'away'), ...guardsAfter(elseStatement, env)]
+      return other ? [] : [...guardsOf(expression, false, env, then !== 'back'), ...guardsAfter(elseStatement, env)]
     }
-    return other ? guardsOf(expression, true, env, other === 'away') : []
+    return other ? guardsOf(expression, true, env, other !== 'back') : []
   }
 
   /** What an answer sends visitors to. The code often changes the path of the open address first. */

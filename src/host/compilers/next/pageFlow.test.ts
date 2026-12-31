@@ -142,6 +142,29 @@ describe('the sign-in rule', () => {
     expect(areasOf(graph)).toEqual(['(app) may -> /login: /bikes at lib/session.ts:2'])
   })
 
+  it.each([
+    ['always redirects', 'function leave() { redirect("/login") }', true],
+    ['is an arrow with only a redirect', 'const leave = () => redirect("/login")', true],
+    ['can go back before', 'function leave() { if (isGuest()) return; redirect("/login") }', false],
+    ['can go back from a block before', 'function leave() { try { return load() } catch {} redirect("/login") }', false],
+    ['only makes an answer', 'function leave() { return NextResponse.redirect(new URL("/login", base)) }', false]
+  ])('knows who is left after a function that %s', (_name, leave, isLeft) => {
+    const graph = graphOf({
+      ...pages('login', 'start', '(app)/bikes'),
+      'app/(app)/layout.tsx': [
+        REDIRECT,
+        ANSWER,
+        leave,
+        'export default async function Layout({ children }) {',
+        '  const user = await getUser()',
+        '  if (!user) leave()',
+        '  redirect("/start")',
+        '}'
+      ]
+    })
+    expect(redirectsOf(graph).at(-1)).toBe(`layout:app/(app)/layout.tsx -> /start${isLeft ? ' signed-in' : ''}`)
+  })
+
   it('reads a component that sends visitors away after the page is shown', () => {
     const guard = [
       "import { useEffect } from 'react'",
