@@ -1,6 +1,8 @@
-import type { Stats } from 'node:fs'
+import { existsSync, type Stats } from 'node:fs'
+import { join } from 'node:path'
 import { watch, type FSWatcher } from 'chokidar'
-import { WATCH_DEBOUNCE_MS, isSkippedWatchPath } from './project'
+import { ignoredFolders } from './graph/ignored'
+import { WATCH_DEBOUNCE_MS, isBriefsWatchPath, isSkippedWatchPath, projectRelativePath } from './project'
 
 /** How long after its start the watcher can still report files that were there before. */
 const START_MS = 60_000
@@ -27,10 +29,25 @@ export function watchProject(
   let timer: ReturnType<typeof setTimeout> | null = null
   let settled = false
   let failed = false
+  let isIgnored = ignoredFolders(root)
+
+  // The map leaves out the folders that git ignores, so a build that writes into one must not read the project again.
+  // The rules are read each time, because a folder or a rule can be new.
+  const withoutIgnored = (paths: string[]): string[] => {
+    if (paths.every((path) => isBriefsWatchPath(root, path))) {
+      return paths
+    }
+    const wasIgnored = isIgnored
+    isIgnored = ignoredFolders(root)
+    // Git does not list a folder that is gone, so for that one the last answer counts.
+    const isLeftOut = (folder: string): boolean =>
+      isIgnored(folder) || (wasIgnored(folder) && !existsSync(join(root, folder)))
+    return paths.filter((path) => isBriefsWatchPath(root, path) || !foldersOf(root, path).some(isLeftOut))
+  }
 
   const flush = (): void => {
     timer = null
-    const paths = [...pending]
+    const paths = withoutIgnored([...pending])
     pending.clear()
     if (paths.length > 0) {
       onChange(paths)
@@ -106,4 +123,10 @@ export function watchProject(
       await watcher.close()
     }
   }
+}
+
+/** Each folder above a file, from the project root down, without the root. */
+function foldersOf(root: string, filePath: string): string[] {
+  const segments = (projectRelativePath(root, filePath) ?? '').split('/')
+  return segments.slice(1).map((_, index) => segments.slice(0, index + 1).join('/'))
 }
