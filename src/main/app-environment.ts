@@ -8,6 +8,8 @@ const SHELL_TIMEOUT_MS = 5000
 const MARK = '__CARBONIDE_PATH__'
 /** They read `.bashrc` and `.zshrc`, where many people set up their programs, only when they are interactive. */
 const SHELL_ARGS = ['-i', '-l', '-c']
+/** `tcsh` takes `-l` only alone. It reads `.tcshrc` or `.cshrc` without it. */
+const CSH_ARGS = ['-i', '-c']
 
 /** What the start script of an AppImage puts folders of the AppImage into. */
 const APPIMAGE_LISTS = ['PATH', 'LD_LIBRARY_PATH', 'XDG_DATA_DIRS', 'GSETTINGS_SCHEMA_DIR']
@@ -42,6 +44,13 @@ export function joinPaths(fromShell: string, current: string): string {
   return [...new Set(folders.filter((folder) => isAbsolute(folder)))].join(delimiter)
 }
 
+/** Prints with what is built into the shell, because its PATH may lead to no other program. */
+function probeArgs({ names }: Shell): string[] {
+  return names.some((name) => /^(?:bsd-|t)?csh$/.test(name))
+    ? [...CSH_ARGS, `echo ${MARK}; echo "$PATH"; echo ${MARK}`]
+    : [...SHELL_ARGS, `printf '%s\\n' ${MARK} "$PATH" ${MARK}`]
+}
+
 /** Asks the shell of the person for its PATH. Null when it does not answer in time. */
 export function readShellPath(
   env: NodeJS.ProcessEnv,
@@ -52,38 +61,44 @@ export function readShellPath(
     return Promise.resolve(null)
   }
   const { file } = found.shell
+  const args = probeArgs(found.shell)
   return new Promise((resolve) => {
     // Its own process group, so it cannot take over a terminal that Carbonide was started from.
-    const child = spawn(file, [...SHELL_ARGS, `echo ${MARK}; printenv PATH; echo ${MARK}`], {
+    const child = spawn(file, args, {
       env,
       detached: true,
       stdio: ['ignore', 'pipe', 'ignore']
     })
     let output = ''
-    const finish = (): void => {
-      clearTimeout(timer)
+    const answer = (): void => {
       child.stdout.destroy()
-      const path = output.split(MARK)[1]?.trim()
-      resolve(output.split(MARK).length > 2 && path ? path : null)
+      const [, path = '', after] = output.split(MARK)
+      // Only the line breaks around it go, because the name of a folder can end with a space.
+      resolve((after !== undefined && path.replace(/^\n|\n$/g, '')) || null)
     }
+    const ended = (): void => {
+      clearTimeout(timer)
+      answer()
+    }
+    // It also ends a shell that has answered but hangs in its logout files.
     const timer = setTimeout(() => {
       try {
         process.kill(-child.pid!, 'SIGKILL')
       } catch {
         // It has ended just now.
       }
-      finish()
+      answer()
     }, timeoutMs)
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (text: string) => {
       output += text
       // A program that the files of the shell left in the background can keep the output open.
       if (output.split(MARK).length > 2) {
-        finish()
+        answer()
       }
     })
-    child.on('error', finish)
-    child.on('close', finish)
+    child.on('error', ended)
+    child.on('close', ended)
   })
 }
 

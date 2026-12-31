@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -61,6 +61,49 @@ describe.skipIf(process.platform === 'win32')('the PATH of the shell', () => {
     const startedAt = Date.now()
     expect(await readShellPath({ PATH: '/usr/bin:/bin' }, { shell })).toBe('/usr/bin:/bin')
     expect(Date.now() - startedAt).toBeLessThan(4000)
+  })
+
+  it('is found when it leads to no system programs', async () => {
+    const shell = shellWith('export PATH=/home/me/tools')
+    expect(await readShellPath({ PATH: '/usr/bin:/bin' }, { shell })).toBe('/home/me/tools')
+  })
+
+  it('keeps spaces and backslashes in the names of folders', async () => {
+    const path = '/usr/bin:/home/me/a\\new:/home/me/Tools '
+    const shell = shellWith(`export PATH='${path}'`)
+    expect(await readShellPath({ PATH: '/usr/bin:/bin' }, { shell })).toBe(path)
+  })
+
+  it('ends a shell that hangs after its answer', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'carbonide-shell-'))
+    folders.push(folder)
+    const pidFile = join(folder, 'pid')
+    const shell = shellWith(`echo $$ > '${pidFile}'\ntrap 'sleep 30' EXIT`)
+    const startedAt = Date.now()
+    expect(await readShellPath({ PATH: '/usr/bin:/bin' }, { shell, timeoutMs: 1500 })).toBe('/usr/bin:/bin')
+    expect(Date.now() - startedAt).toBeLessThan(1400)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 4000 })
+  })
+
+  it('starts tcsh without the login flag, which it takes only alone', async () => {
+    const folder = mkdtempSync(join(tmpdir(), 'carbonide-shell-'))
+    folders.push(folder)
+    const file = join(folder, 'tcsh')
+    writeFileSync(file, '#!/bin/sh\n[ "$1 $2" = "-i -c" ] || exit 1\neval "$3"\n')
+    chmodSync(file, 0o755)
+    const shell = { file, args: [], names: ['tcsh'] }
+    expect(await readShellPath({ PATH: '/usr/bin:/bin' }, { shell })).toBe('/usr/bin:/bin')
+  })
+
+  // macOS has it. Most Linux computers do not.
+  it.skipIf(!existsSync('/bin/tcsh'))('is read from a real tcsh', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'carbonide-shell-'))
+    folders.push(home)
+    writeFileSync(join(home, '.tcshrc'), 'setenv PATH "/home/me/tools:/home/me/Tools "\n')
+    const shell = { file: '/bin/tcsh', args: [], names: ['tcsh'] }
+    expect(await readShellPath({ HOME: home, PATH: '/usr/bin:/bin' }, { shell })).toBe('/home/me/tools:/home/me/Tools ')
   })
 
   it('is given up when the shell hangs, fails or does not exist', async () => {
