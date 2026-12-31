@@ -238,7 +238,7 @@ function Agents({ api, agents }: { api: AgentsApi | undefined; agents: AgentList
                 <AgentButton
                   {...{ api, provider, state, adapter, loading, refresh }}
                   instead={
-                    hasFiles && ready.some((entry) => entry === adapter) ? (
+                    hasFiles && !state?.work && ready.some((entry) => entry === adapter) ? (
                       <span className="start-state start-state--connected">Connected</span>
                     ) : undefined
                   }

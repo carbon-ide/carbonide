@@ -374,7 +374,8 @@ export function AgentSettings({
           const props = propsOf(provider)
           const { state, adapter } = props
           const name = AGENT_NAMES[provider]
-          const connected = state?.state === 'ready' && adapter !== undefined && readyVendors([adapter]).length > 0
+          // A repair keeps the agent connected, but its download has to stay in reach.
+          const connected = state?.state === 'ready' && !state.work && adapter !== undefined && readyVendors([adapter]).length > 0
           const added = state?.source === 'added' && !state.work
           return (
             <li key={provider} className="setting__row">

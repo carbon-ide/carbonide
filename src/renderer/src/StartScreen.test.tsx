@@ -528,6 +528,11 @@ describe('the agents', () => {
     expect(await screen.findByText('Claude Code is ready.')).toBeInTheDocument()
     await user.click(button('Done'))
     expect(rows()[0]).toBe('Claude CodeConnected')
+    // A repair from the settings.
+    publish('claude', { work: { step: 'download', percent: 10 } })
+    expect(rows()[0]).toBe('Claude CodeAdding 10%')
+    publish('claude', { work: null })
+    expect(rows()[0]).toBe('Claude CodeConnected')
   })
 
   it('say when they could not be checked', async () => {

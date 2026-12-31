@@ -177,6 +177,19 @@ describe('the settings', () => {
   })
 })
 
+it('the settings keep the download of a repair in reach when its dialog is hidden', async () => {
+  const { api, publish, user } = setup('settings', { claude: ADDED }, { claude: 'ready' })
+  await user.click(await screen.findByRole('button', { name: 'Repair Claude Code' }))
+  publish('claude', { work: { step: 'download', percent: 10 } })
+  await user.click(button('Hide'))
+  expect(screen.queryByText('Connected')).not.toBeInTheDocument()
+  await user.click(button('Show the download of Claude Code'))
+  await user.click(button('Cancel the download'))
+  expect(api.cancel).toHaveBeenCalledExactlyOnceWith('claude')
+  publish('claude', { work: null })
+  expect(screen.getByText('Connected')).toBeInTheDocument()
+})
+
 describe('the views that list the agents', () => {
   it('all ask again after a sign-in in one of them', async () => {
     const { user, refreshed } = setup('button', { claude: ADDED }, { claude: 'missing' })
