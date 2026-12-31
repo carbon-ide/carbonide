@@ -275,6 +275,29 @@ describe('the page of an address', () => {
     expect(graph.linkGaps?.withoutLink).toEqual(['route:/bikes'])
   })
 
+  it('is the page itself when an address is only a query', () => {
+    const links = [
+      '<Link href="?state=broken">Text</Link>',
+      '<Link href={`?state=${id}`}>Template</Link>',
+      '<Link href={{ query: { state: "broken" } }}>Object</Link>',
+      '<a href="?state=broken">Plain</a>',
+      '<Link href="#top">Part</Link>',
+      '<Link href={{ hash: "top" }}>Part object</Link>'
+    ]
+    const graph = graphOf({
+      'app/bikes/page.tsx': [LINK, 'export default function Page({ id }) { return <>', ...links, '</> }'],
+      'app/layout.tsx': [LINK, 'export default function Layout() { return <Link href="?menu=open">Menu</Link> }']
+    })
+    expect(linksOf(graph)).toEqual([
+      '/bikes -> /bikes "Text"',
+      '/bikes -> /bikes "Template"',
+      '/bikes -> /bikes "Object"',
+      '/bikes -> /bikes "Plain"'
+    ])
+    expect(unreadable(graph)).toEqual([])
+    expect(noPage(graph)).toEqual([])
+  })
+
   it('counts a fixed basePath, which only a plain a names', () => {
     const jsx = ['<Link href="/bikes">Link</Link>', '<a href="/depot/login">With</a>', '<a href="/login">Without</a>']
     const graph = graphOfPage(jsx, { 'next.config.ts': ["const basePath = '/depot'", 'export default { basePath }'] })

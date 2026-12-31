@@ -101,7 +101,10 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       names.map((name) => reader.exported(file, name)),
       (link, address) => {
         const { label, ...code } = link
-        const found: Destination = address ? match(address, link.kind === 'a') : { to: 'unreadable' }
+        const matched: Destination = address ? match(address, link.kind === 'a') : { to: 'unreadable' }
+        // A layout does not know which page is open, so a link that only changes the query stays without a page there.
+        const found: Destination =
+          matched.to === 'same-page' && kind === 'route' ? { to: 'page', id, hasQuery: true } : matched
         const open: OpenLink = { from: id, label, ...code }
         if (found.to === 'page') {
           // Without a query, a link to the page that has it changes nothing.
@@ -785,11 +788,11 @@ function addressOfObject({ props, isOpen }: ObjectValue): Address[] | null {
     return []
   }
   const pathname = props.get('pathname')
+  const hasQuery = props.has('query') || props.has('search')
   if (!pathname) {
     // Only the query or the part after `#` changes, on the same page.
-    return isOpen ? null : []
+    return isOpen ? null : hasQuery ? [{ parts: ['?'], at: null }] : []
   }
-  const hasQuery = props.has('query') || props.has('search')
   const addresses = addressesOf(pathname)
   return addresses && addresses.map(({ parts, at }) => ({ parts: hasQuery ? [...parts, '?'] : parts, at }))
 }

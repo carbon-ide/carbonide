@@ -4,6 +4,8 @@ import type { Structural } from './routes'
 /** Where an address leads. `unreadable` is an address that can lead to several pages, or that is not known enough. */
 export type Destination =
   | { to: 'page'; id: string; hasQuery: boolean }
+  /** Only the query changes, on the page that is open. */
+  | { to: 'same-page' }
   | { to: 'no-page'; address: string }
   /** Another website, a file, an API route or a part of the same page. */
   | { to: 'elsewhere' }
@@ -44,7 +46,10 @@ export function createMatcher(
     if (first === null) {
       return UNREADABLE
     }
-    if (/^([a-z][a-z\d+.-]*:|[/\\]{2}|#|\?)/i.test(first)) {
+    if (first.startsWith('?')) {
+      return { to: 'same-page' }
+    }
+    if (/^([a-z][a-z\d+.-]*:|[/\\]{2}|#)/i.test(first)) {
       return ELSEWHERE
     }
     // What `edit` or `../edit` opens depends on the address that is open.
