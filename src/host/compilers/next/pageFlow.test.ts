@@ -245,6 +245,17 @@ describe('a sign-in area', () => {
     })
     expect(redirectsOf(graph)).toEqual(['/bikes -> /login signed-out'])
   })
+
+  it('is not needed for a redirect of the pages folder that an arrow gives back for everyone', () => {
+    const graph = graphOf({
+      'pages/login.tsx': [],
+      'pages/bikes.tsx': [
+        'export const getServerSideProps = async () => ({ redirect: { destination: "/login", permanent: false } })',
+        'export default function Page() { return null }'
+      ]
+    })
+    expect(redirectsOf(graph)).toEqual(['/bikes -> /login'])
+  })
 })
 
 describe('middleware and proxy', () => {
@@ -331,6 +342,19 @@ describe('middleware and proxy', () => {
     )
     expect(areasOf(graph)).toEqual([])
     expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
+  })
+
+  const answer = 'const response = NextResponse.redirect(new URL("/login", request.url))'
+  it.each([
+    ['is given back', `${answer}; if (!request.cookies.has("session")) return response`, ['null needed']],
+    ['is changed before', `${answer}; response.cookies.delete("a"); if (!request.cookies.has("session")) return response`, ['null needed']],
+    ['is one of two answers', `${answer}; return request.cookies.has("session") ? NextResponse.next() : response`, ['null needed']],
+    ['goes into a call', `${answer}; const last = withHeaders(response); return last`, ['null may']],
+    ['is never used', `${answer}; return NextResponse.next()`, []]
+  ])('count where an answer in a constant %s', (_name, body, kinds) => {
+    const graph = proxy([body])
+    expect(areasOf(graph)).toEqual(kinds.map((kind) => `${kind} -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3`))
+    expect(unreadable(graph)).toEqual([])
   })
 
   it('do not take an address that is made from the request for a path check', () => {

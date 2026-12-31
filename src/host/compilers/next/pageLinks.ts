@@ -381,7 +381,7 @@ function readOrigin(
   leads: ReadonlySet<ts.Node> | null = null
 ): void {
   const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
-  const { guardsOf, guardsAfter, isAnswer, targetOfAnswer } = createGuards(reader, dataFunctions)
+  const { guardsOf, guardsAfter, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
   /** The conditions around the code that is being read. */
   let guards: readonly Guard[] = []
   let inSidebar = false
@@ -447,6 +447,9 @@ function readOrigin(
         walk(body, env, context)
       } else {
         walkResult(body as ts.Expression, env, context)
+        if (dataFunctions.has(fn.node)) {
+          walkData(body as ts.Expression, env, context)
+        }
       }
       inside.pop()
     }
@@ -532,7 +535,9 @@ function readOrigin(
       return
     }
     if (ts.isVariableDeclaration(node)) {
-      if (node.initializer) {
+      const isAnswerInName = ts.isIdentifier(node.name) && answerIn(node.name, env) !== null
+      // An answer sends nobody away before it is given back, and never when nothing uses it.
+      if (node.initializer && !(isAnswerInName && isOnlyGivenBack(node))) {
         walkStored(node.initializer, env, context)
       }
       return
@@ -569,6 +574,12 @@ function readOrigin(
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
       if (ts.isPropertyAccessExpression(node)) {
         walk(node.expression, env, context)
+      } else if (isGivenBack(node)) {
+        const answer = answerIn(node, env)
+        if (answer) {
+          addLink('redirect', NO_LABEL, targetOfAnswer(answer.call, answer.env), answer.call, answer.env, context)
+          return
+        }
       }
       walkFileJsx(reader.evaluate(node, env), context)
       return
@@ -1160,6 +1171,34 @@ function isResult(element: ts.Node, fn: ts.Node): boolean {
     around = around.parent
   }
   return around === fn
+}
+
+/** Whether a name stands in what a `return` gives back, but not only for one of its properties. */
+function isGivenBack(name: ts.Identifier): boolean {
+  if (ts.isPropertyAccessExpression(name.parent)) {
+    return false
+  }
+  let node: ts.Node = name
+  while (!ts.isStatement(node) && !ts.isFunctionLike(node) && !ts.isSourceFile(node)) {
+    node = node.parent
+  }
+  return ts.isReturnStatement(node)
+}
+
+/**
+ * Whether the code only gives back what a constant has, or changes it, as in `response.cookies.delete('session')`. False
+ * when it goes somewhere else, such as into a call, because the code does not show what happens to it there.
+ */
+function isOnlyGivenBack(declaration: ts.VariableDeclaration): boolean {
+  const { name } = declaration
+  const scope = declaration.parent.parent.parent
+  const isOtherUse = (node: ts.Node): boolean =>
+    ts.isIdentifier(node) &&
+    node !== name &&
+    node.text === name.getText() &&
+    !ts.isPropertyAccessExpression(node.parent) &&
+    !isGivenBack(node)
+  return !contains(scope, isOtherUse, true)
 }
 
 /** Whether a redirect only ends an action early, as in `if (!user) redirect('/login')` before anything is saved. */

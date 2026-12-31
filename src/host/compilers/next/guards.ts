@@ -228,7 +228,8 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       const isSent = dataFunctions.has(env.node) && value.properties.some((item) => item.name?.getText() === 'redirect')
       return isSent ? 'answered' : 'back'
     }
-    return ts.isCallExpression(value) && isAnswer(value, env) ? 'answered' : (endOfCall(value, env, depth) ?? 'back')
+    const isAnswered = ts.isIdentifier(value) ? answerIn(value, env) !== null : ts.isCallExpression(value) && isAnswer(value, env)
+    return isAnswered ? 'answered' : (endOfCall(value, env, depth) ?? 'back')
   }
 
   /** `NextResponse.redirect(…)` */
@@ -241,6 +242,13 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     return from.is === 'package'
       ? from.name === 'next/server#NextResponse'
       : ts.isIdentifier(callee.expression) && callee.expression.text === 'Response'
+  }
+
+  /** The answer in a constant, as in `const response = NextResponse.redirect(url)`. */
+  function answerIn(name: ts.Identifier, env: Env): { call: ts.CallExpression; env: Env } | null {
+    const from = reader.initializerOf(name, env)
+    const call = from?.key === null ? unwrap(from.node) : null
+    return from && call && ts.isCallExpression(call) && isAnswer(call, from.env) ? { call, env: from.env } : null
   }
 
   /** What is known after an `if` that ends the code in one of its cases. */
@@ -345,5 +353,5 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       : target
   }
 
-  return { guardsOf, guardsAfter, isAnswer, targetOfAnswer }
+  return { guardsOf, guardsAfter, isAnswer, answerIn, targetOfAnswer }
 }
