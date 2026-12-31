@@ -5,18 +5,18 @@ import { useState } from 'react'
 
 export function ShiftNote() {
   const [text, setText] = useState('')
-  const [saved, setSaved] = useState(false)
+  const [savedText, setSavedText] = useState<string | null>(null)
 
   async function save() {
     const response = await fetch('/api/shift-notes', { method: 'POST', body: JSON.stringify({ text }) })
-    setSaved(response.ok)
+    if (response.ok) setSavedText(text)
   }
 
   return (
     <section>
-      <textarea aria-label="Note" value={text} onChange={(event) => { setText(event.target.value); setSaved(false) }} />
+      <textarea aria-label="Note" value={text} onChange={(event) => setText(event.target.value)} />
       <button onClick={save}>Save note</button>
-      {saved ? <p>Saved</p> : null}
+      {savedText === text ?<p>Saved</p> : null}
     </section>
   )
 }
