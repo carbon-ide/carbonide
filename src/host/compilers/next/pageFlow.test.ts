@@ -82,7 +82,14 @@ describe('the sign-in rule', () => {
     ['a cookie', 'if (!(await cookies()).get("depot-session")) redirect("/login")'],
     ['an answer that is still loading', 'const { user, isLoading } = useUser(); if (!isLoading && !user) redirect("/login")'],
     ['what is left after the others go on', 'const user = await getUser(); if (user) return children; redirect("/login")'],
-    ['the else of a present user', 'const user = await getUser(); if (user) { log() } else { redirect("/login") }']
+    ['the else of a present user', 'const user = await getUser(); if (user) { log() } else { redirect("/login") }'],
+    // Each `.user` once led back to the whole call, which took minutes.
+    [
+      'a user that is made from many parts of an answer',
+      `const data = await load(); const user = toUser({ ${['role', 'plan', 'theme', 'locale', 'avatar', 'team', 'color', 'size']
+        .map((part) => `${part}: data.user.${part}`)
+        .join(', ')} }); if (!user) redirect("/login")`
+    ]
   ])('is clear for %s', (_name, body) => {
     const graph = withLayout([body])
     expect(areasOf(graph)).toEqual(['(app) needed -> /login: /bikes at app/(app)/layout.tsx:3'])

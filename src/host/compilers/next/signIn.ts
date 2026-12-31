@@ -178,13 +178,18 @@ export function createSignInRule(reader: Reader) {
     return isFound || node.arguments.some((item) => looksUp(item, env, steps))
   }
 
-  function looksUp(argument: ts.Node, env: Env, steps: number): boolean {
+  /** Each piece of code is read once. Reading it for every name that leads to it can take minutes. */
+  function looksUp(argument: ts.Node, env: Env, steps: number, seen = new Set<ts.Node>()): boolean {
+    if (seen.has(argument)) {
+      return false
+    }
+    seen.add(argument)
     return contains(argument, (inner) => {
       if (!ts.isIdentifier(inner)) {
         return false
       }
-      const found = steps < MAX_STEPS ? reader.initializerOf(inner, env) : null
-      return LOOKS_UP.test(inner.text) || (found !== null && looksUp(found.node, found.env, steps + 1))
+      const found = steps < MAX_STEPS && !isPropertyName(inner) ? reader.initializerOf(inner, env) : null
+      return LOOKS_UP.test(inner.text) || (found !== null && looksUp(found.node, found.env, steps + 1, seen))
     })
   }
 
@@ -247,6 +252,12 @@ function agreed(readings: readonly Reading[]): Reading {
 function nameOf(expression: ts.Expression): string | null {
   const node = ts.isCallExpression(expression) ? unwrap(expression.expression) : expression
   return ts.isIdentifier(node) ? node.text : ts.isPropertyAccessExpression(node) ? node.name.text : null
+}
+
+/** Whether a name is only the one of a property, as in `data.user` or `{ user: … }`, so no variable is meant. */
+function isPropertyName(name: ts.Identifier): boolean {
+  const { parent } = name
+  return (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) && parent.name === name
 }
 
 function withoutAwait(expression: ts.Expression): ts.Expression {
