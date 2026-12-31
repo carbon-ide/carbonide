@@ -116,8 +116,11 @@ export function createSignInRule(reader: Reader) {
       const found = reader.initializerOf(node, env)
       const named = stateOfName(node.text)
       if (named) {
+        // `const [user] = await load()` is an entry of a list, like `rows[0]`. The answers of `Promise.all` are not.
+        const isEntry =
+          found?.key === '' && ts.isAwaitExpression(unwrap(found.node)) && nameOf(withoutAwait(found.node)) !== 'all'
         // Without the steps, `const user = session; const session = user` would never end.
-        return found && isOther(found.node, found.env, steps + 1) ? null : named
+        return isEntry || (found && isOther(found.node, found.env, steps + 1)) ? null : named
       }
       const answer = found?.key ? stateOf(found.node, found.env, steps + 1) : null
       // `const { data, error } = await getUser()`
