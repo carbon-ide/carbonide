@@ -1,0 +1,408 @@
+import { describe, expect, it } from 'vitest'
+import { isGraph, type Graph } from '../../../shared/graph'
+import { assemble } from './assemble'
+
+const TSCONFIG = JSON.stringify({ compilerOptions: { paths: { '@/*': ['./*'] } } })
+const LINK = "import Link from 'next/link'"
+const REDIRECT = "import { redirect } from 'next/navigation'"
+const ANSWER = "import { NextResponse } from 'next/server'"
+
+/** The graph of files that are given as lines of code. An empty list is a page without links. */
+function graphOf(files: Record<string, string[]>): Graph {
+  const sources = Object.entries(files).map(([path, lines]): [string, string] => [
+    path,
+    lines.length > 0 ? lines.join('\n') : 'export default function Page() { return null }'
+  ])
+  const graph = assemble(Object.keys(files), sources, TSCONFIG)
+  expect(isGraph(graph)).toBe(true)
+  return graph
+}
+
+function pages(...dirs: string[]): Record<string, string[]> {
+  return Object.fromEntries(dirs.map((dir) => [dir ? `app/${dir}/page.tsx` : 'app/page.tsx', []]))
+}
+
+/** A page or layout with links. */
+const linking = (...to: string[]): string[] => [
+  LINK,
+  `export default function Part({ children }) { return <>${to.map((href) => `<Link href="${href}">Go</Link>`).join('')}{children}</> }`
+]
+
+const short = (id: string): string => id.replace(/^route:/, '')
+
+/** Each area as `(name) needed -> /login: pages at file:line`. */
+const areasOf = (graph: Graph): string[] =>
+  (graph.pageFlow?.areas ?? []).map(
+    ({ name, signInNeeded, to, pages: inside, checks }) =>
+      `${name} ${signInNeeded ? 'needed' : 'may'} -> ${short(to)}: ${inside.map(short).join(' ')} at ${checks
+        .map(({ file, line }) => `${file}:${line}`)
+        .join(' ')}`
+  )
+const menusOf = (graph: Graph): string[] =>
+  (graph.pageFlow?.menus ?? []).map(({ layout, name, pages: to }) => `${layout} ${name}: ${to.map(short).join(' ')}`)
+const distancesOf = (graph: Graph): string[] =>
+  (graph.pageFlow?.distances ?? []).map(({ clicks, path }) => `${clicks} ${path.map(short).join(' > ')}`)
+/** Each automatic redirect with who it is for. */
+const redirectsOf = (graph: Graph): string[] =>
+  graph.edges.flatMap(({ from, to, link }) =>
+    link?.automatic ? [`${short(from)} -> ${short(to)}${link.condition ? ` ${link.condition}` : ''}`] : []
+  )
+const unreadable = (graph: Graph): string[] =>
+  (graph.linkGaps?.unreadable ?? []).map(({ from, file, line }) => `${from} ${file}:${line}`)
+
+/** What a layout with this code does with the page `/bikes`. */
+function withLayout(body: string[], files: Record<string, string[]> = {}, top: string[] = []): Graph {
+  return graphOf({
+    ...pages('', 'login', '(app)/bikes'),
+    'app/(app)/layout.tsx': [
+      REDIRECT,
+      ...top,
+      'export default async function Layout({ children, params }) {',
+      ...body,
+      '  return children',
+      '}'
+    ],
+    ...files
+  })
+}
+
+describe('the sign-in rule', () => {
+  it.each([
+    ['a user', 'const user = await getUser(); if (!user) redirect("/login")'],
+    ['a session by another name', 'const me = await getSession(); if (!me) redirect("/login")'],
+    ['the user of a session', 'const session = await auth(); if (!session?.user) redirect("/login")'],
+    ['a session or its user', 'const session = await auth(); if (!session || !session.user) redirect("/login")'],
+    ['an answer with data', 'const { data, error } = await api.auth.getUser(); if (error || !data?.user) redirect("/login")'],
+    ['a user id', 'const { userId } = await auth(); if (!userId) redirect("/login")'],
+    ['a comparison with null', 'const user = await getUser(); if (user === null) redirect("/login")'],
+    ['a name for being signed in', 'const { isSignedIn } = await auth(); if (!isSignedIn) redirect("/login")'],
+    ['a constant with the condition', 'const isAllowed = Boolean(await getUser()); if (!isAllowed) redirect("/login")'],
+    ['a status', 'const { status } = useSession(); if (status === "unauthenticated") redirect("/login")'],
+    ['a cookie', 'if (!(await cookies()).get("depot-session")) redirect("/login")'],
+    ['an answer that is still loading', 'const { user, isLoading } = useUser(); if (!isLoading && !user) redirect("/login")'],
+    ['what is left after the others go on', 'const user = await getUser(); if (user) return children; redirect("/login")'],
+    ['the else of a present user', 'const user = await getUser(); if (user) { log() } else { redirect("/login") }']
+  ])('is clear for %s', (_name, body) => {
+    const graph = withLayout([body])
+    expect(areasOf(graph)).toEqual(['(app) needed -> /login: /bikes at app/(app)/layout.tsx:3'])
+    expect(redirectsOf(graph)).toEqual(['layout:app/(app)/layout.tsx -> /login signed-out'])
+  })
+
+  it.each([
+    ['no condition', 'redirect("/login")'],
+    ['another condition', 'if (!(await isOpen())) redirect("/login")'],
+    ['a right of the user', 'const user = await getUser(); if (!user.isAdmin) redirect("/login")'],
+    ['a missing user or right', 'const user = await getUser(); if (!user || !user.isAdmin) redirect("/login")'],
+    ['a missing user in some cases', 'const user = await getUser(); if (!user && isClosed) redirect("/login")'],
+    ['a present user', 'const user = await getUser(); if (user) redirect("/login")'],
+    ['some other user', 'const { id } = await params; const user = await getUser(id); if (!user) redirect("/login")'],
+    ['a user from the database', 'const user = await db.user.findFirst(); if (!user) redirect("/login")'],
+    ['the user of something else', 'const post = await getPost(); if (!post.user) redirect("/login")'],
+    ['another cookie', 'if (!(await cookies()).get("theme")) redirect("/login")'],
+    ['a name that only has user in it', 'const userCount = await count(); if (!userCount) redirect("/login")'],
+    ['pages that can be left out before', 'if (await isPublic()) return children; const user = await getUser(); if (!user) redirect("/login")'],
+    ['an error that is caught', 'try { await load() } catch { redirect("/login") }']
+  ])('is unclear for %s', (_name, body) => {
+    const graph = withLayout([body])
+    expect(areasOf(graph)).toEqual(['(app) may -> /login: /bikes at app/(app)/layout.tsx:3'])
+    expect(redirectsOf(graph).filter((text) => text.endsWith('signed-out'))).toEqual([])
+  })
+
+  it('follows a check through another function, to the line of its redirect', () => {
+    const graph = withLayout(
+      ['  await requireStaff()'],
+      {
+        'lib/session.ts': [
+          REDIRECT,
+          'export async function requireStaff() {',
+          '  const user = await getUser()',
+          '  if (!user) {',
+          '    redirect("/login")',
+          '  }',
+          '  return user',
+          '}'
+        ]
+      },
+      ["import { requireStaff } from '@/lib/session'"]
+    )
+    expect(areasOf(graph)).toEqual(['(app) needed -> /login: /bikes at lib/session.ts:5'])
+  })
+
+  it('does not trust the name of a function whose code checks something else', () => {
+    const graph = withLayout(
+      ['  await requireUser()'],
+      { 'lib/session.ts': [REDIRECT, 'export async function requireUser() { if (await isClosed()) redirect("/login") }'] },
+      ["import { requireUser } from '@/lib/session'"]
+    )
+    expect(areasOf(graph)).toEqual(['(app) may -> /login: /bikes at lib/session.ts:2'])
+  })
+
+  it('reads a component that sends visitors away after the page is shown', () => {
+    const guard = [
+      "import { useEffect } from 'react'",
+      "import { useRouter } from 'next/navigation'",
+      'export function Guard({ children }) {',
+      '  const router = useRouter()',
+      '  const { user, loading } = useAuth()',
+      '  useEffect(() => { if (loading) return; if (!user) router.replace("/login") }, [user])',
+      '  return children',
+      '}'
+    ]
+    const graph = graphOf({
+      ...pages('login', '(app)/bikes'),
+      'components/Guard.tsx': guard,
+      'app/(app)/layout.tsx': [
+        "import { Guard } from '@/components/Guard'",
+        'export default function Layout({ children }) { return <Guard>{children}</Guard> }'
+      ]
+    })
+    expect(areasOf(graph)).toEqual(['(app) needed -> /login: /bikes at components/Guard.tsx:6'])
+  })
+})
+
+describe('a sign-in area', () => {
+  const check = 'const user = await getUser(); if (!user) redirect("/login")'
+  const layout = (...body: string[]): string[] => [REDIRECT, 'export default async function Layout({ children }) {', ...body, 'return children }']
+
+  it('is not made by a sign-out button of the layout', () => {
+    const graph = withLayout([
+      '  async function leave() { "use server"; await clear(); redirect("/login") }',
+      '  return <form action={leave}><button>Sign out</button>{children}</form>'
+    ])
+    expect(areasOf(graph)).toEqual([])
+    // Someone has to click first, so it is one click away.
+    expect(distancesOf(graph)).toEqual(['0 /'])
+  })
+
+  it('goes on in nested layouts, and two groups stay apart', () => {
+    const graph = graphOf({
+      ...pages('', 'login', 'start', '(app)/bikes', '(app)/bikes/new', '(office)/reports'),
+      'app/(app)/layout.tsx': layout(check),
+      'app/(app)/bikes/new/layout.tsx': layout(check, 'if (!user.ready) redirect("/start")'),
+      'app/(office)/layout.tsx': layout(check)
+    })
+    expect(areasOf(graph)).toEqual([
+      '(app) needed -> /login: /bikes /bikes/new at app/(app)/layout.tsx:3 app/(app)/bikes/new/layout.tsx:3',
+      '(office) needed -> /login: /reports at app/(office)/layout.tsx:3',
+      'new may -> /start: /bikes/new at app/(app)/bikes/new/layout.tsx:4'
+    ])
+  })
+
+  it('has no name when its pages share no folder, and leaves out the page where visitors are sent', () => {
+    const graph = graphOf({ ...pages('bikes', 'login', 'riders'), 'app/layout.tsx': layout(check) })
+    expect(areasOf(graph)).toEqual(['null needed -> /login: /bikes /riders at app/layout.tsx:3'])
+  })
+
+  it('can be in the pages folder', () => {
+    const graph = graphOf({
+      'pages/index.tsx': [],
+      'pages/login.tsx': [],
+      'pages/bikes.tsx': [
+        'export async function getServerSideProps({ req }) {',
+        '  const session = await getServerSession(req)',
+        '  if (!session) return { redirect: { destination: "/login", permanent: false } }',
+        '  return { props: {} }',
+        '}',
+        'export default function Page() { return null }'
+      ]
+    })
+    expect(redirectsOf(graph)).toEqual(['/bikes -> /login signed-out'])
+  })
+})
+
+describe('middleware and proxy', () => {
+  const all = pages('', 'login', 'bikes', 'bikes/[id]', 'riders')
+  const proxy = (body: string[], config: string[] = []): Graph =>
+    graphOf({ ...all, 'proxy.ts': [ANSWER, 'export function proxy(request) {', ...body, '}', ...config] })
+  const toLogin = 'return NextResponse.redirect(new URL("/login", request.url))'
+  const noSession = `if (!request.cookies.has("session")) ${toLogin}`
+
+  it.each([
+    ['a path with everything below it', '"/bikes/:path*"', '/bikes /bikes/[id]'],
+    ['a list', '["/bikes", "/riders"]', '/bikes /riders'],
+    ['a path without a part', '"/bikes/:id"', '/bikes/[id]'],
+    ['everything but some paths', '["/((?!login|_next/static|.*\\\\.png$).+)"]', '/bikes /bikes/[id] /riders'],
+    ['an entry that leaves out prefetches', '[{ source: "/riders", missing: [{ type: "header", key: "next-router-prefetch" }] }]', '/riders']
+  ])('count for the pages of a matcher with %s', (_name, matcher, covered) => {
+    const graph = proxy([noSession], [`export const config = { matcher: ${matcher} }`])
+    expect(areasOf(graph)).toHaveLength(1)
+    expect(areasOf(graph)[0]).toContain(`needed -> /login: ${covered} at proxy.ts:3`)
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it.each([
+    ['a value from outside', 'process.env.PATHS'],
+    ['a pattern that is not valid', '"/bikes/("'],
+    ['a pattern that could take very long', '"/((a+)+)"']
+  ])('count for no page when the matcher has %s, and it is listed', (_name, matcher) => {
+    const graph = proxy([noSession], ['export const config = {', `  matcher: ${matcher}`, '}'])
+    expect(areasOf(graph)).toEqual([])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:6'])
+  })
+
+  it('count for no page when an entry of the matcher has a condition', () => {
+    const graph = proxy([noSession], ['export const config = { matcher: [{ source: "/bikes", has: [{ type: "query", key: "a" }] }] }'])
+    expect(areasOf(graph)).toEqual([])
+  })
+
+  it.each([
+    ['a start', 'if (!request.nextUrl.pathname.startsWith("/bikes")) return NextResponse.next()', '/bikes /bikes/[id]'],
+    ['a list', 'const { pathname } = request.nextUrl; if (["/", "/login"].includes(pathname)) return NextResponse.next()', '/bikes /bikes/[id] /riders'],
+    ['a list of starts', 'if (["/login", "/riders"].some((path) => request.nextUrl.pathname.startsWith(path))) return', '/ /bikes /bikes/[id]'],
+    ['a pattern', 'if (!/^\\/riders/.test(request.nextUrl.pathname)) return', '/riders']
+  ])('count for the pages of a path check with %s', (_name, check, covered) => {
+    const graph = proxy([`${check}`, noSession])
+    expect(areasOf(graph)[0]).toContain(`needed -> /login: ${covered} at proxy.ts:4`)
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it('count for no page when a path check cannot be read, and it is listed', () => {
+    const graph = proxy(['if (isPublic(request.nextUrl.pathname)) return', noSession])
+    expect(areasOf(graph)).toEqual([])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
+  })
+
+  it('are read with a changed address, one condition for all, and a function around them', () => {
+    const graph = graphOf({
+      ...all,
+      'middleware.ts': [
+        ANSWER,
+        "import { auth } from '@/auth'",
+        'export default auth(async (request) => {',
+        '  const { data: { user } } = await client.auth.getUser()',
+        '  if (!user && !request.nextUrl.pathname.startsWith("/login")) {',
+        '    const url = request.nextUrl.clone()',
+        '    url.pathname = "/login"',
+        '    return NextResponse.redirect(url)',
+        '  }',
+        '})'
+      ]
+    })
+    expect(areasOf(graph)).toEqual(['null needed -> /login: / /bikes /bikes/[id] /riders at middleware.ts:8'])
+    expect(redirectsOf(graph)).toEqual(['middleware:middleware.ts -> /login signed-out'])
+  })
+
+  it('may send visitors away when their check is unclear', () => {
+    const graph = proxy([`if (isBlocked(request)) ${toLogin}`], ['export const config = { matcher: "/riders" }'])
+    expect(areasOf(graph)).toEqual(['riders may -> /login: /riders at proxy.ts:3'])
+  })
+})
+
+describe('the menu of a layout', () => {
+  const nav = '<Link href="/bikes">Bikes</Link><Link href="/riders">Riders</Link>'
+  const withMenu = (jsx: string, top: string[] = [], files: Record<string, string[]> = {}): Graph =>
+    graphOf({
+      ...pages('', 'bikes', 'riders'),
+      'app/layout.tsx': [LINK, ...top, `export default function Layout({ children }) { return <body>${jsx}{children}</body> }`],
+      ...files
+    })
+
+  it.each([
+    ['the component', '<AppSidebar />', [`function AppSidebar() { return <nav>${nav}</nav> }`]],
+    ['the accessible name', `<nav aria-label="Sidebar">${nav}</nav>`, []],
+    ['the element', `<aside>${nav}</aside>`, []],
+    ['a component of a package', `<Sidebar>${nav}</Sidebar>`, ["import { Sidebar } from 'some-ui'"]]
+  ])('is a sidebar by %s', (_name, jsx, top) => {
+    expect(menusOf(withMenu(jsx, top))).toEqual(['layout:app/layout.tsx sidebar: /bikes /riders'])
+  })
+
+  it('is a sidebar by the file', () => {
+    const files = { 'components/side-bar.tsx': [LINK, `export function Nav() { return <nav>${nav}</nav> }`] }
+    expect(menusOf(withMenu('<Nav />', ["import { Nav } from '@/components/side-bar'"], files))).toEqual([
+      'layout:app/layout.tsx sidebar: /bikes /riders'
+    ])
+  })
+
+  it.each([
+    ['a plain nav', `<nav>${nav}</nav>`],
+    ['a part of a sidebar kit that stands around the page', `<SidebarProvider><SidebarInset>${nav}</SidebarInset></SidebarProvider>`]
+  ])('is only a menu in %s', (_name, jsx) => {
+    const top = ["import { SidebarInset, SidebarProvider } from 'some-ui'"]
+    expect(menusOf(withMenu(jsx, top))).toEqual(['layout:app/layout.tsx menu in the layout: /bikes /riders'])
+  })
+
+  it('can be several, also nested, and is missing without links', () => {
+    const graph = graphOf({
+      ...pages('', 'bikes', 'bikes/new', 'riders'),
+      'app/layout.tsx': linking('/bikes', '/riders'),
+      'app/bikes/layout.tsx': [LINK, 'export default function Layout() { return <aside><Link href="/bikes/new">New</Link></aside> }'],
+      'app/riders/layout.tsx': linking()
+    })
+    expect(menusOf(graph).sort()).toEqual([
+      'layout:app/bikes/layout.tsx sidebar: /bikes/new',
+      'layout:app/layout.tsx menu in the layout: /bikes /riders'
+    ])
+    expect(distancesOf(graph)).toEqual(['0 /', '1 / > /bikes', '1 / > /riders', '2 / > /bikes > /bikes/new'])
+  })
+})
+
+describe('the redirects of the config', () => {
+  it('are automatic, also for links to an address without a page', () => {
+    const graph = graphOf({
+      ...pages('bikes', 'bikes/[id]', 'old'),
+      'app/page.tsx': linking('/cycles', '/old'),
+      'next.config.ts': [
+        'export default {',
+        '  async redirects() {',
+        '    return [',
+        '      { source: "/cycles", destination: "/bikes", permanent: true },',
+        '      { source: "/old", destination: "/bikes/1", permanent: true },',
+        '      { source: process.env.OLD, destination: "/bikes", permanent: true }',
+        '    ]',
+        '  }',
+        '}'
+      ]
+    })
+    expect(redirectsOf(graph)).toEqual(['config:next.config.ts -> /bikes', 'config:next.config.ts -> /bikes/[id]'])
+    expect(unreadable(graph)).toEqual(['config:next.config.ts next.config.ts:6'])
+    expect(graph.linkGaps?.noPage).toEqual([])
+    expect(distancesOf(graph)).toEqual(['0 /', '1 / > /bikes', '1 / > /old > /bikes/[id]', '1 / > /old'])
+  })
+})
+
+describe('the distance of a page', () => {
+  it('comes to an end in a circle, and is missing without a path', () => {
+    const graph = graphOf({
+      ...pages('alone', 'island'),
+      'app/page.tsx': linking('/a'),
+      'app/a/page.tsx': linking('/b'),
+      'app/b/page.tsx': linking('/a', '/'),
+      'app/alone/page.tsx': linking('/island'),
+      'app/island/page.tsx': linking('/alone')
+    })
+    expect(distancesOf(graph)).toEqual(['0 /', '1 / > /a', '2 / > /a > /b'])
+    expect(menusOf(graph)).toEqual([])
+  })
+
+  it('starts at the links of the outermost layout without a start page', () => {
+    const graph = graphOf({
+      ...pages('riders'),
+      'app/layout.tsx': linking('/bikes'),
+      'app/bikes/page.tsx': linking('/bikes/new'),
+      'app/bikes/layout.tsx': linking('/riders'),
+      'app/bikes/new/page.tsx': []
+    })
+    expect(distancesOf(graph)).toEqual(['0 /bikes', '1 /bikes > /bikes/new', '1 /bikes > /riders'])
+  })
+
+  it('is missing everywhere without a start', () => {
+    expect(distancesOf(graphOf({ ...pages('riders'), 'app/bikes/page.tsx': linking('/riders') }))).toEqual([])
+  })
+
+  it('takes the same one of two equally short paths, whatever the order of the code', () => {
+    const files = (first: string, second: string): Record<string, string[]> => ({
+      'app/page.tsx': linking(first, second),
+      [`app${first}/page.tsx`]: linking('/z'),
+      [`app${second}/page.tsx`]: linking('/z'),
+      'app/z/page.tsx': []
+    })
+    const last = (graph: Graph): string | undefined => distancesOf(graph).at(-1)
+    expect(last(graphOf(files('/b', '/a')))).toBe('2 / > /a > /z')
+    expect(last(graphOf(files('/a', '/b')))).toBe('2 / > /a > /z')
+  })
+
+  it('is the same each time', () => {
+    const read = (): string => JSON.stringify(withLayout(['const user = await getUser(); if (!user) redirect("/login")']))
+    expect(read()).toBe(read())
+  })
+})
