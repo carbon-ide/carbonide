@@ -1,0 +1,884 @@
+import * as ts from 'typescript'
+import {
+  PART_GROUPS,
+  type GraphNode,
+  type PageParts,
+  type PagePart,
+  type PartConnection
+} from '../../../shared/graph'
+import { detachFromSource } from '../../graph/detach'
+import type { Linker } from '../../graph/links'
+import { isCode } from '../../graph/discover'
+import { isComponentName, unwrap } from '../../graph/uses'
+import {
+  contains,
+  createReader,
+  functionsIn,
+  given,
+  KEEPS_FUNCTIONS,
+  MAX_SELF,
+  optionsOf,
+  truthOf,
+  type Env,
+  type FunctionValue,
+  type NameSource,
+  type Value
+} from '../../graph/values'
+import type { PagePartsSource } from '../types'
+import { createRouteMatcher } from './addresses'
+import { placeOf, type Place } from './config'
+import { createElements, isHandler, nameOfFunction, NO_LABEL, type JsxTag, type Label } from './elements'
+import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
+import {
+  createOutside,
+  isResultUsed,
+  joinReach,
+  namesOf,
+  reachesOut,
+  rootOf,
+  waitOf,
+  type CallNode,
+  type Reach
+} from './outside'
+import { placeKey, type HeldLink } from './pageLinks'
+import { groupOf, isBuildingBlock, isListed, isShownInstead, type FunctionFacts, type RunTime } from './partRules'
+import type { Structural } from './routes'
+
+export type PagePartsInput = {
+  structural: readonly Structural[]
+  nodes: readonly GraphNode[]
+  sources: ReadonlyMap<string, string>
+  linker: Linker
+  resolveFile: (from: string, spec: string) => string | null
+  /** The id of each function by the place where it starts, see `placeKey`. */
+  idByPlace: ReadonlyMap<string, string>
+  /** The links of each page. */
+  held: ReadonlyMap<string, readonly HeldLink[]>
+  basePath: string
+}
+
+/** How the code that is being read comes to run. */
+type Run = {
+  when: RunTime
+  label: Label
+  /** The attribute that the function was given to, for one without a name. */
+  attribute: string
+  /** Set when a component of the project got the function and never showed when it runs it. */
+  isLost: boolean
+}
+
+type Shown = {
+  id: string
+  node: GraphNode | null
+  name: string
+  file: string
+  line: number
+  code: ts.Node
+  isDirect: boolean
+  isBlock: boolean
+  actsItself: boolean
+  /** The components that show it. */
+  shownBy: Set<string>
+}
+
+/** A function that can be a part. */
+type Candidate = Omit<FunctionFacts, 'runs'> & {
+  id: string
+  node: GraphNode | null
+  name: string
+  file: string
+  line: number
+  runs: Array<{ when: RunTime; isUsed: boolean }>
+}
+
+/** A component that is being read, with the place where it is shown. */
+type Level = { shown: Shown; at: Place }
+
+/** What a page has before the other pages are known. */
+type ReadPage = Extract<PageParts, { isRead: true }>
+
+const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false }
+/** Hooks that run what they get at once. */
+const RUNS_NOW = new Set(['react#useMemo', 'react#useState', 'react#useReducer'])
+const RUNS_LATER = new Set(['react#useEffect', 'react#useLayoutEffect', 'react#useInsertionEffect', 'next/server#after'])
+/** After so many calls for one page, functions are read without what they get. */
+const MAX_CALLS = 2000
+
+/**
+ * Reads what the pages are made of. `partRules.ts` decides what is a part and in which group it is. This only follows the
+ * code: from the component of a page through the components that it shows and the functions that they run.
+ *
+ * All pages are read before the first answer, because a part names the other pages that have it. Afterwards only the
+ * results are kept, not the source text.
+ */
+export function createPageParts(input: PagePartsInput): PagePartsSource {
+  const pages = new Map<string, Structural>()
+  for (const item of input.structural) {
+    if (item.kind === 'route' && !pages.has(item.id)) {
+      pages.set(item.id, item)
+    }
+  }
+  const results = new Map<string, PageParts>()
+  const waiting = [...pages.values()].reverse()
+  let read: ((page: Structural) => PageParts) | null = null
+  let source: PagePartsInput | null = input
+
+  function readNext(): boolean {
+    const page = waiting.pop()
+    if (page && source) {
+      read ??= createPageReader(source)
+      results.set(page.id, detachFromSource(read(page)))
+    }
+    if (waiting.length > 0) {
+      return true
+    }
+    if (source) {
+      source = null
+      read = null
+      nameOtherPages(results)
+    }
+    return false
+  }
+
+  return { readNext, of: (page) => (source ? null : (results.get(page) ?? null)) }
+}
+
+function nameOtherPages(results: ReadonlyMap<string, PageParts>): void {
+  const pagesByPart = new Map<string, string[]>()
+  for (const result of results.values()) {
+    for (const { id } of result.isRead ? result.parts : []) {
+      pagesByPart.set(id, [...(pagesByPart.get(id) ?? []), result.page])
+    }
+  }
+  for (const result of results.values()) {
+    for (const part of result.isRead ? result.parts : []) {
+      part.alsoOn = (pagesByPart.get(part.id) ?? []).filter((page) => page !== result.page)
+    }
+  }
+}
+
+function createPageReader(input: PagePartsInput): (page: Structural) => PageParts {
+  const { structural, idByPlace, held } = input
+  const reader = createReader(input.sources, input.linker, input.resolveFile)
+  const nodes = new Map(input.nodes.map((node) => [node.id, node]))
+  const nodeOf = (fn: FunctionValue): GraphNode | null => nodes.get(idByPlace.get(placeKey(fn.node)) ?? '') ?? null
+  const isServerAction = (fn: FunctionValue): boolean => nodeOf(fn)?.code?.serverAction === true
+  const routeOf = createRouteMatcher(structural, input.basePath)
+  const outside = createOutside(reader, routeOf, isServerAction)
+  const labels = new Map(structural.map(({ id, label }) => [id, label]))
+  const routeFiles = new Map(structural.flatMap(({ kind, id, file }) => (kind === 'endpoint' ? [[id, file]] : [])))
+  const elements = createElements(reader)
+
+  return (page) => {
+    if (/^(src\/)?pages\//.test(page.file)) {
+      return { page: page.id, isRead: false, reason: 'pages folder' }
+    }
+    if (!isCode(page.file)) {
+      return { page: page.id, isRead: false, reason: 'no code' }
+    }
+    const { shown, candidates, connections, owned, helpers } = readPage(page.file)
+    const listed = new Set([...shown.values()].filter(isListed).map(({ id }) => id))
+    const groups = new Map([...candidates.values()].map((item) => [item.id, groupOf(item)]))
+    const parts: PagePart[] = []
+    for (const { id, node, name, file, line } of candidates.values()) {
+      const verdict = groups.get(id)
+      if (verdict) {
+        parts.push({ id, node: node?.id ?? null, name, file, line, alsoOn: [], ...verdict })
+      }
+    }
+    for (const { id, node, name, file, line } of shown.values()) {
+      if (listed.has(id)) {
+        parts.push({ id, node: node?.id ?? null, name, file, line, alsoOn: [], group: 'shows' })
+      }
+    }
+    for (const { kind, id, file } of structural) {
+      if (kind === 'convention' && isShownInstead(file, page.file)) {
+        const name = file.slice(file.lastIndexOf('/') + 1)
+        const [fn] = functionsIn(reader.exported(file, 'default'))
+        const line = fn && fn.env.path === file ? (nodeOf(fn)?.code?.line ?? placeOf(fn.node).line) : 1
+        parts.push({ id, node: id, name, file, line, alsoOn: [], group: 'shown instead' })
+      }
+    }
+    const order = (group: string): number => [...PART_GROUPS, 'unclear'].indexOf(group)
+    parts.sort((left, right) => order(left.group) - order(right.group))
+
+    const ids = new Set(parts.map(({ id }) => id))
+    return {
+      page: page.id,
+      isRead: true,
+      parts,
+      connections: [
+        ...connections.filter(({ from, to }) => ids.has(from) && ids.has(to)),
+        ...linksOf(held.get(page.id) ?? [], { shown, ids, owned })
+      ],
+      smaller: {
+        components: [...shown.values()].filter(({ id }) => !listed.has(id)).length,
+        functions: [...helpers].filter((id) => !ids.has(id)).length
+      }
+    } satisfies ReadPage
+  }
+
+  /** Which part has each link. A link in the code of the page itself has none. */
+  function linksOf(
+    links: readonly HeldLink[],
+    { shown, ids, owned }: { shown: ReadonlyMap<string, Shown>; ids: ReadonlySet<string>; owned: ReadonlyMap<string, Set<string>> }
+  ): PartConnection[] {
+    const found = new Map<string, PartConnection>()
+    for (const { to, label, link, holder } of links) {
+      const { file, line, labelFrom } = link
+      // `<BackLink href="/bikes">` stands in the component that gives the address, also when `BackLink` is only counted.
+      const around = [...ids]
+        .flatMap((id) => nodes.get(id) ?? [])
+        .filter(({ file: path, code }) => path === file && code && code.line <= line && line <= code.endLine)
+        .sort((left, right) => (right.code?.line ?? 0) - (left.code?.line ?? 0))[0]
+      const holders = around ? [around.id] : partsAround(holder)
+      for (const from of holders) {
+        const connection: PartConnection = { kind: 'opens', from, to, label, labelFrom, file, line }
+        found.set(JSON.stringify(connection), connection)
+      }
+    }
+    return [...found.values()]
+
+    /** The parts that lead to a function, through components that are only counted. */
+    function partsAround(holder: string): string[] {
+      const open = [...owned].flatMap(([owner, functions]) => (functions.has(holder) ? [owner] : []))
+      const around = new Set<string>()
+      const seen = new Set(open)
+      for (const owner of seen) {
+        if (ids.has(owner)) {
+          around.add(owner)
+        } else {
+          shown.get(owner)?.shownBy.forEach((next) => seen.add(next))
+        }
+      }
+      return [...around]
+    }
+  }
+
+  function readPage(pageFile: string) {
+    /** The components by their id. */
+    const shown = new Map<string, Shown>()
+    const candidates = new Map<string, Candidate>()
+    const connections: PartConnection[] = []
+    /** The functions that run for each part, and for each component that is only counted. */
+    const owned = new Map<string, Set<string>>()
+    /** Functions of the project that are no part. */
+    const helpers = new Set<string>()
+    const visited = new Set<string>()
+    const connected = new Set<string>()
+    /** The components around the code that is being read, without the page. */
+    let levels: readonly Level[] = []
+    /** The part whose own code is being read. What it calls belongs to it. */
+    let within: Candidate | null = null
+    const inside: ts.Node[] = []
+    const ran = new Set<ts.Node>()
+    /** Functions that components got. Most of them are run by the component. */
+    const handed: Array<{ fn: FunctionValue; levels: readonly Level[]; attribute: string; at: Place }> = []
+
+    const { originOf, inCall } = createOrigins(
+      reader,
+      (callee, env) => outside.calledBy(callee, env, false),
+      (fn, call, env) => {
+        const node = nodeOf(fn)
+        if (isHelper(fn, node)) {
+          return null
+        }
+        const isPart = isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), waitOf(call)))
+        return isPart ? (node?.id ?? null) : null
+      }
+    )
+    const roots = functionsIn(reader.exported(pageFile, 'default'))
+    const pageNodes = new Set<ts.Node>(roots.map(({ node }) => node))
+    roots.forEach((fn) => enter(fn, null, [], MADE))
+    for (const { fn, levels: around, attribute, at } of handed) {
+      if (!ran.has(fn.node)) {
+        levels = around
+        runFunction(fn, null, [], { when: 'unknown', label: NO_LABEL, attribute, isLost: true }, { at, isUsed: true, isWaited: true })
+      }
+    }
+    return { shown, candidates, connections, owned, helpers }
+
+    function connect(connection: PartConnection): void {
+      const { kind, from, to, label } = connection
+      // The same value can go to a component through several props.
+      const key = JSON.stringify([kind, from, to, kind === 'gives' ? '' : label])
+      if (from !== to && !connected.has(key)) {
+        connected.add(key)
+        connections.push(connection)
+      }
+    }
+
+    /** Reads what a function does, once for each way that it comes to run. */
+    function enter(
+      fn: FunctionValue,
+      values: readonly Value[] | null,
+      origins: readonly Origin[],
+      run: Run,
+      isRepeated = false
+    ): void {
+      ran.add(fn.node)
+      const owner = within?.id ?? levels.at(-1)?.shown.id ?? ''
+      owned.set(owner, (owned.get(owner) ?? new Set()).add(placeKey(fn.node)))
+      const { body } = fn.node
+      if (!body || inside.filter((node) => node === fn.node).length >= MAX_SELF) {
+        return
+      }
+      const isLate = visited.size >= MAX_CALLS
+      const env = reader.callOf(fn, isLate ? null : values, isRepeated)
+      const around = levels.map(({ shown: { id } }) => id).join(' ')
+      const from = isLate ? '' : JSON.stringify(origins.map(describe))
+      const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
+      const key = [id, run.when, run.label.text, run.isLost, isLate ? owner : around, within?.id, from].join('\0')
+      if (visited.has(key)) {
+        return
+      }
+      visited.add(key)
+      inside.push(fn.node)
+      inCall(env, isLate ? [] : origins, () => visit(body, env, run))
+      inside.pop()
+    }
+
+    /** Whether a function only belongs to what is around it, such as a hook or a function in a component. */
+    function isHelper(fn: FunctionValue, node: GraphNode | null): boolean {
+      const isInner = node === null || (node.parent ?? '').startsWith('fn:')
+      return !isServerAction(fn) && (isInner || pageNodes.has(fn.node) || /^use[A-Z\d]/.test(node.label) || isComponentName(node.label))
+    }
+
+    function runFunction(
+      fn: FunctionValue,
+      values: readonly Value[] | null,
+      origins: readonly Origin[],
+      run: Run,
+      { at, node: atNode, isGiven = false, isUsed, isWaited }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; isWaited: boolean }
+    ): void {
+      const node = nodeOf(fn)
+      const isAction = isServerAction(fn)
+      const before = within
+      if (!isHelper(fn, node) && node) {
+        const reach = isAction ? null : outside.reachOf(fn, values && [...values], isWaited ? 'waited' : 'no')
+        // What a part calls is not listed again, but a server action always is a part of its own.
+        const isPart = isAction ? !before?.isServerAction : !before && reach !== null && reachesOut(reach)
+        if (isPart) {
+          const { file, line } = node.code ? { file: node.file ?? at.file, line: node.code.line } : at
+          const part = addCandidate({ id: node.id, node, name: nameOf(node), file, line, isServerAction: isAction }, reach)
+          note(part, run, { at, node: atNode, isGiven, isUsed })
+          within = part
+        } else if (!before) {
+          helpers.add(node.id)
+        }
+      }
+      enter(fn, values, origins, run)
+      within = before
+    }
+
+    function addCandidate(
+      item: Pick<Candidate, 'id' | 'node' | 'name' | 'file' | 'line' | 'isServerAction'>,
+      reach: Reach | null
+    ): Candidate {
+      const known = candidates.get(item.id) ?? { ...item, runs: [], loads: false, sends: false, maySend: false }
+      Object.assign(known, joinReach(known, reach ?? { loads: false, sends: false, maySend: false }))
+      candidates.set(item.id, known)
+      return known
+    }
+
+    /** Notes when a function runs, and which component runs it or gets its result. */
+    function note(
+      part: Candidate,
+      run: Run,
+      { at, node, isGiven, isUsed }: { at: Place; node?: ts.Node; isGiven: boolean; isUsed: boolean }
+    ): void {
+      part.runs.push({ when: run.when, isUsed })
+      // A building block that only gets a function runs it for the component that gave it.
+      let index = levels.length - 1
+      while (index >= 0) {
+        const shownThere = levels[index]?.shown
+        if (shownThere && (!shownThere.isBlock || (!isGiven && node && isInCode(node, shownThere.code)))) {
+          break
+        }
+        index -= 1
+      }
+      const owner = levels[index]?.shown
+      if (!owner) {
+        return
+      }
+      owner.actsItself = true
+      if (run.isLost) {
+        return
+      }
+      const block = levels[index + 1]
+      const place = block && node && isInCode(node, block.shown.code) ? block.at : at
+      const isCause = run.when === 'event' || part.isServerAction
+      connect(
+        isCause
+          ? { kind: 'runs', from: owner.id, to: part.id, label: run.label.text, labelFrom: run.label.from, ...place }
+          : { kind: 'gives', from: part.id, to: owner.id, label: '', labelFrom: 'none', ...place }
+      )
+    }
+
+    function visit(node: ts.Node, env: Env, run: Run): void {
+      if (node.kind < ts.SyntaxKind.FirstNode && node.kind !== ts.SyntaxKind.Identifier) {
+        return
+      }
+      if (ts.isFunctionLike(node) || ts.isClassLike(node) || ts.isTypeNode(node) || ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node)) {
+        // A function is read where something runs it.
+        return
+      }
+      const go = (inner: ts.Node | undefined): void => {
+        if (inner) {
+          visit(inner, env, run)
+        }
+      }
+      if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+        const [condition, yes, no] = ts.isIfStatement(node)
+          ? [node.expression, node.thenStatement, node.elseStatement]
+          : [node.condition, node.whenTrue, node.whenFalse]
+        const truth = truthOf(reader.evaluate(condition, env))
+        go(condition)
+        go(truth === false ? undefined : yes)
+        go(truth === true ? undefined : no)
+        return
+      }
+      if (ts.isBinaryExpression(node)) {
+        visitBinary(node, env, run)
+        return
+      }
+      if (ts.isCallExpression(node)) {
+        visitCall(node, env, run)
+        return
+      }
+      if (ts.isTaggedTemplateExpression(node)) {
+        visitDirect(node, env, run)
+        go(node.template)
+        return
+      }
+      if (ts.isJsxElement(node)) {
+        visitElement(node.openingElement, node, env, run)
+        return
+      }
+      if (ts.isJsxSelfClosingElement(node)) {
+        visitElement(node, null, env, run)
+        return
+      }
+      if (ts.isPropertyAccessExpression(node)) {
+        go(node.expression)
+        return
+      }
+      if (ts.isPropertyAssignment(node)) {
+        go(node.initializer)
+        return
+      }
+      if (ts.isIdentifier(node)) {
+        visitFileJsx(node, env, run)
+        return
+      }
+      ts.forEachChild(node, go)
+    }
+
+    function visitBinary(node: ts.BinaryExpression, env: Env, run: Run): void {
+      const { kind } = node.operatorToken
+      if (kind === ts.SyntaxKind.AmpersandAmpersandToken || kind === ts.SyntaxKind.BarBarToken) {
+        const truth = truthOf(reader.evaluate(node.left, env))
+        visit(node.left, env, run)
+        if (truth !== (kind === ts.SyntaxKind.BarBarToken)) {
+          visit(node.right, env, run)
+        }
+        return
+      }
+      // A long sum is nested on its left side, too deep to read one inside the other.
+      const rights: ts.Expression[] = []
+      let current: ts.Expression = node
+      while (ts.isBinaryExpression(current) && current.operatorToken.kind === kind) {
+        rights.push(current.right)
+        current = current.left
+      }
+      visit(current, env, run)
+      rights.reverse().forEach((right) => visit(right, env, run))
+    }
+
+    /** JSX that stands in a constant of a file is shown where the constant is used. */
+    function visitFileJsx(name: ts.Identifier, env: Env, run: Run): void {
+      for (const option of optionsOf(reader.evaluate(name, env))) {
+        const key = option.is === 'jsx' ? `jsx ${reader.keyOf(option)} ${levels.map(({ shown: { id } }) => id).join(' ')}` : ''
+        if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside && !visited.has(key)) {
+          visited.add(key)
+          visit(option.node, option.env, run)
+        }
+      }
+    }
+
+    function visitCall(call: ts.CallExpression, env: Env, run: Run): void {
+      const callee = unwrap(call.expression)
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+        return
+      }
+      if (ts.isPropertyAccessExpression(callee)) {
+        visit(callee.expression, env, run)
+      } else if (!ts.isIdentifier(callee)) {
+        visit(callee, env, run)
+      }
+      call.arguments.forEach((argument) => visit(argument, env, run))
+      if (ts.isPropertyAccessExpression(callee) && visitMethod(call, callee, env, run)) {
+        return
+      }
+      const called = outside.calledBy(callee, env, run.when === 'event')
+      if (called.length > 0) {
+        const args = reader.argumentsOf(call, env)
+        const origins = call.arguments.map((argument) => (ts.isSpreadElement(argument) ? NOWHERE : originOf(argument, env)))
+        const place = placeOf(call)
+        for (const fn of called) {
+          runFunction(fn, args, origins, run, {
+            at: place,
+            node: call,
+            isGiven: isGiven(callee, env),
+            isUsed: isResultUsed(call),
+            isWaited: waitOf(call) === 'waited'
+          })
+        }
+        return
+      }
+      visitDirect(call, env, run)
+      runArguments(call, callee, env, run)
+    }
+
+    /** What a package or an unknown function does with the functions that it gets. */
+    function runArguments(call: ts.CallExpression, callee: ts.Expression, env: Env, run: Run): void {
+      const names = optionsOf(reader.evaluate(callee, env)).flatMap((option) => (option.is === 'package' ? [option.name] : []))
+      if (names.some((name) => KEEPS_FUNCTIONS.has(name))) {
+        return
+      }
+      const last = namesOf(callee).at(-1) ?? ''
+      const isNow = names.some((name) => RUNS_NOW.has(name))
+      const isLater = names.some((name) => RUNS_LATER.has(name))
+      const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
+      const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
+      for (const argument of call.arguments) {
+        const inner = ts.isSpreadElement(argument) ? argument.expression : argument
+        for (const fn of runBy(inner, env, run.when === 'event')) {
+          // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
+          runFunction(fn, null, [], next, {
+            at: placeOf(inner),
+            node: inner,
+            isGiven: isGiven(inner, env),
+            isUsed: true,
+            isWaited: true
+          })
+        }
+      }
+    }
+
+    /** Runs the callback of a list or a promise with what it gets. */
+    function visitMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression, env: Env, run: Run): boolean {
+      const name = callee.name.text
+      const [first] = call.arguments
+      if (name === 'bind' && reader.evaluate(callee.expression, env).is === 'function') {
+        return true
+      }
+      if (!first || !/^(map|flatMap|forEach|filter|find|some|every|then|catch|finally)$/.test(name)) {
+        return false
+      }
+      const callbacks = runBy(first, env, run.when === 'event')
+      if (callbacks.length === 0) {
+        return false
+      }
+      const isList = !/^(then|catch|finally)$/.test(name)
+      const from = name === 'catch' || name === 'finally' ? NOWHERE : originOf(callee.expression, env)
+      const entry: Origin = isList ? { from: allFrom(from), props: null } : from
+      const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
+      for (const fn of callbacks) {
+        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited: true }
+        if (nodeOf(fn) && !isHelper(fn, nodeOf(fn))) {
+          runFunction(fn, null, [entry], run, how)
+        } else {
+          for (const args of known ?? [null]) {
+            enter(fn, args, [entry], run, isList)
+          }
+        }
+      }
+      return true
+    }
+
+    /** What the code of a component or of a function in it gets or changes itself, without a function of the project. */
+    function visitDirect(call: CallNode, env: Env, run: Run): void {
+      const direct = within ? null : outside.directOf(call, env)
+      if (!direct) {
+        return
+      }
+      const how = { at: placeOf(call), node: call, isGiven: false, isUsed: ts.isCallExpression(call) ? isResultUsed(call) : true }
+      if (direct.route) {
+        const { route, method } = direct.route
+        const file = routeFiles.get(route) ?? ''
+        const [fn] = [...functionsIn(reader.exported(file, method)), ...functionsIn(reader.exported(file, 'default'))]
+        const node = fn ? nodeOf(fn) : null
+        const part = addCandidate(
+          {
+            id: `${route} ${method}`,
+            node,
+            name: `${method} ${labels.get(route) ?? ''}`,
+            file: node?.file ?? file,
+            line: node?.code?.line ?? 1,
+            isServerAction: false
+          },
+          direct.reach
+        )
+        note(part, run, how)
+        return
+      }
+      const { sends, maySend } = direct.reach
+      // `() => all.track(id)` only gives something back. The code does not show that it waits for it.
+      const loads = direct.reach.loads && !direct.isReturned
+      const fn = run.when === 'made' ? null : functionAround(call)
+      if ((sends || maySend) && fn) {
+        const node = nodes.get(idByPlace.get(placeKey(fn)) ?? '') ?? null
+        const place = placeOf(fn)
+        const part = addCandidate(
+          {
+            id: node?.id ?? `event:${placeKey(fn)}`,
+            node,
+            name: node ? nameOf(node) : nameOfFunction(fn) || run.attribute || 'function',
+            file: node?.file ?? place.file,
+            line: node?.code?.line ?? place.line,
+            isServerAction: false
+          },
+          direct.reach
+        )
+        note(part, run, { ...how, ...(run.label.text === '' ? {} : { at: how.at }) })
+        return
+      }
+      const reading = levels.at(-1)?.shown
+      if (reading && (loads || sends)) {
+        reading.actsItself = true
+      }
+    }
+
+    /** The function in a component that a call stands in: the outermost one with a name, else the outermost one. */
+    function functionAround(call: ts.Node): ts.Node | null {
+      const found: ts.Node[] = []
+      for (let node = call.parent; node && !ts.isSourceFile(node); node = node.parent) {
+        if (!ts.isFunctionLike(node)) {
+          continue
+        }
+        const known = nodes.get(idByPlace.get(placeKey(node)) ?? '')
+        const isAround = pageNodes.has(node) || (known && !(known.parent ?? '').startsWith('fn:'))
+        if (isAround) {
+          break
+        }
+        found.push(node)
+      }
+      return found.filter((node) => idByPlace.has(placeKey(node))).at(-1) ?? found.at(-1) ?? null
+    }
+
+    function visitElement(tag: JsxTag, element: ts.JsxElement | null, env: Env, run: Run): void {
+      const attributes = elements.attributesOf(tag, env)
+      let isOfProject = false
+      let isHtml = false
+      for (const option of elements.tagOptions(tag, env)) {
+        isHtml ||= option.is === 'text'
+        if (option.is === 'function') {
+          isOfProject = true
+          const args = given(element ? elements.withChildren(attributes, element, env) : attributes)
+          show(option, [args], tag, element, env)
+        }
+      }
+      const cls = isOfProject || isHtml ? null : classOf(tag, env)
+      if (cls) {
+        isOfProject = true
+        show(cls, null, tag, element, env)
+      }
+
+      for (const [name, value] of attributes.props) {
+        if (name === 'children' || functionsIn(value).length === 0) {
+          continue
+        }
+        const attribute = tag.attributes.properties.find((item) => ts.isJsxAttribute(item) && item.name.getText() === name)
+        const inner = attribute && ts.isJsxAttribute(attribute) ? expressionIn(attribute.initializer) : null
+        const at = placeOf(attribute ?? tag)
+        const isGivenHere = inner ? isGiven(inner, env) : true
+        for (const fn of inner ? runBy(inner, env, isHandler(name)) : functionsIn(value)) {
+          if (isOfProject) {
+            handed.push({ fn, levels, attribute: name, at })
+            continue
+          }
+          runFunction(fn, null, [], runOf(name, fn, tag, element, env), {
+            at,
+            node: attribute ?? tag,
+            isGiven: isGivenHere,
+            isUsed: true,
+            isWaited: true
+          })
+        }
+      }
+      for (const attribute of tag.attributes.properties) {
+        if (ts.isJsxSpreadAttribute(attribute)) {
+          visit(attribute.expression, env, run)
+          continue
+        }
+        const inner = expressionIn(attribute.initializer)
+        // A call that makes a handler, such as `handleSubmit(save)`, does not run it.
+        if (inner && !(isHandler(attribute.name.getText()) && ts.isCallExpression(unwrap(inner)))) {
+          visit(inner, env, run)
+        }
+      }
+      for (const child of element?.children ?? []) {
+        visit(child, env, run)
+        const inner = ts.isJsxExpression(child) && child.expression ? unwrap(child.expression) : null
+        const isValue = inner && !ts.isCallExpression(inner) && !ts.isJsxElement(inner) && !ts.isJsxSelfClosingElement(inner)
+        for (const fn of isValue ? runBy(inner, env, false) : []) {
+          if (isOfProject) {
+            handed.push({ fn, levels, attribute: 'children', at: placeOf(child) })
+          } else {
+            enter(fn, null, [], run)
+          }
+        }
+      }
+    }
+
+    /**
+     * The functions that run when a value is handed over. `data` of `useQuery({ queryFn: load })` is not `load`, and
+     * `form.reset` is not the function that `useForm` got.
+     */
+    function runBy(expression: ts.Expression, env: Env, isEvent: boolean): readonly FunctionValue[] {
+      const inner = unwrap(expression)
+      const isName = ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)
+      return isName && reader.evaluate(inner, env).is === 'unknown'
+        ? outside.calledBy(inner, env, isEvent)
+        : functionsIn(reader.evaluate(inner, env))
+    }
+
+    /** When an element runs a function that it gets. */
+    function runOf(name: string, fn: FunctionValue, tag: JsxTag, element: ts.JsxElement | null, env: Env): Run {
+      if (isHandler(name)) {
+        const { label } = elements.contextOf(name, tag, element, env)
+        return { when: 'event', label, attribute: name, isLost: false }
+      }
+      if (name === 'ref') {
+        return { ...MADE, when: 'later', attribute: name }
+      }
+      // A function that gives JSX is one that shows something, such as `renderRow`.
+      const isShowing = contains(fn.node, (node) => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node), true)
+      return { ...MADE, when: isShowing ? 'made' : 'unknown', attribute: name }
+    }
+
+    function show(
+      fn: FunctionValue,
+      args: readonly Value[] | null,
+      tag: JsxTag,
+      element: ts.JsxElement | null,
+      env: Env
+    ): void {
+      if (pageNodes.has(fn.node)) {
+        return
+      }
+      const props = new Map<string, Origin>()
+      const all = new Set<string>()
+      const flows: Array<{ origin: Origin; at: ts.Node }> = []
+      for (const attribute of tag.attributes.properties) {
+        const inner = ts.isJsxSpreadAttribute(attribute) ? attribute.expression : expressionIn(attribute.initializer)
+        const origin = inner ? originOf(inner, env) : NOWHERE
+        flows.push({ origin, at: attribute })
+        if (ts.isJsxAttribute(attribute)) {
+          props.set(attribute.name.getText(), origin)
+        } else {
+          origin.from.forEach((id) => all.add(id))
+          origin.props?.forEach((value, name) => props.set(name, value))
+        }
+      }
+      for (const child of element?.children ?? []) {
+        if (ts.isJsxExpression(child) && child.expression) {
+          const origin = originOf(child.expression, env)
+          flows.push({ origin, at: child })
+          props.set('children', { from: new Set([...(props.get('children')?.from ?? []), ...allFrom(origin)]), props: null })
+        }
+      }
+
+      const component = shownOf(fn, tag)
+      const above = levels.at(-1)?.shown
+      component.isDirect ||= levels.length === 0
+      if (above) {
+        component.shownBy.add(above.id)
+      }
+      for (const { origin, at } of flows) {
+        allFrom(origin).forEach((from) => connect({ kind: 'gives', from, to: component.id, label: '', labelFrom: 'none', ...placeOf(at) }))
+      }
+      const before = { levels, within }
+      levels = [...levels, { shown: component, at: placeOf(tag) }]
+      within = null
+      enter(fn, args, [{ from: all, props }], MADE)
+      levels = before.levels
+      within = before.within
+    }
+
+    function shownOf(fn: FunctionValue, tag: JsxTag): Shown {
+      const cls = ts.isClassDeclaration(fn.node.parent) ? fn.node.parent : null
+      const id = cls ? `class:${fn.env.path}:${cls.name?.text ?? ''}:0` : (idByPlace.get(placeKey(fn.node)) ?? `shown:${placeKey(fn.node)}`)
+      const known = shown.get(id)
+      if (known) {
+        return known
+      }
+      const node = nodes.get(id) ?? null
+      const code = cls ?? fn.node
+      const place = placeOf(code)
+      const name = node ? nameOf(node) : (namesOf(tag.tagName as ts.Expression).at(-1) ?? '')
+      const file = node?.file ?? place.file
+      const component: Shown = {
+        id,
+        node,
+        name,
+        file,
+        line: node?.code?.line ?? place.line,
+        code,
+        isDirect: false,
+        isBlock: isBuildingBlock(name, file),
+        actsItself: false,
+        shownBy: new Set()
+      }
+      shown.set(id, component)
+      return component
+    }
+
+    /** The `render` of a component that is a class. */
+    function classOf(tag: JsxTag, env: Env): FunctionValue | null {
+      const source = ts.isIdentifier(tag.tagName) ? reader.sourceOf(tag.tagName, env) : null
+      const render =
+        source?.is === 'class'
+          ? source.node.members.find((member) => ts.isMethodDeclaration(member) && member.name.getText() === 'render')
+          : undefined
+      return source?.is === 'class' && render && ts.isMethodDeclaration(render)
+        ? { is: 'function', node: render, env: source.env, bound: [] }
+        : null
+    }
+  }
+
+  /** Whether the code around gave a value, so it is not named here. */
+  function isGiven(expression: ts.Expression, env: Env): boolean {
+    let current: { node: ts.Expression; env: Env } | null = { node: expression, env }
+    for (let steps = 0; current && steps < MAX_SELF; steps += 1) {
+      const root: ts.Expression = rootOf(current.node)
+      const source: NameSource | null = ts.isIdentifier(root) ? reader.sourceOf(root, current.env) : null
+      if (source?.is === 'parameter') {
+        return true
+      }
+      current = source?.is === 'constant' ? source : null
+    }
+    return false
+  }
+}
+
+function isInCode(node: ts.Node, code: ts.Node): boolean {
+  return node.getSourceFile() === code.getSourceFile() && node.pos >= code.pos && node.end <= code.end
+}
+
+/** A default export without a name is called like its file. */
+function nameOf({ label, file }: GraphNode): string {
+  return label === 'default' && file ? (file.split('/').at(-1)?.replace(/\.[a-z]+$/, '') ?? label) : label
+}
+
+function expressionIn(initializer: ts.JsxAttributeValue | undefined): ts.Expression | null {
+  if (!initializer) {
+    return null
+  }
+  return ts.isJsxExpression(initializer) ? (initializer.expression ?? null) : initializer
+}
+
+function describe({ from, props }: Origin): unknown {
+  return [[...from], props ? [...props].map(([name, origin]) => [name, describe(origin)]) : null]
+}

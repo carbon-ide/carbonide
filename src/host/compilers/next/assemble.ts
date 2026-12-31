@@ -6,8 +6,10 @@ import { createLinker } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
+import type { PagePartsSource } from '../types'
 import { applyNextGroups } from './groups'
 import { readPageLinks } from './pageLinks'
+import { createPageParts } from './pageParts'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -17,12 +19,17 @@ type PlacedFn = {
   symbol: string | null
 }
 
-export function assemble(
+export function assemble(...input: Parameters<typeof assembleProject>): Graph {
+  return assembleProject(...input).graph
+}
+
+/** The graph, and what reads the parts of its pages afterwards. */
+export function assembleProject(
   files: string[],
   sources: Array<[string, string]>,
   tsconfig: string,
   texts: Array<[string, string]> = sources
-): Graph {
+): { graph: Graph; parts: PagePartsSource } {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
   const textByPath = new Map(texts)
@@ -290,19 +297,24 @@ export function assemble(
   }
   useEdges.forEach(pushEdge)
 
-  const { edges: pageLinks, gaps, flow } = readPageLinks({
-    structural,
-    files,
+  const code = {
     sources: new Map(sources),
     linker,
-    resolveFile: (from, spec) => resolveImport(from, spec, aliases, known),
+    resolveFile: (from: string, spec: string) => resolveImport(from, spec, aliases, known)
+  }
+  const { edges: pageLinks, gaps, flow, held, basePath } = readPageLinks({
+    ...code,
+    structural,
+    files,
     imports: resolvedImports
   })
   graph.edges.push(...pageLinks)
   graph.linkGaps = gaps
   graph.pageFlow = flow
 
-  return applyNextGroups(graph)
+  const idByPlace = new Map(functions.map(({ id, file, fun }) => [`${file}:${fun.start}`, id]))
+  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
+  return { graph: applyNextGroups(graph), parts }
 }
 
 function moduleNode(file: ParsedFile): GraphNode {

@@ -4,7 +4,7 @@ import { isMissingError, probeContainedFile, readContainedFile } from '../../con
 import { inventory, isCode, isStyle } from '../../graph/discover'
 import { createSourceHasher } from '../../graph/sourceHash'
 import type { LoadResult } from '../types'
-import { assemble } from './assemble'
+import { assembleProject } from './assemble'
 import { inspectNextProject } from './project'
 import { isMdx } from './routes'
 
@@ -56,10 +56,11 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       texts.push([path, read.text])
     }
     const tsconfig = readConfig(root, unreadable)
-    const graph = assemble(files, sources, tsconfig, texts)
+    const { graph, parts } = assembleProject(files, sources, tsconfig, texts)
     return {
       ok: true,
       graph,
+      parts,
       unreadable: [...unreadable].sort(),
       ...createSourceHasher(graph, texts)
     }

@@ -1,0 +1,468 @@
+import * as ts from 'typescript'
+import { hasServerDirective, unwrap } from '../../graph/uses'
+import {
+  fixedText,
+  functionsIn,
+  KEEPS_FUNCTIONS,
+  optionsOf,
+  truthOf,
+  UNKNOWN,
+  type Env,
+  type FunctionValue,
+  type Reader,
+  type TextPart,
+  type Value
+} from '../../graph/values'
+
+/** What code gets from outside of the project, or changes there. */
+export type Reach = { loads: boolean; sends: boolean; maySend: boolean }
+
+export type CallNode = ts.CallExpression | ts.TaggedTemplateExpression
+
+/** A request to an API route of the project. */
+export type RouteCall = { route: string; method: string }
+
+type Direct = {
+  reach: Reach
+  route: RouteCall | null
+  /** Set when the call is only given back, so whoever waits for the function waits for it. */
+  isReturned: boolean
+}
+
+/** What one function does itself, and which functions of the project it calls. */
+type Own = { reach: Reach; returned: Reach; calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait }> }
+
+type Wait = 'waited' | 'returned' | 'no'
+
+const NOTHING: Reach = { loads: false, sends: false, maySend: false }
+const LOADS: Reach = { ...NOTHING, loads: true }
+const SENDS: Reach = { ...NOTHING, sends: true }
+
+/** Packages that only work with what the browser shows and holds. */
+const LOCAL = /^(react|react-dom|next\/(navigation|router|link|image|dynamic|cache|font.*)|react-hook-form|zustand|jotai|framer-motion|motion.*|sonner)#/
+/** Methods of databases and services that change something. */
+const CHANGES =
+  /^(create|insert|update|upsert|delete|destroy|remove|save|replace|put|post|patch|send|publish|enqueue|upload|set|del|incr|decr|write|append|unlink|rm|mkdir|rename)([A-Z].*|One|Many|File|Dir)?$/
+/** Methods that send something right away, also when nothing waits for them. */
+const SENDS_AT_ONCE = /^(post|put|patch|sendMail|sendEmail|writeFileSync|appendFileSync|unlinkSync|rmSync)$/
+/** Only whole phrases, because a text on the page can start with "Select" or "Update" too. */
+const SQL_CHANGES = /^\s*(insert\s+into|update\s+(\S+\s+)?set|delete\s+from|merge\s+into|replace\s+into|truncate\s+)\b/i
+/** `with … insert into …` */
+const SQL_CHANGES_LATER = /\b(insert\s+into|delete\s+from|update\s+(\S+\s+)?set)\b/i
+const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
+/** At most so many calls are followed to tell what one function does. */
+const MAX_REACHED = 400
+const MAX_STEPS = 12
+
+export function joinReach(left: Reach, right: Reach): Reach {
+  return {
+    loads: left.loads || right.loads,
+    sends: left.sends || right.sends,
+    maySend: left.maySend || right.maySend
+  }
+}
+
+export function reachesOut({ loads, sends, maySend }: Reach): boolean {
+  return loads || sends || maySend
+}
+
+/**
+ * Tells what code gets from outside of the project and what it changes there: requests, databases, cookies and files.
+ *
+ * The code never says that a package asks a database. It counts as outside when the code waits for something that a package
+ * gives or made, as in `await prisma.bike.findMany()`. So `clsx(…)` and `format(date)` are not. The name of the method, the
+ * verb of a query and the method of a request say whether it changes something.
+ */
+export function createOutside(
+  reader: Reader,
+  routeOf: (parts: readonly TextPart[]) => string | null,
+  isServerAction: (fn: FunctionValue) => boolean
+) {
+  const known = new Map<Env, Own>()
+
+  /** What a call that runs no function of the project does. Null when it stays inside of the app. */
+  function directOf(call: CallNode, env: Env): Direct | null {
+    const wait = waitOf(call)
+    const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
+    if (isPartOfChain(call)) {
+      // `db.insert(bikes)` in `db.insert(bikes).values(bike)`. The last call says it all.
+      return null
+    }
+    const names = namesOf(callee)
+    const last = names.at(-1) ?? ''
+    if (ts.isCallExpression(call) && isGlobal(callee, 'fetch', env)) {
+      return requestOf(call, env)
+    }
+    if (last === 'sendBeacon') {
+      return { reach: SENDS, route: null, isReturned: false }
+    }
+    const from = outsideOf(callee, env)
+    const query = queryOf(call, env)
+    // What a callback gets, as `tx` in a transaction.
+    const isGiven = from === null && ['parameter', 'other'].includes(rootKind(callee, env) ?? '')
+    if (query !== null && (from === null ? isGiven : !LOCAL.test(from))) {
+      const isChange = SQL_CHANGES.test(query) || (/^\s*with\b/i.test(query) && SQL_CHANGES_LATER.test(query))
+      return { reach: isChange ? SENDS : LOADS, route: null, isReturned: false }
+    }
+    // The name before the first dot is only what the project calls it. `await createClient()` changes nothing.
+    const methods = names.length > 1 ? names.slice(1) : names.filter((name) => !name.startsWith('create'))
+    const isChange = methods.some((name) => CHANGES.test(name))
+    if (from === null) {
+      const isMethod = isGiven && ts.isPropertyAccessExpression(callee)
+      return isMethod && isChange && wait === 'waited' ? { reach: SENDS, route: null, isReturned: false } : null
+    }
+    if (LOCAL.test(from)) {
+      return null
+    }
+    if (from.startsWith('next/headers#')) {
+      return { reach: isChange ? SENDS : LOADS, route: null, isReturned: false }
+    }
+    const isFile = /^(node:)?fs(\/promises)?#/.test(from)
+    const reach = isChange ? SENDS : LOADS
+    if (wait === 'waited' || SENDS_AT_ONCE.test(last) || (isFile && !isChange)) {
+      return { reach, route: null, isReturned: false }
+    }
+    return wait === 'returned' ? { reach, route: null, isReturned: true } : null
+  }
+
+  function requestOf(call: ts.CallExpression, env: Env): Direct {
+    const [address, options] = call.arguments
+    const method = options ? methodOf(reader.evaluate(options, env)) : 'GET'
+    const isRead = method === 'GET' || method === 'HEAD'
+    const reach = method === null ? { ...LOADS, maySend: true } : isRead ? LOADS : SENDS
+    const value = address ? reader.evaluate(address, env) : UNKNOWN
+    const route = value.is === 'text' ? routeOf(value.parts) : null
+    return { reach, route: route !== null && method !== null ? { route, method } : null, isReturned: false }
+  }
+
+  /** The method in the options of `fetch`. Null when the code does not show it. */
+  function methodOf(options: Value): string | null {
+    if (options.is === 'plain') {
+      return 'GET'
+    }
+    if (options.is !== 'object') {
+      return null
+    }
+    const method = options.props.get('method')
+    return method ? (fixedText(method)?.toUpperCase() ?? null) : options.isOpen ? null : 'GET'
+  }
+
+  /** The start of the query in a tagged text such as sql`select …`, or in an argument such as `db.query('select …')`. */
+  function queryOf(call: CallNode, env: Env): string | null {
+    const isQuery = (text: string): boolean => SQL_CHANGES.test(text) || SQL_READS.test(text)
+    const canBeText = ts.isCallExpression(call) && waitOf(call) === 'no' && !namesOf(call).includes('prepare')
+    // Also in a chain such as `db.prepare('select …').all()`.
+    for (let current: ts.Expression = call; ; ) {
+      if (ts.isTaggedTemplateExpression(current)) {
+        const { template } = current
+        const text = ts.isTemplateExpression(template)
+          ? [template.head.text, ...template.templateSpans.map(({ literal }) => literal.text)].join(' ')
+          : template.text
+        return isQuery(text) ? text : null
+      }
+      if (ts.isCallExpression(current)) {
+        const [first] = current.arguments
+        const value = first ? reader.evaluate(first, env) : UNKNOWN
+        const text = value.is === 'text' ? value.parts.map((part) => part ?? ' ').join('') : ''
+        if (isQuery(text) && !canBeText) {
+          return text
+        }
+      } else if (!ts.isPropertyAccessExpression(current)) {
+        return null
+      }
+      current = unwrap(current.expression)
+    }
+  }
+
+  function isGlobal(callee: ts.Expression, name: string, env: Env): boolean {
+    if (ts.isPropertyAccessExpression(callee)) {
+      return callee.name.text === name && /^(window|globalThis|self)$/.test(callee.expression.getText())
+    }
+    return ts.isIdentifier(callee) && callee.text === name && reader.sourceOf(callee, env).is === 'global'
+  }
+
+  function rootKind(expression: ts.Expression, env: Env): string | null {
+    const root = rootOf(expression)
+    return ts.isIdentifier(root) ? reader.sourceOf(root, env).is : null
+  }
+
+  /** The package, as `postgres#default`, that gave or made what an expression starts with. `project#` is a function of it. */
+  function outsideOf(expression: ts.Expression, env: Env, steps = 0): string | null {
+    const root = rootOf(expression)
+    if (steps > MAX_STEPS) {
+      return null
+    }
+    if (ts.isBinaryExpression(root)) {
+      // `globalForPrisma.prisma ?? new PrismaClient()`
+      return outsideOf(root.left, env, steps + 1) ?? outsideOf(root.right, env, steps + 1)
+    }
+    if (ts.isConditionalExpression(root)) {
+      return outsideOf(root.whenTrue, env, steps + 1) ?? outsideOf(root.whenFalse, env, steps + 1)
+    }
+    if (!ts.isIdentifier(root)) {
+      return null
+    }
+    const source = reader.sourceOf(root, env)
+    switch (source.is) {
+      case 'package':
+        return source.name
+      case 'constant':
+        return outsideOf(source.node, source.env, steps + 1)
+      case 'function':
+      case 'changing':
+        // `getDb().query(…)`, and a client that is made when it is needed first.
+        return expression === root ? null : 'project#'
+      default:
+        return null
+    }
+  }
+
+  function ownOf(fn: FunctionValue, args: Value[] | null): { env: Env; own: Own } {
+    const env = reader.callOf(fn, args)
+    let own = known.get(env)
+    if (!own) {
+      own = { reach: NOTHING, returned: NOTHING, calls: [] }
+      known.set(env, own)
+      readOwn(fn, env, own)
+    }
+    return { env, own }
+  }
+
+  function readOwn(fn: FunctionValue, env: Env, own: Own): void {
+    const { body } = fn.node
+    const open: ts.Node[] = body ? [body] : []
+    for (let node = open.pop(); node; node = open.pop()) {
+      if (ts.isTypeNode(node) || hasServerDirective(node)) {
+        continue
+      }
+      if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
+        const condition = ts.isIfStatement(node) ? node.expression : node.condition
+        const [yes, no] = ts.isIfStatement(node)
+          ? [node.thenStatement, node.elseStatement]
+          : [node.whenTrue, node.whenFalse]
+        const truth = truthOf(reader.evaluate(condition, env))
+        open.push(condition, ...(truth === false ? [] : [yes]), ...(truth === true || !no ? [] : [no]))
+        continue
+      }
+      if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
+        readCall(node, env, own)
+      }
+      ts.forEachChild(node, (child) => {
+        open.push(child)
+      })
+    }
+  }
+
+  function readCall(call: CallNode, env: Env, own: Own): void {
+    const wait = waitOf(call)
+    const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
+    const called = calledBy(callee, env, false)
+    if (called.length > 0) {
+      const args = ts.isCallExpression(call) ? reader.argumentsOf(call, env) : null
+      called.forEach((fn) => own.calls.push({ fn, args, wait }))
+      return
+    }
+    const direct = directOf(call, env)
+    if (direct?.isReturned) {
+      own.returned = joinReach(own.returned, direct.reach)
+    } else if (direct) {
+      own.reach = joinReach(own.reach, direct.reach)
+    }
+    const isKept = optionsOf(reader.evaluate(callee, env)).some(
+      (option) => option.is === 'package' && KEEPS_FUNCTIONS.has(option.name)
+    )
+    if (isKept || !ts.isCallExpression(call)) {
+      return
+    }
+    // A package runs what it gets, as `withRetry(load)` does. What is written there is already part of this code.
+    for (const argument of call.arguments) {
+      const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
+      if (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) {
+        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: 'waited' }))
+      }
+    }
+  }
+
+  /**
+   * The functions of the project that a call runs. A package can wrap them, as in `const load = unstable_cache(async () => …)`.
+   * After an event, it also runs what it got when its name says so, as `mutate` of `useMutation({ mutationFn: save })` does.
+   */
+  function calledBy(callee: ts.Expression, env: Env, isEvent: boolean): FunctionValue[] {
+    const value = reader.evaluate(callee, env)
+    const found = optionsOf(value).flatMap((option) => (option.is === 'function' ? [option] : []))
+    if (found.length > 0 || functionsIn(value).length === 0) {
+      return found
+    }
+    const name = namesOf(callee).at(-1) ?? ''
+    if (isEvent && /^(mutate|mutateAsync|trigger|execute|executeAsync|run|submit|handleSubmit)$/.test(name)) {
+      return [...functionsIn(value)]
+    }
+    const source = ts.isIdentifier(callee) ? reader.sourceOf(callee, env) : null
+    if (source?.is !== 'constant' || source.path.length > 0) {
+      return []
+    }
+    const wrapper = unwrap(source.node)
+    const isHook = ts.isCallExpression(wrapper) && /^use[A-Z]/.test(namesOf(unwrap(wrapper.expression)).at(-1) ?? '')
+    return ts.isCallExpression(wrapper) && !isHook ? [...functionsIn(value)] : []
+  }
+
+  /** What a function does itself and through all that it calls. */
+  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Wait): Reach {
+    const seen = new Set<Env>()
+    const depths = new Map<ts.Node, number>()
+    const open: Own['calls'] = [{ fn, args, wait }]
+    let reach = NOTHING
+    for (let next = open.pop(); next && seen.size < MAX_REACHED; next = open.pop()) {
+      // A server action that it runs is a part of its own.
+      if (isServerAction(next.fn)) {
+        continue
+      }
+      const times = depths.get(next.fn.node) ?? 0
+      const { env, own } = ownOf(next.fn, times < MAX_STEPS ? next.args : null)
+      if (next.wait === 'waited') {
+        reach = joinReach(reach, returnedBy(next.fn, next.args))
+      }
+      if (seen.has(env)) {
+        continue
+      }
+      seen.add(env)
+      depths.set(next.fn.node, times + 1)
+      reach = joinReach(reach, own.reach)
+      open.push(...own.calls)
+    }
+    return reach
+  }
+
+  /** What is loaded or sent when code waits for the result, as for `const getBikes = () => prisma.bike.findMany()`. */
+  function returnedBy(fn: FunctionValue, args: Value[] | null, steps = 0): Reach {
+    const { own } = ownOf(fn, args)
+    return steps >= MAX_STEPS
+      ? own.returned
+      : own.calls
+          .filter(({ wait }) => wait === 'returned')
+          .reduce((reach, call) => joinReach(reach, returnedBy(call.fn, call.args, steps + 1)), own.returned)
+  }
+
+  return { directOf, calledBy, reachOf }
+}
+
+/** What code does with the result of a call: it waits for it, it gives it back, or neither. */
+export function waitOf(call: ts.Node): Wait {
+  let node = call
+  for (;;) {
+    const { parent } = node
+    if (ts.isAwaitExpression(parent)) {
+      return 'waited'
+    }
+    const isBranch =
+      (ts.isConditionalExpression(parent) && parent.condition !== node) || (ts.isBinaryExpression(parent) && isChoice(parent))
+    if (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isNonNullExpression(parent) || isBranch) {
+      node = parent
+      continue
+    }
+    if (ts.isPropertyAccessExpression(parent)) {
+      const isThen = /^(then|catch|finally)$/.test(parent.name.text)
+      return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
+    }
+    if (ts.isArrayLiteralExpression(parent)) {
+      node = parent
+      continue
+    }
+    if (ts.isCallExpression(parent) && parent.expression !== node) {
+      return /^(Promise\.(all|allSettled|race|any|resolve)|use|React\.use)$/.test(parent.expression.getText()) ? 'waited' : 'no'
+    }
+    const isBody = ts.isArrowFunction(parent) && parent.body === node
+    if (!isBody && !ts.isReturnStatement(parent)) {
+      return 'no'
+    }
+    let around: ts.Node = parent
+    while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
+      around = around.parent
+    }
+    const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
+    return isAsync ? 'waited' : 'returned'
+  }
+}
+
+/** Whether something uses the result of a call. A call that stands alone, also behind a condition, is only run. */
+export function isResultUsed(call: ts.Node): boolean {
+  let node = call
+  for (;;) {
+    const { parent } = node
+    if (ts.isExpressionStatement(parent) || ts.isVoidExpression(parent)) {
+      return false
+    }
+    const isThen =
+      ts.isPropertyAccessExpression(parent) && /^(then|catch|finally)$/.test(parent.name.text) && ts.isCallExpression(parent.parent)
+    const isPassedOn =
+      ts.isParenthesizedExpression(parent) ||
+      ts.isAwaitExpression(parent) ||
+      (ts.isConditionalExpression(parent) && parent.condition !== node) ||
+      (ts.isBinaryExpression(parent) && isChoice(parent) && parent.right === node) ||
+      isThen
+    if (!isPassedOn) {
+      return true
+    }
+    node = isThen ? parent.parent : parent
+  }
+}
+
+/** `a ?? b`, `a || b` and `a && b` */
+export function isChoice({ operatorToken }: ts.BinaryExpression): boolean {
+  return (
+    operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+    operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+    operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+  )
+}
+
+/** Whether another call follows on the result, as in `db.select().from(bikes)`. */
+function isPartOfChain(call: ts.Node): boolean {
+  let node = call.parent
+  while (ts.isPropertyAccessExpression(node) && ts.isPropertyAccessExpression(node.parent)) {
+    node = node.parent
+  }
+  return (
+    ts.isPropertyAccessExpression(node) &&
+    !/^(then|catch|finally)$/.test(node.name.text) &&
+    ts.isCallExpression(node.parent) &&
+    node.parent.expression === node
+  )
+}
+
+/** The names in a chain of calls: `prisma`, `bike` and `create` for `prisma.bike.create(…)`. */
+export function namesOf(expression: ts.Expression): string[] {
+  const names: string[] = []
+  let node = unwrap(expression)
+  for (;;) {
+    if (ts.isPropertyAccessExpression(node)) {
+      names.unshift(node.name.text)
+      node = unwrap(node.expression)
+    } else if (ts.isCallExpression(node) || ts.isElementAccessExpression(node)) {
+      node = unwrap(node.expression)
+    } else {
+      return ts.isIdentifier(node) ? [node.text, ...names] : names
+    }
+  }
+}
+
+/** What an expression starts with: `db` for `(await db.query(…)).rows[0]`. */
+export function rootOf(expression: ts.Expression): ts.Expression {
+  let node = unwrap(expression)
+  for (;;) {
+    if (
+      ts.isPropertyAccessExpression(node) ||
+      ts.isElementAccessExpression(node) ||
+      ts.isCallExpression(node) ||
+      ts.isAwaitExpression(node)
+    ) {
+      node = unwrap(node.expression)
+    } else if (ts.isNewExpression(node)) {
+      node = unwrap(node.expression)
+    } else if (ts.isTaggedTemplateExpression(node)) {
+      node = unwrap(node.tag)
+    } else {
+      return node
+    }
+  }
+}

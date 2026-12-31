@@ -94,6 +94,30 @@ export function createMatcher(
   }
 }
 
+/** Gives the id of the API route that an address of `fetch` leads to. Null for a page, and when the code does not show it. */
+export function createRouteMatcher(
+  structural: readonly Structural[],
+  basePath: string
+): (parts: readonly TextPart[]) => string | null {
+  const targets = structural.flatMap(({ kind, id, label }): Target[] =>
+    kind === 'route' || kind === 'endpoint' ? [{ id, isPage: kind === 'route', segments: label.split('/').filter(Boolean) }] : []
+  )
+  const base = basePath.split('/').filter(Boolean)
+  return (parts) => {
+    const [first] = parts
+    if (typeof first !== 'string' || !/^\/(?!\/)/.test(first)) {
+      return null
+    }
+    const segments = segmentsOf(splitQuery(parts).path)
+    if (base.some((name, index) => segments[index]?.length !== 1 || segments[index][0] !== name)) {
+      return null
+    }
+    const own = segments.slice(base.length)
+    const found = best(targets.filter((target) => fits(own, target.segments, false)))
+    return found && !found.isPage ? found.id : null
+  }
+}
+
 /** The path of an address, without what comes after `?` or `#`. */
 function splitQuery(parts: readonly TextPart[]): { path: TextPart[]; hasQuery: boolean } {
   const path: TextPart[] = []

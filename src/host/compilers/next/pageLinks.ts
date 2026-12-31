@@ -59,6 +59,17 @@ type Around = {
   isStarted: boolean
   /** Whether it stands in something that the code calls a sidebar. */
   inSidebar: boolean
+  /** The function that has the link in its code. */
+  holder: ts.Node | undefined
+}
+
+/** A link of a page, with the function that has it in its code. */
+export type HeldLink = { to: string; label: string; link: LinkCode; holder: string }
+
+/** Tells functions apart also when their file is read again. */
+export function placeKey(node: ts.Node): string {
+  const source = node.getSourceFile()
+  return `${source.fileName}:${node.getStart(source)}`
 }
 
 type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, around: Around) => void
@@ -88,7 +99,14 @@ const MAX_CALLS = 1000
  * Reads which page leads to which. Each page, layout and other file that Next.js shows is followed through the components
  * that it shows and the functions that they run, so a link belongs to all of the pages that have it.
  */
-export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGaps; flow: PageFlow } {
+export function readPageLinks(input: Input): {
+  edges: GraphEdge[]
+  gaps: LinkGaps
+  flow: PageFlow
+  /** The links of each page. */
+  held: Map<string, HeldLink[]>
+  basePath: string
+} {
   const { structural, files, sources, imports } = input
   const reader = createReader(sources, input.linker, input.resolveFile)
   const config = readNextConfig(files, reader)
@@ -99,6 +117,7 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const checks: Check[] = []
   const steps: Step[] = []
   const menuLinks: MenuLink[] = []
+  const held = new Map<string, HeldLink[]>()
   const seen = new Set<string>()
   const isNew = (...parts: unknown[]): boolean => {
     const key = JSON.stringify(parts)
@@ -221,7 +240,7 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
         isData: DATA_FUNCTIONS.includes(name)
       }))
     })
-    readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar }) => {
+    readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar, holder }) => {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
       const found: Destination =
@@ -230,6 +249,13 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       const to = addLink({ from: id, ...link }, found, isStarted ? 'always' : when)
       if (to === null) {
         return
+      }
+      if (kind === 'route' && holder) {
+        const { label, ...code } = link
+        const key = placeKey(holder)
+        if (isNew('held', id, to, link, key)) {
+          held.set(id, [...(held.get(id) ?? []), { to, label, link: code, holder: key }])
+        }
       }
       const isSent = link.automatic && !isStarted
       from.forEach((page) => steps.push({ from: page, to, clicks: isSent ? 0 : 1 }))
@@ -311,7 +337,13 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const opened = new Set(edges.flatMap(({ from, to }) => (from === to ? [] : [to])))
   const linkable = pages.filter(({ label, file }) => isLinkable(label, file))
   gaps.withoutLink = [...new Set(linkable.map(({ id }) => id))].filter((id) => !opened.has(id))
-  return { edges, gaps, flow: readFlow({ structural, edges, checks, steps, menuLinks }) }
+  return {
+    edges,
+    gaps,
+    flow: readFlow({ structural, edges, checks, steps, menuLinks }),
+    held,
+    basePath: config.basePath
+  }
 }
 
 /** A redirect that nobody clicks. */
@@ -776,7 +808,7 @@ function readOrigin(
     }
     const isClicked = kind === 'link' || kind === 'a' || (kind !== 'redirect' && isStarted)
     const link = { label: label.text, kind, automatic: !isClicked, labelFrom: label.from }
-    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, inSidebar }
+    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, inSidebar, holder: inside.at(-1) }
     const addresses = addressesOf(target)
     if (!addresses) {
       found({ ...link, file: env.path, line: placeOf(tag).line }, null, around)

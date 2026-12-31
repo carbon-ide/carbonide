@@ -1,0 +1,323 @@
+import { describe, expect, it } from 'vitest'
+import { partsOf, told } from './parts.fixtures'
+
+/** Two functions that load, two that change something and a server action. */
+const LIB = {
+  'lib/db.ts': ["import postgres from 'postgres'", "export const sql = postgres('')"],
+  'lib/bikes.ts': [
+    "import { sql } from './db'",
+    'export async function getBike(id) { const [bike] = await sql`select * from bikes where id = ${id}`; return bike }',
+    'export const getBikes = () => sql`select * from bikes`',
+    'export async function saveBike(bike) { await sql`update bikes set name = ${bike.name}` }',
+    "export const removeBike = (id) => send(`https://bikes.example.com/${id}`, { method: 'DELETE' })",
+    'const send = (url, options) => fetch(url, options)'
+  ],
+  'lib/actions.ts': ["'use server'", "import { sql } from './db'", 'export async function restart(id) { await sql`insert into restarts (id) values (${id})` }']
+}
+const IMPORTS = [
+  "import { getBike, getBikes, saveBike, removeBike } from '@/lib/bikes'",
+  "import { restart } from '@/lib/actions'",
+  "import { useEffect, useState, useMemo, useCallback, memo } from 'react'"
+]
+
+/** The parts of a start page. `body` is the code of its component, and `files` has what it imports. */
+function read(body: string[], files: Record<string, string[]> = {}, top: string[] = []) {
+  return told(
+    partsOf({ ...LIB, ...files, 'app/page.tsx': [...IMPORTS, ...top, 'export default async function Page({ params }) {', ...body, '}'] })
+  )
+}
+
+/** A component in a file of its own, and its import. */
+function component(name: string, lines: string[]): [Record<string, string[]>, string[]] {
+  return [{ [`components/${name}.tsx`]: [...IMPORTS, ...lines] }, [`import { ${name} } from '@/components/${name}'`]]
+}
+
+describe('what a page reads', () => {
+  it('are functions that load something and whose result is used', () => {
+    expect(read(['const bike = await getBike(1)', 'return <h1>{bike.name}</h1>']).parts).toEqual(['reads getBike'])
+  })
+
+  it('are also functions that only give back the promise of a package', () => {
+    expect(read(['const bikes = await getBikes()', 'return <p>{bikes.length}</p>']).parts).toEqual(['reads getBikes'])
+    expect(read(['const [bike, bikes] = await Promise.all([getBike(1), getBikes()])', 'return <p>{bikes.length}</p>']).parts).toEqual([
+      'reads getBike',
+      'reads getBikes'
+    ])
+  })
+
+  it('are only the ones that the page calls, not the ones behind them', () => {
+    const files = { 'lib/view.ts': ["import { getBike } from './bikes'", 'export async function getView(id) { return { bike: await getBike(id) } }'] }
+    const result = read(['const { bike } = await getView(1)', 'return <h1>{bike.name}</h1>'], files, ["import { getView } from '@/lib/view'"])
+    expect(result.parts).toEqual(['reads getView'])
+  })
+
+  it('are not helpers that only work with values', () => {
+    const files = { 'lib/text.ts': ["import { clsx } from 'clsx'", 'export const short = (text) => text.slice(0, 9)', 'export const cn = (...all) => clsx(all)'] }
+    const result = read(["return <p className={cn('a')}>{short('text')}</p>"], files, ["import { cn, short } from '@/lib/text'"])
+    expect(result).toEqual({ parts: [], connections: [], smaller: '0 components, 2 functions' })
+  })
+
+  it('are also found when a package keeps their result', () => {
+    const files = { 'lib/kept.ts': ["import { unstable_cache } from 'next/cache'", "import { sql } from './db'", 'export const getKept = unstable_cache(async () => sql`select id from bikes`)'] }
+    const result = read(['const kept = await getKept()', 'return <p>{kept.length}</p>'], files, ["import { getKept } from '@/lib/kept'"])
+    expect(result.parts).toEqual(['reads getKept'])
+  })
+})
+
+describe('what a page does', () => {
+  it('are functions that change something after a click or a submit', () => {
+    const [files, top] = component('Bike', [
+      'export function Bike({ id }) {',
+      '  const rename = async () => { await saveBike({ name: "New" }) }',
+      '  return <><button onClick={rename}>Rename</button><button onClick={() => removeBike(id)}>Remove</button></>',
+      '}'
+    ])
+    expect(read(['return <Bike id={1} />'], files, top)).toEqual({
+      parts: ['shows Bike', 'does saveBike', 'does removeBike'],
+      connections: ['Bike runs saveBike "Rename"', 'Bike runs removeBike "Remove"'],
+      smaller: '0 components, 0 functions'
+    })
+  })
+
+  it('are also functions of a component that send something themselves', () => {
+    const [files, top] = component('Bike', [
+      'export function Bike() {',
+      "  async function save() { await fetch('https://bikes.example.com', { method: 'POST' }) }",
+      "  return <><button onClick={save}>Save</button><button onClick={() => fetch('https://bikes.example.com', { method: 'PUT' })}>Put</button></>",
+      '}'
+    ])
+    const { parts, connections } = read(['return <Bike />'], files, top)
+    expect(parts).toEqual(['shows Bike', 'does save', 'does onClick'])
+    expect(connections).toEqual(['Bike runs save "Save"', 'Bike runs onClick "Put"'])
+  })
+
+  it('has a function that is both read and run from an event only once', () => {
+    const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
+    files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")
+    const lib = { 'lib/touch.ts': ["import { sql } from './db'", 'export async function touch() { await sql`update bikes set seen = 1`; return sql`select id from bikes` }'] }
+    const result = read(['const seen = await touch()', 'return <Bike seen={seen} />'], { ...files, ...lib }, [...top, "import { touch } from '@/lib/touch'"])
+    expect(result.parts).toEqual(['shows Bike', 'does touch'])
+  })
+
+  it('finds a server action that is written in the page', () => {
+    const result = read(["async function save() { 'use server'; await saveBike({}) }", 'return <form action={save}><button>Save</button></form>'])
+    expect(result.parts).toEqual(['does save'])
+    expect(result.connections).toEqual([])
+  })
+
+  it('finds a server action behind hooks that wrap it', () => {
+    const [files, top] = component('Bike', [
+      "import { useActionState } from 'react'",
+      'export function Bike() { const [state, run] = useActionState(restart, null); return <form action={run}><button>Restart</button></form> }'
+    ])
+    expect(read(['return <Bike />'], files, top).connections).toEqual(['Bike runs restart "Restart"'])
+  })
+})
+
+describe('an action that is handed over as a prop', () => {
+  it('belongs to the component that runs it', () => {
+    const [files, top] = component('BikeForm', ['export function BikeForm({ onSave }) { return <form action={onSave}><button>Save</button></form> }'])
+    expect(read(['return <BikeForm onSave={restart.bind(null, 1)} />'], files, top)).toEqual({
+      parts: ['shows BikeForm', 'does restart'],
+      connections: ['BikeForm runs restart "Save"'],
+      smaller: '0 components, 0 functions'
+    })
+  })
+
+  it('goes on to a deeper component, which is then listed', () => {
+    const [form, top] = component('BikeForm', ["import { Saver } from './Saver'", 'export const BikeForm = ({ onSave }) => <section><Saver onSave={onSave} /></section>'])
+    const [saver] = component('Saver', ['export const Saver = ({ onSave }) => <button onClick={() => onSave(1)}>Save</button>'])
+    const result = read(['return <BikeForm onSave={restart} />'], { ...form, ...saver }, top)
+    expect(result.parts).toEqual(['shows BikeForm', 'shows Saver', 'does restart'])
+    expect(result.connections).toEqual(['Saver runs restart "Save"'])
+  })
+
+  it('belongs to the component around a building block', () => {
+    const [files, top] = component('Bike', ["import { Button } from './ui/button'", 'export const Bike = () => <Button onClick={() => restart(1)}>Restart</Button>'])
+    const button = { 'components/ui/button.tsx': ['export const Button = ({ onClick, children }) => <button onClick={onClick}>{children}</button>'] }
+    expect(read(['return <Bike />'], { ...files, ...button }, top)).toEqual({
+      parts: ['shows Bike', 'does restart'],
+      connections: ['Bike runs restart "Restart"'],
+      smaller: '1 components, 0 functions'
+    })
+  })
+
+  it('has no connection when the component does not show that it runs it', () => {
+    const [files, top] = component('Bike', ['export const Bike = ({ onSave }) => <p>Bike</p>'])
+    const result = read(['return <Bike onSave={restart} />'], files, top)
+    expect(result.parts).toEqual(['shows Bike', 'does restart'])
+    expect(result.connections).toEqual([])
+  })
+})
+
+describe('what a page shows', () => {
+  it('are the components that it uses directly, while deeper ones and building blocks are counted', () => {
+    const [files, top] = component('Bike', ["import { Wheel } from './Wheel'", 'export const Bike = () => <Wheel />'])
+    const more = { 'components/Wheel.tsx': ['export const Wheel = () => <i />'], 'components/Card.tsx': ['export const Card = ({ children }) => <div>{children}</div>'] }
+    const result = read(['return <Card><Bike /></Card>'], { ...files, ...more }, [...top, "import { Card } from '@/components/Card'"])
+    expect(result).toEqual({ parts: ['shows Bike'], connections: [], smaller: '2 components, 0 functions' })
+  })
+
+  it('has a deeper component that reads something itself', () => {
+    const [files, top] = component('Bike', ["import { Wheel } from './Wheel'", 'export const Bike = () => <Wheel />'])
+    const [wheel] = component('Wheel', ['export async function Wheel() { const bike = await getBike(1); return <i>{bike.name}</i> }'])
+    const result = read(['return <Bike />'], { ...files, ...wheel }, top)
+    expect(result.parts).toEqual(['reads getBike', 'shows Bike', 'shows Wheel'])
+    expect(result.connections).toEqual(['getBike gives Wheel'])
+  })
+
+  it('ends at a component that uses itself', () => {
+    const [files, top] = component('Comment', ['export function Comment({ item }) { return <li>{item.text}{item.replies.map((reply) => <Comment item={reply} />)}</li> }'])
+    const result = read(['const bike = await getBike(1)', 'return <Comment item={bike.comment} />'], files, top)
+    expect(result.parts).toEqual(['reads getBike', 'shows Comment'])
+    expect(result.connections).toEqual(['getBike gives Comment'])
+  })
+
+  it('has components in classes, in memo and behind a dynamic import', () => {
+    const files = {
+      'components/Old.tsx': ["import { Component } from 'react'", 'export class Old extends Component { render() { return <p /> } }'],
+      'components/Kept.tsx': ["import { memo } from 'react'", 'export const Kept = memo(function Kept() { return <p /> })'],
+      'components/Late.tsx': ['export default function Late() { return <p /> }']
+    }
+    const top = [
+      "import dynamic from 'next/dynamic'",
+      "import { Old } from '@/components/Old'",
+      "import { Kept } from '@/components/Kept'",
+      "const Late = dynamic(() => import('@/components/Late'))"
+    ]
+    expect(read(['return <><Old /><Kept /><Late /></>'], files, top).parts).toEqual(['shows Old', 'shows Kept', 'shows Late'])
+  })
+
+  it('has no components from packages', () => {
+    const result = read(['return <Chart />'], {}, ["import { Chart } from 'charts'"])
+    expect(result).toEqual({ parts: [], connections: [], smaller: '0 components, 0 functions' })
+  })
+})
+
+describe('the way of a value', () => {
+  const [files, top] = component('Bike', ['export const Bike = (props) => <p>{props.name}</p>'])
+  const gives = (body: string[]): string[] => read(body, files, top).connections
+
+  it.each([
+    ['a property', ['const bike = await getBike(1)', 'return <Bike name={bike.name} />']],
+    ['a pattern', ['const { name } = await getBike(1)', 'return <Bike name={name} />']],
+    ['a spread', ['const bike = await getBike(1)', 'return <Bike {...bike} />']],
+    ['an object', ['const bike = await getBike(1)', 'return <Bike value={{ bike }} />']],
+    ['a text', ['const bike = await getBike(1)', 'return <Bike name={`The ${bike.name}`} />']],
+    ['a child', ['const bike = await getBike(1)', 'return <Bike>{bike.name}</Bike>']],
+    ['a promise', ['const bike = getBike(1)', 'return <Bike bike={bike} />']]
+  ])('goes through %s', (_, body) => {
+    expect(gives(body)).toEqual(['getBike gives Bike'])
+  })
+
+  it('goes through the entries of a list', () => {
+    expect(gives(['const bikes = await getBikes()', 'return bikes.filter(Boolean).map((bike) => <Bike name={bike.name} />)'])).toEqual(['getBikes gives Bike'])
+  })
+
+  it('tells the results of several functions apart', () => {
+    const body = ['const [bike, bikes] = await Promise.all([getBike(1), getBikes()])', 'return <><p>{bike.name}</p><Bike all={bikes} /></>']
+    expect(gives(body)).toEqual(['getBikes gives Bike'])
+  })
+
+  it('goes through the props of a component to the next one', () => {
+    const [outer, outerTop] = component('Outer', ["import { Inner } from './Inner'", 'export const Outer = ({ bike }) => <Inner name={bike.name} />'])
+    const [inner] = component('Inner', ['export const Inner = ({ name }) => <button onClick={() => restart(name)}>Restart</button>'])
+    const result = read(['const bike = await getBike(1)', 'return <Outer bike={bike} />'], { ...outer, ...inner }, outerTop)
+    expect(result.connections).toEqual(['getBike gives Outer', 'getBike gives Inner', 'Inner runs restart "Restart"'])
+  })
+
+  it('goes through a hook to the component that calls it', () => {
+    const [bikes, bikesTop] = component('Bikes', ["import { useBikes } from '@/lib/use-bikes'", 'export function Bikes() { const { bikes } = useBikes(); return <p>{bikes.length}</p> }'])
+    const hook = { 'lib/use-bikes.ts': ["import { use } from 'react'", "import { getBikes } from './bikes'", 'export function useBikes() { return { bikes: use(getBikes()) } }'] }
+    const result = read(['return <Bikes />'], { ...bikes, ...hook }, bikesTop)
+    expect(result.parts).toEqual(['reads getBikes', 'shows Bikes'])
+    expect(result.connections).toEqual(['getBikes gives Bikes'])
+  })
+
+  it.each([
+    ['a loop', ['const bikes = await getBikes()', 'let last = null', 'for (const bike of bikes) { last = bike }', 'return <Bike bike={last} />']],
+    ['a new value', ['const bikes = await getBikes()', 'return <Bike isEmpty={bikes.length === 0} />']],
+    ['a value that is worked out', ['const bikes = await getBikes()', 'return <Bike sum={bikes.reduce((sum, bike) => sum + bike.rides, 0)} />']]
+  ])('is lost in %s, so there is no connection', (_, body) => {
+    expect(gives(body)).toEqual([])
+  })
+})
+
+describe('an unclear function', () => {
+  it.each([
+    ['result not used', ['await getBike(1)', 'return <p />']],
+    ['runs by itself', ['const [bikes, setBikes] = useState([])', 'useEffect(() => { getBikes().then(setBikes) }, [])', 'return <p>{bikes.length}</p>']],
+    ['only reads after an event', ['return <button onClick={async () => console.log(await getBikes())}>Show</button>']],
+    ['handed over', ["const { data } = useQuery({ queryKey: ['bikes'], queryFn: () => getBikes() })", 'return <p>{data.length}</p>']]
+  ])('is kept with the reason: %s', (reason, body) => {
+    const { parts } = read(body, {}, ["import { useQuery } from '@tanstack/react-query'"])
+    expect(parts).toEqual([`unclear ${reason === 'result not used' ? 'getBike' : 'getBikes'}: ${reason}`])
+  })
+
+  it('can be one that sends a request of a kind that the code does not show', () => {
+    const files = { 'lib/send.ts': ['export const send = (options) => fetch("https://bikes.example.com", options)'] }
+    const top = ["import { send } from '@/lib/send'"]
+    expect(read(['return <button onClick={() => send(params)}>Send</button>'], files, top).parts).toEqual(['unclear send: may change something'])
+  })
+
+  it('does not hide that the function also changes something after a click', () => {
+    const body = ['const { mutate } = useMutation({ mutationFn: saveBike })', 'return <button onClick={() => mutate({})}>Save</button>']
+    expect(read(body, {}, ["import { useMutation } from '@tanstack/react-query'"]).parts).toEqual(['does saveBike'])
+  })
+})
+
+describe('the route handlers of the project', () => {
+  const route = { 'app/api/bikes/[id]/route.ts': ["import { sql } from '@/lib/db'", 'export async function GET() { return sql`select id from bikes` }', 'export async function PUT() { await sql`update bikes set a = 1` }'] }
+  const [files, top] = component('Bike', [
+    'export function Bike({ id }) {',
+    "  return <><button onClick={() => fetch(`/api/bikes/${id}`, { method: 'PUT' })}>Save</button><button onClick={() => fetch(`/api/bikes/${id}`)}>Load</button></>",
+    '}'
+  ])
+
+  it('are parts by the method and address that a component asks for', () => {
+    const result = read(['return <Bike id={params.id} />'], { ...files, ...route }, top)
+    expect(result.parts).toEqual(['shows Bike', 'does PUT /api/bikes/[id]', 'unclear GET /api/bikes/[id]: only reads after an event'])
+    expect(result.connections).toEqual(['Bike runs PUT /api/bikes/[id] "Save"', 'Bike runs GET /api/bikes/[id] "Load"'])
+  })
+})
+
+describe('the links of a part', () => {
+  const page = { 'app/bikes/page.tsx': ['export default function Bikes() { return null }'] }
+
+  it('belong to the component that has them, but not when the page has them itself', () => {
+    const [files, top] = component('Menu2', ["import Link from 'next/link'", 'export const Menu2 = () => <Link href="/bikes">Bikes</Link>'])
+    const result = read(['return <><Link href="/bikes">All</Link><Menu2 /></>'], { ...files, ...page }, [...top, "import Link from 'next/link'"])
+    expect(result.connections).toEqual(['Menu2 opens /bikes "Bikes"'])
+  })
+
+  it('belong to the listed component around one that is only counted', () => {
+    const [files, top] = component('Bike', ["import { Deep } from './Deep'", 'export const Bike = () => <Deep />'])
+    const [deep] = component('Deep', ["import Link from 'next/link'", 'export const Deep = () => <Link href="/bikes">Bikes</Link>'])
+    expect(read(['return <Bike />'], { ...files, ...deep, ...page }, top).connections).toEqual(['Bike opens /bikes "Bikes"'])
+  })
+})
+
+describe('the pages', () => {
+  it('name the other pages that have the same part', () => {
+    const [files] = component('Bike', ['export const Bike = () => <p />'])
+    const uses = (name: string): string[] => ["import { Bike } from '@/components/Bike'", `export default function ${name}() { return <Bike /> }`]
+    const project = { ...files, 'app/page.tsx': uses('Home'), 'app/a/page.tsx': uses('A'), 'app/b/page.tsx': ['export default function B() { return null }'] }
+    const result = partsOf(project)
+    expect(result.isRead && result.parts.map(({ name, alsoOn }) => [name, alsoOn])).toEqual([['Bike', ['route:/a']]])
+  })
+
+  it('can have no parts', () => {
+    expect(read(['return <h1>Bikes</h1>'])).toEqual({ parts: [], connections: [], smaller: '0 components, 0 functions' })
+  })
+
+  it('have no parts of the layout around them', () => {
+    const [files] = component('Menu2', ['export const Menu2 = () => <nav />'])
+    const layout = { 'app/layout.tsx': ["import { Menu2 } from '@/components/Menu2'", 'export default function Layout({ children }) { return <><Menu2 />{children}</> }'] }
+    expect(read(['return <h1>Bikes</h1>'], { ...files, ...layout }).parts).toEqual([])
+  })
+
+  it('are not read in the pages folder or without code', () => {
+    expect(partsOf({ 'pages/index.tsx': ['export default function Home() { return null }'] })).toEqual({ page: 'route:/', isRead: false, reason: 'pages folder' })
+    expect(partsOf({ 'app/page.mdx': ['# Bikes'] })).toEqual({ page: 'route:/', isRead: false, reason: 'no code' })
+  })
+})
