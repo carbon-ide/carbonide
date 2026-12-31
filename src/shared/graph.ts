@@ -196,6 +196,29 @@ export type GraphSnapshot = {
   unreadable: string[]
 }
 
+/** Tells one map from another without the map itself, which can be large. */
+export type GraphVersion = Pick<GraphSnapshot, 'root' | 'generation' | 'hostId'>
+
+export function isGraphVersion(value: unknown): value is GraphVersion {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const version = value as GraphVersion
+  return (
+    typeof version.root === 'string' &&
+    version.root.length > 0 &&
+    typeof version.generation === 'number' &&
+    Number.isInteger(version.generation) &&
+    version.generation >= 0 &&
+    typeof version.hostId === 'string' &&
+    version.hostId.length > 0
+  )
+}
+
+export function isSameGraph(left: GraphVersion | null, right: GraphVersion | null): boolean {
+  return left?.root === right?.root && left?.generation === right?.generation && left?.hostId === right?.hostId
+}
+
 export type LayoutPositions = Record<string, [number, number]>
 
 export type LayoutFile = {
@@ -447,13 +470,7 @@ export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
   }
   const snapshot = value as GraphSnapshot
   return (
-    typeof snapshot.root === 'string' &&
-    snapshot.root.length > 0 &&
-    typeof snapshot.generation === 'number' &&
-    Number.isInteger(snapshot.generation) &&
-    snapshot.generation >= 0 &&
-    typeof snapshot.hostId === 'string' &&
-    snapshot.hostId.length > 0 &&
+    isGraphVersion(snapshot) &&
     isGraph(snapshot.graph) &&
     Array.isArray(snapshot.unreadable) &&
     snapshot.unreadable.every((path) => typeof path === 'string')

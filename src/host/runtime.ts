@@ -294,7 +294,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   heartbeatTimer.unref?.()
 
   function nowHeartbeat(): HeartbeatPayload {
-    return { at: Date.now(), count }
+    const graph = graphSnapshot && {
+      root: graphSnapshot.root,
+      generation: graphSnapshot.generation,
+      hostId: graphSnapshot.hostId
+    }
+    return { at: Date.now(), count, graph }
   }
 
   function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {

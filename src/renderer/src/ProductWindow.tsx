@@ -70,7 +70,7 @@ import {
   type ConsoleLine,
   type ConsoleTab
 } from './ui'
-import { LAYOUT_VERSION } from '../../shared/graph'
+import { isSameGraph, LAYOUT_VERSION, type GraphVersion } from '../../shared/graph'
 import { ChangesIcon, ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
@@ -198,6 +198,7 @@ export function ProductWindow(): ReactElement {
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
+  const runningLoads = useRef(0)
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
   const layoutWritableRef = useRef(true)
@@ -344,19 +345,25 @@ export function ProductWindow(): ReactElement {
     return () => cancelAnimationFrame(frame)
   }, [api, graph])
 
+  /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(
-    async (quiet = false) => {
+    async (quiet = false, known: GraphSnapshot | null = null) => {
       if (!api) {
         return
       }
       const seq = ++loadSeq.current
+      runningLoads.current += 1
       if (!quiet) {
         setGraphLoading(true)
       }
       try {
-        const snapshot = await api.project.get()
-        const nextGraph = await api.graph.get()
-        const nextRoot = nextGraph?.root ?? snapshot.root
+        const openRoot = known ? known.root : (await api.project.get()).root
+        const nextGraph =
+          known ??
+          (await api.graph.get().catch(() => {
+            throw new Error('The map did not arrive in time. Carbonide tries again.')
+          }))
+        const nextRoot = nextGraph?.root ?? openRoot
         let nextLayout: LayoutLoad = EMPTY_LAYOUT
         let layoutError: string | null = null
         try {
@@ -406,6 +413,7 @@ export function ProductWindow(): ReactElement {
         }
         setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
       } finally {
+        runningLoads.current -= 1
         if (seq === loadSeq.current) {
           setGraphLoading(false)
         }
@@ -414,7 +422,8 @@ export function ProductWindow(): ReactElement {
     [api, pushLine, reportLayoutNotices, reportUnreadable]
   )
 
-  const refreshProject = useCallback(async () => {
+  /** `version` is the map that the host has. Without it, the map is read again. */
+  const refreshProject = useCallback(async (version?: GraphVersion | null) => {
     if (!api) {
       return
     }
@@ -444,27 +453,18 @@ export function ProductWindow(): ReactElement {
       reportedUnreadable.current = null
       return
     }
-    if (!graphRef.current && layoutRootRef.current !== snapshot.root) {
-      setGraphLoading(true)
-    }
-    const nextGraph = await api.graph.get()
-    const current = graphRef.current
-    if (
-      current &&
-      nextGraph &&
-      current.root === nextGraph.root &&
-      current.hostId === nextGraph.hostId &&
-      current.generation === nextGraph.generation &&
-      layoutRootRef.current === nextGraph.root &&
-      layoutReadyRef.current
-    ) {
+    // A large map can take longer than the time between two heartbeats. A new load would end the one that runs.
+    if (runningLoads.current > 0) {
       return
     }
-    if (!current && !nextGraph && layoutRootRef.current === snapshot.root) {
+    const current = graphRef.current
+    const isNewest = version !== undefined && isSameGraph(current, version)
+    if (isNewest && layoutRootRef.current === snapshot.root && (layoutReadyRef.current || !current)) {
       setGraphLoading(false)
       return
     }
-    await loadGraph(Boolean(current))
+    // The map can be the newest one while its saved positions could not be read yet.
+    await loadGraph(Boolean(current), isNewest ? current : null)
   }, [api, loadGraph, showProject])
 
   const openTab = useCallback((id: string): void => {
@@ -592,16 +592,15 @@ export function ProductWindow(): ReactElement {
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
-      void refreshProject()
+      void refreshProject(payload.graph)
     })
     const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
     })
-    const stopGraph = api.graph.onUpdated((_snapshot: GraphSnapshot) => {
-      loadSeq.current += 1
-      void loadGraph(true)
+    const stopGraph = api.graph.onUpdated((snapshot: GraphSnapshot) => {
+      void loadGraph(true, snapshot)
     })
     const stopGraphFailed = api.graph.onFailed((event: GraphFailedEvent) => {
       loadSeq.current += 1
