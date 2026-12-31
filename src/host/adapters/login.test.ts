@@ -8,6 +8,7 @@ import {
   detectVendorLogin,
   resolveVendorCommand,
   runVendorCommand,
+  runVendorSignIn,
   windowsShimCommand
 } from './login'
 import type { CommandResult, CommandRunner } from './types'
@@ -26,6 +27,37 @@ function result(partial: Partial<CommandResult>): CommandResult {
     ...partial
   }
 }
+
+describe('runVendorSignIn', () => {
+  const signal = (): AbortSignal => new AbortController().signal
+
+  it("runs the vendor's own sign-in with no key of another vendor", async () => {
+    const run = vi.fn<CommandRunner>(async () => result({ code: 0 }))
+    const env = { PATH: '/bin', OPENAI_API_KEY: 'codex-key' }
+    await runVendorSignIn('claude', '/added/claude', { env, signal: signal(), run })
+    expect(run).toHaveBeenLastCalledWith('/added/claude', ['auth', 'login'], expect.objectContaining({ env: { PATH: '/bin' } }))
+    await runVendorSignIn('codex', '/added/codex', { env, signal: signal(), run })
+    expect(run).toHaveBeenLastCalledWith('/added/codex', ['login'], expect.anything())
+  })
+
+  it('says what went wrong, without what the program printed', async () => {
+    const signIn = (answer: Partial<CommandResult>): Promise<void> =>
+      runVendorSignIn('codex', 'codex', { env: {}, signal: signal(), run: async () => result({ stderr: 'code 1234', ...answer }) })
+    await expect(signIn({ code: 1 })).rejects.toThrow(/^The sign-in did not work\. Try again\.$/)
+    await expect(signIn({ timedOut: true })).rejects.toThrow('not finished in time')
+    await expect(signIn({ missing: true })).rejects.toThrow('Install Codex')
+  })
+
+  it('ends the program when the user stops waiting', async () => {
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill: vi.fn() })
+    spawn.mockImplementationOnce(() => child)
+    const controller = new AbortController()
+    const signingIn = runVendorSignIn('codex', 'codex', { env: {}, signal: controller.signal })
+    controller.abort()
+    await expect(signingIn).rejects.toThrow()
+    expect(child.kill).toHaveBeenCalledOnce()
+  })
+})
 
 describe('detectVendorLogin', () => {
   it('treats a vendor environment key as a ready login without running a command', async () => {

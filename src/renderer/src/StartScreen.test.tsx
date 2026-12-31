@@ -11,6 +11,7 @@ import {
 import type { AgentRunSnapshot, CarbonideApi, ProjectOpenResult } from '../../shared/ipc'
 import type { CloneProgress } from '../../shared/start'
 import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
+import { ADDED, stubAgentsApi } from './agents.fixtures'
 import { stubChatApi } from './chat.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { connectedAgent, openedText, StartScreen, useAgentList } from './StartScreen'
@@ -58,16 +59,17 @@ type Setup = {
   runs?: AgentRunSnapshot[]
   sendKey?: string
   change?: (start: ReturnType<typeof stubStartApi>) => void
+  added?: ReturnType<typeof stubAgentsApi>['api']
 }
 
 const OPUS: ChatPreferences = { ...DEFAULT_CHAT_PREFERENCES, lastChoice: { provider: 'claude', model: 'opus', effort: 'medium' } }
 
-function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], sendKey = 'Enter', change }: Setup = {}) {
+function setup({ adapters = [vendor('claude'), vendor('codex')], runs = [], sendKey = 'Enter', change, added }: Setup = {}) {
   const start = stubStartApi()
   change?.(start)
   const chat = stubChatApi().api
   chat.options.mockResolvedValue(adapters)
-  const api = { start, chat } as unknown as CarbonideApi
+  const api = { start, chat, agents: added } as unknown as CarbonideApi
   const onOpened = vi.fn()
   const onOpenFolder = vi.fn(async () => undefined)
   const onOpenRecent = vi.fn(async (_path: string) => undefined)
@@ -234,7 +236,7 @@ describe('a new project', () => {
     const { user, start } = setup({ adapters: [vendor('claude', 'missing'), vendor('codex', 'unavailable')] })
     expect(await screen.findByText('No agent ready')).toBeInTheDocument()
     await user.type(message(), 'Shop{Enter}')
-    expect(screen.getByText('Sign in to an agent below to start a project.')).toBeInTheDocument()
+    expect(screen.getByText('Add an agent below and sign in to start a project.')).toBeInTheDocument()
     expect(start.create).not.toHaveBeenCalled()
   })
 })
@@ -510,6 +512,22 @@ describe('the agents', () => {
     chat.options.mockResolvedValue([vendor('claude'), vendor('codex'), vendor('cursor')])
     await user.click(button('Check again'))
     await waitFor(() => expect(rows()).toEqual(['Claude CodeConnected', 'CodexConnected', 'CursorConnected']))
+  })
+
+  it('can be added, and are connected without a restart', async () => {
+    const { api: added, publish } = stubAgentsApi({ claude: {}, codex: { offered: null }, cursor: { ...ADDED, state: 'outdated' } })
+    const { user, chat } = setup({ added, adapters: [vendor('claude', 'unavailable'), vendor('codex', 'unavailable'), vendor('cursor', 'unavailable')] })
+    const list = within(screen.getByRole('list', { name: 'Agents on this computer' }))
+    const rows = (): Array<string | null> => list.getAllByRole('listitem').map((row) => row.textContent)
+    await waitFor(() => expect(rows()).toEqual(['Claude CodeAdd', 'CodexNot for this system', 'CursorUpdate']))
+    await user.click(list.getByRole('button', { name: 'Add Claude Code' }))
+    await user.click(await screen.findByRole('button', { name: 'Download' }))
+    expect(added.add).toHaveBeenCalledExactlyOnceWith('claude', false)
+    chat.options.mockResolvedValue([vendor('claude'), vendor('codex', 'unavailable'), vendor('cursor', 'unavailable')])
+    publish('claude', ADDED)
+    expect(await screen.findByText('Claude Code is ready.')).toBeInTheDocument()
+    await user.click(button('Done'))
+    expect(rows()[0]).toBe('Claude CodeConnected')
   })
 
   it('say when they could not be checked', async () => {

@@ -20,7 +20,8 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../shared/skills'
-import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import { FAKE_CAPABILITIES, VENDOR_PROVIDERS, type VendorProvider } from '../shared/adapters'
+import type { AgentResult } from '../shared/agents'
 import type { ChatSetup } from '../shared/chat'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
@@ -197,21 +198,44 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /** What waits for the settings, by the id of its question to the main process. */
   const wantedSetups = new Map<string, (setup: ChatSetup | null) => void>()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
-  const sessions = createSessionHost({
-    blocked: (cwd) => agentRuns.blocksAgents(cwd),
-    adapters: options.adapters ?? [
-      harnessChildPath
-        ? createChildAdapter({
-            provider: 'fake',
-            capabilities: FAKE_CAPABILITIES,
-            modulePath: harnessChildPath
-          })
-        : createFakeAdapter(),
-      createClaudeAdapter(),
-      createCodexAdapter(),
-      createCursorAdapter()
-    ]
-  })
+  const adapters = options.adapters ?? [
+    harnessChildPath
+      ? createChildAdapter({
+          provider: 'fake',
+          capabilities: FAKE_CAPABILITIES,
+          modulePath: harnessChildPath
+        })
+      : createFakeAdapter(),
+    createClaudeAdapter(),
+    createCodexAdapter(),
+    createCursorAdapter()
+  ]
+  const sessions = createSessionHost({ blocked: (cwd) => agentRuns.blocksAgents(cwd), adapters })
+  /** The sign-ins that wait for the user in the browser. */
+  const signIns = new Map<VendorProvider, AbortController>()
+
+  async function signIn(provider: VendorProvider): Promise<AgentResult> {
+    const adapter = adapters.find((entry) => entry.provider === provider)
+    if (!adapter?.signIn) {
+      return { ok: false, error: 'This agent has no sign-in here.' }
+    }
+    // A second try takes the place of the first, whose page in the browser can be closed.
+    signIns.get(provider)?.abort()
+    const controller = new AbortController()
+    signIns.set(provider, controller)
+    try {
+      await adapter.signIn(controller.signal)
+      return { ok: true }
+    } catch (error) {
+      return controller.signal.aborted
+        ? { ok: false, error: 'The sign-in was canceled.', canceled: true }
+        : { ok: false, error: error instanceof Error ? error.message : 'The sign-in did not work. Try again.' }
+    } finally {
+      if (signIns.get(provider) === controller) {
+        signIns.delete(provider)
+      }
+    }
+  }
   const workspace = createWorkspaceHost({
     agentRuns,
     checkpoints,
@@ -645,6 +669,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         VENDOR_PROVIDERS.map((provider) => sessions.describe(provider, { refresh: true }))
       )
       send({ id: request.id, type: 'chat.options', adapters })
+      return
+    }
+
+    if (request.type === 'chat.sign-in') {
+      send({ id: request.id, type: 'chat.signed-in', result: await signIn(request.provider) })
+      return
+    }
+
+    if (request.type === 'chat.cancel-sign-in') {
+      signIns.get(request.provider)?.abort()
+      send({ id: request.id, type: 'chat.done', result: { ok: true } })
       return
     }
 
@@ -1421,6 +1456,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
     stop: async () => {
       clearInterval(heartbeatTimer)
+      signIns.forEach((controller) => controller.abort())
       void closeWatcher()
       chat.close()
       await sessions.close()

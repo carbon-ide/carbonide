@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, sep } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { AgentOptions, Run, SDKAgent, SDKModel } from '@cursor/sdk'
+import { readyAgent } from '../agent-folder'
 
 export type CursorRun = Pick<Run, 'stream' | 'wait' | 'cancel' | 'steer'>
 
@@ -26,6 +28,8 @@ export type CursorSdk = {
   resumeAgent: (agentId: string, options: AgentOptions) => Promise<CursorAgent>
   listModels: (apiKey: string | undefined) => Promise<SDKModel[]>
   isLoggedIn: () => Promise<boolean>
+  /** Opens the sign-in in the browser. The SDK keeps the login itself. */
+  signIn?: (signal: AbortSignal) => Promise<void>
 }
 
 /** The SDK has no call that returns a local agent to an earlier message, so rewind stays off. */
@@ -73,16 +77,35 @@ export function resolveCursorPlatform(
   return { packageDir, ripgrep }
 }
 
-function resolveBesideSdk(request: string): string {
-  const fromHost = createRequire(import.meta.url)
-  return createRequire(fromHost.resolve('@cursor/sdk')).resolve(request)
+/** The SDK that the user added in the app. Null when it comes from `node_modules`. */
+export function addedCursorSdk(): string | null {
+  const agent = readyAgent('cursor')
+  return agent && join(agent.root, 'node_modules', '@cursor', 'sdk', 'dist', 'esm', 'index.js')
 }
+
+function resolveBesideSdk(request: string): string {
+  const sdk = addedCursorSdk() ?? createRequire(import.meta.url).resolve('@cursor/sdk')
+  return createRequire(sdk).resolve(request)
+}
+
+/** The search program that this module chose. One that the user set in the environment stays. */
+let chosenRipgrep: string | undefined
 
 export async function loadCursorSdk(): Promise<CursorSdk> {
   // The SDK reads this variable before it searches for ripgrep itself.
-  process.env.CURSOR_RIPGREP_PATH ??= resolveCursorPlatform().ripgrep
-  const { Agent, Cursor } = await import('@cursor/sdk')
+  const set = process.env.CURSOR_RIPGREP_PATH
+  if (set === undefined || set === chosenRipgrep) {
+    chosenRipgrep = resolveCursorPlatform().ripgrep
+    process.env.CURSOR_RIPGREP_PATH = chosenRipgrep
+  }
+  const added = addedCursorSdk()
+  const { Agent, Cursor } = (
+    added ? await import(/* @vite-ignore */ pathToFileURL(added).href) : await import('@cursor/sdk')
+  ) as typeof import('@cursor/sdk')
   return {
+    signIn: async (signal) => {
+      await Cursor.auth.login({ signal })
+    },
     createAgent: (options) => Agent.create(options),
     resumeAgent: (agentId, options) => Agent.resume(agentId, options),
     listModels: (apiKey) => Cursor.models.list(apiKey ? { apiKey } : {}),

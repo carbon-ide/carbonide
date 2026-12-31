@@ -96,6 +96,8 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       discardAgentRun: async () => ({ ok: false, error: 'That agent run is not available.' }),
       onAgentRunsUpdated: () => undefined,
       chatOptions: async () => [],
+      signIn: async () => ({ ok: true }),
+      cancelSignIn: async () => undefined,
       chatLimits: async () => [],
       sendChat: async () => ({ ok: true }),
       steerChat: async () => ({ ok: true }),
