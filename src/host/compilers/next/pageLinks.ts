@@ -160,23 +160,66 @@ function readBasePath(files: readonly string[], reader: Reader): string {
   if (!env) {
     return ''
   }
-  const found = new Set<string>()
-  const open: ts.Node[] = [env.node]
-  for (let node = open.pop(); node; node = open.pop()) {
-    if (
-      (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) &&
-      node.name.getText() === 'basePath'
-    ) {
-      const text = fixedText(reader.evaluate(ts.isPropertyAssignment(node) ? node.initializer : node.name, env))
-      if (text !== null) {
-        found.add(text)
+  const exported = env.node.getSourceFile().statements.flatMap((statement) => exportedBy(statement)).at(-1)
+  const configs = exported
+    ? configsOf(exported, env, reader, new Set())
+    : configsIn(reader.exported(env.path, 'default'), reader)
+  const found = new Set(
+    configs.flatMap(({ props }) => {
+      const text = fixedText(props.get('basePath'))
+      return text === null ? [] : [text]
+    })
+  )
+  return found.size === 1 ? ([...found][0] ?? '') : ''
+}
+
+/** The value of `export default …` or `module.exports = …`. */
+function exportedBy(statement: ts.Statement): ts.Expression[] {
+  if (ts.isExportAssignment(statement)) {
+    return [statement.expression]
+  }
+  const expression = ts.isExpressionStatement(statement) ? statement.expression : null
+  const isCommon =
+    expression !== null &&
+    ts.isBinaryExpression(expression) &&
+    expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+    expression.left.getText() === 'module.exports'
+  return isCommon ? [expression.right] : []
+}
+
+/** The configs that an expression can be. A call of a package, such as `withPlugin(options)(config)`, passes one on. */
+function configsOf(expression: ts.Expression, env: Env, reader: Reader, seen: Set<ts.Node>): ObjectValue[] {
+  const node = unwrap(expression)
+  if (seen.has(node)) {
+    return []
+  }
+  seen.add(node)
+  const found = configsIn(reader.evaluate(node, env), reader)
+  if (found.length > 0) {
+    return found
+  }
+  if (ts.isCallExpression(node)) {
+    for (const argument of node.arguments) {
+      const inner = configsOf(argument, env, reader, seen)
+      if (inner.length > 0) {
+        return inner
       }
     }
-    ts.forEachChild(node, (child) => {
-      open.push(child)
-    })
+  } else if (ts.isIdentifier(node)) {
+    const variable = node
+      .getSourceFile()
+      .statements.flatMap((statement) => (ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []))
+      .find(({ name }) => ts.isIdentifier(name) && name.text === node.text)
+    return variable?.initializer ? configsOf(variable.initializer, env, reader, seen) : []
   }
-  return found.size === 1 ? ([...found][0] ?? '') : ''
+  return []
+}
+
+/** A config is an object, or a function that gives one. */
+function configsIn(value: Value, reader: Reader): ObjectValue[] {
+  return optionsOf(value)
+    .flatMap((option) => (option.is === 'function' ? optionsOf(reader.resultOf(option, null)) : [option]))
+    .flatMap((option) => (option.is === 'object' ? [option] : []))
 }
 
 /** Follows one file of the app through everything that it shows and runs. `address` is null when it is not known. */

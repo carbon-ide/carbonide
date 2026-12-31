@@ -323,6 +323,28 @@ describe('the page of an address', () => {
     expect(linksOf(unknown)).toEqual(['/ -> /bikes "Link"', '/ -> /login "Without"'])
   })
 
+  it.each([
+    ['module.exports', ["module.exports = { basePath: '/depot' }"], true],
+    ['a constant', ["const config = { basePath: '/depot' }", 'export default config'], true],
+    ['a function', ["export default function config() { return { basePath: '/depot' } }"], true],
+    [
+      'a config that goes through plugins',
+      [
+        "import withDocs from 'docs'",
+        "import { withErrors } from 'errors'",
+        "const config = { basePath: '/depot' }",
+        "const all = withErrors(withDocs({ basePath: '/assets' })(config), { basePath: '/errors' })",
+        'export default all'
+      ],
+      true
+    ],
+    ['an object that is not the config', ["const options = { basePath: '/depot' }", 'export default {}'], false],
+    ['an option inside the config', ["export default { images: { basePath: '/depot' } }"], false]
+  ])('reads the basePath of %s', (_name, config, isRead) => {
+    const graph = graphOfPage(['<a href="/depot/login">With</a>', '<a href="/login">Without</a>'], { 'next.config.js': config })
+    expect(linksOf(graph)).toEqual([`/ -> /login "${isRead ? 'With' : 'Without'}"`])
+  })
+
   it('is not needed for a public file behind the basePath', () => {
     const jsx = ['<a href="/depot/files/manual">With</a>', '<Link href="/files/manual">Link</Link>', '<a href="/files/manual">Without</a>']
     const graph = graphOfPage(jsx, { 'public/files/manual': [], 'next.config.ts': ["export default { basePath: '/depot' }"] })
