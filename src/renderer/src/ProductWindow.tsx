@@ -21,7 +21,7 @@ import {
 } from '../../shared/ipc'
 import { chatKeys, isPressed } from '../../shared/keys'
 import type { Panel, PanelLayout } from '../../shared/panels'
-import { CARBONIDE_DARK, type Theme, type ThemeState } from '../../shared/themes'
+import { defaultTheme, type Theme, type ThemeState } from '../../shared/themes'
 import type { ChatPreferences, ContextChip } from '../../shared/threads'
 import { isBehindDialog } from './ChatKeys'
 import { ChatAnnouncer, titleStatusOf } from './ChatRail'
@@ -1051,7 +1051,7 @@ export function ProductWindow(): ReactElement {
     api,
     projectRoot,
     hadProject,
-    useShownTheme(themes?.active ?? CARBONIDE_DARK),
+    useShownTheme(themes?.active ?? defaultTheme('dark')),
     settings.terminal.screenReader,
     pushLine
   )

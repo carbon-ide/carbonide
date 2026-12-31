@@ -4,6 +4,7 @@ import { basename, join } from 'node:path'
 import { readContainedFile } from '../host/contained-file'
 import {
   BUILT_IN_THEMES,
+  baseTheme,
   defaultTheme,
   isBuiltInTheme,
   isPlainName,
@@ -55,7 +56,7 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
   const keepLast = (id: string, files: Map<string, ThemeFile>): boolean => {
     const last = resolved.get(id)
     if (last) {
-      files.set(id, { ...last, extends: defaultTheme(last.type).id })
+      files.set(id, { ...last, extends: baseTheme(last.type).id })
     }
     return last !== undefined
   }

@@ -176,7 +176,7 @@ describe('isAbsoluteProjectPath', () => {
 
 describe('theme and settings', () => {
   it('falls back to defaults for malformed persisted settings', () => {
-    const theme = { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' }
+    const theme = { mode: 'system', light: 'monochrome-light', dark: 'monochrome-dark' }
     for (const older of ['graphite', 'docs', 'neon', undefined]) {
       expect(parseSettings({ theme: older }).theme).toEqual(theme)
     }
@@ -215,7 +215,7 @@ describe('theme and settings', () => {
     })
 
     expect(parsed).toEqual({
-      theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      theme: { mode: 'dark', light: 'docs', dark: 'monochrome-dark' },
       appearance: { font: 'Fira Code', textSize: 12 },
       composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',

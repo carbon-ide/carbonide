@@ -3,6 +3,7 @@ import {
   BUILT_IN_THEMES,
   CARBONIDE_DARK,
   CARBONIDE_LIGHT,
+  MONOCHROME_DARK,
   colorVariable,
   contrast,
   DEFAULT_THEME_SETTINGS,
@@ -215,6 +216,12 @@ describe('terminalColors', () => {
     expect(terminalColors({ ...CARBONIDE_DARK, terminal: { ansiRed: 'url(x)' } }).ansiRed).toBe(CARBONIDE_DARK.colors.danger)
   })
 
+  it('come from the built-in theme at the end too, under the ones that the file sets', () => {
+    const file = parsed({ name: 'Ash', type: 'dark', extends: 'monochrome-dark', terminal: { ansiBlue: '#1111ff' } })
+    const result = resolveTheme('ash', (name) => (name === 'ash' ? file : undefined))
+    expect(result.ok && result.theme.terminal).toEqual({ ...MONOCHROME_DARK.terminal, ansiBlue: '#1111ff' })
+  })
+
   it('names a wrong terminal color and ignores an unknown one', () => {
     expect(errorOf({ ...KELP, terminal: { ansiRed: 'red' } })).toMatch(/"ansiRed" must be a hex color/)
     expect(parseThemeFile(JSON.stringify({ ...KELP, terminal: { red: '#ff0000' } }), 'kelp.json')).toMatchObject({
@@ -234,6 +241,6 @@ describe('parseThemeSettings', () => {
     expect(parseThemeSettings({ mode: 'blue', light: 3, dark: 'a\nb' })).toEqual({})
     expect(parseThemeSettings('graphite')).toEqual({})
     expect(parseThemeSettings(null)).toEqual({})
-    expect(DEFAULT_THEME_SETTINGS).toEqual({ mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' })
+    expect(DEFAULT_THEME_SETTINGS).toEqual({ mode: 'system', light: 'monochrome-light', dark: 'monochrome-dark' })
   })
 })

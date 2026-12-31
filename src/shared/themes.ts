@@ -147,6 +147,81 @@ export type ThemeImport = {
 /** `theme` is null when the user chose no file. */
 export type ThemeImported = { ok: true; theme: ThemeImport | null } | ThemeFailure
 
+/*
+ * The look of carbonide.dev: grays only, and pure black or white for what is active. The grays are the variables of the
+ * website. Only the signals have a hue, because the website has no errors and nothing that waits for an answer.
+ * `keyword` and `function` are gray too, so the terminal gets its own blue, magenta and cyan.
+ */
+export const MONOCHROME_LIGHT: Theme = {
+  id: 'monochrome-light',
+  name: 'Monochrome Light',
+  type: 'light',
+  colors: {
+    'app.background': '#fafafa',
+    'panel.background': '#ffffff',
+    'map.background': '#fafafa',
+    'map.grid': '#dadada',
+    'map.wire': '#b0b0b0',
+    'raised.background': '#ececec',
+    'card.background': '#ffffff',
+    border: '#dadada',
+    text: '#111111',
+    'text.muted': '#5c5c5c',
+    button: '#111111',
+    'button.text': '#fafafa',
+    keyword: '#4a4a4a',
+    string: '#2f6b45',
+    function: '#000000',
+    danger: '#a33a3a',
+    needsYou: '#7d5a12',
+    added: '#dcefe1',
+    removed: '#f7e0e0'
+  },
+  terminal: {
+    ansiBlue: '#345d92',
+    ansiMagenta: '#7d4488',
+    ansiCyan: '#1f6a6e',
+    ansiBrightBlue: '#274a78',
+    ansiBrightMagenta: '#653470',
+    ansiBrightCyan: '#17565a'
+  }
+}
+
+export const MONOCHROME_DARK: Theme = {
+  id: 'monochrome-dark',
+  name: 'Monochrome Dark',
+  type: 'dark',
+  colors: {
+    'app.background': '#0a0a0a',
+    'panel.background': '#0d0d0d',
+    'map.background': '#0a0a0a',
+    'map.grid': '#2a2a2a',
+    'map.wire': '#4a4a4a',
+    'raised.background': '#1c1c1c',
+    'card.background': '#0d0d0d',
+    border: '#2a2a2a',
+    text: '#ededed',
+    'text.muted': '#9a9a9a',
+    button: '#ededed',
+    'button.text': '#0a0a0a',
+    keyword: '#bdbdbd',
+    string: '#9fc5a8',
+    function: '#ffffff',
+    danger: '#e39a9a',
+    needsYou: '#d9b877',
+    added: '#16241a',
+    removed: '#2c1818'
+  },
+  terminal: {
+    ansiBlue: '#93b1d6',
+    ansiMagenta: '#c5a3cf',
+    ansiCyan: '#8fc3c3',
+    ansiBrightBlue: '#b4cbe6',
+    ansiBrightMagenta: '#dabfe2',
+    ansiBrightCyan: '#b0d9d9'
+  }
+}
+
 export const CARBONIDE_LIGHT: Theme = {
   id: 'carbonide-light',
   name: 'Carbonide Light',
@@ -255,15 +330,28 @@ const DOCS: Theme = {
   }
 }
 
-export const BUILT_IN_THEMES: readonly Theme[] = [CARBONIDE_LIGHT, CARBONIDE_DARK, GRAPHITE, DOCS]
+export const BUILT_IN_THEMES: readonly Theme[] = [
+  MONOCHROME_LIGHT,
+  MONOCHROME_DARK,
+  CARBONIDE_LIGHT,
+  CARBONIDE_DARK,
+  GRAPHITE,
+  DOCS
+]
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   mode: 'system',
-  light: CARBONIDE_LIGHT.id,
-  dark: CARBONIDE_DARK.id
+  light: MONOCHROME_LIGHT.id,
+  dark: MONOCHROME_DARK.id
 }
 
+/** The theme that is shown when none was chosen, or when the chosen one does not work. */
 export function defaultTheme(type: ThemeType): Theme {
+  return type === 'light' ? MONOCHROME_LIGHT : MONOCHROME_DARK
+}
+
+/** The theme that fills in what a file without `extends` leaves out. Another one would recolor the files people have. */
+export function baseTheme(type: ThemeType): Theme {
   return type === 'light' ? CARBONIDE_LIGHT : CARBONIDE_DARK
 }
 
@@ -508,7 +596,7 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
     theme: {
       name: raw.name.trim(),
       type,
-      extends: raw.extends ?? defaultTheme(type).id,
+      extends: raw.extends ?? baseTheme(type).id,
       colors,
       ...(Object.keys(terminal).length > 0 ? { terminal } : {}),
       ...sourceOf(raw)
@@ -571,6 +659,7 @@ export function resolveTheme(
     const builtIn = BUILT_IN_THEMES.find((theme) => theme.id === parent)
     if (builtIn) {
       layers.push(builtIn.colors)
+      terminal = builtIn.terminal ? { ...builtIn.terminal, ...terminal } : terminal
       break
     }
     if (seen.has(parent)) {
