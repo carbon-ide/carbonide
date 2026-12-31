@@ -653,6 +653,22 @@ describe('a redirect of the config', () => {
   })
 
   it.each([
+    ['the same list', '[FIXED, ...(process.env.BETA ? [BETA] : [])]'],
+    ['a list that is spread into another one', '[...[FIXED, ...(process.env.BETA ? [BETA] : [])]]']
+  ])('moves everyone when only another entry of %s can be missing', (_name, list) => {
+    const entries = list
+      .replace('FIXED', '{ source: "/docs", destination: "/intro" }')
+      .replace('BETA]', '{ source: "/beta", destination: "/intro" }]')
+    const graph = graphOf({
+      ...pages('intro'),
+      'app/page.tsx': linking('/docs', '/beta'),
+      'next.config.ts': [`export default { async redirects() { return ${entries} } }`]
+    })
+    expect(distancesOf(graph)).toEqual(['0 /', '1 / > /intro'])
+    expect(graph.linkGaps?.noPage.map(({ address }) => address)).toEqual(['/beta'])
+  })
+
+  it.each([
     ['another page', '/riders', ['0 /', '1 / > /old'], 1],
     ['the same page', '/bikes', ['0 /', '1 / > /bikes', '1 / > /old'], 0]
   ])('for some visitors to %s counts before one for everyone', (_name, first, distances, gaps) => {

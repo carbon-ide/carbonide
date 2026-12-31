@@ -1,7 +1,16 @@
 import * as ts from 'typescript'
 import type { Pattern } from '../../graph/patterns'
 import { lineOf, unwrap } from '../../graph/uses'
-import { fixedText, optionsOf, type Env, type ObjectValue, type Reader, type TextPart, type Value } from '../../graph/values'
+import {
+  fixedText,
+  optionsOf,
+  sureEntriesOf,
+  type Env,
+  type ObjectValue,
+  type Reader,
+  type TextPart,
+  type Value
+} from '../../graph/values'
 import { destinationParts, pathPattern } from './paths'
 import { isConfigFile } from './routes'
 
@@ -68,10 +77,11 @@ function redirectsOf(value: Value, reader: Reader, start: Place, isOnly: boolean
       if (list.is !== 'list') {
         return [{ ...place, pattern: null }]
       }
-      const isWhole = isOnly && options.length === 1 && lists.length === 1 && !list.canMiss
+      const isOnlyList = isOnly && options.length === 1 && lists.length === 1
+      const sure = sureEntriesOf(list)
       return list.items.flatMap((item) => {
         const entries = optionsOf(item)
-        return entries.map((entry) => redirectOf(entry, place, isWhole && entries.length === 1))
+        return entries.map((entry) => redirectOf(entry, place, isOnlyList && sure.has(item) && entries.length === 1))
       })
     })
   })

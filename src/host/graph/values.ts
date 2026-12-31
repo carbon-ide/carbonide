@@ -31,6 +31,8 @@ export type ListValue = {
   isUnordered?: boolean
   /** Set when only the running app knows whether all of the entries are there. */
   canMiss?: boolean
+  /** With `canMiss`, the entries that are clearly there all the same. */
+  sure?: ReadonlySet<Value>
 }
 /** `isInside` stands for the children of the element instead of the element. */
 export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
@@ -263,6 +265,11 @@ function canMissEntries(value: Value): boolean {
   return value.is === 'list' ? value.canMiss === true : value.is !== 'plain'
 }
 
+/** The entries of a list that are there whenever the app runs. */
+export function sureEntriesOf(value: Value): ReadonlySet<Value> {
+  return value.is !== 'list' ? new Set() : value.canMiss ? (value.sure ?? new Set()) : new Set(value.items)
+}
+
 /** Notes where a text stands, unless it was given and so has a better place. */
 export function placed(value: Value, at: ts.Node): Value {
   if (value.is === 'either') {
@@ -369,7 +376,13 @@ export function createReader(
       case 'object':
         return JSON.stringify([value.is, value.isOpen, [...value.props].map(([name, item]) => [name, keyOf(item)])])
       case 'list':
-        return JSON.stringify([value.is, value.items.map(keyOf), value.isUnordered ?? false, value.canMiss ?? false])
+        return JSON.stringify([
+          value.is,
+          value.items.map(keyOf),
+          value.isUnordered ?? false,
+          value.canMiss ?? false,
+          value.items.flatMap((item, index) => (value.sure?.has(item) ? [index] : []))
+        ])
       case 'either':
         return JSON.stringify([value.is, value.options.map(keyOf)])
       case 'function':
@@ -1022,11 +1035,14 @@ export function createReader(
 
   function readArray(node: ts.ArrayLiteralExpression, env: Env): Value {
     const items: Value[] = []
+    const sure = new Set<Value>()
     let isUnordered = false
     let canMiss = false
     for (const element of node.elements) {
       if (!ts.isSpreadElement(element)) {
-        items.push(placed(evaluate(element, env), element))
+        const item = placed(evaluate(element, env), element)
+        items.push(item)
+        sure.add(item)
         continue
       }
       const value = evaluate(element.expression, env)
@@ -1035,10 +1051,11 @@ export function createReader(
         return unknownWith([...items, value])
       }
       items.push(...added)
+      sureEntriesOf(value).forEach((item) => sure.add(item))
       isUnordered ||= !isOrdered(value)
       canMiss ||= canMissEntries(value)
     }
-    return { is: 'list', items, isUnordered, canMiss }
+    return { is: 'list', items, isUnordered, canMiss, ...(canMiss ? { sure } : {}) }
   }
 
   /** The values of the arguments of a call, marked with their place. */
