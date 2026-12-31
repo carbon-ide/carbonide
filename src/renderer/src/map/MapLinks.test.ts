@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { buildBoard, type Card } from './board'
 import { projectFiles } from './files'
 import { WHOLE_PROJECT } from './folders'
-import { countShifts, directRoute, linkEnds, linkPath, linkRoutes } from './MapLinks'
+import { countShifts, countSpot, directRoute, linkEnds, linkPath, linkRoutes } from './MapLinks'
 import { largeGraph, link } from './map.fixtures'
 
 const { Left, Right } = Position
@@ -57,10 +57,9 @@ describe('the lines of the map', () => {
   })
 
   it('have their count in the middle of the gap between folders', () => {
-    expect(linkPath({ ...from(196, 68, Right), ...to(744, 248, Left) }, directRoute(true))).toEqual({
-      path: 'M196,68 H718 V248 H744',
-      middle: { x: 718, y: 158 }
-    })
+    const line = linkPath({ ...from(196, 68, Right), ...to(744, 248, Left) }, directRoute(true))
+    expect(line.path).toBe('M196,68 H718 V248 H744')
+    expect(countSpot(line, { part: 'middle', countShift: 0 })).toEqual({ x: 718, y: 158 })
   })
 })
 
@@ -138,17 +137,54 @@ describe('a line past a column', () => {
 })
 
 describe('the counts of folder links', () => {
-  /** Where the counts stand, with a size that is a bit larger than what is drawn. */
-  const boxes = (cards: Card[], links: Array<{ source: Card; target: Card; count: number }>) => {
+  type CountLink = { source: Card; target: Card; count: number }
+
+  /** The middle of each count. */
+  const spots = (cards: Card[], links: CountLink[]): Spot[] => {
     const routes = linkRoutes(links, cards, true)
     const routed = links.map((entry, index) => ({ ...entry, route: routes[index]! }))
-    const shifts = countShifts(routed, cards)
-    return routed.map((entry, index) => {
-      const { middle } = linkPath(linkEnds(entry), entry.route)
-      const width = String(entry.count).length * 6.3 + 16
-      return { x: middle.x - width / 2, y: middle.y + shifts[index]! - 9.5, width, height: 19 }
-    })
+    const places = countShifts(routed, cards)
+    return routed.map((entry, index) => countSpot(linkPath(linkEnds(entry), entry.route), places[index]!))
   }
+
+  /** Where the counts stand, with a size that is a bit larger than what is drawn. */
+  const boxes = (cards: Card[], links: CountLink[]) =>
+    spots(cards, links).map(({ x, y }, index) => {
+      const width = String(links[index]!.count).length * 6.3 + 16
+      return { x: x - width / 2, y: y - 9.5, width, height: 19 }
+    })
+
+  const at = (column: number, row: number): Card => box(column * 248, row * 180, 196, 136)
+
+  it('stand on their own rows when three folders use the same one', () => {
+    const [a, b, c, t] = [at(0, 0), at(0, 1), at(0, 2), at(1, 0)]
+    const links = [a, b, c].map((source) => ({ source, target: t, count: 12 }))
+    // The line of c passes the corner of b, so its count stands on its own corner.
+    expect(spots([a, b, c, t], links)).toEqual([
+      { x: 222, y: 68 },
+      { x: 222, y: 248 },
+      { x: 222, y: 428 }
+    ])
+  })
+
+  it('stand on their own rows when one folder uses three others', () => {
+    const [a, x, y, z] = [at(0, 0), at(1, 0), at(1, 1), at(1, 2)]
+    const links = [x, y, z].map((target) => ({ source: a, target, count: 12 }))
+    expect(spots([a, x, y, z], links)).toEqual([
+      { x: 222, y: 68 },
+      { x: 222, y: 248 },
+      { x: 222, y: 428 }
+    ])
+  })
+
+  it('stand before the place where another line joins a long straight one', () => {
+    const [a, b, t] = [at(0, 0), at(0, 1), at(2, 0)]
+    const links = [a, b].map((source) => ({ source, target: t, count: 12 }))
+    const [ofA, ofB] = spots([a, b, t], links)
+    expect(ofA).toEqual({ x: 333, y: 68 })
+    // Nothing else is on the middle of the line of b.
+    expect(ofB).toEqual({ x: 470, y: 158 })
+  })
 
   it('are never on each other or behind a card, also between folders that use each other', () => {
     const folders = ['app/a', 'app/b', 'app/c', 'lib/d', 'lib/e', 'lib/f', 'ui/g', 'ui/h']

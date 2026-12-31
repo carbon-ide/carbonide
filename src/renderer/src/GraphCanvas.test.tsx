@@ -446,6 +446,25 @@ describe('a large project', () => {
     expect(counts.map(({ classList }) => classList.contains('map-link__count--change'))).toEqual([false, true])
   })
 
+  it('draws two counts of the same line below each other', () => {
+    const graph = largeGraph(['app/shop', 'lib/orders'], 40)
+    // Both folders use each other and stand in one row, so both counts belong on the same place.
+    graph.edges.push(link('file:lib/orders/file1.ts', 'file:app/shop/file1.ts'))
+    render(canvas({ snapshot: snapshot(graph) }))
+    const drawn = [...document.querySelectorAll<HTMLElement>('.map-link__count')].map(({ textContent, style }) => {
+      const [, x, y] = /translate\(([-\d.]+)px, ([-\d.]+)px\)$/.exec(style.transform)!.map(Number) as [number, number, number]
+      return { count: textContent, x, y }
+    })
+    expect(drawn.map(({ count }) => count)).toEqual(['40', '1'])
+    const [first, second] = drawn as [(typeof drawn)[0], (typeof drawn)[0]]
+    // The ends that the map gives to a line are up to a pixel off the card.
+    expect(Math.abs(first.x - 222)).toBeLessThanOrEqual(1)
+    expect(Math.abs(first.y - 68)).toBeLessThanOrEqual(1)
+    expect(Math.abs(second.x - first.x)).toBeLessThanOrEqual(1)
+    // A count is 19 pixels high.
+    expect(second.y - first.y).toBe(21)
+  })
+
   it('names routes and endpoints on the card of their folder without quotes', () => {
     const [small, many] = [smallGraph(), largeGraph(['components/cart', 'lib/orders'], 40)]
     const graph: Graph = { nodes: [...small.nodes, ...many.nodes], edges: [...small.edges, ...many.edges], groups: [] }
