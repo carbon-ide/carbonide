@@ -15,6 +15,8 @@ export type ConfigRedirect = Place &
         destination: TextPart[]
         /** False when it is only for some visitors, such as the ones with a cookie, or when it can be missing. */
         isSure: boolean
+        /** Whether its addresses are written with the `basePath`, because of `basePath: false`. */
+        isWithBase: boolean
       }
     | { pattern: null }
   )
@@ -89,7 +91,9 @@ function redirectOf(entry: Value, start: Place, isThere: boolean): ConfigRedirec
     return { ...place, pattern: null }
   }
   const isSure = isThere && !entry.isOpen && !entry.props.has('has') && !entry.props.has('missing')
-  return { ...place, pattern, destination: destinationParts(to), isSure }
+  const basePath = entry.props.get('basePath')
+  const isWithBase = basePath?.is === 'plain' && basePath.value === false
+  return { ...place, pattern, destination: destinationParts(to), isSure, isWithBase }
 }
 
 export function placeOf(node: ts.Node): Place {

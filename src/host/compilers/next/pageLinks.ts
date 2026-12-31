@@ -154,9 +154,13 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
 
   const moved = config.redirects.flatMap(({ file, line, ...redirect }) => {
     const open = { from: `config:${config.file}`, label: '', ...sentOn({ file, line }) }
-    const found: Destination = redirect.pattern ? match(redirect.destination, false) : { to: 'unreadable' }
+    const found: Destination = redirect.pattern
+      ? match(redirect.destination, redirect.isWithBase)
+      : { to: 'unreadable' }
     addLink(open, found, 'always')
-    return redirect.pattern ? [{ pattern: redirect.pattern, isSure: redirect.isSure, found }] : []
+    // With `basePath: false`, it is for addresses outside of the app, so it moves none of its pages.
+    const isOutside = redirect.pattern && redirect.isWithBase && config.basePath !== ''
+    return redirect.pattern && !isOutside ? [{ pattern: redirect.pattern, isSure: redirect.isSure, found }] : []
   })
   /**
    * Where the config sends visitors of an address, given as all that it can be. Null when it does not send all of them on.

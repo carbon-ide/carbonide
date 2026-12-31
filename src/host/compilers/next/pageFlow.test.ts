@@ -542,6 +542,21 @@ describe('a redirect of the config', () => {
     expect(unreadable(graph)).toHaveLength(gaps)
   })
 
+  it('from outside of the base path leads into the app, and moves none of its pages', () => {
+    const graph = graphOf({
+      ...pages('', '[slug]', 'bikes'),
+      'next.config.ts': [
+        'export default { basePath: "/docs", async redirects() { return [',
+        '{ source: "/", destination: "/docs", basePath: false, permanent: false },',
+        '{ source: "/old", destination: "/docs/bikes", basePath: false, permanent: false }',
+        '] } }'
+      ]
+    })
+    expect(redirectsOf(graph)).toEqual(['config:next.config.ts -> /', 'config:next.config.ts -> /bikes'])
+    expect(distancesOf(graph)).toEqual(['0 /'])
+    expect(graph.linkGaps?.noPage).toEqual([])
+  })
+
   it('counts before the ones after it, also when it opens no page', () => {
     const graph = withRedirects(
       ['{ source: "/old", destination: "/missing" }', '{ source: "/old", destination: "/bikes" }'],
