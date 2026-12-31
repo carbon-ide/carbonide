@@ -498,6 +498,20 @@ function readOrigin(
     }
   }
 
+  /** Reads the statements of a block or a `case` up to the one that always ends the code. */
+  function walkStatements(statements: readonly ts.Statement[], env: Env, context: Context): void {
+    const before = guards
+    for (const statement of statements) {
+      walk(statement, env, context)
+      const canEnd = ts.isIfStatement(statement) || ts.isTryStatement(statement)
+      if (ts.isReturnStatement(statement) || (canEnd && endOf(statement, env) !== null)) {
+        break
+      }
+      guards = [...guards, ...guardsAfter(statement, env)]
+    }
+    guards = before
+  }
+
   function walkNode(node: ts.Node, env: Env, context: Context): void {
     if (node.kind < ts.SyntaxKind.FirstNode && node.kind !== ts.SyntaxKind.Identifier) {
       // A keyword, a sign or a plain value.
@@ -514,16 +528,7 @@ function readOrigin(
       return
     }
     if (ts.isBlock(node)) {
-      const before = guards
-      for (const statement of node.statements) {
-        walk(statement, env, context)
-        const canEnd = ts.isIfStatement(statement) || ts.isTryStatement(statement)
-        if (ts.isReturnStatement(statement) || (canEnd && endOf(statement, env) !== null)) {
-          break
-        }
-        guards = [...guards, ...guardsAfter(statement, env)]
-      }
-      guards = before
+      walkStatements(node.statements, env, context)
       return
     }
     if (ts.isCaseOrDefaultClause(node)) {
@@ -531,7 +536,12 @@ function readOrigin(
       const cases = node.parent.clauses.flatMap((clause) => (ts.isCaseClause(clause) ? [clause.expression] : []))
       const checked = [node.parent.parent.expression, ...cases]
       const unreadPath = (): ts.Node | null => checked.find((part) => checksPath(part, env)) ?? null
-      behind([{ ...UNCLEAR, unreadPath }], () => ts.forEachChild(node, (child) => walk(child, env, context)))
+      behind([{ ...UNCLEAR, unreadPath }], () => {
+        if (ts.isCaseClause(node)) {
+          walk(node.expression, env, context)
+        }
+        walkStatements(node.statements, env, context)
+      })
       return
     }
     if (ts.isCatchClause(node) || ts.isIterationStatement(node, false)) {

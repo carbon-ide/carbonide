@@ -408,6 +408,18 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual(Array(gaps).fill('middleware:proxy.ts proxy.ts:3'))
   })
 
+  it.each([
+    ['is known', 'path.startsWith("/bikes")', ['null may -> /login: / /riders at proxy.ts:4'], []],
+    ['cannot be read', 'isPublic(path)', [], ['middleware:proxy.ts proxy.ts:4']]
+  ])('stop in a case without braces after a path check that %s', (_name, check, areas, gaps) => {
+    const graph = proxy([
+      'const path = request.nextUrl.pathname; switch (request.cookies.get("role")?.value) { case "rider":',
+      `if (${check}) return NextResponse.next(); ${toLogin} }`
+    ])
+    expect(areasOf(graph)).toEqual(areas)
+    expect(unreadable(graph)).toEqual(gaps)
+  })
+
   it('may send visitors away after a condition inside a path check lets some of them go on', () => {
     const graph = proxy([
       'if (request.nextUrl.pathname.startsWith("/bikes")) { if (request.nextUrl.searchParams.has("token")) return NextResponse.next() }',
