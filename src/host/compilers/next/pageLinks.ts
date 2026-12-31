@@ -29,7 +29,7 @@ import { placeOf, readNextConfig, type Place } from './config'
 import { pagesBelow, readFlow, type Check, type MenuLink, type Step } from './flow'
 import { createGuards, eitherWhen, UNCLEAR, unreadPathOf, whenOf, type Guard, type When } from './guards'
 import { readMatcher, requestArguments } from './middleware'
-import { addressesOfPage } from './paths'
+import { addressesOfPage, samplesOf } from './paths'
 import type { Structural } from './routes'
 
 type Input = {
@@ -155,8 +155,9 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const moved = config.redirects.flatMap(({ file, line, ...redirect }) => {
     const open = { from: `config:${config.file}`, label: '', ...sentOn({ file, line }) }
     const found: Destination = redirect.pattern ? match(redirect.destination, false) : { to: 'unreadable' }
-    const to = addLink(open, found, 'always')
-    return to !== null && redirect.pattern ? [{ pattern: redirect.pattern, to }] : []
+    addLink(open, found, 'always')
+    // The first one that matches counts, so one that opens no page still stands before the others.
+    return redirect.pattern && redirect.isSure ? [{ pattern: redirect.pattern, found }] : []
   })
   const pages = structural.filter(({ kind }) => kind === 'route')
   const addressesByPage = new Map(
@@ -166,8 +167,8 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   )
   for (const [from, addresses] of addressesByPage) {
     const redirect = moved.find(({ pattern }) => addresses.every((address) => pattern.test(address)))
-    if (redirect) {
-      steps.push({ from, to: redirect.to, clicks: 0 })
+    if (redirect?.found.to === 'page') {
+      steps.push({ from, to: redirect.found.id, clicks: 0 })
     }
   }
 
@@ -177,9 +178,15 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     if (found.to !== 'no-page' || (kind === 'a' && config.basePath !== '')) {
       return found
     }
-    const [open = ''] = addressesOfPage(found.address.replaceAll('*', 'some-name'))
-    const redirect = moved.find(({ pattern }) => pattern.test(open))
-    return redirect ? { to: 'page', id: redirect.to, hasQuery: false } : found
+    const samples = samplesOf(found.address)
+    const redirect = moved.find(({ pattern }) => samples.some((address) => pattern.test(address)))
+    if (!redirect || redirect.found.to === 'no-page') {
+      return found
+    }
+    if (!samples.every((address) => redirect.pattern.test(address))) {
+      return { to: 'unreadable' }
+    }
+    return redirect.found.to === 'page' ? { ...redirect.found, hasQuery: false } : redirect.found
   }
 
   const canOpen = filesThatOpen(sources, imports, OPENS)

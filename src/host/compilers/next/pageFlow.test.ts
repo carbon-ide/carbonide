@@ -193,6 +193,15 @@ describe('a sign-in area', () => {
     expect(areasOf(graph)).toEqual(['null needed -> /login: /bikes /riders at app/layout.tsx:3'])
   })
 
+  it('gets no name from a layout whose check is unclear', () => {
+    const graph = graphOf({
+      ...pages('login', '(app)/bikes', '(app)/riders'),
+      'app/layout.tsx': layout('if (await isClosed()) redirect("/login")'),
+      'app/(app)/layout.tsx': layout(check)
+    })
+    expect(areasOf(graph)).toEqual(['(app) needed -> /login: /bikes /riders at app/(app)/layout.tsx:3'])
+  })
+
   it('can be in the pages folder', () => {
     const graph = graphOf({
       'pages/index.tsx': [],
@@ -357,6 +366,43 @@ describe('the redirects of the config', () => {
     expect(unreadable(graph)).toEqual(['config:next.config.ts next.config.ts:6'])
     expect(graph.linkGaps?.noPage).toEqual([])
     expect(distancesOf(graph)).toEqual(['0 /', '1 / > /bikes', '1 / > /old > /bikes/[id]', '1 / > /old'])
+  })
+})
+
+describe('a redirect of the config', () => {
+  const withRedirects = (entries: string[], files: Record<string, string[]>): Graph =>
+    graphOf({
+      ...files,
+      'next.config.ts': [`export default { async redirects() { return [${entries.join(', ')}] } }`]
+    })
+
+  it.each([
+    ['has', 'has: [{ type: "host", value: "app.example.com" }]'],
+    ['missing', 'missing: [{ type: "cookie", key: "seen" }]']
+  ])('moves no page for everyone with %s', (_name, condition) => {
+    const graph = withRedirects([`{ source: "/", destination: "/bikes", ${condition} }`], pages('', 'bikes'))
+    expect(redirectsOf(graph)).toEqual(['config:next.config.ts -> /bikes'])
+    expect(distancesOf(graph)).toEqual(['0 /'])
+  })
+
+  it('counts before the ones after it, also when it opens no page', () => {
+    const graph = withRedirects(
+      ['{ source: "/old", destination: "/missing" }', '{ source: "/old", destination: "/bikes" }'],
+      { ...pages('bikes', 'old'), 'app/page.tsx': linking('/old') }
+    )
+    expect(distancesOf(graph)).toEqual(['0 /', '1 / > /old'])
+  })
+
+  it.each([
+    ['all values', '/old/:id', ['0 /', '1 / > /bikes'], 0],
+    ['one value', '/old/some-name', ['0 /'], 1]
+  ])('is followed by a link with an unknown part only when it is for %s', (_name, source, distances, gaps) => {
+    const graph = withRedirects([`{ source: "${source}", destination: "/bikes" }`], {
+      ...pages('bikes'),
+      'app/page.tsx': [LINK, 'export default function Page({ id }) { return <Link href={`/old/${id}`}>Go</Link> }']
+    })
+    expect(distancesOf(graph)).toEqual(distances)
+    expect(unreadable(graph)).toHaveLength(gaps)
   })
 })
 

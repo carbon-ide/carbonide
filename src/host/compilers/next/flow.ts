@@ -84,8 +84,13 @@ function areasOf(checks: readonly Check[], structural: readonly Structural[]): S
   for (const area of areas) {
     area.pages.sort((left, right) => (order.get(left) ?? 0) - (order.get(right) ?? 0))
     // A layout that sends visitors away from all of these pages names them better than the folder of its only page.
-    const dirs = checks.flatMap(({ to, dir, pages }) =>
-      dir !== undefined && to === area.to && area.pages.every((page) => pages.includes(page)) ? [dir] : []
+    const dirs = checks.flatMap(({ to, dir, isSignIn, pages }) =>
+      dir !== undefined &&
+      isSignIn === area.signInNeeded &&
+      to === area.to &&
+      area.pages.every((page) => pages.includes(page))
+        ? [dir]
+        : []
     )
     const ofPages = area.pages.flatMap((page) => structural.find(({ id }) => id === page)?.dir ?? [])
     area.name = sharedFolder(dirs.length > 0 ? dirs : ofPages)

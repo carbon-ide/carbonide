@@ -8,7 +8,16 @@ import { isConfigFile } from './routes'
 export type Place = { file: string; line: number }
 
 /** An entry of `redirects`. Without a pattern, only the place of what cannot be read is known. */
-export type ConfigRedirect = Place & ({ pattern: Pattern; destination: TextPart[] } | { pattern: null })
+export type ConfigRedirect = Place &
+  (
+    | {
+        pattern: Pattern
+        destination: TextPart[]
+        /** False when it is only for some visitors, such as the ones with a cookie. */
+        isSure: boolean
+      }
+    | { pattern: null }
+  )
 
 export type NextConfig = {
   /** The path of the config file. */
@@ -67,7 +76,11 @@ function redirectOf(entry: Value, start: Place): ConfigRedirect {
   const place = node ? placeOf(node) : start
   const [from, to] = [fixedText(source), fixedText(destination)]
   const pattern = from === null ? null : pathPattern(from)
-  return pattern && to !== null ? { ...place, pattern, destination: destinationParts(to) } : { ...place, pattern: null }
+  if (!pattern || to === null) {
+    return { ...place, pattern: null }
+  }
+  const isSure = !entry.isOpen && !entry.props.has('has') && !entry.props.has('missing')
+  return { ...place, pattern, destination: destinationParts(to), isSure }
 }
 
 export function placeOf(node: ts.Node): Place {

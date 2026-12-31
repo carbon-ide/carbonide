@@ -27,6 +27,11 @@ export function addressesOfPage(url: string): string[] {
   ]
 }
 
+/** Addresses that one with unknown parts, written as `*`, can be. */
+export function samplesOf(address: string): string[] {
+  return address.includes('*') ? VALUES.map((value) => address.replaceAll('*', value)) : [address]
+}
+
 /**
  * The pattern of a `matcher` or of the `source` of a redirect, such as `/bikes/:path*` or `/((?!api|_next).*)`. Null when
  * it cannot be read.
