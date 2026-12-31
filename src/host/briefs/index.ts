@@ -1,7 +1,7 @@
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BriefConfirmResult, BriefSnapshot, NodeBrief } from '../../shared/briefs'
-import { groupMembers, type Graph } from '../../shared/graph'
+import { groupMembers, isSymbol, type Graph } from '../../shared/graph'
 import { groupHasFiles } from '../compilers/next/groups'
 import { inventory, isCode, isStyle, type Inventory } from '../graph/discover'
 import {
@@ -523,7 +523,8 @@ export function createBriefIndex(options: BriefIndexOptions): BriefIndex {
     const members = groupMembers(graph)
     for (const node of graph.nodes) {
       const path = node.file
-      if (!path) {
+      // A function without a symbol name has no brief. Without this it would get the brief of its file.
+      if (!path || (isSymbol(node.kind) && node.symbol === null)) {
         continue
       }
       const target: BriefTarget = { kind: 'file', path }

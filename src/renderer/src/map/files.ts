@@ -74,7 +74,8 @@ export function projectFiles(graph: Graph): ProjectFiles {
     if (isFileLevel(node.kind)) {
       nodes.set(node.file, [...(nodes.get(node.file) ?? []), node])
       fileOf.set(node.id, node.file)
-    } else if (isSymbol(node.kind) && node.parent === `file:${node.file}`) {
+    } else if (isSymbol(node.kind) && node.symbol !== null && node.parent === `file:${node.file}`) {
+      // Without a symbol name it is a wrapped function, which this map does not show.
       symbols.set(node.file, [...(symbols.get(node.file) ?? []), node])
     }
   }

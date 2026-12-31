@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { describe, expect, it } from 'vitest'
+import type { GraphNode } from '../../../shared/graph'
 import { inventory } from '../../graph/discover'
 import { loadProject } from './load'
 
@@ -22,9 +23,9 @@ type Expected = {
   apiRoutes: Array<{ route: string; method: string; file: string }>
   pageParts: Array<{
     page: string
-    parts: Array<{ name: string; group: string }>
-    connections: Array<{ from: string; to?: string; toPage?: string }>
-    notConnections: Array<{ from: string; to: string }>
+    parts: Array<{ name: string; group: string; file: string; line: number }>
+    connections: Array<{ from: string; to?: string; toPage?: string; file: string; line: number }>
+    notConnections: Array<{ from: string; to: string; file: string; line: number }>
   }>
 }
 
@@ -96,6 +97,75 @@ describe('the bike-depot fixture', () => {
       })
     expect(errors).toEqual([])
   })
+})
+
+describe('the parts of the pages of bike-depot', () => {
+  /** The nodes with code by file and first line, and who uses what, where a function includes the ones inside it. */
+  async function read() {
+    const { nodes } = (await loadGraph()).graph
+    const byId = new Map(nodes.map((node) => [node.id, node]))
+    const nodeAt = (file: string, line: number) =>
+      nodes.find((node) => node.file === file && node.code?.line === line && node.kind !== 'class')
+    const inside = (id: string): GraphNode[] =>
+      nodes.flatMap((node) => (node.id === id ? [node] : node.parent === id ? inside(node.id) : []))
+    const usesOf = (id: string) =>
+      inside(id).flatMap((node) => (node.code?.uses ?? []).map((use) => ({ ...use, file: node.file })))
+    return { byId, nodeAt, usesOf }
+  }
+
+  /** What has an entry of its own. Pages, addresses and the files of Next.js in a folder are not used by a function. */
+  const isFunction = ({ name }: { name: string }): boolean => /^\w+$/.test(name)
+
+  it.each(expected.pageParts.map((item) => [item.page, item] as const))(
+    'match the expected results of %s',
+    async (page, { parts, connections, notConnections }) => {
+      const { byId, nodeAt, usesOf } = await read()
+      const pageFile = expected.pages.find((item) => item.page === page)?.file
+      const pageNode = [...byId.values()].find(
+        (node) => node.file === pageFile && node.code?.exported && node.kind === 'function'
+      )
+      const idOf = (name: string): string => {
+        const part = parts.find((item) => item.name === name)
+        const id = part && nodeAt(part.file, part.line)?.id
+        if (!id) {
+          throw new Error(`${name} has no entry`)
+        }
+        return id
+      }
+
+      // Every part has an entry where the expected results say, and the page leads to exactly these parts.
+      const pageUses = usesOf(pageNode?.id ?? '')
+      const targets = (kinds: string[]): string[] =>
+        [...new Set(pageUses.flatMap(({ kind, to }) => (to && kinds.includes(kind) ? [to] : [])))].sort()
+      const idsIn = (group: string): string[] =>
+        parts.filter((part) => part.group === group && isFunction(part)).map(({ name }) => idOf(name)).sort()
+      expect(targets(['calls'])).toEqual(idsIn('reads'))
+      expect(targets(['shows'])).toEqual(idsIn('shows'))
+      const actions = idsIn('shows')
+        .flatMap((id) => [...usesOf(id).map(({ to }) => to), id])
+        .filter((id) => id !== null && byId.get(id)?.code?.serverAction)
+      expect([...new Set(actions)].sort()).toEqual(idsIn('does'))
+
+      for (const { from, to, file, line } of connections) {
+        if (to === undefined || !isFunction({ name: to })) {
+          continue
+        }
+        const use = [...usesOf(idOf(from)), ...pageUses].find(
+          (item) => item.file === file && item.line === line && item.to === idOf(to)
+        )
+        expect(use, `${from} to ${to}`).toBeDefined()
+        // A part that gives data to another one is loaded by the page that shows the other one.
+        if (file === pageFile) {
+          expect(pageUses.some((item) => item.to === idOf(from))).toBe(true)
+        }
+      }
+      for (const { from, to, file, line } of notConnections) {
+        const there = usesOf(idOf(from)).filter((item) => item.file === file && item.line === line)
+        expect(there).toEqual([{ kind: 'calls', text: 'countdown.restart', line, to: null, file }])
+        expect(there.some((item) => item.to === idOf(to))).toBe(false)
+      }
+    }
+  )
 })
 
 describe('the expected results of bike-depot', () => {
