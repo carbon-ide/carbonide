@@ -284,7 +284,8 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
     within(inner, () =>
       ts.forEachChild(node, (child) => {
         if (child === node.body && ts.isBlock(child)) {
-          ts.forEachChild(child, visit)
+          // The default value of a parameter does not see what the body declares.
+          within(newScope(inner, true), () => ts.forEachChild(child, visit))
         } else {
           visit(child)
         }

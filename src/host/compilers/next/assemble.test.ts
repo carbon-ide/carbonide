@@ -199,6 +199,13 @@ describe('names that are declared again', () => {
       'calls save:3 -> fn:app/page.tsx::save:0'
     ])
   })
+
+  it('links the import in the default value of a parameter, also when the body declares the name', () => {
+    expect(uses('export default function Page(value = save()) {', '  function save() {}', '  save()', '}')).toEqual([
+      `calls save:2 -> ${LINKED}`,
+      'calls save:4 -> fn:app/page.tsx::save:0'
+    ])
+  })
 })
 
 describe('imports', () => {
