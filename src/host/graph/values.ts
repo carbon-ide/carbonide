@@ -23,6 +23,12 @@ export type ObjectValue = {
   /** Whether it can have more than `props`. */
   isOpen: boolean
 }
+export type ListValue = {
+  is: 'list'
+  items: Value[]
+  /** Set when the code shows the entries, but not at which place each one is. */
+  isUnordered?: boolean
+}
 /** `isInside` stands for the children of the element instead of the element. */
 export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
 /** `holds` has the functions that went into it, such as the callback of an unknown hook. */
@@ -33,7 +39,7 @@ export type Value =
   | TextValue
   | { is: 'plain'; value: undefined | null | boolean | number }
   | ObjectValue
-  | { is: 'list'; items: Value[] }
+  | ListValue
   | FunctionValue
   | JsxValue
   | { is: 'either'; options: Value[] }
@@ -52,6 +58,16 @@ export type Env = {
   /** Whether the function runs once for each entry of a list. */
   isRepeated: boolean
   known: Map<ts.Node, Value>
+}
+
+/** The names of a file that something is written to. */
+type Writes = {
+  /** Names that get a new value. */
+  assigned: Set<string>
+  /** Lists and objects that are changed in place. */
+  changed: Set<string>
+  /** Lists that get another order in place, and objects with such a list. */
+  moved: Set<string>
 }
 
 export type Reader = ReturnType<typeof createReader>
@@ -78,7 +94,8 @@ const LOADERS = new Set(['react#lazy', 'next/dynamic#default'])
 /** Known calls that run none of the functions they get. The result runs them. */
 export const KEEPS_FUNCTIONS = new Set([...SAME_FUNCTION, ...ACTION_STATE, ...LOADERS])
 const CHANGES_LIST = new Set(['push', 'unshift', 'splice', 'pop', 'shift', 'fill', 'copyWithin'])
-const SAME_ENTRIES = new Set(['sort', 'reverse', 'toSorted', 'toReversed'])
+/** Methods that move the entries of the list itself. */
+const MOVES_ENTRIES = new Set(['sort', 'reverse'])
 
 export function either(options: readonly Value[]): Value {
   const flat = options.flatMap((value) => (value.is === 'either' ? value.options : [value]))
@@ -155,12 +172,31 @@ export function given(value: Value, node?: ts.Node): Value {
     case 'either':
       return { is: 'either', options: value.options.map((item) => given(item, node)) }
     case 'list':
-      return { is: 'list', items: value.items.map((item) => given(item)) }
+      return { ...value, items: value.items.map((item) => given(item)) }
     case 'object':
       return { ...value, props: new Map([...value.props].map(([name, item]) => [name, given(item)])) }
     default:
       return value
   }
+}
+
+/** The same value when its lists, also the inner ones, can have another order. */
+function withoutOrder(value: Value): Value {
+  switch (value.is) {
+    case 'list':
+      return { is: 'list', items: value.items.map(withoutOrder), isUnordered: value.isUnordered || value.items.length > 1 }
+    case 'object':
+      return { ...value, props: new Map([...value.props].map(([name, item]) => [name, withoutOrder(item)])) }
+    case 'either':
+      return { is: 'either', options: value.options.map(withoutOrder) }
+    default:
+      return value
+  }
+}
+
+/** Whether `entriesOf` gives the entries of a value at their places. */
+function isOrdered(value: Value): boolean {
+  return value.is === 'list' ? !value.isUnordered : value.is === 'plain'
 }
 
 /** Notes where a text stands, unless it was given and so has a better place. */
@@ -227,7 +263,7 @@ export function createReader(
   const calls = new Map<string, Env>()
   const results = new Map<Env, Value>()
   const declarations = new WeakMap<ts.Node, Map<string, Declaration>>()
-  const writes = new WeakMap<ts.SourceFile, { assigned: Set<string>; changed: Set<string> }>()
+  const writes = new WeakMap<ts.SourceFile, Writes>()
   const nodeIds = new WeakMap<ts.Node, number>()
   const valueIds = new WeakMap<Value, number>()
   const valueKeys = new Map<string, number>()
@@ -267,7 +303,7 @@ export function createReader(
       case 'object':
         return JSON.stringify([value.is, value.isOpen, [...value.props].map(([name, item]) => [name, keyOf(item)])])
       case 'list':
-        return JSON.stringify([value.is, value.items.map(keyOf)])
+        return JSON.stringify([value.is, value.items.map(keyOf), value.isUnordered ?? false])
       case 'either':
         return JSON.stringify([value.is, value.options.map(keyOf)])
       case 'function':
@@ -307,7 +343,7 @@ export function createReader(
     return env
   }
 
-  function writesOf(source: ts.SourceFile): { assigned: Set<string>; changed: Set<string> } {
+  function writesOf(source: ts.SourceFile): Writes {
     let found = writes.get(source)
     if (!found) {
       found = findWrites(source)
@@ -331,8 +367,15 @@ export function createReader(
     if (written.assigned.has(name)) {
       return UNKNOWN
     }
-    const value = find(name, from, env)
-    return (value.is === 'list' || value.is === 'object') && written.changed.has(name) ? UNKNOWN : value
+    return afterWrites(name, find(name, from, env), written)
+  }
+
+  /** What is left to know about a value when the code changes it somewhere. */
+  function afterWrites(name: string, value: Value, { changed, moved }: Writes): Value {
+    if ((value.is === 'list' || value.is === 'object') && changed.has(name)) {
+      return UNKNOWN
+    }
+    return moved.has(name) ? withoutOrder(value) : value
   }
 
   function find(name: string, from: ts.Node, env: Env): Value {
@@ -427,8 +470,7 @@ export function createReader(
     if (!declaration || written.assigned.has(found.local)) {
       return UNKNOWN
     }
-    const value = declared(found.local, declaration, env)
-    return (value.is === 'list' || value.is === 'object') && written.changed.has(found.local) ? UNKNOWN : value
+    return afterWrites(found.local, declared(found.local, declaration, env), written)
   }
 
   /** What a file exports by a name. */
@@ -585,7 +627,7 @@ export function createReader(
         if (name === 'length') {
           return { is: 'plain', value: value.items.length }
         }
-        return /^\d+$/.test(name)
+        return /^\d+$/.test(name) && !value.isUnordered
           ? (value.items[Number(name)] ?? UNDEFINED)
           : { is: 'unknown', holds: functionsIn(value) }
       case 'either':
@@ -805,6 +847,7 @@ export function createReader(
 
   function readArray(node: ts.ArrayLiteralExpression, env: Env): Value {
     const items: Value[] = []
+    let isUnordered = false
     for (const element of node.elements) {
       if (!ts.isSpreadElement(element)) {
         items.push(placed(evaluate(element, env), element))
@@ -816,8 +859,9 @@ export function createReader(
         return { is: 'unknown', holds: [...items, value].flatMap((item) => functionsIn(item)) }
       }
       items.push(...added)
+      isUnordered ||= !isOrdered(value)
     }
-    return { is: 'list', items }
+    return { is: 'list', items, isUnordered }
   }
 
   /** The values of the arguments of a call, marked with their place. */
@@ -907,29 +951,52 @@ export function createReader(
     if (!entries) {
       return null
     }
-    if (SAME_ENTRIES.has(name)) {
-      return { is: 'list', items: entries }
+    const isUnordered = !isOrdered(target)
+    if (name === 'sort' || name === 'toSorted') {
+      return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1 }
+    }
+    if (name === 'reverse' || name === 'toReversed') {
+      return { is: 'list', items: [...entries].reverse(), isUnordered }
     }
     if (name === 'concat') {
-      const added = argumentsOf(call, env)?.map(entriesOf)
-      return added && added.every((items) => items !== null)
-        ? { is: 'list', items: [...entries, ...added.flatMap((items) => items ?? [])] }
+      const values = argumentsOf(call, env)
+      const added = values?.map(entriesOf)
+      return values && added && added.every((items) => items !== null)
+        ? {
+            is: 'list',
+            items: [...entries, ...added.flatMap((items) => items ?? [])],
+            isUnordered: isUnordered || !values.every(isOrdered)
+          }
         : null
     }
-    if (callback?.is !== 'function') {
-      return name === 'filter' && callback ? { is: 'list', items: entries.filter((item) => truthOf(item) !== false) } : null
+    if (name === 'filter' && callback) {
+      const truths = entries.map((item) =>
+        truthOf(callback.is === 'function' ? resultOf(callback, [given(item)]) : item)
+      )
+      return {
+        is: 'list',
+        // An entry that only the running app can leave out can be shown, like everything behind a condition.
+        items: entries.filter((_, index) => truths[index] !== false),
+        // Without it, the ones after it stand at other places.
+        isUnordered: isUnordered || truths.includes(null)
+      }
     }
-    if (name === 'filter') {
-      // An entry that only the running app can leave out can be shown, like everything behind a condition.
-      return { is: 'list', items: entries.filter((item) => truthOf(resultOf(callback, [given(item)])) !== false) }
+    if (callback?.is !== 'function') {
+      return null
     }
     if (name === 'map' || name === 'flatMap') {
       const items = entries.map((item) => resultOf(callback, [given(item)], true))
       if (name === 'map') {
-        return { is: 'list', items }
+        return { is: 'list', items, isUnordered }
       }
       const inner = items.map((item) => (item.is === 'list' ? item.items : item.is === 'unknown' ? null : [item]))
-      return inner.some((list) => list === null) ? null : { is: 'list', items: inner.flatMap((list) => list ?? []) }
+      return inner.some((list) => list === null)
+        ? null
+        : {
+            is: 'list',
+            items: inner.flatMap((list) => list ?? []),
+            isUnordered: isUnordered || items.some((item) => item.is === 'list' && !isOrdered(item))
+          }
     }
     return null
   }
@@ -1048,16 +1115,16 @@ function findDeclarations(node: ts.Node): Map<string, Declaration> {
   return found
 }
 
-/** The names of a file that get a new value, and the names of lists and objects that are changed in place. */
-function findWrites(source: ts.SourceFile): { assigned: Set<string>; changed: Set<string> } {
+function findWrites(source: ts.SourceFile): Writes {
   const assigned = new Set<string>()
   const changed = new Set<string>()
+  const moved = new Set<string>()
   const write = (target: ts.Node): void => {
     const inner = unwrap(target as ts.Expression)
     if (ts.isIdentifier(inner)) {
       assigned.add(inner.text)
     } else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) {
-      change(inner.expression)
+      change(inner.expression, changed)
     } else if (ts.isArrayLiteralExpression(inner)) {
       inner.elements.forEach((element) => write(ts.isSpreadElement(element) ? element.expression : element))
     } else if (ts.isObjectLiteralExpression(inner)) {
@@ -1074,13 +1141,13 @@ function findWrites(source: ts.SourceFile): { assigned: Set<string>; changed: Se
       write(inner.left)
     }
   }
-  const change = (target: ts.Expression): void => {
+  const change = (target: ts.Expression, names: Set<string>): void => {
     let root = unwrap(target)
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
       root = unwrap(root.expression)
     }
     if (ts.isIdentifier(root)) {
-      changed.add(root.text)
+      names.add(root.text)
     }
   }
   // Without recursion, because a long sum is nested too deep for it.
@@ -1103,16 +1170,18 @@ function findWrites(source: ts.SourceFile): { assigned: Set<string>; changed: Se
       const { expression, name } = node.expression
       const [first] = node.arguments
       if (CHANGES_LIST.has(name.text)) {
-        change(expression)
+        change(expression, changed)
+      } else if (MOVES_ENTRIES.has(name.text)) {
+        change(expression, moved)
       } else if (name.text === 'assign' && ts.isIdentifier(expression) && expression.text === 'Object' && first) {
-        change(first)
+        change(first, changed)
       }
     }
     ts.forEachChild(node, (child) => {
       open.push(child)
     })
   }
-  return { assigned, changed }
+  return { assigned, changed, moved }
 }
 
 /** Whether the code of a node has such a node, without the functions inside it. */

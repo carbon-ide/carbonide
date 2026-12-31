@@ -172,6 +172,32 @@ describe('the addresses', () => {
     ])
   })
 
+  it.each([
+    ['a reversed copy', '["/bikes", "/login"].toReversed()[0]', ['/ -> /login "Go"']],
+    ['a sorted copy', '["/login", "/bikes"].toSorted()[0]', []],
+    ['a list that is reversed in place', 'reversed[0]', []],
+    ['a list that is sorted in place, inside an object', 'nav.main[0]', []],
+    ['a filter that the running app decides', '["/bikes", "/login"].filter((item) => item !== id)[0]', []],
+    ['a filter that the code decides', '["/bikes", "/login"].filter((item) => item !== "/bikes")[0]', ['/ -> /login "Go"']],
+    ['a list after one that can be empty', '[...(id ? ["/bikes"] : []), "/login"][0]', []]
+  ])('have the right place in %s', (_name, href, links) => {
+    const top = [
+      'const reversed = ["/bikes", "/login"]',
+      'reversed.reverse()',
+      'const nav = { main: ["/login", "/bikes"] }',
+      'nav.main.sort()'
+    ]
+    const graph = graphOfPage([`<Link href={${href}}>Go</Link>`], {}, top)
+    expect(linksOf(graph)).toEqual(links)
+    expect(unreadable(graph)).toHaveLength(links.length > 0 ? 0 : 1)
+  })
+
+  it('are all known in a list that gets another order', () => {
+    const top = ['const links = ["/login", "/bikes"]']
+    const jsx = ['{links.sort().map((href) => <Link href={href}>Go</Link>)}']
+    expect(linksOfPage(jsx, {}, top)).toEqual(['/ -> /login "Go"', '/ -> /bikes "Go"'])
+  })
+
   it('are kept apart for calls with other bound arguments', () => {
     const top = ['function pick(...all) { return all.length === 5 ? "/bikes" : "/login" }']
     const jsx = [
