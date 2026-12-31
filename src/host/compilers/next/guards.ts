@@ -200,6 +200,12 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       const other = truth !== true && collectEnds(statement.elseStatement, env, depth, found)
       return (then || truth === false) && (other || truth === true)
     }
+    if (ts.isTryStatement(statement)) {
+      const { tryBlock, catchClause, finallyBlock } = statement
+      const isTried = collectEnds(tryBlock, env, depth, found)
+      const isCaught = !catchClause || collectEnds(catchClause.block, env, depth, found)
+      return collectEnds(finallyBlock, env, depth, found) || (isTried && isCaught)
+    }
     if (!ts.isFunctionDeclaration(statement)) {
       contains(statement, (node) => {
         if (ts.isReturnStatement(node)) {
@@ -322,6 +328,10 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       return checksPath(expression, env)
         ? expression
         : (unreadPathIn(thenStatement, env) ?? unreadPathIn(elseStatement, env))
+    }
+    if (ts.isTryStatement(statement)) {
+      const { tryBlock, catchClause, finallyBlock } = statement
+      return unreadPathIn(tryBlock, env) ?? unreadPathIn(catchClause?.block, env) ?? unreadPathIn(finallyBlock, env)
     }
     return checksPath(statement, env) ? statement : null
   }

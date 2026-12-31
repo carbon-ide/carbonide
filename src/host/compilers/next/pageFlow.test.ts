@@ -443,6 +443,24 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
   })
 
+  it.each([
+    [
+      'is known not to go back',
+      'try { if (path === "/login") return NextResponse.next(); await refresh(request) } catch {}',
+      ['null needed -> /login: / /bikes /bikes/[id] /riders at proxy.ts:4']
+    ],
+    [
+      'only logs the path',
+      'try { await verify(request); return NextResponse.next() } catch { console.error(path) }',
+      ['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:4']
+    ],
+    ['always goes back', 'try { return await answer(request) } catch { return NextResponse.next() }', []]
+  ])('list no path check for a try that %s', (_name, body, areas) => {
+    const graph = proxy([`const path = request.nextUrl.pathname; ${body}`, noSession])
+    expect(areasOf(graph)).toEqual(areas)
+    expect(unreadable(graph)).toEqual([])
+  })
+
   it('do not take an address that is made from the request for a path check', () => {
     const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
     expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])

@@ -513,7 +513,8 @@ function readOrigin(
       const before = guards
       for (const statement of node.statements) {
         walk(statement, env, context)
-        if (ts.isReturnStatement(statement) || (ts.isIfStatement(statement) && endOf(statement, env) !== null)) {
+        const canEnd = ts.isIfStatement(statement) || ts.isTryStatement(statement)
+        if (ts.isReturnStatement(statement) || (canEnd && endOf(statement, env) !== null)) {
           break
         }
         guards = [...guards, ...guardsAfter(statement, env)]
