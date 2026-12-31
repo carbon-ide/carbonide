@@ -914,6 +914,14 @@ function isEarlyExit(call: ts.Node, fn: ts.Node): boolean {
         return true
       }
     }
+    if (ts.isIfStatement(parent) && node !== parent.expression) {
+      // `if (!user) redirect('/login') else await save()` saves only in the other branch.
+      const other = node === parent.thenStatement ? parent.elseStatement : parent.thenStatement
+      const isSaved = contains(node, (inner) => ts.isAwaitExpression(inner) && inner.end <= call.pos)
+      if (other && !isSaved && contains(other, ts.isAwaitExpression)) {
+        return true
+      }
+    }
     isBehindCondition ||=
       ts.isIfStatement(parent) || ts.isConditionalExpression(parent) || ts.isBinaryExpression(parent)
   }

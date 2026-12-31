@@ -604,4 +604,19 @@ describe('the label of a link', () => {
       '/ ..> /bikes "after saving"'
     ])
   })
+
+  it.each([
+    ['the check comes first', 'if (!user) { redirect("/login") } else { await store(); redirect("/bikes") }', ['""', '"after saving"']],
+    ['the check comes last', 'if (user) { await store(); redirect("/login") } else redirect("/bikes")', ['"after saving"', '""']],
+    [
+      'both branches save',
+      'if (isNew) { await add(); redirect("/login") } else { await store(); redirect("/bikes") }',
+      ['"after saving"', '"after saving"']
+    ]
+  ])('is after saving only in the branch that saves when %s', (_name, body, [login, bikes]) => {
+    expect(withAction(body, '<form action={save}><button>Save</button></form>')).toEqual([
+      `/ ..> /login ${login}`,
+      `/ ..> /bikes ${bikes}`
+    ])
+  })
 })
