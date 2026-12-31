@@ -15,7 +15,7 @@ This is the Stage 2 product window: a branded Carbonide app that talks to a loca
 npm install
 ```
 
-The one font, Spline Sans Mono, is part of the repository and of the build, with its license (SIL Open Font License 1.1) in `src/renderer/public/licenses/`. The window icon is the chosen atom-orbit mark.
+The one font, Spline Sans Mono, is part of the repository and of the build, with its license (SIL Open Font License 1.1) in `src/renderer/public/licenses/`. The logo is a tile from the periodic table: the letter C, and six hexagons for carbon, element number six. Small sizes leave out the hexagons.
 
 ## Run
 
