@@ -1,7 +1,7 @@
 import * as ts from 'typescript'
 import type { SignInState } from '../../../shared/graph'
 import { unwrap } from '../../graph/uses'
-import { contains, isRequestAddress, MAX_SELF, truthOf, UNKNOWN, type Env, type Reader, type Value } from '../../graph/values'
+import { contains, either, isRequestAddress, MAX_SELF, truthOf, UNKNOWN, type Env, type Reader, type Value } from '../../graph/values'
 import { createSignInRule, type Reading } from './signIn'
 
 /** A condition that is met where the code is read. */
@@ -28,6 +28,9 @@ const ENDS = /^next\/navigation#(redirect|permanentRedirect|notFound|unauthorize
  * `back`, the visitor stays.
  */
 type End = 'thrown' | 'answered' | 'back'
+
+/** An address that code redirects to. With `isElsewhere`, it can be on another website, also with another path. */
+type Target = { value: Value; isElsewhere: boolean }
 
 /** Code that can end in several ways does only what all of them do. */
 const WEAKEST_FIRST: readonly End[] = ['back', 'answered', 'thrown']
@@ -228,29 +231,85 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       return UNKNOWN
     }
     const from = ts.isIdentifier(first) ? reader.initializerOf(first, env) : null
-    const start = from?.key === null ? unwrap(from.node) : null
-    // A new path on another website, as in `const url = new URL(process.env.LOGIN_URL)`, opens no page.
-    const isElsewhere = !!from && !!start && ts.isNewExpression(start) && !isRequestAddress(reader.evaluate(start, from.env))
-    const path = `${first.getText()}.pathname`
+    const before: ts.Statement[] = []
     for (let node: ts.Node = call; node !== env.node && !ts.isSourceFile(node); node = node.parent) {
       const { parent } = node
-      if (!ts.isBlock(parent)) {
-        continue
-      }
-      for (const statement of parent.statements.slice(0, parent.statements.indexOf(node as ts.Statement)).reverse()) {
-        const change = ts.isExpressionStatement(statement) ? statement.expression : null
-        const isChange =
-          change !== null &&
-          ts.isBinaryExpression(change) &&
-          change.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-          change.left.getText() === path
-        if (isChange) {
-          return isElsewhere ? UNKNOWN : reader.evaluate(change.right, env)
-        }
+      if (ts.isBlock(parent)) {
+        before.unshift(...parent.statements.slice(0, parent.statements.indexOf(node as ts.Statement)))
       }
     }
+    const start = from?.key === null ? targetOf(from.node, from.env) : { value: reader.evaluate(first, env), isElsewhere: false }
+    return before.reduce((target, statement) => afterStatement(statement, first.getText(), target, env), start).value
+  }
+
+  function targetOf(expression: ts.Expression, env: Env): Target {
+    const value = reader.evaluate(expression, env)
+    return { value, isElsewhere: ts.isNewExpression(unwrap(expression)) && !isRequestAddress(value) }
+  }
+
+  /** What the address with a name is after a statement that can change it. */
+  function afterStatement(statement: ts.Statement, name: string, target: Target, env: Env): Target {
+    const after = (inner: ts.Statement, start = target): Target => afterStatement(inner, name, start, env)
+    /** What it is after one of several ways. The ones that end the code do not get here. */
+    const afterOneOf = (ways: ReadonlyArray<ts.Statement | undefined>): Target => {
+      const targets = [...new Set(ways.filter((way) => endOf(way, env) === null).map((way) => (way ? after(way) : target)))]
+      const [only = target] = targets
+      return targets.length < 2
+        ? only
+        : { value: either(targets.map(({ value }) => value)), isElsewhere: targets.some(({ isElsewhere }) => isElsewhere) }
+    }
+    if (ts.isBlock(statement)) {
+      return statement.statements.reduce((start, inner) => after(inner, start), target)
+    }
+    if (ts.isIfStatement(statement)) {
+      const truth = truthOf(reader.evaluate(statement.expression, env))
+      const { thenStatement, elseStatement } = statement
+      return afterOneOf(truth === null ? [thenStatement, elseStatement] : [truth ? thenStatement : elseStatement])
+    }
+    if (ts.isTryStatement(statement)) {
+      const { tryBlock, catchClause, finallyBlock } = statement
+      const tried = afterOneOf(catchClause ? [tryBlock, catchClause.block] : [tryBlock])
+      return finallyBlock ? after(finallyBlock, tried) : tried
+    }
+    if (ts.isVariableStatement(statement)) {
+      const made = statement.declarationList.declarations.find((declaration) => declaration.name.getText() === name)
+      return made?.initializer ? targetOf(made.initializer, env) : target
+    }
+    if (ts.isExpressionStatement(statement)) {
+      return afterChange(statement.expression, name, target, env)
+    }
+    if (ts.isFunctionDeclaration(statement)) {
+      return target
+    }
+    // In a loop or a `switch`, the code does not show which change comes last.
+    const isChanged = contains(
+      statement,
+      (node) => ts.isBinaryExpression(node) && afterChange(node, name, target, env) !== target
+    )
+    return isChanged ? { value: UNKNOWN, isElsewhere: true } : target
+  }
+
+  function afterChange(change: ts.Expression, name: string, target: Target, env: Env): Target {
+    if (!ts.isBinaryExpression(change)) {
+      return target
+    }
+    const { left, operatorToken, right } = change
+    if (operatorToken.kind < ts.SyntaxKind.FirstAssignment || operatorToken.kind > ts.SyntaxKind.LastAssignment) {
+      return target
+    }
+    const isNew = operatorToken.kind === ts.SyntaxKind.EqualsToken
+    const changed = left.getText()
+    if (changed === name) {
+      return isNew ? targetOf(right, env) : { value: UNKNOWN, isElsewhere: true }
+    }
+    if (changed === `${name}.pathname`) {
+      // A new path on another website opens no page.
+      return { ...target, value: isNew && !target.isElsewhere ? reader.evaluate(right, env) : UNKNOWN }
+    }
     // A changed query, as in `url.search = ''`, leaves the path as it is.
-    return from?.key === null ? reader.evaluate(from.node, from.env) : reader.evaluate(first, env)
+    return ['host', 'hostname', 'href'].some((part) => changed === `${name}.${part}`)
+      ? { value: UNKNOWN, isElsewhere: true }
+      : target
   }
 
   return { guardsOf, guardsAfter, isAnswer, targetOfAnswer }
