@@ -83,6 +83,10 @@ describe('the sign-in rule', () => {
     ['an answer that is still loading', 'const { user, isLoading } = useUser(); if (!isLoading && !user) redirect("/login")'],
     ['what is left after the others go on', 'const user = await getUser(); if (user) return children; redirect("/login")'],
     ['the else of a present user', 'const user = await getUser(); if (user) { log() } else { redirect("/login") }'],
+    [
+      'a session with options in the same file',
+      'const authOptions = { providers: [GitHub({ clientId: process.env.GITHUB_ID })] }; const session = await getServerSession(authOptions); if (!session) redirect("/login")'
+    ],
     // Each `.user` once led back to the whole call, which took minutes.
     [
       'a user that is made from many parts of an answer',
@@ -104,6 +108,7 @@ describe('the sign-in rule', () => {
     ['a missing user in some cases', 'const user = await getUser(); if (!user && isClosed) redirect("/login")'],
     ['a present user', 'const user = await getUser(); if (user) redirect("/login")'],
     ['some other user', 'const { id } = await params; const user = await getUser(id); if (!user) redirect("/login")'],
+    ['some other user by options', 'const options = { id: params.id }; const user = await getUser(options); if (!user) redirect("/login")'],
     ['a user from the database', 'const user = await db.user.findFirst(); if (!user) redirect("/login")'],
     ['the first row of a query', 'const rows = await load(); const user = rows[0]; if (!user) redirect("/login")'],
     ['the first row of an answer', 'const { data } = await load(); const user = data[0]; if (!user) redirect("/login")'],

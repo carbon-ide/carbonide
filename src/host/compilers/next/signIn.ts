@@ -183,9 +183,11 @@ export function createSignInRule(reader: Reader) {
     if (seen.has(argument)) {
       return false
     }
+    // In options that a name leads to, a call such as `GitHub({ clientId: … })` says nothing about which user is meant.
+    const isOptions = seen.size > 0 && ts.isObjectLiteralExpression(unwrap(argument as ts.Expression))
     seen.add(argument)
     return contains(argument, (inner) => {
-      if (!ts.isIdentifier(inner)) {
+      if (!ts.isIdentifier(inner) || (isOptions && isInCall(inner, argument))) {
         return false
       }
       const found = steps < MAX_STEPS && !isPropertyName(inner) ? reader.initializerOf(inner, env) : null
@@ -258,6 +260,16 @@ function nameOf(expression: ts.Expression): string | null {
 function isPropertyName(name: ts.Identifier): boolean {
   const { parent } = name
   return (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) && parent.name === name
+}
+
+/** Whether a node stands in a call inside of `around`. */
+function isInCall(node: ts.Node, around: ts.Node): boolean {
+  for (let current = node; current !== around && !ts.isSourceFile(current); current = current.parent) {
+    if (ts.isCallExpression(current)) {
+      return true
+    }
+  }
+  return false
 }
 
 function withoutAwait(expression: ts.Expression): ts.Expression {
