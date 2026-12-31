@@ -555,9 +555,13 @@ export function createReader(
       return (clauses.some(ts.isDefaultClause) || sure >= 0) && !isOpen && !contains(statement, ts.isBreakStatement)
     }
     if (ts.isTryStatement(statement)) {
-      const ends = readReturns(statement.tryBlock, env, found)
-      const caught = statement.catchClause ? readReturns(statement.catchClause.block, env, found) : true
-      const last = statement.finallyBlock ? readReturns(statement.finallyBlock, env, found) : false
+      const before: Value[] = []
+      const ends = readReturns(statement.tryBlock, env, before)
+      const caught = statement.catchClause ? readReturns(statement.catchClause.block, env, before) : true
+      const after: Value[] = []
+      const last = statement.finallyBlock ? readReturns(statement.finallyBlock, env, after) : false
+      // A `finally` that always ends the function replaces what the other blocks give back.
+      found.push(...(last ? [] : before), ...after)
       return (ends && caught) || last
     }
     if (

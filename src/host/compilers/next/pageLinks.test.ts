@@ -149,6 +149,15 @@ describe('the addresses', () => {
     expect(linksOfPage([`<Link href=${href}>Go</Link>`], files, top)).toEqual([`/ -> ${to} "Go"`])
   })
 
+  it.each([
+    ['only the one of a finally that always returns', 'finally { return "/login" }', ['/login']],
+    ['all when finally returns in one case', 'finally { if (id) return "/login" }', ['/bikes', '/login']],
+    ['the one of try when finally returns nothing', 'finally { close() }', ['/bikes']]
+  ])('are, for a function with try, %s', (_name, last, to) => {
+    const top = [`function address(id) { try { return "/bikes" } ${last} }`]
+    expect(linksOfPage(['<Link href={address(id)}>Go</Link>'], {}, top)).toEqual(to.map((page) => `/ -> ${page} "Go"`))
+  })
+
   it('are kept apart for calls with other bound arguments', () => {
     const top = ['function pick(...all) { return all.length === 5 ? "/bikes" : "/login" }']
     const jsx = [
