@@ -497,10 +497,10 @@ function readOrigin(
     }
     const [first] = call.arguments
     const callbacks = first ? functionsIn(reader.evaluate(first, env)) : []
-    const entries = reader.entriesOf(target)
+    const calls = reader.entryArguments(target)
     for (const callback of callbacks) {
-      if (entries) {
-        entries.forEach((entry) => enter(callback, [given(entry)], context, isEach))
+      if (calls) {
+        calls.forEach((args) => enter(callback, args, context, isEach))
       } else {
         enter(callback, null, context, isEach)
       }

@@ -666,6 +666,22 @@ export function createReader(
     return all.some((items) => items === null) ? null : all.flatMap((items) => items ?? [])
   }
 
+  /**
+   * What the callback of a list method gets for each entry: the entry, its place and the list. Null when the code does not
+   * show all entries.
+   */
+  function entryArguments(list: Value): Value[][] | null {
+    const whole = given(list)
+    const hasPlaces = isOrdered(list)
+    return (
+      entriesOf(list)?.map((entry, index) => [
+        given(entry),
+        hasPlaces ? { is: 'plain', value: index } : UNKNOWN,
+        whole
+      ]) ?? null
+    )
+  }
+
   function evaluate(expression: ts.Node, env: Env): Value {
     if (depth >= MAX_DEPTH) {
       return UNKNOWN
@@ -952,6 +968,7 @@ export function createReader(
       return null
     }
     const isUnordered = !isOrdered(target)
+    const calls = entryArguments(target) ?? []
     if (name === 'sort' || name === 'toSorted') {
       return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1 }
     }
@@ -970,9 +987,8 @@ export function createReader(
         : null
     }
     if (name === 'filter' && callback) {
-      const truths = entries.map((item) =>
-        truthOf(callback.is === 'function' ? resultOf(callback, [given(item)]) : item)
-      )
+      const truths =
+        callback.is === 'function' ? calls.map((args) => truthOf(resultOf(callback, args))) : entries.map(truthOf)
       return {
         is: 'list',
         // An entry that only the running app can leave out can be shown, like everything behind a condition.
@@ -985,7 +1001,7 @@ export function createReader(
       return null
     }
     if (name === 'map' || name === 'flatMap') {
-      const items = entries.map((item) => resultOf(callback, [given(item)], true))
+      const items = calls.map((args) => resultOf(callback, args, true))
       if (name === 'map') {
         return { is: 'list', items, isUnordered }
       }
@@ -1001,7 +1017,7 @@ export function createReader(
     return null
   }
 
-  return { idOf, keyOf, fileEnv, exported, evaluate, callOf, resultOf, entriesOf, argumentsOf, spread }
+  return { idOf, keyOf, fileEnv, exported, evaluate, callOf, resultOf, entryArguments, argumentsOf, spread }
 }
 
 /** Puts texts together. A piece with several options gives one text for each. */

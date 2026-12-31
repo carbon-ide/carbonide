@@ -192,6 +192,43 @@ describe('the addresses', () => {
     expect(unreadable(graph)).toHaveLength(links.length > 0 ? 0 : 1)
   })
 
+  it.each([
+    ['the place in map', '{names.map((name, index) => <Link href={index === 0 ? "/bikes" : "/login"}>{name}</Link>)}'],
+    ['the place in flatMap', '{names.flatMap((name, index) => [<Link href={index === 0 ? "/bikes" : "/login"}>{name}</Link>])}'],
+    ['the list', '{names.map((name, index, all) => <Link href={name === all[0] ? "/bikes" : "/login"}>{name}</Link>)}'],
+    [
+      'the place in map and filter outside of JSX',
+      '{names.map((name, index) => ({ name, href: index === 0 ? "/bikes" : "/login" })).filter((_, index) => index !== 2).map((item) => <Link href={item.href}>{item.name}</Link>)}'
+    ]
+  ])('can depend on %s', (_name, jsx) => {
+    expect(linksOfPage([jsx], {}, ['const names = ["Bikes", "Login"]'])).toEqual(['/ -> /bikes "Bikes"', '/ -> /login "Login"'])
+  })
+
+  it('can depend on a place that only the running app knows', () => {
+    const jsx = ['{names.sort().map((name, index) => <Link href={index === 0 ? "/bikes" : "/login"}>Go</Link>)}']
+    expect(linksOfPage(jsx, {}, ['const names = ["Bikes", "Login"]'])).toEqual(['/ -> /bikes "Go"', '/ -> /login "Go"'])
+  })
+
+  it('are left out when a filter leaves out their place', () => {
+    const jsx = ['{["/bikes", "/login"].filter((_, index) => index !== 0).map((href) => <Link href={href}>Go</Link>)}']
+    expect(linksOfPage(jsx)).toEqual(['/ -> /login "Go"'])
+  })
+
+  it('can depend on the place in forEach', () => {
+    const graph = graphOf({
+      ...pages('bikes', 'login'),
+      'app/page.tsx': [
+        ROUTER,
+        'export default function Page() {',
+        '  const router = useRouter()',
+        '  const go = () => ["a", "b"].forEach((_, index) => router.push(index === 0 ? "/bikes" : "/login"))',
+        '  return <button onClick={go}>Go</button>',
+        '}'
+      ]
+    })
+    expect(linksOf(graph)).toEqual(['/ -> /bikes "Go"', '/ -> /login "Go"'])
+  })
+
   it('are all known in a list that gets another order', () => {
     const top = ['const links = ["/login", "/bikes"]']
     const jsx = ['{links.sort().map((href) => <Link href={href}>Go</Link>)}']
