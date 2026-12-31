@@ -128,6 +128,20 @@ describe('the expected results of bike-depot', () => {
     expect(named.filter((page) => !known.has(page))).toEqual([])
   })
 
+  it('open the page that the address in the code leads to', () => {
+    const shape = (path: string) => path.replace(/\$\{[^}]*\}|\[[^\]]*\]/g, '*')
+    const links = entries(expected).filter((entry) => typeof entry.toPage === 'string')
+    expect(links.length).toBeGreaterThan(expected.links.length)
+    const wrong = links.flatMap(({ file, line, toPage }) => {
+      const text = sourceLine(String(file), Number(line)) ?? ''
+      const address = /(["'`])(\/.*?)\1/.exec(text)?.[2] ?? ''
+      return shape(address).split('?')[0] === shape(String(toPage))
+        ? []
+        : [`${file}:${line} opens ${address}, not ${toPage}`]
+    })
+    expect(wrong).toEqual([])
+  })
+
   it('cover every line of the project that can open a page', () => {
     const { pageParts: _parts, ...withoutParts } = expected
     const covered = new Set(entries(withoutParts).map((entry) => `${entry.file}:${entry.line}`))
