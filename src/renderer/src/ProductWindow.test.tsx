@@ -11,9 +11,11 @@ import {
   type BriefSnapshot,
   type CarbonideSettings,
   type GraphSnapshot,
+  type HeartbeatPayload,
   type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
+import type { GraphVersion } from '../../shared/graph'
 import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
 import { CARBONIDE_DARK } from '../../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
@@ -171,11 +173,16 @@ function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnaps
 }
 
 const FOLDER = { ino: '1', birthtime: '1' }
+const SAMPLE_VERSION: GraphVersion = {
+  root: SAMPLE_GRAPH.root,
+  generation: SAMPLE_GRAPH.generation,
+  hostId: SAMPLE_GRAPH.hostId
+}
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
-  emitHeartbeat: (count: number) => void
+  emitHeartbeat: (count: number, graph?: GraphVersion | null) => void
 } {
-  let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
+  let heartbeatListener: ((payload: HeartbeatPayload) => void) | undefined
   let openRoot: string | null = null
   let settings: CarbonideSettings = DEFAULT_SETTINGS
   window.carbonide = {
@@ -279,8 +286,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   }
 
   return {
-    emitHeartbeat: (count: number) => {
-      heartbeatListener?.({ at: 11, count })
+    emitHeartbeat: (count, graph) => {
+      heartbeatListener?.({ at: 11, count, graph })
     }
   }
 }
@@ -1349,15 +1356,11 @@ describe('ProductWindow', () => {
       const paths = Array.from({ length: 25 }, (_, index) => `lib/f${String(index).padStart(2, '0')}.ts`)
       const node = SAMPLE_GRAPH.graph.nodes[2]!
       const nodes = paths.map((path) => ({ ...node, id: `file:${path}`, file: path, label: path }))
-      window.carbonide.graph.get = vi
-        .fn()
-        .mockResolvedValue({ ...SAMPLE_GRAPH, generation: 2, graph: { ...SAMPLE_GRAPH.graph, nodes } })
-      act(() => {
+      await act(async () => {
         for (const [listener] of vi.mocked(window.carbonide.graph.onUpdated).mock.calls) {
-          listener(SAMPLE_GRAPH)
+          listener({ ...SAMPLE_GRAPH, generation: 2, graph: { ...SAMPLE_GRAPH.graph, nodes } })
         }
       })
-      await waitFor(() => expect(window.carbonide.graph.get).toHaveBeenCalled())
       update({ revision: 2, briefs: Object.fromEntries(paths.map((path) => [`file:${path}`, MISSING])) })
       await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
       await user.click(await screen.findByRole('button', { name: 'Start chat' }))
@@ -2529,15 +2532,59 @@ describe('ProductWindow', () => {
     const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
 
     act(() => {
-      api.emitHeartbeat(4)
+      api.emitHeartbeat(4, SAMPLE_VERSION)
     })
 
     await waitFor(() => {
       expect(screen.getByTitle('Host 4')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
-    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads + 1)
+    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads)
     expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
+  })
+
+  it('lets a map that takes longer than a heartbeat arrive', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    let arrive: ((graph: GraphSnapshot) => void) | undefined
+    const get = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          arrive ??= resolve
+        })
+    )
+    window.carbonide.graph.get = get
+    render(<ProductWindow />)
+    await waitFor(() => expect(get).toHaveBeenCalledOnce())
+    for (const count of [3, 4, 5]) {
+      await act(async () => emitHeartbeat(count, SAMPLE_VERSION))
+    }
+    expect(get).toHaveBeenCalledOnce()
+    await act(async () => arrive?.(SAMPLE_GRAPH))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+  })
+
+  it('shows the map that comes with an update without asking for it again', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const get = vi.fn().mockResolvedValue(null)
+    window.carbonide.graph.get = get
+    render(<ProductWindow />)
+    expect(await screen.findByText('Map unavailable')).toBeInTheDocument()
+    const reads = get.mock.calls.length
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.(SAMPLE_GRAPH))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(get).toHaveBeenCalledTimes(reads)
+  })
+
+  it('says that the map did not arrive, and asks for it again at the next heartbeat', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const late = 'The map did not arrive in time. Carbonide tries again.'
+    window.carbonide.graph.get = vi.fn().mockRejectedValueOnce(new Error('Host request timed out')).mockResolvedValue(SAMPLE_GRAPH)
+    render(<ProductWindow />)
+    expect(await screen.findByText(late)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(screen.queryByText(late)).not.toBeInTheDocument()
   })
 
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
@@ -2551,7 +2598,7 @@ describe('ProductWindow', () => {
 
     const heartbeat = vi.mocked(window.carbonide.host.onHeartbeat).mock.calls[0]?.[0]
     act(() => {
-      heartbeat?.({ at: 12, count: 5 })
+      heartbeat?.({ at: 12, count: 5, graph: null })
     })
     await waitFor(() => {
       expect(screen.getByTitle('Host 5')).toBeInTheDocument()
@@ -2721,12 +2768,8 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
@@ -2761,18 +2804,11 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).toHaveBeenCalled()
@@ -2801,18 +2837,11 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).toHaveBeenCalled()
@@ -2835,18 +2864,11 @@ describe('ProductWindow', () => {
     })
     const openedEpoch = screen.getByTestId('layout-epoch').textContent
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
   })
@@ -2869,7 +2891,7 @@ describe('ProductWindow', () => {
     const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
 
     act(() => {
-      api.emitHeartbeat(4)
+      api.emitHeartbeat(4, SAMPLE_VERSION)
     })
 
     await waitFor(() => {
@@ -2983,20 +3005,14 @@ describe('ProductWindow', () => {
       expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      hostId: 'host-b',
-      unreadable: ['lib/secret.ts']
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, hostId: 'host-b', unreadable: ['lib/secret.ts'] })
     })
 
     await waitFor(() => {
       expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
     })
-    expect(window.carbonide.graph.get).toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
@@ -3014,19 +3030,11 @@ describe('ProductWindow', () => {
       expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
     })
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2,
-      unreadable: ['lib/secret.ts']
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2, unreadable: ['lib/secret.ts'] })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getAllByText('unreadable lib/secret.ts')).toHaveLength(1)
   })
 

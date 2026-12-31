@@ -260,6 +260,8 @@ The terminal that started the app shows each step of opening a project with its 
 [map] Shown in the window 0.4 s later
 ```
 
+The map leaves out the folders that git ignores, such as the output of a build. Without git, only the folders of common tools are left out (`SKIP_DIRS` in `src/host/project.ts`).
+
 After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 
 ## Project layout

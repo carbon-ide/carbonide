@@ -16,6 +16,8 @@ describe('isHeartbeatPayload', () => {
   it('accepts a finite timestamp and a non-negative count', () => {
     expect(isHeartbeatPayload({ at: 1, count: 0 })).toBe(true)
     expect(isHeartbeatPayload({ at: Date.now(), count: 4 })).toBe(true)
+    expect(isHeartbeatPayload({ at: 1, count: 0, graph: null })).toBe(true)
+    expect(isHeartbeatPayload({ at: 1, count: 0, graph: { root: '/tmp/app', generation: 2, hostId: 'a' } })).toBe(true)
   })
 
   it('rejects incomplete or invalid heartbeats', () => {
@@ -24,6 +26,7 @@ describe('isHeartbeatPayload', () => {
     expect(isHeartbeatPayload({ at: Number.NaN, count: 1 })).toBe(false)
     expect(isHeartbeatPayload({ at: 1, count: -1 })).toBe(false)
     expect(isHeartbeatPayload({ at: 1, count: 1.5 })).toBe(false)
+    expect(isHeartbeatPayload({ at: 1, count: 1, graph: { root: '/tmp/app' } })).toBe(false)
   })
 })
 
