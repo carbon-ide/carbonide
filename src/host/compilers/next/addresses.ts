@@ -167,9 +167,26 @@ function isName(segment: Segment, name: string, isLoose: boolean): boolean {
   return isLoose && segment.length > 1 && couldBe(segment, name)
 }
 
+/**
+ * Whether a name has the known parts of a segment in their order. It takes the first place for each part and never goes
+ * back, because a regular expression with many unknown parts can take minutes.
+ */
 function couldBe(segment: Segment, name: string): boolean {
-  const pattern = segment.map((part) => (part === null ? '.*' : part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')))
-  return new RegExp(`^${pattern.join('')}$`).test(name)
+  let end = 0
+  for (const [index, part] of segment.entries()) {
+    if (part === null) {
+      continue
+    }
+    if (index === segment.length - 1) {
+      return index === 0 ? name === part : name.length - part.length >= end && name.endsWith(part)
+    }
+    const start = index === 0 ? (name.startsWith(part) ? 0 : -1) : name.indexOf(part, end)
+    if (start < 0) {
+      return false
+    }
+    end = start + part.length
+  }
+  return true
 }
 
 /** Whether the address can lead to the page when an unknown part is a fixed name, or has a slash or a query in it. */

@@ -262,6 +262,22 @@ describe('the page of an address', () => {
     expect(unreadable(graph)).toEqual(['/ app/page.tsx:2'])
   })
 
+  it.each([
+    ['the start and the end', '{`/a${id}c`}', true],
+    ['parts in between', '{`/${id}b${id}-${id}c`}', true],
+    ['the parts in another order', '{`/${id}-${id}b${id}`}', false],
+    ['a part only once', '{`/${id}b-c${id}c`}', false],
+    ['another end', '{`/${id}b`}', false]
+  ])('is compared with a fixed page that has %s', (_name, href, isPossible) => {
+    const graph = graphOf({ ...pages('ab-c'), 'app/page.tsx': link(href) })
+    expect([unreadable(graph).length, noPage(graph).length]).toEqual(isPossible ? [1, 0] : [0, 1])
+  })
+
+  it('is found quickly for an address with many unknown parts', () => {
+    const graph = graphOf({ ...pages(`${'a'.repeat(61)}b`), 'app/page.tsx': link(`{\`/${'${id}a'.repeat(24)}\`}`) })
+    expect(noPage(graph)).toEqual([`/ /${'*a'.repeat(24)}`])
+  })
+
   it('is the page itself only with a query', () => {
     const graph = graphOf({
       'app/bikes/page.tsx': [
