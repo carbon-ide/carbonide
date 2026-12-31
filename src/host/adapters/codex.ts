@@ -360,7 +360,7 @@ export function createCodexAdapter(
       }
     } catch (error) {
       return error instanceof CodexMissingError
-        ? without('not-added', error.message)
+        ? without(error.blocked ? 'unavailable' : 'not-added', error.message)
         : without('unavailable', 'The Codex status check failed. Try again.')
     } finally {
       connection?.close()
