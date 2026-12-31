@@ -145,7 +145,9 @@ function flowNodes(board: Board, openPaths: ReadonlySet<string>): MapNode[] {
 function flowEdges(board: Board): LinkFlowEdge[] {
   const cards = new Map(board.cards.map((card) => [card.id, card]))
   const isFolders = board.cards[0]?.type === 'folder'
-  const links = board.links.map((link) => ({ ...link, source: cards.get(link.from)!, target: cards.get(link.to)! }))
+  // The last line is on top, so no grey one hides the way to a change. A `zIndex` would lift lines above the cards.
+  const inOrder = [...board.links.filter(({ toChange }) => !toChange), ...board.links.filter(({ toChange }) => toChange)]
+  const links = inOrder.map((link) => ({ ...link, source: cards.get(link.from)!, target: cards.get(link.to)! }))
   const shifts = isFolders ? countShifts(links, board.cards) : []
   return links.map(({ id, source, target, count, toChange }, index) => {
     const { from, to } = linkSides(source, target)

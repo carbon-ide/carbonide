@@ -205,6 +205,16 @@ describe('the cards of files', () => {
     expect(document.querySelectorAll('.map-link--change path[marker-end]').length).toBeGreaterThan(0)
   })
 
+  it('draw the lines to a change last, so that no grey line hides them', () => {
+    const graph = smallGraph()
+    // The page uses the changed file first and another one after it.
+    expect(graph.edges[0]).toEqual(link('route:/', `file:${GREET}`))
+    render(canvas({ snapshot: snapshot(graph) }, [runOf('run-1', [GREET])]))
+    const drawn = [...document.querySelectorAll('.map-link')].map(({ classList }) => classList.contains('map-link--change'))
+    expect(drawn).toEqual([false, true, true])
+    expect(flowEdges.every(({ zIndex }) => zIndex === undefined)).toBe(true)
+  })
+
   it('have lines with only right angles, which follow a card that moves', () => {
     render(canvas())
     const lines = (): Array<string | null> =>
