@@ -189,31 +189,39 @@ function couldBe(segment: Segment, name: string): boolean {
   return true
 }
 
-/** Whether the address can lead to the page when an unknown part is a fixed name, or has a slash or a query in it. */
+/**
+ * Whether the address can lead to the page when an unknown part is a fixed name, or has a slash or a query in it. It goes
+ * from the last segment to the first and keeps the result for each place in the page, because trying every combination of
+ * many unknown segments can take minutes.
+ */
 function canFit(address: readonly Segment[], page: readonly string[]): boolean {
-  const [segment, ...rest] = address
-  const [name, ...names] = page
-  if (!segment) {
-    return !name || rankOf(name) === 3
+  // Whether the segments that were read so far can lead to the rest of the page, for each place where that rest starts.
+  let fitsFrom = [...page.map((name) => rankOf(name) === 3), true]
+  for (const segment of [...address].reverse()) {
+    const rest = fitsFrom
+    fitsFrom = rest.map((_, index) => {
+      const name = page[index]
+      if (!name) {
+        return false
+      }
+      const rank = rankOf(name)
+      if (rank >= 2) {
+        return true
+      }
+      if (!segment.includes(null)) {
+        return (rank === 1 || segment[0] === name) && rest[index + 1] === true
+      }
+      if (rank === 0 && !couldBe(segment, name)) {
+        // `/bikes${rest}` can be `/bikes/new`, where the unknown part starts after the name.
+        const start = segment[0]
+        if (typeof start !== 'string' || !name.startsWith(start)) {
+          return false
+        }
+      }
+      return rest.includes(true, index + 1)
+    })
   }
-  if (!name) {
-    return false
-  }
-  const rank = rankOf(name)
-  if (rank >= 2) {
-    return true
-  }
-  if (!segment.includes(null)) {
-    return (rank === 1 || segment[0] === name) && canFit(rest, names)
-  }
-  if (rank === 0 && !couldBe(segment, name)) {
-    // `/bikes${rest}` can be `/bikes/new`, where the unknown part starts after the name.
-    const start = segment[0]
-    if (typeof start !== 'string' || !name.startsWith(start)) {
-      return false
-    }
-  }
-  return names.some((_, index) => canFit(rest, names.slice(index))) || canFit(rest, [])
+  return fitsFrom[0] === true
 }
 
 /** The page that Next.js takes first: a fixed name, then `[id]`, `[...all]` and `[[...all]]`, from left to right. */

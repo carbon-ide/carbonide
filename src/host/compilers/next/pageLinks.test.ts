@@ -387,6 +387,16 @@ describe('the page of an address', () => {
     expect(noPage(graph)).toEqual([`/ /${'*a'.repeat(24)}`])
   })
 
+  it('is found quickly for an address with many unknown segments', () => {
+    const page = Array.from({ length: 32 }, (_, index) => `part${index}`).join('/')
+    const addressTo = (last: string): string => `{\`${'/${id}'.repeat(16)}/${last}\`}`
+    const missing = graphOf({ ...pages(page), 'app/page.tsx': link(addressTo('missing')) })
+    expect(noPage(missing)).toEqual([`/ ${'/*'.repeat(16)}/missing`])
+    // An unknown part can have a slash in it, so this one can be the page.
+    const possible = graphOf({ ...pages(page), 'app/page.tsx': link(addressTo('part31')) })
+    expect(unreadable(possible)).toEqual(['/ app/page.tsx:2'])
+  })
+
   it('is the page itself only with a query', () => {
     const graph = graphOf({
       'app/bikes/page.tsx': [
