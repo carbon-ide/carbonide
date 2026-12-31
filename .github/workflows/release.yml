@@ -1,0 +1,143 @@
+name: Release
+
+# Never add `pull_request` here: these jobs can read the certificates.
+on:
+  push:
+    tags: ['v*']
+  # By hand it only builds and checks. The downloads stay with the run, and there is no release.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  test:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Compare the tag with the version
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: node scripts/dist/release.mjs tag "$TAG"
+      - run: npm ci
+      - run: npm test
+      - run: npm run typecheck
+
+  build:
+    needs: test
+    strategy:
+      matrix:
+        include:
+          # Each processor has its own computer, because npm installs the native packages of the computer it runs on.
+          - { name: macos-arm64, os: macos-26 }
+          - { name: macos-x64, os: macos-15-intel }
+          - { name: windows-x64, os: windows-2025 }
+          - { name: linux-x64, os: ubuntu-26.04 }
+    name: build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - run: npm ci
+
+      # Without the secrets the values are empty, and the downloads are unsigned.
+      - name: Build
+        if: runner.os == 'Linux'
+        run: npm run dist
+      - name: Build
+        if: runner.os == 'macOS'
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: npm run dist
+      - name: Build
+        if: runner.os == 'Windows'
+        env:
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npm run dist
+
+      # The checks open the app from the downloads themselves, like a user would.
+      - name: Open the app from the disk image
+        if: runner.os == 'macOS'
+        run: |
+          hdiutil attach release/*.dmg -nobrowse -readonly -mountpoint "$RUNNER_TEMP/carbonide"
+          npm run dist:check -- "$RUNNER_TEMP/carbonide/Carbonide.app/Contents/MacOS/Carbonide"
+      - name: Install and open the app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem release/*-setup.exe
+          $installed = Start-Process $installer.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($installed.ExitCode -ne 0) { throw "The installer ended with $($installed.ExitCode)." }
+          npm run dist:check -- "$env:LOCALAPPDATA/Programs/carbonide/Carbonide.exe"
+          exit $LASTEXITCODE
+      - name: Install the package, and open it and the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes xvfb ./release/*.deb
+          xvfb-run --auto-servernum npm run dist:check -- /opt/Carbonide/carbonide release/*.AppImage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            release/*.dmg
+            release/*.exe
+            release/*.AppImage
+            release/*.deb
+            release/build-*.json
+          if-no-files-found: error
+          # They are compressed already.
+          compression-level: 0
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: check-${{ matrix.name }}
+          path: release/check-*.png
+          if-no-files-found: ignore
+
+  # Starts only when every system was built and checked.
+  release:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '{macos,windows,linux}-*'
+          path: downloads
+          merge-multiple: true
+      - run: node scripts/dist/release.mjs collect downloads
+      - name: Make a draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "There is a release for $TAG already. Delete it first to make it again."
+            exit 1
+          fi
+          gh release create "$TAG" downloads/Carbonide-* --draft --verify-tag --title "Carbonide $TAG" --notes-file downloads/notes.md
