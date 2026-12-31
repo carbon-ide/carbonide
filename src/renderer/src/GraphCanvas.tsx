@@ -8,7 +8,6 @@ import {
   useNodesInitialized,
   useReactFlow,
   useViewport,
-  type Edge,
   type NodeChangeset,
   type NodeMouseHandler,
   type OnNodeDrag
@@ -34,6 +33,7 @@ import { ownBrief, projectFiles, withChanged } from './map/files'
 import { FindOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, placeOfFiles, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
+import { countShifts, edgeTypes, linkSides, type LinkFlowEdge } from './map/MapLinks'
 import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
@@ -142,28 +142,27 @@ function flowNodes(board: Board, openPaths: ReadonlySet<string>): MapNode[] {
   ]
 }
 
-function flowEdges(board: Board): Edge[] {
+function flowEdges(board: Board): LinkFlowEdge[] {
   const cards = new Map(board.cards.map((card) => [card.id, card]))
   const isFolders = board.cards[0]?.type === 'folder'
-  return board.links.map(({ id, from, to, count, toChange }) => {
-    const [source, target] = [cards.get(from)!, cards.get(to)!]
-    const isLeft = target.position.x + target.size.width <= source.position.x
-    const isRight = target.position.x >= source.position.x + source.size.width
+  const links = board.links.map((link) => ({ ...link, source: cards.get(link.from)!, target: cards.get(link.to)! }))
+  const shifts = isFolders ? countShifts(links, board.cards) : []
+  return links.map(({ id, source, target, count, toChange }, index) => {
+    const { from, to } = linkSides(source, target)
     return {
       id,
-      source: from,
-      target: to,
-      sourceHandle: isLeft ? 'out-left' : 'out-right',
-      // Cards in one column are linked along their right side.
-      targetHandle: isRight ? 'in-left' : 'in-right',
+      type: 'link',
+      source: source.id,
+      target: target.id,
+      sourceHandle: `out-${from}`,
+      targetHandle: `in-${to}`,
       className: toChange ? 'map-link map-link--change' : 'map-link',
+      data: { toChange, countShift: shifts[index] ?? 0 },
       // The arrow says the same as the color.
       ...(toChange
         ? { markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--color-function)', width: 14, height: 14 } }
         : {}),
-      ...(isFolders
-        ? { label: String(count), labelBgPadding: [7, 3] as [number, number], labelBgBorderRadius: 9 }
-        : {})
+      ...(isFolders ? { label: String(count) } : {})
     }
   })
 }
@@ -731,10 +730,11 @@ function GraphCanvasInner({
         onKeyUp={onKeyUp}
       >
         <MapContext.Provider value={state}>
-          <ReactFlow<MapNode>
+          <ReactFlow<MapNode, LinkFlowEdge>
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
+            edgeTypes={edgeTypes}
             onNodesChange={onNodesChange}
             onNodeClick={onNodeClick}
             onNodeDragStop={onNodeDragStop}

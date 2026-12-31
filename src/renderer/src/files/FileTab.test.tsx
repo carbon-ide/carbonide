@@ -85,8 +85,8 @@ describe('an open file', () => {
     expect(side.getByText('Home, greets the visitor')).toBeInTheDocument()
     const uses = within(side.getByRole('region', { name: 'Uses' }))
     expect(uses.getAllByRole('button').map(({ textContent }) => textContent)).toEqual([
-      'greet(name)// No brief yet',
-      'Button({ label })// The one button we use'
+      'greet(name)No brief yet',
+      'Button({ label })The one button we use'
     ])
     await user.click(uses.getByRole('button', { name: /greet/ }))
     await user.click(within(side.getByRole('region', { name: 'Wrapped by' })).getByRole('button'))
@@ -97,9 +97,12 @@ describe('an open file', () => {
   })
 
   it('lists who uses the file, and says when it has no brief', async () => {
-    await open({ path: 'lib/greet.ts' })
-    expect(screen.getByText('No brief yet')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Used by' })).getAllByRole('button')).toHaveLength(2)
+    const { show } = await open({ path: 'lib/greet.ts', briefs: null })
+    expect(screen.queryByText('No brief yet')).not.toBeInTheDocument()
+    await show({ path: 'lib/greet.ts' })
+    expect(screen.getByText('No brief yet', { selector: 'p' })).toBeInTheDocument()
+    const users = within(screen.getByRole('region', { name: 'Used by' })).getAllByRole('button')
+    expect(users.map(({ textContent }) => textContent).sort()).toEqual(['/Home, greets the visitor', 'GET /api/helloNo brief yet'])
   })
 
   it('works for a file that is not on the map', async () => {

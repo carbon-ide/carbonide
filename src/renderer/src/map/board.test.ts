@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { BriefSnapshot } from '../../../shared/ipc'
 import type { Graph } from '../../../shared/graph'
 import { buildBoard, nextCard, type Board, type BoardInput, type Card, type FolderCard } from './board'
-import { briefComment, briefOf, projectFiles, touchedFiles, withChanged } from './files'
+import { briefOf, briefText, projectFiles, touchedFiles, withChanged } from './files'
 import { MAX_FILE_CARDS, placeOfFiles, scopeOfFile, WHOLE_PROJECT } from './folders'
 import { textOf } from './heads'
 import { largeGraph, link, moduleNode, smallGraph } from './map.fixtures'
@@ -43,9 +43,9 @@ describe('the files of a project', () => {
     const { files } = projectFiles(smallGraph())
     expect([...files.values()].map(({ path, group, head }) => `${group} ${textOf(head)} ${path}`)).toEqual([
       'pages Layout app/layout.tsx',
-      'pages "/about" app/about/page.tsx',
-      'pages "/" app/page.tsx',
-      'api GET "/api/hello" app/api/hello/route.ts',
+      'pages /about app/about/page.tsx',
+      'pages / app/page.tsx',
+      'api GET /api/hello app/api/hello/route.ts',
       'shared Button({ label }) components/Button.tsx',
       'shared greet(name) lib/greet.ts',
       'before middleware middleware.ts'
@@ -79,9 +79,9 @@ describe('the files of a project', () => {
     expect(brief('app/page.tsx')).toEqual({ text: 'Greets the visitor', mark: 'stale' })
     expect(brief('components/Button.tsx')).toEqual({ text: 'The one button we use', mark: null })
     expect(brief('lib/greet.ts')).toEqual({ text: null, mark: 'missing' })
-    expect(briefComment(brief('app/page.tsx'), true)).toBe('// Greets the visitor')
-    expect(briefComment(brief('lib/greet.ts'), true)).toBe('// No brief yet')
-    expect(briefComment(brief('lib/greet.ts'), false)).toBe('')
+    expect(briefText(brief('app/page.tsx'), true)).toBe('Greets the visitor')
+    expect(briefText(brief('lib/greet.ts'), true)).toBe('No brief yet')
+    expect(briefText(brief('lib/greet.ts'), false)).toBe('')
   })
 })
 

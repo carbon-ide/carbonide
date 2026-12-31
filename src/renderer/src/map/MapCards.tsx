@@ -8,7 +8,7 @@ import { Button } from '../ui'
 import { CaretDownIcon } from '../ui/icons/Icon'
 import { FOLDER_NAMES, type FileCard, type FolderCard, type Label } from './board'
 import { diffKey, LOADING_DIFF, type DiffRow, type FileDiff } from './fileDiffs'
-import { briefComment, briefOf, countText, GROUP_LABELS, usedByText, type ProjectFiles } from './files'
+import { briefOf, briefText, countText, GROUP_LABELS, usedByText, type ProjectFiles } from './files'
 import { folderLabel } from './folders'
 import { baseName, fitHead, shortenName, shortenParts, textOf, type CodePart } from './heads'
 
@@ -210,7 +210,7 @@ const FileCardView = memo(function FileCardView({ data }: NodeProps<FileFlowNode
   const { path } = file
   const change = card.changed ? runOf(path) : undefined
   const brief = briefOf(file, briefs)
-  const comment = briefComment(brief, briefs !== null)
+  const comment = briefText(brief, briefs !== null)
   const counts = change ? changeText(change) : ''
   // The counts stand next to the file name on an open card.
   const width = card.size.width - CARD_PADDING - (open && change ? (counts.length + 2) * 6.3 : 0)
@@ -218,7 +218,7 @@ const FileCardView = memo(function FileCardView({ data }: NodeProps<FileFlowNode
   const uses = project.uses.get(path)?.length ?? 0
   const name = [
     `${textOf(file.head)}, ${path}`,
-    comment.replace(/^\/\/ /, ''),
+    comment,
     brief.mark === 'stale' ? 'Brief out of date' : '',
     change ? `Changed, ${counts}` : '',
     usedByText(project.usedBy.get(path)?.length ?? 0),
@@ -358,7 +358,7 @@ export function FileEntry({
   onOpen: (path: string) => void
 }): ReactElement {
   const file = project.files.get(path)
-  const comment = file ? briefComment(briefOf(file, briefs), briefs !== null) : ''
+  const comment = file ? briefText(briefOf(file, briefs), briefs !== null) : ''
   const head: CodePart[] = file ? shortenParts(file.head, 26) : [{ text: shortenName(baseName(path), 26), tone: 'plain' }]
   return (
     <button type="button" className="file-entry" title={path} onClick={() => onOpen(path)}>

@@ -159,11 +159,9 @@ export function briefOf(file: MapFile, briefs: BriefSnapshot | null): FileBrief 
   return { text: text || null, mark: isStale ? 'stale' : text ? null : 'missing' }
 }
 
-export const NO_BRIEF = 'No brief yet'
-
-/** The brief as a card shows it. Until the briefs are read, a file without one says nothing. */
-export function briefComment({ text }: FileBrief, isRead: boolean): string {
-  return text ? `// ${text}` : isRead ? `// ${NO_BRIEF}` : ''
+/** The brief as the map and an open file show it. Until the briefs are read, a file without one says nothing. */
+export function briefText({ text }: FileBrief, isRead: boolean): string {
+  return text ?? (isRead ? 'No brief yet' : '')
 }
 
 export function countText(count: number, one: string, many = `${one}s`): string {
