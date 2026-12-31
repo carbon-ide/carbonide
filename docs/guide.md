@@ -259,7 +259,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 ### Make a release
 
-1. Set the version with `npm version 0.2.0 --no-git-tag-version`, and merge that change.
+1. Set the version with `npm version 0.2.0 --no-git-tag-version`, and merge that change. Before the very first release, also start the workflow by hand on `main`, as described below, and go on only when it passes.
 2. Tag the merged commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
 3. The **Release** workflow stops if the tag is not the version in `package.json`. Otherwise it runs the tests, builds on each system, opens each app, and puts the downloads and their checksums into a draft release. If one system fails, there is no release.
 4. Open the draft on GitHub, try the downloads, and publish it.
