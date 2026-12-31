@@ -400,7 +400,7 @@ function readOrigin(
   leads: ReadonlySet<ts.Node> | null = null
 ): void {
   const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
-  const { guardsOf, guardsAfter, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
+  const { guardsOf, guardsAfter, checksPath, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
   /** The conditions around the code that is being read. */
   let guards: readonly Guard[] = []
   let inSidebar = false
@@ -521,7 +521,15 @@ function readOrigin(
       guards = before
       return
     }
-    if (ts.isCatchClause(node) || ts.isCaseOrDefaultClause(node) || ts.isIterationStatement(node, false)) {
+    if (ts.isCaseOrDefaultClause(node)) {
+      // Which clause runs also depends on the other ones, as with `default`.
+      const cases = node.parent.clauses.flatMap((clause) => (ts.isCaseClause(clause) ? [clause.expression] : []))
+      const checked = [node.parent.parent.expression, ...cases]
+      const unreadPath = (): ts.Node | null => checked.find((part) => checksPath(part, env)) ?? null
+      behind([{ ...UNCLEAR, unreadPath }], () => ts.forEachChild(node, (child) => walk(child, env, context)))
+      return
+    }
+    if (ts.isCatchClause(node) || ts.isIterationStatement(node, false)) {
       behind([UNCLEAR], () => ts.forEachChild(node, (child) => walk(child, env, context)))
       return
     }

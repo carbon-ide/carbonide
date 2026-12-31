@@ -398,6 +398,16 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual([])
   })
 
+  it.each([
+    ['the path', 'switch (request.nextUrl.pathname) { case "/old":', [], 1],
+    ['the path in a case', 'switch (true) { case request.nextUrl.pathname.startsWith(OLD): return; default:', [], 1],
+    ['something else', 'switch (request.method) { case "GET":', ['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'], 0]
+  ])('read a redirect in a switch over %s', (_name, start, areas, gaps) => {
+    const graph = proxy([`${start} ${toLogin} }`])
+    expect(areasOf(graph)).toEqual(areas)
+    expect(unreadable(graph)).toEqual(Array(gaps).fill('middleware:proxy.ts proxy.ts:3'))
+  })
+
   it('do not take an address that is made from the request for a path check', () => {
     const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
     expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])

@@ -374,5 +374,5 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       : target
   }
 
-  return { guardsOf, guardsAfter, endOf, isAnswer, answerIn, targetOfAnswer }
+  return { guardsOf, guardsAfter, checksPath, endOf, isAnswer, answerIn, targetOfAnswer }
 }
