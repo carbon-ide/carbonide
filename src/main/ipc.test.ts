@@ -35,7 +35,7 @@ const { handlers } = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/downloads' },
+  app: { getPath: () => '/downloads', getVersion: () => '1.2.3' },
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
@@ -319,6 +319,15 @@ describe('host IPC', () => {
     await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-1')).resolves.toBe(true)
     expect(restart).toHaveBeenCalledExactlyOnceWith('host-1')
     await expect(handlers.get(IPC_CHANNELS.hostRestart)?.({}, 'host-0')).resolves.toBe(false)
+  })
+})
+
+describe('about IPC', () => {
+  it('shows the version of the app', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-about-'))
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    await handlers.get(IPC_CHANNELS.appAbout)?.({})
+    expect(dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ detail: expect.stringContaining('Version 1.2.3') }))
   })
 })
 
