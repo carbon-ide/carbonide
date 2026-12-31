@@ -79,6 +79,19 @@ describe('the files of a project', () => {
     expect(project.wrappedBy.get('app/page.tsx')).toEqual(['app/layout.tsx'])
   })
 
+  it('stay the same when the graph has links between pages', () => {
+    const graph = smallGraph()
+    const before = projectFiles(graph)
+    const shown = board(graph)
+    graph.edges.push({
+      ...link('route:/', 'route:/about', 'opens'),
+      label: 'About',
+      link: { kind: 'link', automatic: false, labelFrom: 'code', file: 'app/page.tsx', line: 3 }
+    })
+    expect(projectFiles(graph)).toEqual(before)
+    expect(board(graph)).toEqual(shown)
+  })
+
   it('have the brief of any of their nodes, else their comment, else say that there is none', () => {
     const project = projectFiles(smallGraph())
     const briefs: BriefSnapshot = {

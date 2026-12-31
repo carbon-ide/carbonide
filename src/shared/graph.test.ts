@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { EMPTY_GRAPH, isGraph, type Graph, type GraphNode, type NodeCode } from './graph'
+import {
+  EMPTY_GRAPH,
+  isGraph,
+  isGraphSnapshot,
+  type Graph,
+  type GraphNode,
+  type LinkCode,
+  type LinkGaps,
+  type NodeCode
+} from './graph'
 
 function node(partial: Partial<GraphNode> & Pick<GraphNode, 'id' | 'kind' | 'label'>): GraphNode {
   return {
@@ -167,6 +176,57 @@ describe('isGraph', () => {
 
     it('is rejected on a file', () => {
       expect(isGraph(withCode(CODE, 'module'))).toBe(false)
+    })
+  })
+
+  describe('the links between pages', () => {
+    const LINK: LinkCode = { kind: 'link', automatic: false, labelFrom: 'code', file: 'app/page.tsx', line: 3 }
+    const withEdge = (edge: object): unknown => ({
+      ...EMPTY_GRAPH,
+      edges: [{ kind: 'opens', from: 'route:/', to: 'route:/bikes', label: 'Bikes', ...edge }]
+    })
+
+    it('are accepted with their place in the code', () => {
+      expect(isGraph(withEdge({ link: LINK }))).toBe(true)
+    })
+
+    it.each([
+      ['no place', {}],
+      ['another kind', { link: { ...LINK, kind: 'click' } }],
+      ['another source of the label', { link: { ...LINK, labelFrom: 'guess' } }],
+      ['a line of zero', { link: { ...LINK, line: 0 } }],
+      ['no file', { link: { ...LINK, file: '' } }],
+      ['a place on an edge between files', { kind: 'imports', link: LINK }]
+    ])('are rejected with %s', (_name, edge) => {
+      expect(isGraph(withEdge(edge))).toBe(false)
+    })
+
+    const OPEN = { ...LINK, from: 'route:/', label: '' }
+    const GAPS: LinkGaps = {
+      unreadable: [OPEN],
+      noPage: [{ ...OPEN, address: '/riders/*' }],
+      withoutLink: ['route:/bikes']
+    }
+    const snapshot = (graph: unknown): unknown => ({
+      root: '/work',
+      generation: 1,
+      hostId: 'host',
+      graph,
+      unreadable: []
+    })
+
+    it('come with what they leave open, which older data does not have', () => {
+      expect(isGraphSnapshot(snapshot({ ...EMPTY_GRAPH, linkGaps: GAPS }))).toBe(true)
+      expect(isGraphSnapshot(snapshot(validGraph()))).toBe(true)
+    })
+
+    it.each([
+      ['a missing list', { ...GAPS, withoutLink: undefined }],
+      ['a link without its page', { ...GAPS, unreadable: [LINK] }],
+      ['a link to no page without its address', { ...GAPS, noPage: [OPEN] }],
+      ['null', null]
+    ])('are rejected when what they leave open has %s', (_name, linkGaps) => {
+      expect(isGraphSnapshot(snapshot({ ...EMPTY_GRAPH, linkGaps }))).toBe(false)
     })
   })
 

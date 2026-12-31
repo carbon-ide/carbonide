@@ -5,11 +5,27 @@ import type { NameTarget } from './uses'
  * What a name stands for across files: an entry of one file, or a whole file for `import * as`. It is a circle when the
  * name only leads back to itself.
  */
-type Found = NameEntry | { file: string } | 'unknown' | 'circle'
+type Found = Declared | { file: string } | Outside | 'unknown' | 'circle'
 type NameEntry = { path: string } & ({ fn: number } | { class: string })
+/** What a file declares by the name `local`. Only functions and classes have an entry. */
+type Declared = { path: string; local: string; entry: NameEntry | null }
+/** A name that comes from a package. */
+type Outside = { from: string; source: string }
+type Declaration = Declared | { file: string } | Outside
+
+export type Linker = {
+  /** The function or class that a name stands for. Null when the code does not show which one it is. */
+  link: (path: string, target: NameTarget | null) => NameEntry | null
+  /** Where an imported name is declared, whatever it is. */
+  declarationOf: (path: string, imported: string) => Declaration | null
+  /** Where a name that a file exports is declared. */
+  exportOf: (path: string, name: string) => Declaration | null
+}
 
 /** What each name of a file turned out to be during one lookup. It is a circle while the name is still being followed. */
 type Seen = Map<string, Found | null>
+
+type ImportTarget = Extract<NameTarget, { import: string }>
 
 type FileNames = {
   imports: Map<string, ParsedImport>
@@ -19,22 +35,18 @@ type FileNames = {
 }
 
 /**
- * Follows names to the function or class that they stand for, also through files that pass them on. The result is null
- * when the code does not show which one it is.
+ * Follows names to what they stand for, also through files that pass them on.
  *
  * `resolveFile` gives the project file behind the text of an import, or null for a package.
  */
 export function createLinker(
   files: readonly ParsedFile[],
   resolveFile: (from: string, spec: string) => string | null
-): (path: string, target: NameTarget | null) => NameEntry | null {
+): Linker {
   const namesByFile = new Map(files.map((file) => [file.path, namesOf(file)]))
-  const cache = new Map<string, Found | null>()
+  const cache = new Map<string, Declaration | null>()
 
-  function follow(path: string, target: NameTarget, seen: Seen): Found {
-    if (!('import' in target)) {
-      return { path, ...target }
-    }
+  function follow(path: string, target: ImportTarget, seen: Seen): Found {
     const imported = namesByFile.get(path)?.imports.get(target.import)
     let found: Found = imported ? fromFile(path, imported, seen) : 'unknown'
     for (const name of target.path) {
@@ -50,7 +62,7 @@ export function createLinker(
   function fromFile(path: string, { from, source }: { from: string; source: string }, seen: Seen): Found {
     const file = resolveFile(path, from)
     if (file === null) {
-      return 'unknown'
+      return { from, source }
     }
     return source === '*' ? { file } : (exportOf(file, source, seen) ?? 'unknown')
   }
@@ -81,7 +93,10 @@ export function createLinker(
       if ('from' in own) {
         return fromFile(path, own, seen)
       }
-      return own.target ? follow(path, own.target, seen) : 'unknown'
+      const { target, local } = own
+      return target && 'import' in target
+        ? follow(path, target, seen)
+        : { path, local, entry: target && { path, ...target } }
     }
     if (name === 'default') {
       return null
@@ -104,23 +119,31 @@ export function createLinker(
     return found
   }
 
-  return (path, target) => {
-    if (target === null) {
-      return null
+  function imported(path: string, target: ImportTarget): Declaration | null {
+    const key = [path, target.import, ...target.path].join('\0')
+    let found = cache.get(key)
+    if (found === undefined) {
+      found = known(follow(path, target, new Map()))
+      cache.set(key, found)
     }
-    let found: Found | null | undefined
-    if ('import' in target) {
-      const key = [path, target.import, ...target.path].join('\0')
-      found = cache.get(key)
-      if (found === undefined) {
-        found = follow(path, target, new Map())
-        cache.set(key, found)
-      }
-    } else {
-      found = { path, ...target }
-    }
-    return found === null || typeof found === 'string' || 'file' in found ? null : found
+    return found
   }
+
+  return {
+    link: (path, target) => {
+      if (target === null || !('import' in target)) {
+        return target && { path, ...target }
+      }
+      const found = imported(path, target)
+      return found && 'entry' in found ? found.entry : null
+    },
+    declarationOf: (path, name) => imported(path, { import: name, path: [] }),
+    exportOf: (path, name) => known(exportOf(path, name, new Map()))
+  }
+}
+
+function known(found: Found | null): Declaration | null {
+  return typeof found === 'string' ? null : found
 }
 
 function keyOf(found: Found): string {

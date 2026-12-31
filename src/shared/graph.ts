@@ -22,7 +22,8 @@ export const USE_KINDS = ['calls', 'shows', 'passes'] as const
 
 export type UseKind = (typeof USE_KINDS)[number]
 
-export const EDGE_KINDS = ['wraps', 'imports', 'styles', 'contains', ...USE_KINDS] as const
+/** `opens` goes from a page, or another file of the app such as a layout, to the page that a link in it leads to. */
+export const EDGE_KINDS = ['wraps', 'imports', 'styles', 'contains', ...USE_KINDS, 'opens'] as const
 
 export type EdgeKind = (typeof EDGE_KINDS)[number]
 
@@ -88,7 +89,45 @@ export type GraphEdge = {
   kind: EdgeKind
   from: string
   to: string
+  /** For `opens`, what you click. Empty when the code does not say it. */
   label: string
+  /** Only `opens` has it. */
+  link?: LinkCode
+}
+
+/** `link` is `Link` of Next.js, `a` a plain one, `push` and `replace` are the router, and `redirect` is both redirects. */
+export const LINK_KINDS = ['link', 'a', 'push', 'replace', 'redirect'] as const
+
+export type LinkKind = (typeof LINK_KINDS)[number]
+
+/**
+ * Where a label comes from. `code` is a text or an accessible name, `row` is "a row" for a repeated table row or list
+ * item, `saving` is "after saving" for a redirect in the submit action of a form, and `none` is no label.
+ */
+export const LABEL_SOURCES = ['code', 'row', 'saving', 'none'] as const
+
+export type LabelSource = (typeof LABEL_SOURCES)[number]
+
+export type LinkCode = {
+  kind: LinkKind
+  /** Whether you are sent there without a click. */
+  automatic: boolean
+  labelFrom: LabelSource
+  /** Where the address stands: in a list, where a component is given it, else at the link itself. */
+  file: string
+  line: number
+}
+
+/** A link that leads to no page that is known. `from` is the id of the page or the other file of the app that has it. */
+export type OpenLink = LinkCode & { from: string; label: string }
+
+export type LinkGaps = {
+  /** The code does not show where these lead. */
+  unreadable: OpenLink[]
+  /** The code shows the address, but no page has it. A `*` stands for a part that is only known when the app runs. */
+  noPage: Array<OpenLink & { address: string }>
+  /** The pages that no link was found to. That does not mean that nothing leads there. */
+  withoutLink: string[]
 }
 
 /**
@@ -105,6 +144,8 @@ export type Graph = {
   nodes: GraphNode[]
   edges: GraphEdge[]
   groups: GraphGroup[]
+  /** What the links between the pages leave open. Data that was saved before links were read does not have it. */
+  linkGaps?: LinkGaps
 }
 
 export type GraphSnapshot = {
@@ -204,7 +245,43 @@ export function isGraphEdge(value: unknown): value is GraphEdge {
     isEdgeKind(edge.kind) &&
     typeof edge.from === 'string' &&
     typeof edge.to === 'string' &&
-    typeof edge.label === 'string'
+    typeof edge.label === 'string' &&
+    (edge.kind === 'opens' ? isLinkCode(edge.link) : edge.link === undefined)
+  )
+}
+
+function isLinkCode(value: unknown): value is LinkCode {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const link = value as LinkCode
+  return (
+    (LINK_KINDS as readonly string[]).includes(link.kind) &&
+    typeof link.automatic === 'boolean' &&
+    (LABEL_SOURCES as readonly string[]).includes(link.labelFrom) &&
+    typeof link.file === 'string' &&
+    link.file.length > 0 &&
+    isLine(link.line)
+  )
+}
+
+function isOpenLink(value: unknown): value is OpenLink {
+  const link = value as OpenLink
+  return isLinkCode(value) && typeof link.from === 'string' && typeof link.label === 'string'
+}
+
+function isLinkGaps(value: unknown): value is LinkGaps {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const gaps = value as LinkGaps
+  return (
+    Array.isArray(gaps.unreadable) &&
+    gaps.unreadable.every(isOpenLink) &&
+    Array.isArray(gaps.noPage) &&
+    gaps.noPage.every((link) => isOpenLink(link) && typeof link.address === 'string') &&
+    Array.isArray(gaps.withoutLink) &&
+    gaps.withoutLink.every((id) => typeof id === 'string')
   )
 }
 
@@ -233,7 +310,8 @@ export function isGraph(value: unknown): value is Graph {
     !Array.isArray(graph.edges) ||
     !graph.edges.every(isGraphEdge) ||
     !Array.isArray(graph.groups) ||
-    !graph.groups.every(isGraphGroup)
+    !graph.groups.every(isGraphGroup) ||
+    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps))
   ) {
     return false
   }

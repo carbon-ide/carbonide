@@ -7,6 +7,7 @@ import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
 import { applyNextGroups } from './groups'
+import { readPageLinks } from './pageLinks'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -230,7 +231,8 @@ export function assemble(
     }
   }
 
-  const link = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
+  const linker = createLinker(parsed, (from, spec) => fileBySpec.get(from)?.get(spec) ?? null)
+  const { link } = linker
   const useOf = (file: string, { kind, text, line, target }: ParsedUse): NodeUse => {
     const found = link(file, target)
     let to: string | null = null
@@ -287,6 +289,17 @@ export function assemble(
     }
   }
   useEdges.forEach(pushEdge)
+
+  const { edges: pageLinks, gaps } = readPageLinks({
+    structural,
+    files,
+    sources: new Map(sources),
+    linker,
+    resolveFile: (from, spec) => resolveImport(from, spec, aliases, known),
+    imports: resolvedImports
+  })
+  graph.edges.push(...pageLinks)
+  graph.linkGaps = gaps
 
   return applyNextGroups(graph)
 }

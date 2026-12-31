@@ -11,14 +11,15 @@ const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../f
 const root = join(fixturesDir, 'bike-depot')
 
 type Entry = { [key: string]: unknown }
-type Link = { fromPage?: string; toPage: string; label: string | null; note?: string }
+type Place = { kind: string; label: string | null; file: string; line: number; note?: string }
+type Link = Place & { fromPage?: string; toPage: string }
 type Expected = {
   startPage: string
   pages: Array<{ page: string; file: string }>
-  signInArea: { folder: string; pages: string[] }
-  sidebar: { links: Link[] }
+  signInArea: { folder: string; sendsToPage: string; checks: Array<{ file: string; line: number }>; pages: string[] }
+  sidebar: { shownBy: { file: string }; links: Link[] }
   links: Link[]
-  linksThatCannotBeRead: Array<{ label: string | null; note?: string }>
+  linksThatCannotBeRead: Array<Place & { fromPage: string }>
   pagesWithoutLink: Array<{ page: string }>
   apiRoutes: Array<{ route: string; method: string; file: string }>
   pageParts: Array<{
@@ -96,6 +97,81 @@ describe('the bike-depot fixture', () => {
         return (diagnostics ?? []).map((item) => `${file}: ${String(item.messageText)}`)
       })
     expect(errors).toEqual([])
+  })
+})
+
+describe('the links between the pages of bike-depot', () => {
+  const layout = `layout:${expected.sidebar.shownBy.file}`
+  const text = (from: string, to: string, { kind, label, file, line }: Place): string =>
+    `${from} -> ${to} by ${kind} ${JSON.stringify(label)} at ${file}:${line}`
+
+  /** The expected results have the labels that stand in the code. "a row" and "after saving" are compared below. */
+  async function read() {
+    const { edges, linkGaps } = (await loadGraph()).graph
+    const links = edges.flatMap(({ from, to, label, link }) => (link ? [{ from, to, label, ...link }] : []))
+    const inCode = <T extends { label: string; labelFrom: string }>(link: T) => ({
+      ...link,
+      label: link.labelFrom === 'code' ? link.label : null
+    })
+    return { links, inCode, gaps: linkGaps }
+  }
+
+  it('are exactly the expected ones', async () => {
+    const { links, inCode } = await read()
+    const ofPages = links.filter(({ from }) => from.startsWith('route:'))
+    expect(ofPages.map((link) => text(link.from, link.to, inCode(link))).sort()).toEqual(
+      expected.links.map((link) => text(`route:${link.fromPage}`, `route:${link.toPage}`, link)).sort()
+    )
+    for (const { kind, automatic } of links) {
+      expect(automatic).toBe(kind === 'redirect')
+    }
+  })
+
+  it('keep the sidebar and the sign-in check as links of the layout', async () => {
+    const { links, inCode } = await read()
+    const others = links.filter(({ from }) => !from.startsWith('route:'))
+    const [check] = expected.signInArea.checks
+    expect(others.map((link) => text(link.from, link.to, inCode(link))).sort()).toEqual(
+      [
+        ...expected.sidebar.links.map((link) => text(layout, `route:${link.toPage}`, link)),
+        text(layout, `route:${expected.signInArea.sendsToPage}`, { kind: 'redirect', label: null, file: '', line: 0, ...check })
+      ].sort()
+    )
+  })
+
+  it('are called a row or after saving only where the code shows it', async () => {
+    const { links } = await read()
+    const named = (source: string): string[] =>
+      links
+        .filter(({ labelFrom }) => labelFrom === source)
+        .map(({ from, to, label }) => `${from} -> ${to}: ${label}`)
+        .sort()
+    expect(named('row')).toEqual([
+      'route:/bikes -> route:/bikes/[bikeId]: a row',
+      'route:/bikes/[bikeId]/rides -> route:/riders/[riderId]: a row',
+      'route:/repairs -> route:/repairs/[repairId]: a row',
+      'route:/reports -> route:/stations/[stationId]: a row',
+      'route:/riders -> route:/riders/[riderId]: a row',
+      'route:/stations -> route:/stations/[stationId]: a row',
+      'route:/stations/[stationId] -> route:/stations/[stationId]/docks/[dockId]: a row'
+    ])
+    expect(named('saving')).toEqual([
+      'route:/bikes/[bikeId] -> route:/repairs/[repairId]: after saving',
+      'route:/bikes/new -> route:/bikes/[bikeId]: after saving'
+    ])
+    expect(links.filter(({ labelFrom, label }) => labelFrom === 'none' && label !== '')).toEqual([])
+  })
+
+  it('leave open exactly what the expected results leave open', async () => {
+    const { inCode, gaps } = await read()
+    expect(gaps?.unreadable.map((link) => text(link.from, '?', inCode(link))).sort()).toEqual(
+      expected.linksThatCannotBeRead.map((link) => text(`route:${link.fromPage}`, '?', link)).sort()
+    )
+    // Another website and a part of the same page are no gaps.
+    expect(gaps?.noPage).toEqual([])
+    expect([...(gaps?.withoutLink ?? [])].sort()).toEqual(
+      expected.pagesWithoutLink.map(({ page }) => `route:${page}`).sort()
+    )
   })
 })
 
