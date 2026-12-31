@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { parsePatch, splitRows, type DiffFile, type DiffHunk, type DiffLine, type SplitRow } from '../../../shared/diff'
 import type { DiffViewPreferences } from '../../../shared/ipc'
 import type { ReviewComment } from '../../../shared/threads'
@@ -14,6 +14,17 @@ const MAX_ROWS = 1000
 const MAX_OPEN_ROWS = 5000
 
 type ParsedFile = { file: DiffFile; hunks: DiffHunk[] }
+
+function sameFile(left: DiffFile, right: DiffFile): boolean {
+  return (
+    left.path === right.path &&
+    left.status === right.status &&
+    left.added === right.added &&
+    left.removed === right.removed &&
+    left.patch === right.patch &&
+    left.note === right.note
+  )
+}
 
 /**
  * Decides which of the new files start open: the first ones, for as long as their rows fit into the limit together with
@@ -107,7 +118,8 @@ function Cell({
   )
 }
 
-function FileDiff({
+/** Drawn again only for new props. It can have a thousand rows, and the chat around it changes with every word. */
+const FileDiff = memo(function FileDiff({
   file,
   hunks,
   layout,
@@ -129,8 +141,8 @@ function FileDiff({
   current: DiffLine | null
   /** The comment that the user is writing, when it is about this file. */
   commenting: Draft | null
-  onToggle: () => void
-  onOpenFile: () => void
+  onToggle: (path: string, open: boolean) => void
+  onOpenFile: (path: string) => void
   onCommenting: (draft: Draft | null) => void
   onComment: ((comment: ReviewComment) => void) | undefined
 }): ReactElement {
@@ -188,7 +200,7 @@ function FileDiff({
   return (
     <section className="diff__file" aria-label={`Changes in ${path}`}>
       <div className="diff__file-head">
-        <button type="button" className="chat-rail__toggle" aria-expanded={open} onClick={onToggle}>
+        <button type="button" className="chat-rail__toggle" aria-expanded={open} onClick={() => onToggle(path, !open)}>
           {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
           <span className="diff__path">{path}</span>
           {file.status === 'edited' ? null : <span>{file.status}</span>}
@@ -201,7 +213,7 @@ function FileDiff({
           </Button>
         ) : null}
         {file.status === 'deleted' ? null : (
-          <Button size="small" kind="ghost" aria-label={`Open ${path}`} onClick={onOpenFile}>
+          <Button size="small" kind="ghost" aria-label={`Open ${path}`} onClick={() => onOpenFile(path)}>
             Open
           </Button>
         )}
@@ -222,7 +234,7 @@ function FileDiff({
             // A line that did not change is on both sides, but it is still one line to comment on.
             const lines = left === right ? [right] : [left, right]
             return (
-              <div key={index}>
+              <Fragment key={index}>
                 {layout === 'split' ? (
                   <div className="diff__row">
                     <Cell line={left} shownNumber={left?.old ?? null} canComment={left !== right} state={state} />
@@ -232,7 +244,7 @@ function FileDiff({
                   <Cell line={right} shownNumber={right && numberOf(right)} state={state} />
                 )}
                 {lines.map((line, side) => (isCommented(line) ? <div key={side}>{form()}</div> : null))}
-              </div>
+              </Fragment>
             )
           })}
           {shown.length < rows.length ? (
@@ -244,7 +256,7 @@ function FileDiff({
       ) : null}
     </section>
   )
-}
+})
 
 /** Null when the choice no longer exists, for example after a rewind. */
 function scopeOf(value: string, base: string | null): DiffScope | null {
@@ -320,10 +332,16 @@ export function ChangesView({
     JSON.stringify([runId, scope, hideWhitespace]),
     version
   )
-  const files = useMemo(
-    () => (result?.ok ? result.files.map((file) => ({ file, hunks: parsePatch(file.patch ?? '') })) : []),
-    [result]
-  )
+  const parsed = useRef<ReadonlyMap<string, ParsedFile>>(new Map())
+  const files = useMemo(() => {
+    // A refresh brings new objects for all files. The ones that did not change keep theirs, so they are not drawn again.
+    const next = (result?.ok ? result.files : []).map((file): ParsedFile => {
+      const known = parsed.current.get(file.path)
+      return known && sameFile(known.file, file) ? known : { file, hunks: parsePatch(file.patch ?? '') }
+    })
+    parsed.current = new Map(next.map((item) => [item.file.path, item]))
+    return next
+  }, [result])
   const comparison = JSON.stringify([runId, scope, hideWhitespace])
   const decisions = useRef({ comparison, open: new Map<string, boolean>() })
   const startsOpen = useMemo(() => {
@@ -357,6 +375,13 @@ export function ChangesView({
 
   const isOpen = (path: string): boolean =>
     current?.path === path || (toggled[path] ?? (!view.collapsed && startsOpen.has(path)))
+
+  // The parent makes new functions each time it renders, and the files must not be drawn again for that.
+  const latest = useRef({ onOpenFile, onComment })
+  latest.current = { onOpenFile, onComment }
+  const toggle = useCallback((path: string, open: boolean) => setToggled((known) => ({ ...known, [path]: open })), [])
+  const openFile = useCallback((path: string) => latest.current.onOpenFile(path), [])
+  const addComment = useCallback((comment: ReviewComment) => latest.current.onComment?.(comment), [])
 
   return (
     <div className="review__view" ref={body}>
@@ -431,10 +456,10 @@ export function ChangesView({
           query={query}
           current={current?.path === file.path ? current.line : null}
           commenting={commenting?.path === file.path ? commenting : null}
-          onToggle={() => setToggled((known) => ({ ...known, [file.path]: !isOpen(file.path) }))}
-          onOpenFile={() => onOpenFile(file.path)}
+          onToggle={toggle}
+          onOpenFile={openFile}
           onCommenting={setCommenting}
-          onComment={onComment}
+          onComment={onComment && addComment}
         />
       ))}
     </div>
