@@ -97,8 +97,9 @@ describe('the expected results of bike-depot', () => {
       }
       if (typeof entry.label === 'string') {
         const labelLine = Number(entry.labelLine ?? line)
-        if (!sourceLine(file, labelLine)?.includes(entry.label)) {
-          wrong.push(`${file}:${labelLine} does not have the label ${entry.label}`)
+        const labelFile = String(entry.labelFile ?? file)
+        if (!sourceLine(labelFile, labelLine)?.includes(entry.label)) {
+          wrong.push(`${labelFile}:${labelLine} does not have the label ${entry.label}`)
         }
       }
     }
