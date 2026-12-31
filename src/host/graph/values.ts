@@ -1,0 +1,1125 @@
+import * as ts from 'typescript'
+import type { Linker } from './links'
+import { scriptKind } from './parse'
+import { isFunctionLiteral, unwrap } from './uses'
+
+/** A piece of a text. Null stands for a part that is only known when the app runs. */
+export type TextPart = string | null
+
+export type FunctionNode = ts.FunctionLikeDeclaration
+
+export type TextValue = {
+  is: 'text'
+  parts: TextPart[]
+  /** Where the text stands in a list, an object or an argument. */
+  at?: ts.Node
+  /** Set when an entry of a list or a caller brought the text here, so `at` tells it apart from its neighbors. */
+  isGiven?: boolean
+}
+export type FunctionValue = { is: 'function'; node: FunctionNode; env: Env; bound: Value[] }
+export type ObjectValue = {
+  is: 'object'
+  props: Map<string, Value>
+  /** Whether it can have more than `props`. */
+  isOpen: boolean
+}
+/** `isInside` stands for the children of the element instead of the element. */
+export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
+/** `holds` has the functions that went into it, such as the callback of an unknown hook. */
+export type UnknownValue = { is: 'unknown'; holds: FunctionValue[] }
+
+/** What an expression is, as far as the code shows. */
+export type Value =
+  | TextValue
+  | { is: 'plain'; value: undefined | null | boolean | number }
+  | ObjectValue
+  | { is: 'list'; items: Value[] }
+  | FunctionValue
+  | JsxValue
+  | { is: 'either'; options: Value[] }
+  /** A name of a package, such as `next/link#default`. `router` is what `useRouter` gives. */
+  | { is: 'package'; name: string }
+  | { is: 'file'; path: string }
+  | UnknownValue
+
+/** A file, or one call of a function with what its parameters are. */
+export type Env = {
+  id: number
+  path: string
+  node: ts.SourceFile | FunctionNode
+  parent: Env | null
+  params: Map<string, Value>
+  /** Whether the function runs once for each entry of a list. */
+  isRepeated: boolean
+  known: Map<ts.Node, Value>
+}
+
+export type Reader = ReturnType<typeof createReader>
+
+type Declaration = { variable: ts.VariableDeclaration } | { node: ts.Node } | { import: string } | 'other'
+
+export const UNKNOWN: UnknownValue = { is: 'unknown', holds: [] }
+export const UNDEFINED: Value = { is: 'plain', value: undefined }
+
+const MAX_OPTIONS = 32
+const MAX_DEPTH = 150
+/** How often a function can be inside itself. */
+export const MAX_SELF = 5
+/** Calls that give back the function that they get. */
+const SAME_FUNCTION = new Set([
+  'react#memo',
+  'react#forwardRef',
+  'react#cache',
+  'react#useCallback',
+  'react#useEffectEvent'
+])
+const ACTION_STATE = new Set(['react#useActionState', 'react-dom#useFormState'])
+const LOADERS = new Set(['react#lazy', 'next/dynamic#default'])
+/** Known calls that run none of the functions they get. The result runs them. */
+export const KEEPS_FUNCTIONS = new Set([...SAME_FUNCTION, ...ACTION_STATE, ...LOADERS])
+const CHANGES_LIST = new Set(['push', 'unshift', 'splice', 'pop', 'shift', 'fill', 'copyWithin'])
+const SAME_ENTRIES = new Set(['sort', 'reverse', 'toSorted', 'toReversed'])
+
+export function either(options: readonly Value[]): Value {
+  const flat = options.flatMap((value) => (value.is === 'either' ? value.options : [value]))
+  if (flat.length === 0) {
+    return UNDEFINED
+  }
+  if (flat.length > MAX_OPTIONS) {
+    return { is: 'unknown', holds: flat.flatMap((value) => functionsIn(value)) }
+  }
+  return flat.length === 1 && flat[0] ? flat[0] : { is: 'either', options: flat }
+}
+
+export function optionsOf(value: Value): Value[] {
+  return value.is === 'either' ? value.options : [value]
+}
+
+/** The functions in a value, also in its lists and objects. */
+export function functionsIn(value: Value, depth = 0): FunctionValue[] {
+  if (depth > 5) {
+    return []
+  }
+  const inAll = (values: Iterable<Value>): FunctionValue[] =>
+    [...values].flatMap((item) => functionsIn(item, depth + 1))
+  switch (value.is) {
+    case 'function':
+      return [value]
+    case 'object':
+      return inAll(value.props.values())
+    case 'list':
+      return inAll(value.items)
+    case 'either':
+      return inAll(value.options)
+    case 'unknown':
+      return value.holds
+    default:
+      return []
+  }
+}
+
+/** The text of a value when the code shows all of it. */
+export function fixedText(value: Value | undefined): string | null {
+  if (value?.is === 'either') {
+    const texts = new Set(value.options.map(fixedText))
+    return texts.size === 1 ? ([...texts][0] ?? null) : null
+  }
+  return value?.is === 'text' && value.parts.every((part) => part !== null) ? value.parts.join('') : null
+}
+
+/** Whether a condition holds. Null when only the running app knows. */
+export function truthOf(value: Value): boolean | null {
+  switch (value.is) {
+    case 'plain':
+      return Boolean(value.value)
+    case 'text':
+      return value.parts.some((part) => part) ? true : value.parts.includes(null) ? null : false
+    case 'either': {
+      const all = new Set(value.options.map(truthOf))
+      return all.size === 1 ? ([...all][0] ?? null) : null
+    }
+    case 'unknown':
+      return null
+    default:
+      return true
+  }
+}
+
+/** Marks the texts in a value as given. A text without a place of its own gets `node`. */
+export function given(value: Value, node?: ts.Node): Value {
+  switch (value.is) {
+    case 'text': {
+      const at = node ?? value.at
+      return value.isGiven || !at ? value : { ...value, at, isGiven: true }
+    }
+    case 'either':
+      return { is: 'either', options: value.options.map((item) => given(item, node)) }
+    case 'list':
+      return { is: 'list', items: value.items.map((item) => given(item)) }
+    case 'object':
+      return { ...value, props: new Map([...value.props].map(([name, item]) => [name, given(item)])) }
+    default:
+      return value
+  }
+}
+
+/** Notes where a text stands, unless it was given and so has a better place. */
+export function placed(value: Value, at: ts.Node): Value {
+  if (value.is === 'either') {
+    return { is: 'either', options: value.options.map((item) => placed(item, at)) }
+  }
+  return value.is === 'text' && !value.isGiven ? { ...value, at } : value
+}
+
+/** JSX keeps a gap inside a line, but no line break with the spaces around it. */
+export function jsxText(text: string): string {
+  const lines = text.split(/\r?\n/)
+  const kept = lines.map((line, index) => {
+    const start = index === 0 ? line : line.trimStart()
+    return index === lines.length - 1 ? start : start.trimEnd()
+  })
+  return decodeEntities(kept.filter(Boolean).join(' '))
+}
+
+const ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: ' ',
+  larr: '←',
+  rarr: '→',
+  laquo: '«',
+  raquo: '»',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  hellip: '…',
+  ndash: '–',
+  mdash: '—',
+  middot: '·',
+  times: '×',
+  copy: '©'
+}
+
+function decodeEntities(text: string): string {
+  return text.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]+);/gi, (whole, name: string) => {
+    if (!name.startsWith('#')) {
+      return ENTITIES[name] ?? whole
+    }
+    const code = /^#x/i.test(name) ? parseInt(name.slice(2), 16) : Number(name.slice(1))
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole
+  })
+}
+
+/**
+ * Works out what expressions are without running them: texts, lists, objects, functions and JSX, also across files and
+ * through the arguments of a call. Everything that the code does not show is unknown.
+ */
+export function createReader(
+  sources: ReadonlyMap<string, string>,
+  linker: Pick<Linker, 'declarationOf' | 'exportOf'>,
+  resolveFile: (from: string, spec: string) => string | null
+) {
+  const files = new Map<string, Env | null>()
+  const calls = new Map<string, Env>()
+  const results = new Map<Env, Value>()
+  const declarations = new WeakMap<ts.Node, Map<string, Declaration>>()
+  const writes = new WeakMap<ts.SourceFile, { assigned: Set<string>; changed: Set<string> }>()
+  const nodeIds = new WeakMap<ts.Node, number>()
+  const valueIds = new WeakMap<Value, number>()
+  const valueKeys = new Map<string, number>()
+  /** The functions whose result is being worked out. */
+  const running: ts.Node[] = []
+  let depth = 0
+  let nextId = 0
+
+  function idOf(node: ts.Node): number {
+    let id = nodeIds.get(node)
+    if (id === undefined) {
+      nextId += 1
+      id = nextId
+      nodeIds.set(node, id)
+    }
+    return id
+  }
+
+  /** The same number for values that are alike, so one call with the same arguments is read once. */
+  function keyOf(value: Value): number {
+    let id = valueIds.get(value)
+    if (id === undefined) {
+      const text = describe(value)
+      id = valueKeys.get(text) ?? valueKeys.size
+      valueKeys.set(text, id)
+      valueIds.set(value, id)
+    }
+    return id
+  }
+
+  function describe(value: Value): string {
+    switch (value.is) {
+      case 'text':
+        return JSON.stringify([value.is, value.parts, value.at ? idOf(value.at) : 0, value.isGiven ?? false])
+      case 'plain':
+        return `plain ${String(value.value)}`
+      case 'object':
+        return JSON.stringify([value.is, value.isOpen, [...value.props].map(([name, item]) => [name, keyOf(item)])])
+      case 'list':
+        return JSON.stringify([value.is, value.items.map(keyOf)])
+      case 'either':
+        return JSON.stringify([value.is, value.options.map(keyOf)])
+      case 'function':
+        return JSON.stringify([value.is, idOf(value.node), value.env.id, value.bound.map(keyOf)])
+      case 'jsx':
+        return JSON.stringify([value.is, idOf(value.node), value.env.id, value.isInside])
+      case 'package':
+        return `package ${value.name}`
+      case 'file':
+        return `file ${value.path}`
+      case 'unknown':
+        return JSON.stringify([value.is, value.holds.map(keyOf)])
+    }
+  }
+
+  function newEnv(partial: Pick<Env, 'path' | 'node' | 'parent' | 'isRepeated'>): Env {
+    nextId += 1
+    return { ...partial, id: nextId, params: new Map(), known: new Map() }
+  }
+
+  function fileEnv(path: string): Env | null {
+    let env = files.get(path)
+    if (env === undefined) {
+      const source = sources.get(path)
+      const kind = scriptKind(path)
+      env =
+        source === undefined || kind === undefined
+          ? null
+          : newEnv({
+              path,
+              node: ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind),
+              parent: null,
+              isRepeated: false
+            })
+      files.set(path, env)
+    }
+    return env
+  }
+
+  function writesOf(source: ts.SourceFile): { assigned: Set<string>; changed: Set<string> } {
+    let found = writes.get(source)
+    if (!found) {
+      found = findWrites(source)
+      writes.set(source, found)
+    }
+    return found
+  }
+
+  function declarationsOf(node: ts.Node): Map<string, Declaration> {
+    let found = declarations.get(node)
+    if (!found) {
+      found = findDeclarations(node)
+      declarations.set(node, found)
+    }
+    return found
+  }
+
+  /** What a name stands for at a place in the code. */
+  function lookUp(name: string, from: ts.Node, env: Env): Value {
+    const written = writesOf(from.getSourceFile())
+    if (written.assigned.has(name)) {
+      return UNKNOWN
+    }
+    const value = find(name, from, env)
+    return (value.is === 'list' || value.is === 'object') && written.changed.has(name) ? UNKNOWN : value
+  }
+
+  function find(name: string, from: ts.Node, env: Env): Value {
+    let current: Env | null = env
+    for (let node = from.parent; node && current; node = node.parent) {
+      if (ts.isFunctionLike(node)) {
+        if (node !== current.node) {
+          if (node.parameters.some((parameter) => namesIn(parameter.name).includes(name))) {
+            return UNKNOWN
+          }
+          continue
+        }
+        const param = current.params.get(name)
+        if (param) {
+          return param
+        }
+        const { parent }: Env = current
+        if (ts.isFunctionExpression(node) && node.name?.text === name && parent) {
+          return { is: 'function', node, env: parent, bound: [] }
+        }
+        current = parent
+        continue
+      }
+      const declaration = declarationsOf(node).get(name)
+      if (declaration) {
+        return declared(name, declaration, current)
+      }
+    }
+    return name === 'undefined' ? UNDEFINED : UNKNOWN
+  }
+
+  function declared(name: string, declaration: Declaration, env: Env): Value {
+    if (declaration === 'other') {
+      return UNKNOWN
+    }
+    if ('import' in declaration) {
+      return fromElsewhere(linker.declarationOf(env.path, declaration.import))
+    }
+    if ('node' in declaration) {
+      const { node } = declaration
+      if (ts.isFunctionDeclaration(node)) {
+        return { is: 'function', node, env, bound: [] }
+      }
+      if (ts.isExportAssignment(node)) {
+        return evaluate(node.expression, env)
+      }
+      return ts.isEnumDeclaration(node) ? enumValue(node, env) : UNKNOWN
+    }
+    const { variable } = declaration
+    let value = env.known.get(variable)
+    if (!value) {
+      // A name that leads back to itself stays unknown.
+      env.known.set(variable, UNKNOWN)
+      value = variable.initializer ? evaluate(variable.initializer, env) : UNKNOWN
+      env.known.set(variable, value)
+    }
+    if (ts.isIdentifier(variable.name)) {
+      return value
+    }
+    const names = new Map<string, Value>()
+    bind(variable.name, value, env, names)
+    return names.get(name) ?? UNKNOWN
+  }
+
+  function enumValue(node: ts.EnumDeclaration, env: Env): Value {
+    const props = new Map<string, Value>()
+    for (const { name, initializer } of node.members) {
+      if (initializer && (ts.isIdentifier(name) || ts.isStringLiteral(name))) {
+        props.set(name.text, evaluate(initializer, env))
+      }
+    }
+    return { is: 'object', props, isOpen: true }
+  }
+
+  function fromElsewhere(found: ReturnType<Linker['declarationOf']>): Value {
+    if (!found) {
+      return UNKNOWN
+    }
+    if ('from' in found) {
+      return { is: 'package', name: `${found.from}#${found.source}` }
+    }
+    if ('file' in found) {
+      return { is: 'file', path: found.file }
+    }
+    const env = fileEnv(found.path)
+    if (!env) {
+      return UNKNOWN
+    }
+    const { node } = env
+    const written = writesOf(node.getSourceFile())
+    const declaration = declarationsOf(node).get(found.local)
+    if (!declaration || written.assigned.has(found.local)) {
+      return UNKNOWN
+    }
+    const value = declared(found.local, declaration, env)
+    return (value.is === 'list' || value.is === 'object') && written.changed.has(found.local) ? UNKNOWN : value
+  }
+
+  /** What a file exports by a name. */
+  function exported(path: string, name: string): Value {
+    return fromElsewhere(linker.exportOf(path, name))
+  }
+
+  /** Gives the names of a parameter or a variable their values. */
+  function bind(name: ts.BindingName, value: Value, env: Env, names: Map<string, Value>): void {
+    if (ts.isIdentifier(name)) {
+      names.set(name.text, value)
+      return
+    }
+    const taken = new Set<string>()
+    for (const [index, element] of name.elements.entries()) {
+      if (ts.isOmittedExpression(element)) {
+        continue
+      }
+      let part: Value
+      if (element.dotDotDotToken) {
+        part =
+          value.is === 'object'
+            ? { ...value, props: new Map([...value.props].filter(([key]) => !taken.has(key))) }
+            : { is: 'unknown', holds: functionsIn(value) }
+      } else if (ts.isArrayBindingPattern(name)) {
+        part = member(value, String(index))
+      } else {
+        const key = element.propertyName ?? element.name
+        const text = ts.isIdentifier(key) || ts.isStringLiteral(key) ? key.text : null
+        part = text === null ? UNKNOWN : member(value, text)
+        taken.add(text ?? '')
+      }
+      if (element.initializer && part.is === 'plain' && part.value === undefined) {
+        part = evaluate(element.initializer, env)
+      }
+      bind(element.name, part, env, names)
+    }
+  }
+
+  /** One call of a function. Without `args`, nothing is known about what it gets. */
+  function callOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Env {
+    const all = args && [...fn.bound, ...args]
+    const key = [idOf(fn.node), fn.env.id, isRepeated, all ? all.map(keyOf).join() : '?', fn.bound.map(keyOf).join()].join()
+    let env = calls.get(key)
+    if (env) {
+      return env
+    }
+    env = newEnv({ path: fn.env.path, node: fn.node, parent: fn.env, isRepeated })
+    calls.set(key, env)
+    for (const [index, parameter] of fn.node.parameters.entries()) {
+      let value: Value = all ? (all[index] ?? UNDEFINED) : (fn.bound[index] ?? UNKNOWN)
+      if (parameter.dotDotDotToken) {
+        value = all ? { is: 'list', items: all.slice(index) } : UNKNOWN
+      } else if (parameter.initializer && value.is === 'plain' && value.value === undefined) {
+        value = evaluate(parameter.initializer, env)
+      }
+      bind(parameter.name, value, env, env.params)
+    }
+    return env
+  }
+
+  function resultOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Value {
+    if (running.filter((node) => node === fn.node).length >= MAX_SELF) {
+      return UNKNOWN
+    }
+    const env = callOf(fn, args, isRepeated)
+    const known = results.get(env)
+    if (known) {
+      return known
+    }
+    results.set(env, UNKNOWN)
+    running.push(fn.node)
+    const { body } = fn.node
+    let result: Value = UNKNOWN
+    if (body && ts.isBlock(body)) {
+      const found: Value[] = []
+      if (!readReturns(body, env, found)) {
+        found.push(UNDEFINED)
+      }
+      result = either(found)
+    } else if (body) {
+      result = evaluate(body as ts.Expression, env)
+    }
+    running.pop()
+    results.set(env, result)
+    return result
+  }
+
+  /** Collects what a function can give back. True when the code after the statement is never reached. */
+  function readReturns(statement: ts.Statement, env: Env, found: Value[]): boolean {
+    if (ts.isReturnStatement(statement)) {
+      found.push(statement.expression ? evaluate(statement.expression, env) : UNDEFINED)
+      return true
+    }
+    if (ts.isThrowStatement(statement)) {
+      return true
+    }
+    if (ts.isBlock(statement)) {
+      return statement.statements.some((inner) => readReturns(inner, env, found))
+    }
+    if (ts.isIfStatement(statement)) {
+      const truth = truthOf(evaluate(statement.expression, env))
+      const ends = truth !== false && readReturns(statement.thenStatement, env, found)
+      const otherEnds =
+        truth !== true && statement.elseStatement ? readReturns(statement.elseStatement, env, found) : truth === true
+      return (ends || truth === false) && otherEnds
+    }
+    if (ts.isSwitchStatement(statement)) {
+      const value = evaluate(statement.expression, env)
+      const clauses = statement.caseBlock.clauses
+      const matches = clauses.map((clause) =>
+        ts.isCaseClause(clause) ? isSame(value, evaluate(clause.expression, env)) : null
+      )
+      const sure = matches.indexOf(true)
+      // An empty clause runs into the next one.
+      const start = (index: number): boolean => (sure >= 0 ? index >= sure : matches[index] !== false)
+      let isOpen = false
+      for (const [index, clause] of clauses.entries()) {
+        isOpen ||= start(index) && (sure < 0 || index === sure)
+        if (isOpen && clause.statements.some((inner) => readReturns(inner, env, found) || ts.isBreakStatement(inner))) {
+          isOpen = false
+        }
+      }
+      return (clauses.some(ts.isDefaultClause) || sure >= 0) && !isOpen && !contains(statement, ts.isBreakStatement)
+    }
+    if (ts.isTryStatement(statement)) {
+      const ends = readReturns(statement.tryBlock, env, found)
+      const caught = statement.catchClause ? readReturns(statement.catchClause.block, env, found) : true
+      const last = statement.finallyBlock ? readReturns(statement.finallyBlock, env, found) : false
+      return (ends && caught) || last
+    }
+    if (
+      ts.isForStatement(statement) ||
+      ts.isForOfStatement(statement) ||
+      ts.isForInStatement(statement) ||
+      ts.isWhileStatement(statement) ||
+      ts.isDoStatement(statement) ||
+      ts.isLabeledStatement(statement)
+    ) {
+      readReturns(statement.statement, env, found)
+    }
+    return false
+  }
+
+  function member(value: Value, name: string): Value {
+    switch (value.is) {
+      case 'object':
+        return value.props.get(name) ?? (value.isOpen ? { is: 'unknown', holds: functionsIn(value) } : UNDEFINED)
+      case 'list':
+        if (name === 'length') {
+          return { is: 'plain', value: value.items.length }
+        }
+        return /^\d+$/.test(name)
+          ? (value.items[Number(name)] ?? UNDEFINED)
+          : { is: 'unknown', holds: functionsIn(value) }
+      case 'either':
+        return either(value.options.map((item) => member(item, name)))
+      case 'plain':
+        return value.value === undefined || value.value === null ? UNDEFINED : UNKNOWN
+      case 'file':
+        return exported(value.path, name)
+      case 'package': {
+        const [from, source] = value.name.split('#')
+        if (value.name === 'router' || value.name === 'next/router#default') {
+          return { is: 'package', name: `router#${name}` }
+        }
+        const isWhole = source === '*' || value.name === 'react#default'
+        return isWhole ? { is: 'package', name: `${from}#${name}` } : UNKNOWN
+      }
+      case 'unknown':
+        return value
+      default:
+        return UNKNOWN
+    }
+  }
+
+  /** The entries of a list. Null when the code does not show all of them. */
+  function entriesOf(value: Value): Value[] | null {
+    if (value.is === 'list') {
+      return value.items
+    }
+    if (value.is === 'plain' && !value.value) {
+      return []
+    }
+    if (value.is !== 'either') {
+      return null
+    }
+    const all = value.options.map(entriesOf)
+    return all.some((items) => items === null) ? null : all.flatMap((items) => items ?? [])
+  }
+
+  function evaluate(expression: ts.Node, env: Env): Value {
+    if (depth >= MAX_DEPTH) {
+      return UNKNOWN
+    }
+    depth += 1
+    const value = read(unwrap(expression as ts.Expression), env)
+    depth -= 1
+    return value
+  }
+
+  function read(node: ts.Expression, env: Env): Value {
+    if (ts.isStringLiteralLike(node)) {
+      return { is: 'text', parts: [node.text] }
+    }
+    if (ts.isNumericLiteral(node)) {
+      return { is: 'plain', value: Number(node.text) }
+    }
+    if (ts.isIdentifier(node)) {
+      return lookUp(node.text, node, env)
+    }
+    if (isFunctionLiteral(node)) {
+      return { is: 'function', node, env, bound: [] }
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      return member(evaluate(node.expression, env), node.name.text)
+    }
+    if (ts.isElementAccessExpression(node)) {
+      const value = evaluate(node.expression, env)
+      const key = evaluate(node.argumentExpression, env)
+      const name = key.is === 'plain' && typeof key.value === 'number' ? String(key.value) : fixedText(key)
+      return name === null ? { is: 'unknown', holds: functionsIn(value) } : member(value, name)
+    }
+    if (ts.isTemplateExpression(node)) {
+      const pieces: Value[] = [{ is: 'text', parts: [node.head.text] }]
+      for (const span of node.templateSpans) {
+        pieces.push(evaluate(span.expression, env), { is: 'text', parts: [span.literal.text] })
+      }
+      return join(pieces)
+    }
+    if (ts.isConditionalExpression(node)) {
+      const truth = truthOf(evaluate(node.condition, env))
+      if (truth !== null) {
+        return evaluate(truth ? node.whenTrue : node.whenFalse, env)
+      }
+      return either([evaluate(node.whenTrue, env), evaluate(node.whenFalse, env)])
+    }
+    if (ts.isBinaryExpression(node)) {
+      return readBinary(node, env)
+    }
+    if (ts.isObjectLiteralExpression(node)) {
+      return readObject(node, env)
+    }
+    if (ts.isArrayLiteralExpression(node)) {
+      return readArray(node, env)
+    }
+    if (ts.isCallExpression(node)) {
+      return readCall(node, env)
+    }
+    if (ts.isAwaitExpression(node)) {
+      return evaluate(node.expression, env)
+    }
+    if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
+      return { is: 'jsx', node, env, isInside: false }
+    }
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      const truth = truthOf(evaluate(node.operand, env))
+      return truth === null ? UNKNOWN : { is: 'plain', value: !truth }
+    }
+    switch (node.kind) {
+      case ts.SyntaxKind.TrueKeyword:
+        return { is: 'plain', value: true }
+      case ts.SyntaxKind.FalseKeyword:
+        return { is: 'plain', value: false }
+      case ts.SyntaxKind.NullKeyword:
+        return { is: 'plain', value: null }
+      default:
+        return UNKNOWN
+    }
+  }
+
+  function readBinary(node: ts.BinaryExpression, env: Env): Value {
+    const { left, operatorToken, right } = node
+    switch (operatorToken.kind) {
+      case ts.SyntaxKind.PlusToken: {
+        // A long sum is nested on its left side, too deep to read one inside the other.
+        const terms: ts.Expression[] = []
+        let current: ts.Expression = node
+        while (ts.isBinaryExpression(current) && current.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+          terms.push(current.right)
+          current = unwrap(current.left)
+        }
+        const values = [current, ...terms.reverse()].map((term) => evaluate(term, env))
+        const isText = values.some((value) => optionsOf(value).every(({ is }) => is === 'text'))
+        return isText ? join(values) : UNKNOWN
+      }
+      case ts.SyntaxKind.BarBarToken:
+      case ts.SyntaxKind.AmpersandAmpersandToken: {
+        const value = evaluate(left, env)
+        const truth = truthOf(value)
+        const isOr = operatorToken.kind === ts.SyntaxKind.BarBarToken
+        if (truth !== null) {
+          return truth === isOr ? value : evaluate(right, env)
+        }
+        // `a && b` is either `b` or something that shows nothing and opens nothing.
+        return either([isOr ? value : UNDEFINED, evaluate(right, env)])
+      }
+      case ts.SyntaxKind.QuestionQuestionToken: {
+        const values = optionsOf(evaluate(left, env))
+        const isMissing = (value: Value): boolean => value.is === 'plain' && (value.value ?? null) === null
+        const present = values.filter((value) => !isMissing(value))
+        const isSure = present.length === values.length && !values.some(({ is }) => is === 'unknown')
+        return isSure ? either(present) : either([...present, evaluate(right, env)])
+      }
+      case ts.SyntaxKind.EqualsEqualsEqualsToken:
+      case ts.SyntaxKind.EqualsEqualsToken:
+      case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+      case ts.SyntaxKind.ExclamationEqualsToken: {
+        const same = isSame(evaluate(left, env), evaluate(right, env))
+        const isEqual =
+          operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
+          operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+        return same === null ? UNKNOWN : { is: 'plain', value: same === isEqual }
+      }
+      default:
+        return UNKNOWN
+    }
+  }
+
+  function readObject(node: ts.ObjectLiteralExpression, env: Env): Value {
+    const props = new Map<string, Value>()
+    let isOpen = false
+    for (const property of node.properties) {
+      if (ts.isSpreadAssignment(property)) {
+        isOpen = spread(props, evaluate(property.expression, env)) || isOpen
+        continue
+      }
+      const name = nameOf(property.name, env)
+      if (name === null) {
+        isOpen = true
+      } else if (ts.isPropertyAssignment(property)) {
+        props.set(name, placed(evaluate(property.initializer, env), property.initializer))
+      } else if (ts.isShorthandPropertyAssignment(property)) {
+        props.set(name, placed(lookUp(name, property, env), property))
+      } else {
+        props.set(name, ts.isMethodDeclaration(property) ? { is: 'function', node: property, env, bound: [] } : UNKNOWN)
+      }
+    }
+    return { is: 'object', props, isOpen }
+  }
+
+  function nameOf(name: ts.PropertyName, env: Env): string | null {
+    if (ts.isComputedPropertyName(name)) {
+      return fixedText(evaluate(name.expression, env))
+    }
+    return ts.isPrivateIdentifier(name) || ts.isBigIntLiteral(name) ? null : name.text
+  }
+
+  /** Adds what a spread brings. True when that can be more than the code shows, which can also replace what was there. */
+  function spread(props: Map<string, Value>, value: Value): boolean {
+    if (value.is === 'plain') {
+      return false
+    }
+    if (value.is === 'object' && !value.isOpen) {
+      value.props.forEach((item, name) => props.set(name, item))
+      return false
+    }
+    for (const [name, item] of props) {
+      props.set(name, { is: 'unknown', holds: functionsIn(item) })
+    }
+    if (value.is === 'object') {
+      value.props.forEach((item, name) => props.set(name, item))
+    }
+    const holds = value.is === 'object' ? [] : functionsIn(value)
+    if (holds.length > 0) {
+      props.set('...', { is: 'unknown', holds })
+    }
+    return true
+  }
+
+  function readArray(node: ts.ArrayLiteralExpression, env: Env): Value {
+    const items: Value[] = []
+    for (const element of node.elements) {
+      if (!ts.isSpreadElement(element)) {
+        items.push(placed(evaluate(element, env), element))
+        continue
+      }
+      const value = evaluate(element.expression, env)
+      const added = entriesOf(value)
+      if (!added) {
+        return { is: 'unknown', holds: [...items, value].flatMap((item) => functionsIn(item)) }
+      }
+      items.push(...added)
+    }
+    return { is: 'list', items }
+  }
+
+  /** The values of the arguments of a call, marked with their place. */
+  function argumentsOf(call: ts.CallExpression, env: Env): Value[] | null {
+    const values: Value[] = []
+    for (const argument of call.arguments) {
+      if (ts.isSpreadElement(argument)) {
+        return null
+      }
+      values.push(given(evaluate(argument, env), argument))
+    }
+    return values
+  }
+
+  function readCall(call: ts.CallExpression, env: Env): Value {
+    const callee = unwrap(call.expression)
+    if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+      const [spec] = call.arguments
+      const path = spec && ts.isStringLiteralLike(spec) ? resolveFile(env.path, spec.text) : null
+      return path === null ? UNKNOWN : { is: 'file', path }
+    }
+    if (ts.isPropertyAccessExpression(callee)) {
+      const value = readMethod(call, callee, env)
+      if (value) {
+        return value
+      }
+    }
+    const args = argumentsOf(call, env)
+    return either(optionsOf(evaluate(callee, env)).map((option) => resultOfCall(option, args)))
+  }
+
+  function resultOfCall(callee: Value, args: Value[] | null): Value {
+    const [first = UNKNOWN] = args ?? []
+    if (callee.is === 'function') {
+      return resultOf(callee, args)
+    }
+    if (callee.is === 'package') {
+      if (SAME_FUNCTION.has(callee.name)) {
+        return first
+      }
+      if (callee.name === 'react#useMemo') {
+        return first.is === 'function' ? resultOf(first, []) : UNKNOWN
+      }
+      if (ACTION_STATE.has(callee.name)) {
+        return { is: 'list', items: [UNKNOWN, first, UNKNOWN] }
+      }
+      if (LOADERS.has(callee.name)) {
+        const loaded = first.is === 'function' ? resultOf(first, []) : first
+        return loaded.is === 'file' ? exported(loaded.path, 'default') : loaded
+      }
+      if (callee.name === 'next/navigation#useRouter' || callee.name === 'next/router#useRouter') {
+        return { is: 'package', name: 'router' }
+      }
+    }
+    return { is: 'unknown', holds: [callee, ...(args ?? [])].flatMap((value) => functionsIn(value)) }
+  }
+
+  /** The methods of lists and functions that say more than an unknown call. */
+  function readMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression, env: Env): Value | null {
+    const name = callee.name.text
+    const [first] = call.arguments
+    if (ts.isIdentifier(callee.expression) && callee.expression.text === 'Object' && first) {
+      const value = evaluate(first, env)
+      if (value.is !== 'object' || value.isOpen) {
+        return null
+      }
+      const pairs = [...value.props]
+      const text = (key: string): Value => ({ is: 'text', parts: [key] })
+      if (name === 'values') {
+        return { is: 'list', items: pairs.map(([, item]) => item) }
+      }
+      if (name === 'entries') {
+        return { is: 'list', items: pairs.map(([key, item]) => ({ is: 'list', items: [text(key), item] })) }
+      }
+      return name === 'keys' ? { is: 'list', items: pairs.map(([key]) => text(key)) } : null
+    }
+    const target = evaluate(callee.expression, env)
+    if (target.is === 'function' && name === 'bind') {
+      const args = argumentsOf(call, env)
+      return args ? { ...target, bound: [...target.bound, ...args.slice(1)] } : { ...target, bound: [] }
+    }
+    const callback = first && evaluate(first, env)
+    if (target.is === 'file' && name === 'then' && callback?.is === 'function') {
+      return resultOf(callback, [target])
+    }
+    const entries = target.is === 'list' || target.is === 'either' ? entriesOf(target) : null
+    if (!entries) {
+      return null
+    }
+    if (SAME_ENTRIES.has(name)) {
+      return { is: 'list', items: entries }
+    }
+    if (name === 'concat') {
+      const added = argumentsOf(call, env)?.map(entriesOf)
+      return added && added.every((items) => items !== null)
+        ? { is: 'list', items: [...entries, ...added.flatMap((items) => items ?? [])] }
+        : null
+    }
+    if (callback?.is !== 'function') {
+      return name === 'filter' && callback ? { is: 'list', items: entries.filter((item) => truthOf(item) !== false) } : null
+    }
+    if (name === 'filter') {
+      // An entry that only the running app can leave out can be shown, like everything behind a condition.
+      return { is: 'list', items: entries.filter((item) => truthOf(resultOf(callback, [given(item)])) !== false) }
+    }
+    if (name === 'map' || name === 'flatMap') {
+      const items = entries.map((item) => resultOf(callback, [given(item)], true))
+      if (name === 'map') {
+        return { is: 'list', items }
+      }
+      const inner = items.map((item) => (item.is === 'list' ? item.items : item.is === 'unknown' ? null : [item]))
+      return inner.some((list) => list === null) ? null : { is: 'list', items: inner.flatMap((list) => list ?? []) }
+    }
+    return null
+  }
+
+  return { idOf, keyOf, fileEnv, exported, evaluate, callOf, resultOf, entriesOf, argumentsOf, spread }
+}
+
+/** Puts texts together. A piece with several options gives one text for each. */
+function join(pieces: readonly Value[]): Value {
+  let texts: TextPart[][] = [[]]
+  for (const piece of pieces) {
+    const options = optionsOf(piece).map((value): TextPart[] => {
+      if (value.is === 'text') {
+        return value.parts
+      }
+      return [value.is === 'plain' && typeof value.value === 'number' ? String(value.value) : null]
+    })
+    texts = texts.flatMap((text) => options.map((parts) => [...text, ...parts]))
+    if (texts.length > MAX_OPTIONS) {
+      return UNKNOWN
+    }
+  }
+  return either(texts.map((parts) => ({ is: 'text', parts: tidy(parts) })))
+}
+
+/** Joins the known pieces that stand next to each other, and leaves out the empty ones. */
+function tidy(parts: readonly TextPart[]): TextPart[] {
+  const out: TextPart[] = []
+  let known: string[] = []
+  const flush = (): void => {
+    const text = known.join('')
+    if (text) {
+      out.push(text)
+    }
+    known = []
+  }
+  for (const part of parts) {
+    if (part === null) {
+      flush()
+      out.push(null)
+    } else {
+      known.push(part)
+    }
+  }
+  flush()
+  return out.length > 0 ? out : ['']
+}
+
+/** Null when only the running app knows. */
+function isSame(left: Value, right: Value): boolean | null {
+  const plain = (value: Value): string | null => {
+    const text = fixedText(value)
+    return text !== null ? `text ${text}` : value.is === 'plain' ? `plain ${String(value.value)}` : null
+  }
+  const [a, b] = [plain(left), plain(right)]
+  return a === null || b === null ? null : a === b
+}
+
+function namesIn(name: ts.BindingName): string[] {
+  return ts.isIdentifier(name)
+    ? [name.text]
+    : name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)))
+}
+
+/** The names that a file, a block or a loop declares itself. */
+function findDeclarations(node: ts.Node): Map<string, Declaration> {
+  const found = new Map<string, Declaration>()
+  const addAll = (name: ts.BindingName, declaration: Declaration): void =>
+    namesIn(name).forEach((text) => found.set(text, declaration))
+  if (ts.isCatchClause(node) && node.variableDeclaration) {
+    addAll(node.variableDeclaration.name, 'other')
+  } else if (
+    (ts.isForStatement(node) || ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+    node.initializer &&
+    ts.isVariableDeclarationList(node.initializer)
+  ) {
+    node.initializer.declarations.forEach(({ name }) => addAll(name, 'other'))
+  }
+  const statements =
+    ts.isSourceFile(node) || ts.isBlock(node) || ts.isModuleBlock(node)
+      ? node.statements
+      : ts.isCaseBlock(node)
+        ? node.clauses.flatMap((clause) => [...clause.statements])
+        : []
+  for (const statement of statements) {
+    if (ts.isVariableStatement(statement)) {
+      const isConst = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
+      for (const declaration of statement.declarationList.declarations) {
+        addAll(declaration.name, isConst ? { variable: declaration } : 'other')
+      }
+    } else if (ts.isFunctionDeclaration(statement)) {
+      if (statement.body) {
+        const name = statement.name?.text || 'default'
+        found.set(name, found.has(name) ? 'other' : { node: statement })
+      }
+    } else if (ts.isExportAssignment(statement)) {
+      found.set('default', { node: statement })
+    } else if ((ts.isEnumDeclaration(statement) || ts.isClassDeclaration(statement)) && statement.name) {
+      found.set(statement.name.text, { node: statement })
+    } else if (ts.isImportDeclaration(statement) && statement.importClause) {
+      const { name, namedBindings } = statement.importClause
+      const names = [
+        name,
+        ...(namedBindings
+          ? ts.isNamespaceImport(namedBindings)
+            ? [namedBindings.name]
+            : namedBindings.elements.map((element) => element.name)
+          : [])
+      ]
+      names.forEach((item) => item && found.set(item.text, { import: item.text }))
+    }
+  }
+  return found
+}
+
+/** The names of a file that get a new value, and the names of lists and objects that are changed in place. */
+function findWrites(source: ts.SourceFile): { assigned: Set<string>; changed: Set<string> } {
+  const assigned = new Set<string>()
+  const changed = new Set<string>()
+  const write = (target: ts.Node): void => {
+    const inner = unwrap(target as ts.Expression)
+    if (ts.isIdentifier(inner)) {
+      assigned.add(inner.text)
+    } else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) {
+      change(inner.expression)
+    } else if (ts.isArrayLiteralExpression(inner)) {
+      inner.elements.forEach((element) => write(ts.isSpreadElement(element) ? element.expression : element))
+    } else if (ts.isObjectLiteralExpression(inner)) {
+      for (const property of inner.properties) {
+        if (ts.isShorthandPropertyAssignment(property)) {
+          assigned.add(property.name.text)
+        } else if (ts.isPropertyAssignment(property)) {
+          write(property.initializer)
+        } else if (ts.isSpreadAssignment(property)) {
+          write(property.expression)
+        }
+      }
+    } else if (ts.isBinaryExpression(inner)) {
+      write(inner.left)
+    }
+  }
+  const change = (target: ts.Expression): void => {
+    let root = unwrap(target)
+    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
+      root = unwrap(root.expression)
+    }
+    if (ts.isIdentifier(root)) {
+      changed.add(root.text)
+    }
+  }
+  // Without recursion, because a long sum is nested too deep for it.
+  const open: ts.Node[] = [source]
+  for (let node = open.pop(); node; node = open.pop()) {
+    if (ts.isBinaryExpression(node)) {
+      const { kind } = node.operatorToken
+      if (kind >= ts.SyntaxKind.FirstAssignment && kind <= ts.SyntaxKind.LastAssignment) {
+        write(node.left)
+      }
+    } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
+      if (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) {
+        write(node.operand)
+      }
+    } else if (ts.isDeleteExpression(node)) {
+      write(node.expression)
+    } else if ((ts.isForOfStatement(node) || ts.isForInStatement(node)) && !ts.isVariableDeclarationList(node.initializer)) {
+      write(node.initializer)
+    } else if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+      const { expression, name } = node.expression
+      const [first] = node.arguments
+      if (CHANGES_LIST.has(name.text)) {
+        change(expression)
+      } else if (name.text === 'assign' && ts.isIdentifier(expression) && expression.text === 'Object' && first) {
+        change(first)
+      }
+    }
+    ts.forEachChild(node, (child) => {
+      open.push(child)
+    })
+  }
+  return { assigned, changed }
+}
+
+/** Whether the code of a node has such a node, without the functions inside it. */
+export function contains(node: ts.Node, test: (inner: ts.Node) => boolean): boolean {
+  const open: ts.Node[] = [node]
+  for (let current = open.pop(); current; current = open.pop()) {
+    if (test(current)) {
+      return true
+    }
+    if (current === node || !ts.isFunctionLike(current)) {
+      ts.forEachChild(current, (child) => {
+        open.push(child)
+      })
+    }
+  }
+  return false
+}

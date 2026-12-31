@@ -755,5 +755,13 @@
       "label": "next.config.ts",
       "parent": "cap:shared"
     }
-  ]
+  ],
+  "linkGaps": {
+    "unreadable": [],
+    "noPage": [],
+    "withoutLink": [
+      "route:/about",
+      "route:/blog/[slug]"
+    ]
+  }
 }
