@@ -2,10 +2,10 @@ import { sql } from '@/lib/db'
 
 export type BusyStation = { id: string; name: string }
 
-/** Rides of the last seven days, over all bikes. */
+/** Rides of the last seven days, over all bikes, oldest day first. */
 export async function getRidesPerDay(): Promise<number[]> {
-  const days = await sql<{ rides: number }[]>`select rides from rides_per_day order by day limit 7`
-  return days.map((day) => day.rides)
+  const days = await sql<{ rides: number }[]>`select rides from rides_per_day order by day desc limit 7`
+  return days.map((day) => day.rides).reverse()
 }
 
 export async function getBusyStations() {
