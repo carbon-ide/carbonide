@@ -741,10 +741,10 @@ export function createReader(
       case ts.SyntaxKind.EqualsEqualsToken:
       case ts.SyntaxKind.ExclamationEqualsEqualsToken:
       case ts.SyntaxKind.ExclamationEqualsToken: {
-        const same = isSame(evaluate(left, env), evaluate(right, env))
-        const isEqual =
-          operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken ||
-          operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken
+        const { kind } = operatorToken
+        const isLoose = kind === ts.SyntaxKind.EqualsEqualsToken || kind === ts.SyntaxKind.ExclamationEqualsToken
+        const same = isSame(evaluate(left, env), evaluate(right, env), isLoose)
+        const isEqual = kind === ts.SyntaxKind.EqualsEqualsEqualsToken || kind === ts.SyntaxKind.EqualsEqualsToken
         return same === null ? UNKNOWN : { is: 'plain', value: same === isEqual }
       }
       default:
@@ -978,14 +978,17 @@ function tidy(parts: readonly TextPart[]): TextPart[] {
   return out.length > 0 ? out : ['']
 }
 
-/** Null when only the running app knows. */
-function isSame(left: Value, right: Value): boolean | null {
-  const plain = (value: Value): string | null => {
+/** Whether two values are equal with `===`, or with `==` when `isLoose`. Null when only the running app knows. */
+function isSame(left: Value, right: Value, isLoose = false): boolean | null {
+  const known = (value: Value): { value: unknown } | null => {
     const text = fixedText(value)
-    return text !== null ? `text ${text}` : value.is === 'plain' ? `plain ${String(value.value)}` : null
+    return text !== null ? { value: text } : value.is === 'plain' ? { value: value.value } : null
   }
-  const [a, b] = [plain(left), plain(right)]
-  return a === null || b === null ? null : a === b
+  const [a, b] = [known(left), known(right)]
+  if (!a || !b) {
+    return null
+  }
+  return isLoose ? a.value == b.value : a.value === b.value
 }
 
 function namesIn(name: ts.BindingName): string[] {

@@ -158,6 +158,20 @@ describe('the addresses', () => {
     expect(linksOfPage(['<Link href={address(id)}>Go</Link>'], {}, top)).toEqual(to.map((page) => `/ -> ${page} "Go"`))
   })
 
+  it.each([
+    ['1 == "1"', true],
+    ['1 === "1"', false],
+    ['1 != "1"', false],
+    ['1 !== "1"', true],
+    ['null == undefined', true],
+    ['null === undefined', false],
+    ['null == 0', false]
+  ])('follow the condition %s', (condition, holds) => {
+    expect(linksOfPage([`<Link href={${condition} ? "/bikes" : "/login"}>Go</Link>`])).toEqual([
+      `/ -> ${holds ? '/bikes' : '/login'} "Go"`
+    ])
+  })
+
   it('are kept apart for calls with other bound arguments', () => {
     const top = ['function pick(...all) { return all.length === 5 ? "/bikes" : "/login" }']
     const jsx = [
