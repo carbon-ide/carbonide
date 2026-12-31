@@ -490,7 +490,7 @@ export function finishUses(
 function rootOf(expression: ts.Node): string | null {
   let current = expression
   while (ts.isPropertyAccessExpression(current)) {
-    current = current.expression
+    current = unwrap(current.expression)
   }
   return ts.isIdentifier(current) ? current.text : null
 }
@@ -498,8 +498,10 @@ function rootOf(expression: ts.Node): string | null {
 /** The names that are read from the first one, such as `['restart']` for `client.restart`. */
 function pathOf(expression: ts.Node): string[] {
   const path: string[] = []
-  for (let current = expression; ts.isPropertyAccessExpression(current); current = current.expression) {
+  let current = expression
+  while (ts.isPropertyAccessExpression(current)) {
     path.unshift(current.name.text)
+    current = unwrap(current.expression)
   }
   return path
 }

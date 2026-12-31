@@ -249,6 +249,20 @@ describe('imports', () => {
     expect(codeOf(graph, run).exported).toBe(true)
   })
 
+  it('reads a name from a whole file through parentheses and type assertions', () => {
+    const graph = graphOf({
+      'app/page.tsx': [
+        "import * as engine from '@/lib/engine'",
+        'export default function Page() {',
+        '  (engine).stop(); engine!.stop(); (engine as Engine).stop()',
+        '}'
+      ],
+      'lib/engine.ts': ['export function stop() {}']
+    })
+    const stop = 'fn:lib/engine.ts::stop:0'
+    expect(codeOf(graph, PAGE).uses.map(({ to }) => to)).toEqual([stop, stop, stop])
+  })
+
   it('follows names through files that pass them on', () => {
     const graph = graphOf({
       'app/page.tsx': [
