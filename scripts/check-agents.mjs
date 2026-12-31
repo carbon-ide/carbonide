@@ -10,10 +10,19 @@ import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const named = process.argv.slice(2)
-const wanted = named.length > 0 ? named : ['claude', 'codex', 'cursor']
+const system = `${process.platform}-${process.arch}`
+const list = JSON.parse(readFileSync(join(root, 'src/host/agent-packages.json'), 'utf8'))
+// An agent that has no package for this system is only checked, and then fails, when it is named.
+const wanted = named.length > 0 ? named : Object.keys(list).filter((agent) => list[agent].platforms[system])
 const VENDORS = ['@anthropic-ai', '@cursor', '@openai']
 const START_MS = 60_000
+/** How long the page may take to answer. Adding an agent downloads it first. */
+const ANSWER_MS = 3 * 60_000
+const ADD_MS = 30 * 60_000
 
+for (const agent of Object.keys(list).filter((name) => named.length === 0 && !wanted.includes(name))) {
+  console.log(`skip ${agent}: it has no package for ${system}`)
+}
 if (!existsSync(join(root, 'out/main/index.js'))) {
   console.error('Run `npm run build` first.')
   process.exit(1)
@@ -34,8 +43,8 @@ for (const name of readdirSync(join(root, 'node_modules'))) {
 }
 
 // Neither the programs nor the logins and keys of the person who runs this may help.
-const system = process.platform === 'win32' ? `${process.env.SystemRoot}\\System32` : '/usr/bin:/bin:/usr/sbin:/sbin'
-const env = { ...process.env, PATH: system, HOME: home, USERPROFILE: home }
+const systemPath = process.platform === 'win32' ? `${process.env.SystemRoot}\\System32` : '/usr/bin:/bin:/usr/sbin:/sbin'
+const env = { ...process.env, PATH: systemPath, HOME: home, USERPROFILE: home }
 for (const name of Object.keys(env)) {
   if (/^path$/i.test(name) && name !== 'PATH') {
     delete env[name]
@@ -93,19 +102,40 @@ async function connect(address) {
   })
   const waiting = new Map()
   let last = 0
-  socket.onmessage = ({ data: text }) => {
-    const { id, result } = JSON.parse(text)
-    waiting.get(id)?.(result)
+  const settle = (id, answer) => {
+    const take = waiting.get(id)
     waiting.delete(id)
+    take?.(answer)
   }
-  return (expression) =>
+  let closed = false
+  const close = () => {
+    closed = true
+    for (const id of [...waiting.keys()]) {
+      settle(id, { error: { message: 'The app closed before it answered.' } })
+    }
+  }
+  socket.onclose = close
+  socket.onerror = close
+  socket.onmessage = ({ data: text }) => {
+    const { id, ...answer } = JSON.parse(text)
+    settle(id, answer)
+  }
+  return (expression, limitMs = ANSWER_MS) =>
     new Promise((resolve, reject) => {
+      if (closed) {
+        reject(new Error('The app is closed.'))
+        return
+      }
       const id = ++last
-      waiting.set(id, ({ result, exceptionDetails }) =>
-        exceptionDetails
-          ? reject(new Error(exceptionDetails.exception?.description ?? exceptionDetails.text))
-          : resolve(result.value)
-      )
+      const timer = setTimeout(() => settle(id, { error: { message: `The app did not answer ${expression} in time.` } }), limitMs)
+      waiting.set(id, ({ error, result: { result, exceptionDetails } = {} }) => {
+        clearTimeout(timer)
+        if (error || exceptionDetails) {
+          reject(new Error(error?.message ?? exceptionDetails.exception?.description ?? exceptionDetails.text))
+        } else {
+          resolve(result.value)
+        }
+      })
       socket.send(
         JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } })
       )
@@ -132,7 +162,7 @@ try {
         throw new Error(`${from} did not say how large the download is, so the user cannot know it before`)
       }
       const started = Date.now()
-      const added = await run(`carbonide.agents.add(${JSON.stringify(agent)}, false)`)
+      const added = await run(`carbonide.agents.add(${JSON.stringify(agent)}, false)`, ADD_MS)
       if (!added.ok) {
         throw new Error(added.error)
       }
