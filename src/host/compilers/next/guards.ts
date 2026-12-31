@@ -13,7 +13,7 @@ import {
   type Reader,
   type Value
 } from '../../graph/values'
-import { createSignInRule, type Reading } from './signIn'
+import { createSignInRule, isLogical, isNot, operandsOf, type Reading } from './signIn'
 
 /** A condition that is met where the code is read. */
 export type Guard = {
@@ -114,12 +114,35 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       let unread: ts.Node | null | undefined
       const unreadPath = (): ts.Node | null => {
         if (unread === undefined) {
-          unread = reading === null && checksPath(part.node, part.env) ? part.node : null
+          unread = reading === null ? unreadCheckIn(part.node, part.env) : null
         }
         return unread
       }
       return { reading, isSentAway, unreadPath }
     }))
+  }
+
+  /** The part of a condition that checks the open address and cannot be read. Parts that are known are left out. */
+  function unreadCheckIn(condition: ts.Expression, env: Env, depth = 0): ts.Node | null {
+    const node = unwrap(condition)
+    if (truthOf(reader.evaluate(node, env)) !== null) {
+      return null
+    }
+    if (isNot(node)) {
+      return unreadCheckIn(node.operand, env, depth)
+    }
+    if (isLogical(node)) {
+      for (const part of operandsOf(node)) {
+        const unread = unreadCheckIn(part, env, depth)
+        if (unread) {
+          return unread
+        }
+      }
+      return null
+    }
+    const from = ts.isIdentifier(node) && depth < MAX_SELF ? reader.initializerOf(node, env) : null
+    const isUnread = from?.key === null ? unreadCheckIn(from.node, from.env, depth + 1) !== null : checksPath(node, env)
+    return isUnread ? node : null
   }
 
   /** Whether a condition is about the address that is open, in `middleware` or `proxy`. */
@@ -325,9 +348,7 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
       if (truth !== null) {
         return unreadPathIn(truth ? thenStatement : elseStatement, env)
       }
-      return checksPath(expression, env)
-        ? expression
-        : (unreadPathIn(thenStatement, env) ?? unreadPathIn(elseStatement, env))
+      return unreadCheckIn(expression, env) ?? unreadPathIn(thenStatement, env) ?? unreadPathIn(elseStatement, env)
     }
     if (ts.isTryStatement(statement)) {
       const { tryBlock, catchClause, finallyBlock } = statement

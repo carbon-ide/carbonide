@@ -283,11 +283,11 @@ function withoutAwait(expression: ts.Expression): ts.Expression {
   return node
 }
 
-function isNot(node: ts.Expression): node is ts.PrefixUnaryExpression {
+export function isNot(node: ts.Expression): node is ts.PrefixUnaryExpression {
   return ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken
 }
 
-function isLogical(node: ts.Expression): node is ts.BinaryExpression {
+export function isLogical(node: ts.Expression): node is ts.BinaryExpression {
   return (
     ts.isBinaryExpression(node) &&
     (node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
@@ -301,7 +301,7 @@ function needsAll(node: ts.BinaryExpression, holds: boolean): boolean {
 }
 
 /** The parts of `a && b && c`, without going deeper for each one. */
-function operandsOf(node: ts.BinaryExpression): ts.Expression[] {
+export function operandsOf(node: ts.BinaryExpression): ts.Expression[] {
   const { kind } = node.operatorToken
   const parts: ts.Expression[] = []
   let current: ts.Expression = node

@@ -461,6 +461,28 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual([])
   })
 
+  it.each([
+    ['a nested condition', 'if (isOpen()) { if (path.startsWith("/bikes") && !session.isAdmin) return NextResponse.next() }'],
+    [
+      'a constant with the nested condition',
+      'const isLeft = path.startsWith("/bikes") && !session.isAdmin; if (isOpen()) { if (isLeft) return NextResponse.next() }'
+    ],
+    ['a condition', 'if (!(!path.startsWith("/bikes") || session.isAdmin)) return NextResponse.next()']
+  ])('may send visitors away when only another part of %s is unknown', (_name, check) => {
+    const graph = proxy([`const path = request.nextUrl.pathname; const session = load(); ${check}`, noSession])
+    expect(areasOf(graph)).toEqual([
+      'null needed -> /login: / /riders at proxy.ts:4',
+      'bikes may -> /login: /bikes /bikes/[id] at proxy.ts:4'
+    ])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it('may send visitors away for one of two reasons when the path check is known not to be met', () => {
+    const graph = proxy([`if (request.nextUrl.pathname === "/old" || isBlocked(request)) ${toLogin}`])
+    expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
   it('do not take an address that is made from the request for a path check', () => {
     const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
     expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])
