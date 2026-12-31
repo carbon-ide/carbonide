@@ -229,6 +229,20 @@ describe('the addresses', () => {
     expect(linksOf(graph)).toEqual(['/ -> /bikes "Go"', '/ -> /login "Go"'])
   })
 
+  it.each([
+    ['an object', ['const target = { href: "/bikes" }', 'const alias = target', 'alias.href = "/login"'], 'target.href'],
+    [
+      'an alias of an alias',
+      ['const target = { href: "/bikes" }', 'const first = target', 'const second = first', 'second.href = "/login"'],
+      'target.href'
+    ],
+    ['the order of a list', ['const target = ["/bikes", "/login"]', 'const alias = target', 'alias.reverse()'], 'target[0]']
+  ])('are unreadable when an alias changes %s', (_name, top, href) => {
+    const graph = graphOfPage([`<Link href={${href}}>Go</Link>`], {}, top)
+    expect(linksOf(graph)).toEqual([])
+    expect(unreadable(graph)).toHaveLength(1)
+  })
+
   it('are all known in a list that gets another order', () => {
     const top = ['const links = ["/login", "/bikes"]']
     const jsx = ['{links.sort().map((href) => <Link href={href}>Go</Link>)}']

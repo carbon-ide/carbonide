@@ -1166,6 +1166,8 @@ function findWrites(source: ts.SourceFile): Writes {
       names.add(root.text)
     }
   }
+  /** Names that stand for the same list or object as another name, as in `const alias = target`. */
+  const aliases: Array<{ alias: string; target: string }> = []
   // Without recursion, because a long sum is nested too deep for it.
   const open: ts.Node[] = [source]
   for (let node = open.pop(); node; node = open.pop()) {
@@ -1177,6 +1179,11 @@ function findWrites(source: ts.SourceFile): Writes {
     } else if (ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) {
       if (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken) {
         write(node.operand)
+      }
+    } else if (ts.isVariableDeclaration(node)) {
+      const target = node.initializer && unwrap(node.initializer)
+      if (target && ts.isIdentifier(target) && ts.isIdentifier(node.name)) {
+        aliases.push({ alias: node.name.text, target: target.text })
       }
     } else if (ts.isDeleteExpression(node)) {
       write(node.expression)
@@ -1196,6 +1203,14 @@ function findWrites(source: ts.SourceFile): Writes {
     ts.forEachChild(node, (child) => {
       open.push(child)
     })
+  }
+  // What is written through an alias also changes its target, which can be an alias itself.
+  for (const names of [changed, moved]) {
+    let size: number
+    do {
+      size = names.size
+      aliases.forEach(({ alias, target }) => names.has(alias) && names.add(target))
+    } while (names.size > size)
   }
   return { assigned, changed, moved }
 }
