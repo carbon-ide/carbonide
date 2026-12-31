@@ -104,6 +104,12 @@ vi.mock('./GraphCanvas', () => ({
   }
 }))
 
+// These tests are about the files. `ProductWindow.map.test.tsx` has the pages and the switch.
+vi.mock('./map/flow/view', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./map/flow/view')>()),
+  readMapView: () => 'files'
+}))
+
 const SAMPLE_GRAPH: GraphSnapshot = {
   root: '/tmp/mini-next',
   generation: 1,

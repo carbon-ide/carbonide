@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type CarbonideApi } from '../../shared/ipc'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
-import { smallGraph } from './map/map.fixtures'
+import type { Graph } from '../../shared/graph'
+import { flowGraph, opens } from './map/flow/flow.fixtures'
+import { MAX_FLOW_PAGES, saveMapView } from './map/flow/view'
+import { moduleNode, smallGraph } from './map/map.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
@@ -38,8 +41,15 @@ let emitRuns: (list: AgentRunList) => void = () => undefined
 
 beforeEach(() => {
   localStorage.clear()
+  // Most of these are about the files.
+  saveMapView(ROOT, 'files')
+  graph = smallGraph()
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
 })
+
+const graphListeners = new Set<() => void>()
+let graph: Graph
+let generation = 1
 
 function stub(runs: AgentRunSnapshot[]): CarbonideApi {
   const layout = { version: 4, canvases: {}, notices: [], writable: true }
@@ -59,8 +69,11 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     },
     start: stubStartApi(),
     graph: {
-      get: async () => ({ root: ROOT, generation: 1, hostId: 'host-a', graph: smallGraph(), unreadable: [] }),
-      onUpdated: none,
+      get: async () => ({ root: ROOT, generation, hostId: 'host-a', graph, unreadable: [] }),
+      onUpdated: (listener: () => void) => {
+        graphListeners.add(listener)
+        return () => graphListeners.delete(listener)
+      },
       onFailed: none
     },
     briefs: { get: async () => null, onUpdated: none },
@@ -209,6 +222,79 @@ it('goes from an open file to its card', async () => {
   await user.click(screen.getByRole('button', { name: 'Show on map' }))
   expect(selected()).toBe('map')
   await waitFor(() => expect(card(GREET)).toHaveFocus())
+})
+
+describe('the views of the map', () => {
+  const openFlow = async (next: Graph = smallGraph()) => {
+    graph = next
+    stub([])
+    render(<ProductWindow />)
+    await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
+    return userEvent.setup()
+  }
+  const view = (name: RegExp | string): HTMLElement => screen.getByRole('radio', { name })
+  const bottomTabs = (): string[] =>
+    within(screen.getByRole('tablist', { name: 'Bottom panel views' })).getAllByRole('tab').map((tab) => tab.textContent!)
+
+  beforeEach(() => localStorage.clear())
+
+  it('open on the pages, change with the keyboard, and come back as they were chosen', async () => {
+    const user = await openFlow()
+    expect(view('Flow')).toBeChecked()
+    expect(screen.getByRole('group', { name: 'Pages' })).toBeVisible()
+    expect(screen.getByText('How to read it')).toBeInTheDocument()
+    expect(bottomTabs()).toEqual(['Page', 'Terminal', 'Tests', 'Console', 'Problems'])
+    // What belongs to the files is not there.
+    expect(screen.queryByRole('radio', { name: 'All files' })).not.toBeInTheDocument()
+
+    act(() => view('Flow').focus())
+    await user.keyboard('{ArrowRight}')
+    expect(view('Files')).toBeChecked()
+    expect(view('Files')).toHaveFocus()
+    expect(screen.getByRole('radio', { name: 'All files' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Map' })).toBeVisible()
+    expect(bottomTabs()).toEqual(['Terminal', 'Tests', 'Console', 'Problems'])
+    cleanup()
+    await openFlow()
+    expect(view('Files')).toBeChecked()
+  })
+
+  it('stay on the files without pages, and say why', async () => {
+    await openFlow({ nodes: [moduleNode(GREET)], edges: [], groups: [] })
+    expect(view('Files')).toBeChecked()
+    expect(view('Flow. No pages were found in this project')).toBeDisabled()
+    expect(view(/^Flow/).closest('label')).toHaveAttribute('title', 'No pages were found in this project')
+  })
+
+  it.each([
+    [MAX_FLOW_PAGES, 'Flow'],
+    [MAX_FLOW_PAGES + 1, 'Files']
+  ])('open a project with %i pages on %s', async (count, name) => {
+    await openFlow(flowGraph(Array.from({ length: count }, (_, index) => `/page${index}`)))
+    expect(view(name)).toBeChecked()
+    expect(view('Flow')).toBeEnabled()
+  })
+
+  it('follow the project without changing the view', async () => {
+    await openFlow()
+    graph = flowGraph(['/', '/about', '/new'], { links: [opens('/', '/new', 'New')], paths: [['/'], ['/', '/new']] })
+    generation += 1
+    await act(async () => graphListeners.forEach((listener) => listener()))
+    await waitFor(() => expect(card('route:/new')).toBeInTheDocument())
+    expect(view('Flow')).toBeChecked()
+  })
+
+  it('go to the files for the card of a file, without remembering that as a choice', async () => {
+    const user = await openFlow()
+    await openCard('route:/about')
+    expect(selected()).toBe('page.tsx')
+    await user.click(screen.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card('app/about/page.tsx')).toHaveFocus())
+    cleanup()
+    await openFlow()
+    expect(view('Flow')).toBeChecked()
+  })
 })
 
 it('attaches the chosen lines to the message in chat', async () => {

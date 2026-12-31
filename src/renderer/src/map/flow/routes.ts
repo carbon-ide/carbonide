@@ -52,6 +52,8 @@ const ROW_GAP = 16
 const START_GAP = 44
 const TRACK = 10
 const COLUMN_GAP = 88
+/** The edge of an area stands this close to the right end of the gap next to the start. */
+const AREA_EDGE = 16
 const BAR_WIDTH = 26
 const BAR_GAP = 10
 /** How far below the top of its first page a bar starts, so that lines from the start pass above it. */
@@ -347,7 +349,7 @@ export function routeLinks(input: Input): Routed {
   const hasStart = cells.some(({ column }) => column === 0)
   const gapWidth = (gap: number): number => {
     const needed = Math.max((widest.get(gap) ?? 0) + 24, (tracks.get(gap) ?? 0) * TRACK + 34)
-    if (gap === 0 && !hasStart) return 0
+    if (gap === 0) return hasStart ? Math.max(COLUMN_GAP, needed) + AREA_EDGE : 0
     if (gap === 1 && hasBars) return Math.max(28, (tracks.get(1) ?? 0) * TRACK + 22, widest.has(1) ? needed : 0)
     // Nothing stands right of the last column, except lines between its own pages.
     if (gap === rightGap(columnCount - 1)) return tracks.has(gap) || widest.has(gap) ? needed : 0
@@ -374,8 +376,9 @@ export function routeLinks(input: Input): Routed {
   }
   const trackX = ({ gap, track }: Upright): number => {
     const [left, width, count] = [gapLeft.get(gap)!, gapWidth(gap), tracks.get(gap) ?? 1]
-    // Beside a bar the lines keep to the right, so that their labels have room next to the start.
-    const first = gap === 0 && hasBars ? width - 16 - (count - 1) * TRACK : (width - (count - 1) * TRACK) / 2
+    // Next to the start the lines keep to the right, so that their labels have room.
+    const first =
+      gap === 0 ? width - AREA_EDGE - 12 - (count - 1) * TRACK : (width - (count - 1) * TRACK) / 2
     return left + first + track * TRACK
   }
 
@@ -421,7 +424,7 @@ export function routeLinks(input: Input): Routed {
   const labels = placeLabels(
     ways.map((way, index) => ({ way, text: texts[index]!, points: wayPoints[index]! })),
     menuPoints,
-    (gap) => ({ left: gapLeft.get(gap)!, width: gapWidth(gap) })
+    (gap) => ({ left: gapLeft.get(gap)!, width: gapWidth(gap) - (gap === 0 ? AREA_EDGE : 0) })
   )
   const lines: RoutedLine[] = [
     ...menuLines.map(({ bar, page }, index) => ({
