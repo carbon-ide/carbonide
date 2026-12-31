@@ -802,8 +802,8 @@ describe('the redirects of a route handler', () => {
     expect(unreadable(graph)).toEqual([])
   })
 
-  it('are read with another name for the request', () => {
-    const graph = withHandler(['return NextResponse.redirect(new URL("/pricing", incoming.url))'], 'incoming, { params }')
+  it.each(['incoming, { params }', 'incoming, request'])('are read with another name for the request in (%s)', (names) => {
+    const graph = withHandler(['return NextResponse.redirect(new URL("/pricing", incoming.url))'], names)
     expect(linksOf(graph)).toEqual(['endpoint:/api/checkout ..> /pricing ""'])
   })
 

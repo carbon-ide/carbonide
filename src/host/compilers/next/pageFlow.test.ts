@@ -233,10 +233,12 @@ describe('middleware and proxy', () => {
     ['everything but some paths', '["/((?!login|_next/static|.*\\\\.png$).+)"]', '/bikes /bikes/[id] /riders'],
     ['an entry that leaves out prefetches', '[{ source: "/riders", missing: [{ type: "header", key: "next-router-prefetch" }] }]', '/riders']
   ])('count for the pages of a matcher with %s', (_name, matcher, covered) => {
-    const graph = proxy([noSession], [`export const config = { matcher: ${matcher} }`])
-    expect(areasOf(graph)).toHaveLength(1)
-    expect(areasOf(graph)[0]).toContain(`needed -> /login: ${covered} at proxy.ts:3`)
-    expect(unreadable(graph)).toEqual([])
+    for (const name of ['matcher', '"matcher"']) {
+      const graph = proxy([noSession], [`export const config = { ${name}: ${matcher} }`])
+      expect(areasOf(graph)).toHaveLength(1)
+      expect(areasOf(graph)[0]).toContain(`needed -> /login: ${covered} at proxy.ts:3`)
+      expect(unreadable(graph)).toEqual([])
+    }
   })
 
   it.each([
@@ -249,8 +251,12 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:6'])
   })
 
-  it('count for no page when an entry of the matcher has a condition', () => {
-    const graph = proxy([noSession], ['export const config = { matcher: [{ source: "/bikes", has: [{ type: "query", key: "a" }] }] }'])
+  it.each([
+    ['a query that has to be there', 'has: [{ type: "query", key: "a" }]'],
+    ['a cookie that has to be missing', 'missing: [{ type: "cookie", key: "purpose" }]'],
+    ['another value of a header', 'missing: [{ type: "header", key: "purpose", value: "preview" }]']
+  ])('count for no page when an entry of the matcher has %s', (_name, condition) => {
+    const graph = proxy([noSession], [`export const config = { matcher: [{ source: "/bikes", ${condition} }] }`])
     expect(areasOf(graph)).toEqual([])
   })
 

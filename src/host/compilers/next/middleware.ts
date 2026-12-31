@@ -1,5 +1,5 @@
 import * as ts from 'typescript'
-import { fixedText, requestFor, UNKNOWN, type FunctionValue, type Reader, type Value } from '../../graph/values'
+import { fixedText, optionsOf, requestFor, UNKNOWN, type FunctionValue, type Reader, type Value } from '../../graph/values'
 import { placeOf, type Place } from './config'
 import { pathPattern } from './paths'
 
@@ -10,12 +10,15 @@ export type PathMatcher =
 const ALL: PathMatcher = { isKnown: true, covers: () => true }
 
 /**
- * What the function of `middleware`, `proxy` or a route handler gets when a visitor opens a path. `auth((request) => …)` and
- * others give the request at another place, so its name says which one it is.
+ * What the function of `middleware`, `proxy` or a route handler gets when a visitor opens a path. Next.js gives the request
+ * first to the function that a file exports. `auth((request) => …)` and others can give it to their callback at another
+ * place, so there its name says which one it is.
  */
-export function requestArguments(fn: FunctionValue, path: string | null): Value[] {
+export function requestArguments(fn: FunctionValue, exported: Value, path: string | null): Value[] {
   const { parameters } = fn.node
-  const named = parameters.findIndex(({ name }) => /^_?(req|request)$/i.test(name.getText()))
+  const named = optionsOf(exported).includes(fn)
+    ? 0
+    : parameters.findIndex(({ name }) => /^_?(req|request)$/i.test(name.getText()))
   return parameters.map((_, index) => (index === Math.max(named, 0) ? requestFor(path) : UNKNOWN))
 }
 
@@ -54,8 +57,12 @@ function isOnlyPrefetch(missing: Value | undefined): boolean {
   return (
     missing.is === 'list' &&
     missing.items.every((item) => {
-      const key = item.is === 'object' ? fixedText(item.props.get('key')) : null
-      return key === 'next-router-prefetch' || key === 'purpose'
+      if (item.is !== 'object' || item.isOpen || fixedText(item.props.get('type')) !== 'header') {
+        return false
+      }
+      const key = fixedText(item.props.get('key'))
+      const isPrefetch = !item.props.has('value') || fixedText(item.props.get('value')) === 'prefetch'
+      return key === 'next-router-prefetch' || (key === 'purpose' && isPrefetch)
     })
   )
 }
@@ -65,7 +72,7 @@ function findMatcher(source: ts.Node): ts.Node | null {
   let found: ts.Node | null = null
   const visit = (node: ts.Node): void => {
     const isProperty = ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)
-    if (isProperty && node.name.getText() === 'matcher') {
+    if (isProperty && (ts.isIdentifier(node.name) || ts.isStringLiteral(node.name)) && node.name.text === 'matcher') {
       found ??= node
     }
     ts.forEachChild(node, visit)

@@ -204,13 +204,14 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     read.add(id)
     const from = kind === 'route' ? [id] : kind === 'layout' ? pagesBelow(item, structural) : []
     const names = kind === 'endpoint' ? HTTP_METHODS : ['default', ...(isInPages ? DATA_FUNCTIONS : [])]
-    const roots = names.flatMap((name) =>
-      functionsIn(reader.exported(file, name)).map((fn) => ({
+    const roots = names.flatMap((name) => {
+      const exported = reader.exported(file, name)
+      return functionsIn(exported).map((fn) => ({
         fn,
-        args: isRouteHandler ? requestArguments(fn, null) : null,
+        args: isRouteHandler ? requestArguments(fn, exported, null) : null,
         isData: DATA_FUNCTIONS.includes(name)
       }))
-    )
+    })
     readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar }) => {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
@@ -235,12 +236,15 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     if (!isCode(file) || !canAnswer.has(file)) {
       continue
     }
-    const functions = ['default', 'middleware', 'proxy'].flatMap((name) => functionsIn(reader.exported(file, name)))
+    const functions = ['default', 'middleware', 'proxy'].flatMap((name) => {
+      const exported = reader.exported(file, name)
+      return functionsIn(exported).map((fn) => ({ fn, exported }))
+    })
     /** Reads what it does for one address. Null stands for an address that is not known. */
     const trail = createTrail()
     let leads: ReadonlySet<ts.Node> | null = null
     const run = (path: string | null, found: Found): void => {
-      const roots = functions.map((fn) => ({ fn, args: requestArguments(fn, path), isData: false }))
+      const roots = functions.map(({ fn, exported }) => ({ fn, args: requestArguments(fn, exported, path), isData: false }))
       readOrigin(reader, canAnswer, roots, found, trail, leads)
     }
     // Finds every redirect, also the ones for addresses that no page has.
