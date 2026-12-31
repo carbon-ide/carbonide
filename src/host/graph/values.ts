@@ -29,6 +29,8 @@ export type ListValue = {
   items: Value[]
   /** Set when the code shows the entries, but not at which place each one is. */
   isUnordered?: boolean
+  /** Set when only the running app knows whether all of the entries are there. */
+  canMiss?: boolean
 }
 /** `isInside` stands for the children of the element instead of the element. */
 export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
@@ -248,6 +250,11 @@ function isOrdered(value: Value): boolean {
   return value.is === 'list' ? !value.isUnordered : value.is === 'plain'
 }
 
+/** Whether `entriesOf` can give entries of a value that are not there when the app runs. */
+function canMissEntries(value: Value): boolean {
+  return value.is === 'list' ? value.canMiss === true : value.is !== 'plain'
+}
+
 /** Notes where a text stands, unless it was given and so has a better place. */
 export function placed(value: Value, at: ts.Node): Value {
   if (value.is === 'either') {
@@ -354,7 +361,7 @@ export function createReader(
       case 'object':
         return JSON.stringify([value.is, value.isOpen, [...value.props].map(([name, item]) => [name, keyOf(item)])])
       case 'list':
-        return JSON.stringify([value.is, value.items.map(keyOf), value.isUnordered ?? false])
+        return JSON.stringify([value.is, value.items.map(keyOf), value.isUnordered ?? false, value.canMiss ?? false])
       case 'either':
         return JSON.stringify([value.is, value.options.map(keyOf)])
       case 'function':
@@ -972,6 +979,7 @@ export function createReader(
   function readArray(node: ts.ArrayLiteralExpression, env: Env): Value {
     const items: Value[] = []
     let isUnordered = false
+    let canMiss = false
     for (const element of node.elements) {
       if (!ts.isSpreadElement(element)) {
         items.push(placed(evaluate(element, env), element))
@@ -984,8 +992,9 @@ export function createReader(
       }
       items.push(...added)
       isUnordered ||= !isOrdered(value)
+      canMiss ||= canMissEntries(value)
     }
-    return { is: 'list', items, isUnordered }
+    return { is: 'list', items, isUnordered, canMiss }
   }
 
   /** The values of the arguments of a call, marked with their place. */
@@ -1154,12 +1163,13 @@ export function createReader(
       return null
     }
     const isUnordered = !isOrdered(target)
+    const canMiss = canMissEntries(target)
     const calls = entryArguments(target) ?? []
     if (name === 'sort' || name === 'toSorted') {
-      return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1 }
+      return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1, canMiss }
     }
     if (name === 'reverse' || name === 'toReversed') {
-      return { is: 'list', items: [...entries].reverse(), isUnordered }
+      return { is: 'list', items: [...entries].reverse(), isUnordered, canMiss }
     }
     if (name === 'concat') {
       const values = argumentsOf(call, env)
@@ -1168,16 +1178,17 @@ export function createReader(
         ? {
             is: 'list',
             items: [...entries, ...added.flatMap((items) => items ?? [])],
-            isUnordered: isUnordered || !values.every(isOrdered)
+            isUnordered: isUnordered || !values.every(isOrdered),
+            canMiss: canMiss || values.some(canMissEntries)
           }
         : null
     }
     // Of several lists, only the running app knows which one it is.
     if (name === 'includes' && callback && call.arguments.length === 1 && target.is === 'list') {
-      return anyOf(entries.map((entry) => isSame(entry, callback)))
+      return anyOf(entries.map((entry) => isSame(entry, callback)), canMiss)
     }
     if (name === 'some' && callback?.is === 'function' && target.is === 'list') {
-      return anyOf(calls.map((args) => truthOf(resultOf(callback, args))))
+      return anyOf(calls.map((args) => truthOf(resultOf(callback, args))), canMiss)
     }
     if (name === 'filter' && callback) {
       const truths =
@@ -1187,7 +1198,8 @@ export function createReader(
         // An entry that only the running app can leave out can be shown, like everything behind a condition.
         items: entries.filter((_, index) => truths[index] !== false),
         // Without it, the ones after it stand at other places.
-        isUnordered: isUnordered || truths.includes(null)
+        isUnordered: isUnordered || truths.includes(null),
+        canMiss: canMiss || truths.includes(null)
       }
     }
     if (callback?.is !== 'function') {
@@ -1196,7 +1208,7 @@ export function createReader(
     if (name === 'map' || name === 'flatMap') {
       const items = calls.map((args) => resultOf(callback, args, true))
       if (name === 'map') {
-        return { is: 'list', items, isUnordered }
+        return { is: 'list', items, isUnordered, canMiss }
       }
       const inner = items.map((item) => (item.is === 'list' ? item.items : item.is === 'unknown' ? null : [item]))
       return inner.some((list) => list === null)
@@ -1204,7 +1216,8 @@ export function createReader(
         : {
             is: 'list',
             items: inner.flatMap((list) => list ?? []),
-            isUnordered: isUnordered || items.some((item) => item.is === 'list' && !isOrdered(item))
+            isUnordered: isUnordered || items.some((item) => item.is === 'list' && !isOrdered(item)),
+            canMiss: canMiss || items.some((item) => item.is === 'list' && canMissEntries(item))
           }
     }
     return null
@@ -1265,10 +1278,10 @@ export function isRequestAddress(value: Value): boolean {
   return value.is === 'object' && isRequestOrigin(value.props.get('origin'))
 }
 
-/** Whether one of several conditions holds. */
-function anyOf(truths: ReadonlyArray<boolean | null>): Value {
+/** Whether one of several conditions holds. With `canMiss`, the entry that it holds for can be missing. */
+function anyOf(truths: ReadonlyArray<boolean | null>, canMiss: boolean): Value {
   const holds = truths.includes(true)
-  return holds || !truths.includes(null) ? { is: 'plain', value: holds } : UNKNOWN
+  return (holds && !canMiss) || truths.every((truth) => truth === false) ? { is: 'plain', value: holds } : UNKNOWN
 }
 
 /** The property that a name gets its value from, such as `data` for `session` in `{ data: session }`. */

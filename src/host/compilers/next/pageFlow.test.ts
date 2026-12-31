@@ -276,6 +276,16 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual([])
   })
 
+  it.each([
+    ['a spread', '["/login", ...(process.env.BETA ? ["/bikes"] : [])].includes(path)'],
+    ['a filter', '["/login", "/bikes"].filter((item) => isOpen(item)).map((item) => item).includes(path)']
+  ])('do not count an entry of a list as there when %s can leave it out', (_name, check) => {
+    const graph = proxy([`const path = request.nextUrl.pathname; if (${check}) return NextResponse.next()`, noSession])
+    // For the other pages it is sure that the list does not have them.
+    expect(areasOf(graph)).toEqual(['null needed -> /login: / /bikes/[id] /riders at proxy.ts:4'])
+    expect(unreadable(graph)).toEqual(['middleware:proxy.ts proxy.ts:3'])
+  })
+
   it('count for no page when a path check cannot be read, and it is listed', () => {
     const graph = proxy(['if (isPublic(request.nextUrl.pathname)) return', noSession])
     expect(areasOf(graph)).toEqual([])
