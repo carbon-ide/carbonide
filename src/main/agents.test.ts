@@ -89,7 +89,8 @@ describe('adding an agent', () => {
     const tool = join(packageDir(installed.root, packages[1]!), 'bin/tool')
     expect(statSync(tool).size).toBe(5000)
     if (process.platform !== 'win32') {
-      expect(statSync(tool).mode & 0o111).toBe(0o111)
+      // The umask of the user decides about everybody else.
+      expect(statSync(tool).mode & 0o100).toBe(0o100)
     }
     // The archives are gone.
     expect(readdirSync(installed.root)).toEqual(['node_modules'])

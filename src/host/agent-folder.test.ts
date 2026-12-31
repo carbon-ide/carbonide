@@ -87,7 +87,7 @@ describe('the added agents', () => {
     expect(agentProgram('claude')).toBe(program)
   })
 
-  it('change for Cursor when it is updated or repaired', async () => {
+  it.skipIf(!platformPackage(AGENT_PACKAGES.cursor))('change for Cursor when it is updated or repaired', async () => {
     vi.stubEnv('CURSOR_RIPGREP_PATH', undefined)
     vi.stubEnv('CURSOR_API_KEY', undefined)
     const adapter = createCursorAdapter()
