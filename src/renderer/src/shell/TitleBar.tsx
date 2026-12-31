@@ -95,7 +95,7 @@ export function TitleBar({
     <header className={mac ? 'title-bar title-bar--mac' : 'title-bar'}>
       <div className="title-bar__start">
         <p className="title-bar__mark">
-          <LogoMark size={18} />
+          <LogoMark size={24} />
           <span className="ui-visually-hidden">Carbonide</span>
         </p>
         <MenuBar menus={menus} onSelect={onCommand} label="Menus" />
