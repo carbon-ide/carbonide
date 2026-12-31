@@ -180,7 +180,8 @@ function ProviderSelect({ chat, models }: { chat: Chat; models: ModelChoices }):
 export function ModelNotices({ models }: { models: ModelChoices }): ReactElement | null {
   const { adapters, choice, blocked, loading, failed } = models
   const { increase, decrease } = models.preferences.effortKeys ?? {}
-  const { ready, model } = listsOf(models)
+  const { ready, notReady, model } = listsOf(models)
+  const noneAdded = notReady.length > 0 && notReady.every(({ login }) => login?.state === 'not-added')
   const checking = adapters === null && loading
   const needsEffort = Boolean((increase || decrease) && model?.efforts?.length && !choice?.effort && !model.defaultEffort)
   if (!checking && !failed && !blocked && !needsEffort) {
@@ -200,7 +201,9 @@ export function ModelNotices({ models }: { models: ModelChoices }): ReactElement
           <p className="chat-rail__hint">
             {ready.length > 0
               ? 'The agent of this thread is not ready. Sign in, or choose another provider.'
-              : 'No agent is ready. Sign in with the tool of one vendor to send a message.'}
+              : noneAdded
+                ? 'No agent is added yet. The chat needs one to send a message.'
+                : 'No agent is ready. Sign in with the tool of one vendor to send a message.'}
           </p>
           <MissingAgents models={models} />
           <CheckAgain models={models} />

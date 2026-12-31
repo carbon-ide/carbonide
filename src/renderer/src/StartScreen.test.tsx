@@ -6,6 +6,7 @@ import {
   EMPTY_CAPABILITIES,
   VENDOR_LOGIN_HINTS,
   type AdapterDescriptor,
+  type AdapterLoginState,
   type VendorProvider
 } from '../../shared/adapters'
 import type { AgentRunSnapshot, CarbonideApi, ProjectOpenResult } from '../../shared/ipc'
@@ -15,10 +16,10 @@ import { stubChatApi } from './chat.fixtures'
 import { stubStartApi } from './start.fixtures'
 import { connectedAgent, openedText, StartScreen, useAgentList } from './StartScreen'
 
-function vendor(provider: VendorProvider, state: 'ready' | 'missing' | 'unavailable' = 'ready'): AdapterDescriptor {
+function vendor(provider: VendorProvider, state: AdapterLoginState = 'ready'): AdapterDescriptor {
   return {
     provider,
-    available: state !== 'unavailable',
+    available: state === 'ready' || state === 'missing',
     capabilities: {
       ...EMPTY_CAPABILITIES,
       permissionModes: ['supervised'],
@@ -510,6 +511,13 @@ describe('the agents', () => {
     chat.options.mockResolvedValue([vendor('claude'), vendor('codex'), vendor('cursor')])
     await user.click(button('Check again'))
     await waitFor(() => expect(rows()).toEqual(['Claude CodeConnected', 'CodexConnected', 'CursorConnected']))
+  })
+
+  it('say when one is not added', async () => {
+    setup({ adapters: [vendor('claude', 'not-added'), vendor('codex', 'not-added'), vendor('cursor', 'missing')] })
+    const list = within(screen.getByRole('list', { name: 'Agents on this computer' }))
+    const rows = (): Array<string | null> => list.getAllByRole('listitem').map((row) => row.textContent)
+    await waitFor(() => expect(rows()).toEqual(['Claude CodeNot addedSet up', 'CodexNot addedSet up', 'CursorSign in']))
   })
 
   it('say when they could not be checked', async () => {

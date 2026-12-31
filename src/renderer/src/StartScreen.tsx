@@ -223,6 +223,7 @@ function Agents({ agents }: { agents: AgentList }): ReactElement {
   const adapterOf = (vendor: VendorProvider): AdapterDescriptor | undefined =>
     adapters?.find(({ provider }) => provider === vendor)
   const needsSignIn = (vendor: VendorProvider): boolean => adapterOf(vendor)?.login?.state === 'missing'
+  const isNotAdded = (vendor: VendorProvider): boolean => adapterOf(vendor)?.login?.state === 'not-added'
   const shownAdapter = shown ? adapterOf(shown) : undefined
   return (
     <>
@@ -235,14 +236,17 @@ function Agents({ agents }: { agents: AgentList }): ReactElement {
             ) : adapters === null ? (
               <span className="start-state">{failed && !loading ? 'Not known' : 'Checking'}</span>
             ) : (
-              <Button
-                kind="secondary"
-                className="start-screen__button"
-                aria-label={needsSignIn(vendor) ? `Sign in to ${AGENTS[vendor]}` : `Set up ${AGENTS[vendor]}`}
-                onClick={() => setShown(vendor)}
-              >
-                {needsSignIn(vendor) ? 'Sign in' : 'Set up'}
-              </Button>
+              <>
+                {isNotAdded(vendor) ? <span className="start-state start-state--beside">Not added</span> : null}
+                <Button
+                  kind="secondary"
+                  className="start-screen__button"
+                  aria-label={needsSignIn(vendor) ? `Sign in to ${AGENTS[vendor]}` : `Set up ${AGENTS[vendor]}`}
+                  onClick={() => setShown(vendor)}
+                >
+                  {needsSignIn(vendor) ? 'Sign in' : 'Set up'}
+                </Button>
+              </>
             )}
           </li>
         ))}

@@ -527,7 +527,7 @@ describe('createCodexAdapter capabilities', () => {
     const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
     expect(descriptor).toMatchObject({
       available: false,
-      login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
+      login: { state: 'not-added', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
   })
@@ -536,7 +536,7 @@ describe('createCodexAdapter capabilities', () => {
     const codex = setup({}, { command: BLOCKED })
     const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
     const hint = expect.stringMatching(/^Codex is not installed, or Carbonide is not allowed to run it\..*Install Codex/)
-    expect(descriptor).toMatchObject({ available: false, login: { state: 'unavailable', hint } })
+    expect(descriptor).toMatchObject({ available: false, login: { state: 'not-added', hint } })
     await expect(codex.start('Go')).rejects.toThrow('not allowed to run it')
   })
 

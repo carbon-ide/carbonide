@@ -336,10 +336,10 @@ export function createCodexAdapter(
   }
 
   async function probe(): Promise<AdapterProbe> {
-    const unavailable = (hint: string): AdapterProbe => ({
+    const without = (state: 'unavailable' | 'not-added', hint: string): AdapterProbe => ({
       available: false,
       capabilities: { ...CODEX_CAPABILITIES, permissionModes: [] },
-      login: { provider: 'codex', state: 'unavailable', hint }
+      login: { provider: 'codex', state, hint }
     })
     let connection: CodexConnection | undefined
     try {
@@ -359,9 +359,9 @@ export function createCodexAdapter(
         }
       }
     } catch (error) {
-      return unavailable(
-        error instanceof CodexMissingError ? error.message : 'The Codex status check failed. Try again.'
-      )
+      return error instanceof CodexMissingError
+        ? without('not-added', error.message)
+        : without('unavailable', 'The Codex status check failed. Try again.')
     } finally {
       connection?.close()
     }
