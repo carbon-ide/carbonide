@@ -1,8 +1,8 @@
 import * as ts from 'typescript'
-import type { GraphEdge, LinkCode, LinkGaps, LinkKind, OpenLink } from '../../../shared/graph'
+import type { GraphEdge, LinkCode, LinkGaps, LinkKind, OpenLink, PageFlow } from '../../../shared/graph'
 import { isCode } from '../../graph/discover'
 import type { Linker } from '../../graph/links'
-import { lineOf, unwrap } from '../../graph/uses'
+import { unwrap } from '../../graph/uses'
 import {
   contains,
   createReader,
@@ -25,7 +25,12 @@ import {
   type Value
 } from '../../graph/values'
 import { createMatcher, type Destination } from './addresses'
-import { isConfigFile, type Structural } from './routes'
+import { placeOf, readNextConfig, type Place } from './config'
+import { pagesBelow, readFlow, type Check, type MenuLink, type Step } from './flow'
+import { createGuards, eitherWhen, UNCLEAR, unreadPathOf, whenOf, type Guard, type When } from './guards'
+import { readMatcher, requestArguments } from './middleware'
+import { addressesOfPage, samplesOf } from './paths'
+import type { Structural } from './routes'
 
 type Input = {
   structural: readonly Structural[]
@@ -50,6 +55,22 @@ type Context = {
   action: ts.Node | null
 }
 
+/** What stands around a link in the code. */
+type Around = {
+  when: When
+  /** Gives a check of the open address that cannot be read. Only right while the link is being found. */
+  unreadPath: () => ts.Node | null
+  /** Whether a click or another action of the user started it. */
+  isStarted: boolean
+  /** Whether it stands in something that the code calls a sidebar. */
+  inSidebar: boolean
+}
+
+type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, around: Around) => void
+
+/** A function that Next.js runs. `isData` is set for the ones such as `getServerSideProps`. */
+type Root = { fn: FunctionValue; args: Value[] | null; isData: boolean }
+
 type JsxTag = ts.JsxOpeningLikeElement
 
 type Address = { parts: TextPart[]; at: ts.Node | null }
@@ -60,8 +81,15 @@ const SHOWN: Context = { isStarted: false, label: NO_LABEL, action: null }
 /** The events of what the user clicks. The text of the element says what that is. */
 const CLICKS = /^on(Click|DoubleClick|Press|Select|MouseDown|MouseUp|PointerDown|PointerUp)$/
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+/** They load data for a page of the `pages` folder, and can send visitors to another page instead. */
+const DATA_FUNCTIONS = ['getServerSideProps', 'getStaticProps']
 /** What a file has that opens a page, or that can lead to such a file without an import at its top. */
-const OPENS = /next\/(link|navigation|router)|\bhref\b|<a\b|\.(push|replace)\s*\(|\bimport\s*\(/
+const OPENS = /next\/(link|navigation|router)|\bhref\b|<a\b|\.(push|replace)\s*\(|\bimport\s*\(|\bdestination\b/
+/** `middleware`, `proxy` and route handlers send visitors on with an answer. */
+const ANSWERS = /\.redirect\s*\(/
+const SIDEBAR = /side[\s_-]?bar/i
+/** Parts of a sidebar kit that stand around the page or open the sidebar, but are not the sidebar. */
+const AROUND_SIDEBAR = /(Provider|Inset|Layout|Wrapper|Trigger|Toggle|Shell|Page)$/
 /** Elements that stand inside a line of text, so no gap belongs around them. */
 const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'code', 'em', 'i', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strong', 'sub', 'sup', 'u'])
 /**
@@ -74,58 +102,235 @@ const MAX_CALLS = 1000
  * Reads which page leads to which. Each page, layout and other file that Next.js shows is followed through the components
  * that it shows and the functions that they run, so a link belongs to all of the pages that have it.
  */
-export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGaps } {
+export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGaps; flow: PageFlow } {
   const { structural, files, sources, imports } = input
   const reader = createReader(sources, input.linker, input.resolveFile)
-  const match = createMatcher(structural, files, readBasePath(files, reader))
-  const canOpen = filesThatOpen(sources, imports)
+  const config = readNextConfig(files, reader)
+  const match = createMatcher(structural, files, config.basePath)
 
   const edges: GraphEdge[] = []
   const gaps: LinkGaps = { unreadable: [], noPage: [], withoutLink: [] }
+  const checks: Check[] = []
+  const steps: Step[] = []
+  const menuLinks: MenuLink[] = []
   const seen = new Set<string>()
-  const read = new Set<string>()
   const isNew = (...parts: unknown[]): boolean => {
     const key = JSON.stringify(parts)
     return !seen.has(key) && Boolean(seen.add(key))
   }
 
-  for (const { id, kind, file } of structural) {
-    if (kind === 'middleware' || !isCode(file) || read.has(id) || !canOpen.has(file)) {
+  /** The links in `edges`, with who is sent there. */
+  const known = new Map<string, { link: LinkCode; when: When }>()
+  const addEdge = (to: string, { from, label, ...link }: OpenLink, when: When): void => {
+    const key = JSON.stringify([from, to, label, link])
+    const before = known.get(key)
+    const entry = { link: before?.link ?? link, when: before ? eitherWhen(before.when, when) : when }
+    if (!before) {
+      edges.push({ kind: 'opens', from, to, label, link })
+    }
+    known.set(key, entry)
+    delete entry.link.condition
+    if (entry.link.automatic && (entry.when === 'signed-in' || entry.when === 'signed-out')) {
+      entry.link.condition = entry.when
+    }
+  }
+  /** Notes a link. Gives the page that it opens, if the code shows one. */
+  const addLink = (open: OpenLink, found: Destination, when: When): string | null => {
+    if (found.to === 'page') {
+      // Without a query, a link to the page that has it changes nothing.
+      if (found.id === open.from && !found.hasQuery) {
+        return null
+      }
+      addEdge(found.id, open, when)
+      return found.id
+    }
+    if (found.to === 'unreadable' && isNew(found, open)) {
+      gaps.unreadable.push(open)
+    } else if (found.to === 'no-page' && isNew(found, open)) {
+      gaps.noPage.push({ ...open, address: found.address })
+    }
+    return null
+  }
+
+  const moved = config.redirects.flatMap(({ file, line, ...redirect }) => {
+    const open = { from: `config:${config.file}`, label: '', ...sentOn({ file, line }) }
+    const found: Destination = redirect.pattern
+      ? match(redirect.destination, redirect.isWithBase)
+      : { to: 'unreadable' }
+    addLink(open, found, 'always')
+    // With `basePath: false`, it is for addresses outside of the app, so it moves none of its pages.
+    const isOutside = redirect.pattern && redirect.isWithBase && config.basePath !== ''
+    return redirect.pattern && !isOutside ? [{ pattern: redirect.pattern, isSure: redirect.isSure, found }] : []
+  })
+  /**
+   * Where the config sends visitors of an address, given as all that it can be. Null when it does not send all of them on.
+   * The first redirect that matches counts, so one that opens no page still stands before the others. One that is only for
+   * some visitors leaves the others to the next one.
+   */
+  const movedTo = (addresses: readonly string[]): Destination | null => {
+    // Sending some visitors to another website does not change which page the others get.
+    const matching = moved.filter(
+      ({ pattern, isSure, found }) =>
+        (isSure || found.to !== 'elsewhere') && addresses.some((address) => pattern.test(address))
+    )
+    const taken = matching.slice(0, matching.findIndex(({ isSure }) => isSure) + 1)
+    const [first] = taken
+    if (!first) {
+      return null
+    }
+    const isSame = taken.every(
+      ({ pattern, found }) =>
+        addresses.every((address) => pattern.test(address)) &&
+        (found.to === 'page' ? first.found.to === 'page' && found.id === first.found.id : found.to === first.found.to)
+    )
+    // With no page behind any of them, it does not matter which one counts.
+    return isSame || taken.every(({ found }) => found.to === 'no-page') ? first.found : { to: 'unreadable' }
+  }
+  const pages = structural.filter(({ kind }) => kind === 'route')
+  const addressesByPage = new Map(
+    pages.flatMap(({ id, label, file }) =>
+      label === '/' || isLinkable(label, file) ? [[id, addressesOfPage(label)] as const] : []
+    )
+  )
+  for (const [from, addresses] of addressesByPage) {
+    const found = movedTo(addresses)
+    if (found?.to === 'page') {
+      steps.push({ from, to: found.id, clicks: 0 })
+    }
+  }
+
+  /** Where a link leads. An address without a page can be one that the config sends on to a page. */
+  const destinationOf = (kind: LinkKind, address: TextPart[] | null): Destination => {
+    const found: Destination = address ? match(address, kind === 'a') : { to: 'unreadable' }
+    if (found.to !== 'no-page' || (kind === 'a' && config.basePath !== '')) {
+      return found
+    }
+    const next = movedTo(samplesOf(found.address))
+    if (!next || next.to === 'no-page') {
+      return found
+    }
+    return next.to === 'page' ? { ...next, hasQuery: false } : next
+  }
+
+  const canOpen = filesThatOpen(sources, imports, OPENS)
+  const canAnswer = filesThatOpen(sources, imports, ANSWERS)
+  const canOpenOrAnswer = new Set([...canOpen, ...canAnswer])
+  const read = new Set<string>()
+  for (const item of structural) {
+    const { id, kind, file } = item
+    const isInPages = /^(src\/)?pages\//.test(file)
+    const isRouteHandler = kind === 'endpoint' && !isInPages
+    const followed = isRouteHandler ? canOpenOrAnswer : canOpen
+    if (kind === 'middleware' || !isCode(file) || read.has(id) || !followed.has(file)) {
       continue
     }
     read.add(id)
-    const names = kind === 'endpoint' ? HTTP_METHODS : ['default']
-    readOrigin(
-      reader,
-      canOpen,
-      names.map((name) => reader.exported(file, name)),
-      (link, address) => {
-        const { label, ...code } = link
-        const matched: Destination = address ? match(address, link.kind === 'a') : { to: 'unreadable' }
-        // A layout does not know which page is open, so a link that only changes the query stays without a page there.
-        const found: Destination =
-          matched.to === 'same-page' && kind === 'route' ? { to: 'page', id, hasQuery: true } : matched
-        const open: OpenLink = { from: id, label, ...code }
-        if (found.to === 'page') {
-          // Without a query, a link to the page that has it changes nothing.
-          if ((found.id !== id || found.hasQuery) && isNew(found, open)) {
-            edges.push({ kind: 'opens', from: id, to: found.id, label, link: code })
-          }
-        } else if (found.to === 'unreadable') {
-          if (isNew(found, open)) {
-            gaps.unreadable.push(open)
-          }
-        } else if (found.to === 'no-page' && isNew(found, open)) {
-          gaps.noPage.push({ ...open, address: found.address })
-        }
+    const from = kind === 'route' ? [id] : kind === 'layout' ? pagesBelow(item, structural) : []
+    const names = kind === 'endpoint' ? HTTP_METHODS : ['default', ...(isInPages ? DATA_FUNCTIONS : [])]
+    const roots = names.flatMap((name) => {
+      const exported = reader.exported(file, name)
+      return functionsIn(exported).map((fn) => ({
+        fn,
+        args: isRouteHandler ? requestArguments(fn, exported, null) : null,
+        isData: DATA_FUNCTIONS.includes(name)
+      }))
+    })
+    readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar }) => {
+      const matched = destinationOf(link.kind, address)
+      // A layout does not know which page is open, so a link that only changes the query stays without a page there.
+      const found: Destination =
+        matched.to === 'same-page' && kind === 'route' ? { to: 'page', id, hasQuery: true } : matched
+      // After a click, a condition says when the click works, not who is sent on.
+      const to = addLink({ from: id, ...link }, found, isStarted ? 'always' : when)
+      if (to === null) {
+        return
       }
-    )
+      const isSent = link.automatic && !isStarted
+      from.forEach((page) => steps.push({ from: page, to, clicks: isSent ? 0 : 1 }))
+      if (kind === 'layout' && isSent) {
+        checks.push({ to, file: link.file, line: link.line, isSignIn: when === 'signed-out', pages: from, dir: item.dir })
+      } else if (kind === 'layout' && !link.automatic) {
+        menuLinks.push({ layout: id, to, inSidebar })
+      }
+    })
+  }
+
+  for (const { id, file } of structural.filter(({ kind }) => kind === 'middleware')) {
+    if (!isCode(file) || !canAnswer.has(file)) {
+      continue
+    }
+    const functions = ['default', 'middleware', 'proxy'].flatMap((name) => {
+      const exported = reader.exported(file, name)
+      return functionsIn(exported).map((fn) => ({ fn, exported }))
+    })
+    /** Reads what it does for one address. Null stands for an address that is not known. */
+    const trail = createTrail()
+    let leads: ReadonlySet<ts.Node> | null = null
+    const run = (path: string | null, found: Found): void => {
+      const roots = functions.map(({ fn, exported }) => ({ fn, args: requestArguments(fn, exported, path), isData: false }))
+      readOrigin(reader, canAnswer, roots, found, trail, leads)
+    }
+    // Finds every redirect, also the ones for addresses that no page has.
+    run(null, (link, address) => addLink({ from: id, ...link }, destinationOf(link.kind, address), 'unclear'))
+    // An unknown address goes through all of the code, so code without a redirect has none for a known one either.
+    leads = trail.leads()
+
+    const matcher = readMatcher(file, reader)
+    const addUnread = (place: Place): string | null =>
+      addLink({ from: id, label: '', ...sentOn(place) }, { to: 'unreadable' }, 'unclear')
+    if (!matcher.isKnown) {
+      addUnread(matcher.place)
+      continue
+    }
+    const found = new Map<string, Check & { pages: string[] }>()
+    for (const [page, addresses] of addressesByPage) {
+      if (!addresses.every(matcher.covers)) {
+        continue
+      }
+      const sentByAddress = addresses.map((path) => {
+        const sent = new Map<string, { open: OpenLink; to: string; when: When }>()
+        run(path, (link, address, { when, unreadPath }) => {
+          const target = destinationOf(link.kind, address)
+          const unread = unreadPath()
+          if (unread) {
+            addUnread(placeOf(unread))
+          } else if (target.to === 'page' && target.id !== page) {
+            const key = JSON.stringify([target.id, link.file, link.line])
+            const before = sent.get(key)
+            const open = { from: id, ...link }
+            sent.set(key, { open, to: target.id, when: before ? eitherWhen(before.when, when) : when })
+          }
+        })
+        return sent
+      })
+      // The page is clearly covered when a redirect is there for all of its addresses.
+      for (const [key, { open, to }] of sentByAddress[0] ?? []) {
+        const all = sentByAddress.map((sent) => sent.get(key)?.when)
+        if (all.includes(undefined)) {
+          continue
+        }
+        const when = all.every((other) => other === all[0]) ? (all[0] ?? 'unclear') : 'unclear'
+        addEdge(to, open, when)
+        steps.push({ from: page, to, clicks: 0 })
+        const isSignIn = when === 'signed-out'
+        const group = `${key} ${isSignIn}`
+        const check = found.get(group) ?? { to, file: open.file, line: open.line, isSignIn, pages: [] }
+        check.pages.push(page)
+        found.set(group, check)
+      }
+    }
+    checks.push(...found.values())
   }
 
   const opened = new Set(edges.flatMap(({ from, to }) => (from === to ? [] : [to])))
-  const pages = structural.filter(({ kind, label, file }) => kind === 'route' && isLinkable(label, file))
-  gaps.withoutLink = [...new Set(pages.map(({ id }) => id))].filter((id) => !opened.has(id))
-  return { edges, gaps }
+  const linkable = pages.filter(({ label, file }) => isLinkable(label, file))
+  gaps.withoutLink = [...new Set(linkable.map(({ id }) => id))].filter((id) => !opened.has(id))
+  return { edges, gaps, flow: readFlow({ structural, edges, checks, steps, menuLinks }) }
+}
+
+/** A redirect that nobody clicks. */
+function sentOn({ file, line }: Place): LinkCode {
+  return { kind: 'redirect', automatic: true, labelFrom: 'none', file, line }
 }
 
 /** The start page needs no link, and nothing links to error pages or to pages that open over another one. */
@@ -134,10 +339,11 @@ function isLinkable(url: string, file: string): boolean {
   return url !== '/' && !isError && !url.split('/').some((name) => name.startsWith('(.'))
 }
 
-/** The files with code that opens a page, and the ones that import them. */
+/** The files with code that opens a page in the way of `opens`, and the ones that import them. */
 function filesThatOpen(
   sources: ReadonlyMap<string, string>,
-  imports: ReadonlyMap<string, readonly string[]>
+  imports: ReadonlyMap<string, readonly string[]>,
+  opens: RegExp
 ): Set<string> {
   const importers = new Map<string, string[]>()
   for (const [file, targets] of imports) {
@@ -145,7 +351,7 @@ function filesThatOpen(
       importers.set(target, [...(importers.get(target) ?? []), file])
     }
   }
-  const found = new Set([...sources].flatMap(([path, source]) => (OPENS.test(source) ? [path] : [])))
+  const found = new Set([...sources].flatMap(([path, source]) => (opens.test(source) ? [path] : [])))
   // A set also visits what is added on the way.
   for (const path of found) {
     importers.get(path)?.forEach((importer) => found.add(importer))
@@ -153,93 +359,92 @@ function filesThatOpen(
   return found
 }
 
-/** The `basePath` of the Next.js config, when it is a fixed text. */
-function readBasePath(files: readonly string[], reader: Reader): string {
-  const path = files.find((file) => isConfigFile(file) && file.startsWith('next.config.'))
-  const env = path === undefined ? null : reader.fileEnv(path)
-  if (!env) {
-    return ''
-  }
-  const exported = env.node.getSourceFile().statements.flatMap((statement) => exportedBy(statement)).at(-1)
-  const configs = exported
-    ? configsOf(exported, env, reader, new Set())
-    : configsIn(reader.exported(env.path, 'default'), reader)
-  const found = new Set(
-    configs.flatMap(({ props }) => {
-      const text = fixedText(props.get('basePath'))
-      return text === null ? [] : [text]
-    })
-  )
-  return found.size === 1 ? ([...found][0] ?? '') : ''
-}
+type Trail = ReturnType<typeof createTrail>
 
-/** The value of `export default …` or `module.exports = …`. */
-function exportedBy(statement: ts.Statement): ts.Expression[] {
-  if (ts.isExportAssignment(statement)) {
-    return [statement.expression]
-  }
-  const expression = ts.isExpressionStatement(statement) ? statement.expression : null
-  const isCommon =
-    expression !== null &&
-    ts.isBinaryExpression(expression) &&
-    expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-    expression.left.getText() === 'module.exports'
-  return isCommon ? [expression.right] : []
-}
+/** Remembers from where code was reached, to tell which code leads to a link. */
+function createTrail() {
+  /** The places that each function, or JSX in a constant, was reached from. */
+  const reachedFrom = new Map<ts.Node, Set<ts.Node>>()
+  const links = new Set<ts.Node>()
 
-/** The configs that an expression can be. A call of a package, such as `withPlugin(options)(config)`, passes one on. */
-function configsOf(expression: ts.Expression, env: Env, reader: Reader, seen: Set<ts.Node>): ObjectValue[] {
-  const node = unwrap(expression)
-  if (seen.has(node)) {
-    return []
-  }
-  seen.add(node)
-  const found = configsIn(reader.evaluate(node, env), reader)
-  if (found.length > 0) {
-    return found
-  }
-  if (ts.isCallExpression(node)) {
-    for (const argument of node.arguments) {
-      const inner = configsOf(argument, env, reader, seen)
-      if (inner.length > 0) {
-        return inner
+  /** All code that leads to a link, with everything around it. */
+  function leads(): Set<ts.Node> {
+    const found = new Set(links)
+    // A set also visits what is added on the way.
+    for (const node of found) {
+      reachedFrom.get(node)?.forEach((from) => found.add(from))
+      if (!ts.isFunctionLike(node) && !ts.isSourceFile(node)) {
+        found.add(node.parent)
       }
     }
-  } else if (ts.isIdentifier(node)) {
-    const variable = node
-      .getSourceFile()
-      .statements.flatMap((statement) => (ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []))
-      .find(({ name }) => ts.isIdentifier(name) && name.text === node.text)
-    return variable?.initializer ? configsOf(variable.initializer, env, reader, seen) : []
+    return found
   }
-  return []
+
+  return {
+    addLink: (at: ts.Node): unknown => links.add(at),
+    reach(target: ts.Node, from: ts.Node | null): void {
+      if (from) {
+        reachedFrom.set(target, (reachedFrom.get(target) ?? new Set()).add(from))
+      }
+    },
+    leads
+  }
 }
 
-/** A config is an object, or a function that gives one. */
-function configsIn(value: Value, reader: Reader): ObjectValue[] {
-  return optionsOf(value)
-    .flatMap((option) => (option.is === 'function' ? optionsOf(reader.resultOf(option, null)) : [option]))
-    .flatMap((option) => (option.is === 'object' ? [option] : []))
-}
-
-/** Follows one file of the app through everything that it shows and runs. `address` is null when it is not known. */
+/**
+ * Follows one file of the app through everything that it shows and runs. `address` is null when it is not known. With
+ * `leads`, only that code is read.
+ */
 function readOrigin(
   reader: Reader,
   canOpen: ReadonlySet<string>,
-  roots: readonly Value[],
-  found: (link: LinkCode & { label: string }, address: TextPart[] | null) => void
+  roots: readonly Root[],
+  found: Found,
+  trail: Trail | null = null,
+  leads: ReadonlySet<ts.Node> | null = null
 ): void {
+  const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
+  const { guardsOf, guardsAfter, checksPath, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
+  /** The conditions around the code that is being read. */
+  let guards: readonly Guard[] = []
+  let inSidebar = false
   const visited = new Set<string>()
+  /** Like `visited`, but told apart by what stands around the call. */
+  const visitedAround = new Set<string>()
   const ran = new Set<number>()
   /** Functions that something else gets. They run here only if the code does not show where it runs them. */
-  const later: Array<{ fn: FunctionValue; context: Context }> = []
+  const later: Array<{ fn: FunctionValue; context: Context; inSidebar: boolean; at: ts.Node | null }> = []
+  /** The code that is being read. */
+  let at: ts.Node | null = null
   /** The functions around the code that is being read. */
   const inside: ts.Node[] = []
   /** Calls that got functions or a `Link`, so they can open a page although nothing in their file does. */
   const handed = new Set<Env>()
 
+  /** Reads code that only runs when more conditions are met. */
+  function behind(more: readonly Guard[], run: () => void): void {
+    const before = guards
+    guards = [...guards, ...more]
+    run()
+    guards = before
+  }
+
+  /** Whether code was not read yet with what stands around it now, because that also tells about its links. */
+  function isNewAround(key: string): boolean {
+    // Only `middleware` and `proxy`, which have a trail, know the open address.
+    const unread = trail && unreadPathOf(guards)
+    const keyAround = [key, whenOf(guards), inSidebar, unread ? reader.idOf(unread) : ''].join('\0')
+    if (visitedAround.has(keyAround)) {
+      return false
+    }
+    visited.add(key)
+    visitedAround.add(keyAround)
+    return true
+  }
+
   function enter(fn: FunctionValue, values: readonly Value[] | null, context: Context, isRepeated = false): void {
     ran.add(reader.keyOf(fn))
+    trail?.reach(fn.node, at)
     const args = visited.size < MAX_CALLS ? values : null
     const { body } = fn.node
     const isHanded =
@@ -257,20 +462,57 @@ function readOrigin(
     const { isStarted, label, action } = context
     const id = args || visited.size < MAX_CALLS ? env.id : `late ${reader.idOf(fn.node)}`
     const key = [id, isStarted, label.from, label.text, action === fn.node].join('\0')
-    if (visited.has(key)) {
+    const wasInSidebar = inSidebar
+    inSidebar = isSidebar(nameOfFunction(fn.node), fn.env.path) ?? inSidebar
+    if (isNewAround(key)) {
+      inside.push(fn.node)
+      if (ts.isBlock(body)) {
+        walk(body, env, context)
+      } else {
+        walkResult(body as ts.Expression, env, context)
+        if (dataFunctions.has(fn.node)) {
+          walkData(body as ts.Expression, env, context)
+        }
+      }
+      inside.pop()
+    }
+    inSidebar = wasInSidebar
+  }
+
+  /** Notes which code is read, and leaves out code that leads to no link. */
+  function readAt(node: ts.Node, run: () => void): void {
+    if (leads && !leads.has(node)) {
       return
     }
-    visited.add(key)
-    inside.push(fn.node)
-    if (ts.isBlock(body)) {
-      walk(body, env, context)
-    } else {
-      walkResult(body as ts.Expression, env, context)
-    }
-    inside.pop()
+    const before = at
+    at = node
+    run()
+    at = before
   }
 
   function walk(node: ts.Node, env: Env, context: Context): void {
+    if (trail) {
+      readAt(node, () => walkNode(node, env, context))
+    } else {
+      walkNode(node, env, context)
+    }
+  }
+
+  /** Reads the statements of a block or a `case` up to the one that always ends the code. */
+  function walkStatements(statements: readonly ts.Statement[], env: Env, context: Context): void {
+    const before = guards
+    for (const statement of statements) {
+      walk(statement, env, context)
+      const canEnd = ts.isIfStatement(statement) || ts.isTryStatement(statement)
+      if (ts.isReturnStatement(statement) || (canEnd && endOf(statement, env) !== null)) {
+        break
+      }
+      guards = [...guards, ...guardsAfter(statement, env)]
+    }
+    guards = before
+  }
+
+  function walkNode(node: ts.Node, env: Env, context: Context): void {
     if (node.kind < ts.SyntaxKind.FirstNode && node.kind !== ts.SyntaxKind.Identifier) {
       // A keyword, a sign or a plain value.
       return
@@ -286,33 +528,47 @@ function readOrigin(
       return
     }
     if (ts.isBlock(node)) {
-      for (const statement of node.statements) {
-        walk(statement, env, context)
-        if (ts.isReturnStatement(statement) || alwaysReturns(statement, env)) {
-          return
+      walkStatements(node.statements, env, context)
+      return
+    }
+    if (ts.isCaseOrDefaultClause(node)) {
+      // Which clause runs also depends on the other ones, as with `default`.
+      const cases = node.parent.clauses.flatMap((clause) => (ts.isCaseClause(clause) ? [clause.expression] : []))
+      const checked = [node.parent.parent.expression, ...cases]
+      const unreadPath = (): ts.Node | null => checked.find((part) => checksPath(part, env)) ?? null
+      behind([{ ...UNCLEAR, unreadPath }], () => {
+        if (ts.isCaseClause(node)) {
+          walk(node.expression, env, context)
         }
-      }
+        walkStatements(node.statements, env, context)
+      })
+      return
+    }
+    if (ts.isCatchClause(node) || ts.isIterationStatement(node, false)) {
+      behind([UNCLEAR], () => ts.forEachChild(node, (child) => walk(child, env, context)))
       return
     }
     if (ts.isIfStatement(node)) {
-      walk(node.expression, env, context)
-      const truth = truthOf(reader.evaluate(node.expression, env))
+      const { expression, thenStatement, elseStatement } = node
+      walk(expression, env, context)
+      const truth = truthOf(reader.evaluate(expression, env))
       if (truth !== false) {
-        walk(node.thenStatement, env, context)
+        behind(guardsOf(expression, true, env), () => walk(thenStatement, env, context))
       }
-      if (truth !== true && node.elseStatement) {
-        walk(node.elseStatement, env, context)
+      if (truth !== true && elseStatement) {
+        behind(guardsOf(expression, false, env), () => walk(elseStatement, env, context))
       }
       return
     }
     if (ts.isConditionalExpression(node)) {
-      walk(node.condition, env, context)
-      const truth = truthOf(reader.evaluate(node.condition, env))
+      const { condition, whenTrue, whenFalse } = node
+      walk(condition, env, context)
+      const truth = truthOf(reader.evaluate(condition, env))
       if (truth !== false) {
-        walk(node.whenTrue, env, context)
+        behind(guardsOf(condition, true, env), () => walk(whenTrue, env, context))
       }
       if (truth !== true) {
-        walk(node.whenFalse, env, context)
+        behind(guardsOf(condition, false, env), () => walk(whenFalse, env, context))
       }
       return
     }
@@ -321,7 +577,11 @@ function readOrigin(
       return
     }
     if (ts.isVariableDeclaration(node)) {
-      if (node.initializer) {
+      const answer = ts.isIdentifier(node.name) ? answerIn(node.name, env) : null
+      if (answer && isOnlyGivenBack(node)) {
+        // An answer sends nobody away before it is given back, and never when nothing uses it. Its arguments run here.
+        answer.call.arguments.forEach((argument) => walk(argument, answer.env, context))
+      } else if (node.initializer) {
         walkStored(node.initializer, env, context)
       }
       return
@@ -329,6 +589,9 @@ function readOrigin(
     if (ts.isReturnStatement(node)) {
       if (node.expression) {
         walkResult(node.expression, env, context)
+        if (dataFunctions.has(env.node)) {
+          walkData(node.expression, env, context)
+        }
       }
       return
     }
@@ -355,6 +618,12 @@ function readOrigin(
     if (ts.isIdentifier(node) || ts.isPropertyAccessExpression(node)) {
       if (ts.isPropertyAccessExpression(node)) {
         walk(node.expression, env, context)
+      } else if (isGivenBack(node)) {
+        const answer = answerIn(node, env)
+        if (answer) {
+          addLink('redirect', NO_LABEL, targetOfAnswer(answer.call, answer.env), answer.call, answer.env, context)
+          return
+        }
       }
       walkFileJsx(reader.evaluate(node, env), context)
       return
@@ -362,26 +631,27 @@ function readOrigin(
     ts.forEachChild(node, (child) => walk(child, env, context))
   }
 
-  /** JSX that stands in a constant of a file is shown where the constant is used. */
-  function walkFileJsx(value: Value, context: Context): void {
-    for (const option of optionsOf(value)) {
-      if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside) {
-        const key = `jsx ${reader.keyOf(option)}`
-        if (!visited.has(key)) {
-          visited.add(key)
-          walk(option.node, option.env, context)
-        }
+  /** `return { redirect: { destination: '/login' } }` */
+  function walkData(expression: ts.Expression, env: Env, context: Context): void {
+    for (const option of optionsOf(reader.evaluate(expression, env))) {
+      const redirect = option.is === 'object' ? option.props.get('redirect') : undefined
+      if (redirect) {
+        const target = redirect.is === 'object' ? redirect.props.get('destination') : undefined
+        addLink('redirect', NO_LABEL, target ?? UNKNOWN, expression, env, context)
       }
     }
   }
 
-  function alwaysReturns(statement: ts.Statement, env: Env): boolean {
-    if (!ts.isIfStatement(statement) || truthOf(reader.evaluate(statement.expression, env)) !== true) {
-      return false
+  /** JSX that stands in a constant of a file is shown where the constant is used. */
+  function walkFileJsx(value: Value, context: Context): void {
+    for (const option of optionsOf(value)) {
+      if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside) {
+        trail?.reach(option.node, at)
+        if (isNewAround(`jsx ${reader.keyOf(option)}`)) {
+          walk(option.node, option.env, context)
+        }
+      }
     }
-    const { thenStatement } = statement
-    const last = ts.isBlock(thenStatement) ? thenStatement.statements.at(-1) : thenStatement
-    return last !== undefined && ts.isReturnStatement(last)
   }
 
   function walkBinary(node: ts.BinaryExpression, env: Env, context: Context): void {
@@ -389,8 +659,9 @@ function readOrigin(
     if (kind === ts.SyntaxKind.AmpersandAmpersandToken || kind === ts.SyntaxKind.BarBarToken) {
       walk(node.left, env, context)
       const truth = truthOf(reader.evaluate(node.left, env))
-      if (truth !== (kind === ts.SyntaxKind.BarBarToken)) {
-        walk(node.right, env, context)
+      const isAnd = kind === ts.SyntaxKind.AmpersandAmpersandToken
+      if (truth !== !isAnd) {
+        behind(guardsOf(node.left, isAnd, env), () => walk(node.right, env, context))
       }
       return
     }
@@ -420,7 +691,7 @@ function readOrigin(
       value = unwrap(value.expression)
     }
     if (ts.isCallExpression(value)) {
-      walkCall(value, env, context, true)
+      readAt(value, () => walkCall(value, env, context, true))
     } else {
       walk(value, env, context)
     }
@@ -428,7 +699,7 @@ function readOrigin(
 
   function wait(values: readonly Value[], context: Context): void {
     for (const fn of values.flatMap((value) => functionsIn(value))) {
-      later.push({ fn, context })
+      later.push({ fn, context, inSidebar, at })
     }
   }
 
@@ -447,6 +718,10 @@ function readOrigin(
       return
     }
 
+    if (isAnswer(call, env)) {
+      addLink('redirect', NO_LABEL, targetOfAnswer(call, env), call, env, context)
+      return
+    }
     const args = reader.argumentsOf(call, env)
     const values = call.arguments.map((argument) =>
       reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env)
@@ -461,11 +736,11 @@ function readOrigin(
       if (name === 'next/navigation#redirect' || name === 'next/navigation#permanentRedirect') {
         const isSaving = context.action === env.node && !isEarlyExit(call, env.node)
         const label: Label = isSaving ? { text: 'after saving', from: 'saving' } : NO_LABEL
-        addLink('redirect', true, label, args?.[0] ?? UNKNOWN, call, env)
+        addLink('redirect', label, args?.[0] ?? UNKNOWN, call, env, context)
       } else if (name === 'router#push' || name === 'router#replace') {
         const at = ts.isPropertyAccessExpression(callee) ? callee.name : call
         const label = context.isStarted ? context.label : NO_LABEL
-        addLink(name === 'router#push' ? 'push' : 'replace', !context.isStarted, label, args?.[0] ?? UNKNOWN, at, env)
+        addLink(name === 'router#push' ? 'push' : 'replace', label, args?.[0] ?? UNKNOWN, at, env, context)
       } else if (KEEPS_FUNCTIONS.has(name)) {
         continue
       } else if (name === 'react#useMemo') {
@@ -508,23 +783,33 @@ function readOrigin(
     return true
   }
 
-  function addLink(kind: LinkKind, automatic: boolean, label: Label, target: Value, at: ts.Node, env: Env): void {
-    const place = (node: ts.Node): { file: string; line: number } => {
-      const source = node.getSourceFile()
-      return { file: source.fileName, line: lineOf(source, node.getStart(source)) }
+  function addLink(kind: LinkKind, label: Label, target: Value, tag: ts.Node, env: Env, { isStarted }: Context): void {
+    if (at) {
+      trail?.addLink(at)
     }
-    const link = { label: label.text, kind, automatic, labelFrom: label.from }
+    const isClicked = kind === 'link' || kind === 'a' || (kind !== 'redirect' && isStarted)
+    const link = { label: label.text, kind, automatic: !isClicked, labelFrom: label.from }
+    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, inSidebar }
     const addresses = addressesOf(target)
     if (!addresses) {
-      found({ ...link, file: env.path, line: place(at).line }, null)
+      found({ ...link, file: env.path, line: placeOf(tag).line }, null, around)
       return
     }
     for (const address of addresses) {
-      found({ ...link, ...place(address.at ?? at) }, address.parts)
+      found({ ...link, ...placeOf(address.at ?? tag) }, address.parts, around)
     }
   }
 
   function walkElement(tag: JsxTag, element: ts.JsxElement | null, env: Env): void {
+    const before = inSidebar
+    const name = tag.tagName.getText()
+    const accessibleName = fixedText(attributesOf(tag, env).props.get('aria-label')) ?? ''
+    inSidebar = name === 'aside' || SIDEBAR.test(accessibleName) || (isSidebar(name) ?? inSidebar)
+    walkInside(tag, element, env)
+    inSidebar = before
+  }
+
+  function walkInside(tag: JsxTag, element: ts.JsxElement | null, env: Env): void {
     const attributes = attributesOf(tag, env)
     const { props } = attributes
     let isProjectComponent = false
@@ -537,7 +822,7 @@ function readOrigin(
         enter(option, [args], SHOWN, isRepeated(tag, env))
       } else if (isLink ? props.has('href') || attributes.isOpen : name === 'a' && props.has('href')) {
         if (!props.has('download')) {
-          addLink(isLink ? 'link' : 'a', false, labelOf(tag, env), props.get('href') ?? UNKNOWN, tag, env)
+          addLink(isLink ? 'link' : 'a', labelOf(tag, env), props.get('href') ?? UNKNOWN, tag, env, SHOWN)
         }
       } else if (option.is === 'unknown') {
         option.holds.forEach((fn) => enter(fn, null, SHOWN, isRepeated(tag, env)))
@@ -553,7 +838,7 @@ function readOrigin(
       for (const fn of functions) {
         const own = { ...started, action: started.action ? fn.node : null }
         if (isProjectComponent) {
-          later.push({ fn, context: own })
+          later.push({ fn, context: own, inSidebar, at })
         } else {
           enter(fn, null, own)
         }
@@ -597,7 +882,7 @@ function readOrigin(
       }
       for (const fn of functionsIn(reader.evaluate(expression, env))) {
         if (isProjectComponent) {
-          later.push({ fn, context })
+          later.push({ fn, context, inSidebar, at })
         } else {
           enter(fn, null, context)
         }
@@ -781,15 +1066,35 @@ function readOrigin(
     return children.length === 1 && !!only && ts.isJsxElement(only) && /^(li|tr)$/.test(only.openingElement.tagName.getText())
   }
 
-  for (const root of roots) {
-    functionsIn(root).forEach((fn) => enter(fn, null, SHOWN))
-  }
-  // Reading one can add others.
-  for (const { fn, context } of later) {
+  roots.forEach(({ fn, args }) => enter(fn, args, SHOWN))
+  // Reading one can add others. The code does not show when they run.
+  guards = [UNCLEAR]
+  for (const { fn, context, inSidebar: isInside, at: from } of later) {
+    trail?.reach(fn.node, from)
     if (!ran.has(reader.keyOf(fn))) {
+      inSidebar = isInside
+      at = from
       enter(fn, null, context)
     }
   }
+}
+
+/** Whether a component, or the file that it is in, is called a sidebar. Null when what stands around it decides. */
+function isSidebar(name: string, path = ''): boolean | null {
+  const isNamed = SIDEBAR.test(name) || SIDEBAR.test(path.split('/').at(-1) ?? '')
+  return isNamed ? !AROUND_SIDEBAR.test(name) : null
+}
+
+/** The name of a function, or of the constant that it is given to, also through a call such as `memo`. */
+function nameOfFunction(node: ts.Node): string {
+  if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
+    return node.name.text
+  }
+  let { parent } = node
+  while (ts.isCallExpression(parent) || ts.isParenthesizedExpression(parent)) {
+    parent = parent.parent
+  }
+  return ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : ''
 }
 
 function isHandler(name: string): boolean {
@@ -901,6 +1206,34 @@ function isResult(element: ts.Node, fn: ts.Node): boolean {
     around = around.parent
   }
   return around === fn
+}
+
+/** Whether a name stands in what a `return` gives back, but not only for one of its properties. */
+function isGivenBack(name: ts.Identifier): boolean {
+  if (ts.isPropertyAccessExpression(name.parent)) {
+    return false
+  }
+  let node: ts.Node = name
+  while (!ts.isStatement(node) && !ts.isFunctionLike(node) && !ts.isSourceFile(node)) {
+    node = node.parent
+  }
+  return ts.isReturnStatement(node)
+}
+
+/**
+ * Whether the code only gives back what a constant has, or changes it, as in `response.cookies.delete('session')`. False
+ * when it goes somewhere else, such as into a call, because the code does not show what happens to it there.
+ */
+function isOnlyGivenBack(declaration: ts.VariableDeclaration): boolean {
+  const { name } = declaration
+  const scope = declaration.parent.parent.parent
+  const isOtherUse = (node: ts.Node): boolean =>
+    ts.isIdentifier(node) &&
+    node !== name &&
+    node.text === name.getText() &&
+    !ts.isPropertyAccessExpression(node.parent) &&
+    !isGivenBack(node)
+  return !contains(scope, isOtherUse, true)
 }
 
 /** Whether a redirect only ends an action early, as in `if (!user) redirect('/login')` before anything is saved. */

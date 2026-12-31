@@ -290,7 +290,7 @@ export function assemble(
   }
   useEdges.forEach(pushEdge)
 
-  const { edges: pageLinks, gaps } = readPageLinks({
+  const { edges: pageLinks, gaps, flow } = readPageLinks({
     structural,
     files,
     sources: new Map(sources),
@@ -300,6 +300,7 @@ export function assemble(
   })
   graph.edges.push(...pageLinks)
   graph.linkGaps = gaps
+  graph.pageFlow = flow
 
   return applyNextGroups(graph)
 }

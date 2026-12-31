@@ -6,7 +6,9 @@
     "kind is link (Link), a (plain a), push or replace (the router) or redirect (runs without a click).",
     "query is the part of the address after the question mark. The link still opens the page in toPage.",
     "group is reads (loads data), shows (a component), does (changes something) or shown instead (a file of Next.js in the folder of the page). Icons and other components from packages are not parts.",
-    "A connection goes from the part that gives or starts something to the part or page that gets it."
+    "A connection goes from the part that gives or starts something to the part or page that gets it.",
+    "condition is who a redirect is for: signed-in or signed-out. Without it, the code has no condition that is clearly about signing in.",
+    "distances has the fewest clicks from / or /login. A link of the sidebar is one click and a redirect that runs by itself is none. path is one shortest way: the fewest pages, then the first one by the alphabet."
   ],
 
   "startPage": "/",
@@ -34,6 +36,8 @@
 
   "signInArea": {
     "folder": "app/(depot)",
+    "name": "(depot)",
+    "signInNeeded": true,
     "sendsToPage": "/login",
     "checks": [
       { "file": "app/(depot)/layout.tsx", "line": 10, "code": "redirect('/login')", "note": "Runs when there is no user." },
@@ -59,6 +63,7 @@
   },
 
   "sidebar": {
+    "name": "sidebar",
     "component": { "file": "components/Sidebar.tsx", "line": 10, "code": "function Sidebar" },
     "shownBy": { "file": "app/(depot)/layout.tsx", "line": 14, "code": "<Sidebar />" },
     "list": { "file": "components/Sidebar.tsx", "line": 15, "code": "href={item.href}", "note": "One Link for the three entries of dailyLinks. The entries below have the line in the list." },
@@ -73,8 +78,8 @@
   },
 
   "links": [
-    { "fromPage": "/", "toPage": "/stations", "kind": "redirect", "label": null, "file": "app/page.tsx", "line": 8, "code": "/stations", "note": "No click, so no label. Runs when there is a user." },
-    { "fromPage": "/", "toPage": "/login", "kind": "redirect", "label": null, "file": "app/page.tsx", "line": 10, "code": "/login", "note": "No click, so no label. Runs when there is no user." },
+    { "fromPage": "/", "toPage": "/stations", "kind": "redirect", "condition": "signed-in", "label": null, "file": "app/page.tsx", "line": 8, "code": "/stations", "note": "No click, so no label. Runs when there is a user." },
+    { "fromPage": "/", "toPage": "/login", "kind": "redirect", "condition": "signed-out", "label": null, "file": "app/page.tsx", "line": 10, "code": "/login", "note": "No click, so no label. Runs when there is no user." },
 
     { "fromPage": "/login", "toPage": "/stations", "kind": "replace", "label": "Sign in", "labelLine": 26, "file": "components/LoginForm.tsx", "line": 18, "code": "/stations", "note": "The label is the only button of the form that runs this. Runs only when signing in worked." },
     { "fromPage": "/login", "toPage": "/help", "kind": "a", "label": "Help with signing in", "file": "app/login/page.tsx", "line": 9, "code": "/help" },
@@ -121,6 +126,25 @@
   "pagesWithoutLink": [
     { "page": "/bikes/retired", "file": "app/(depot)/bikes/retired/page.tsx" },
     { "page": "/riders/invite", "file": "app/(depot)/riders/invite/page.tsx" }
+  ],
+
+  "distances": [
+    { "page": "/", "clicks": 0, "pathPages": ["/"] },
+    { "page": "/login", "clicks": 0, "pathPages": ["/login"] },
+    { "page": "/stations", "clicks": 0, "pathPages": ["/", "/stations"] },
+    { "page": "/help", "clicks": 1, "pathPages": ["/login", "/help"] },
+    { "page": "/bikes", "clicks": 1, "pathPages": ["/", "/stations", "/bikes"] },
+    { "page": "/repairs", "clicks": 1, "pathPages": ["/", "/stations", "/repairs"] },
+    { "page": "/reports", "clicks": 1, "pathPages": ["/", "/stations", "/reports"] },
+    { "page": "/riders", "clicks": 1, "pathPages": ["/", "/stations", "/riders"] },
+    { "page": "/settings", "clicks": 1, "pathPages": ["/", "/stations", "/settings"] },
+    { "page": "/stations/[stationId]", "clicks": 1, "pathPages": ["/", "/stations", "/stations/[stationId]"] },
+    { "page": "/bikes/[bikeId]", "clicks": 2, "pathPages": ["/", "/stations", "/bikes", "/bikes/[bikeId]"] },
+    { "page": "/bikes/new", "clicks": 2, "pathPages": ["/", "/stations", "/bikes", "/bikes/new"] },
+    { "page": "/repairs/[repairId]", "clicks": 2, "pathPages": ["/", "/stations", "/repairs", "/repairs/[repairId]"] },
+    { "page": "/riders/[riderId]", "clicks": 2, "pathPages": ["/", "/stations", "/riders", "/riders/[riderId]"] },
+    { "page": "/stations/[stationId]/docks/[dockId]", "clicks": 2, "pathPages": ["/", "/stations", "/stations/[stationId]", "/stations/[stationId]/docks/[dockId]"] },
+    { "page": "/bikes/[bikeId]/rides", "clicks": 3, "pathPages": ["/", "/stations", "/bikes", "/bikes/[bikeId]", "/bikes/[bikeId]/rides"] }
   ],
 
   "apiRoutes": [
