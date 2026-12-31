@@ -1,11 +1,14 @@
 import type { ParsedExport, ParsedFile, ParsedImport } from './parse'
 import type { NameTarget } from './uses'
 
-/** What a name stands for across files: an entry of one file, or a whole file for `import * as`. */
-type Found = NameEntry | { file: string } | 'unknown'
+/**
+ * What a name stands for across files: an entry of one file, or a whole file for `import * as`. It is a circle when the
+ * name only leads back to itself.
+ */
+type Found = NameEntry | { file: string } | 'unknown' | 'circle'
 type NameEntry = { path: string } & ({ fn: number } | { class: string })
 
-/** What each name of a file turned out to be during one lookup. It is null while the name is still being followed. */
+/** What each name of a file turned out to be during one lookup. It is a circle while the name is still being followed. */
 type Seen = Map<string, Found | null>
 
 type FileNames = {
@@ -33,10 +36,10 @@ export function createLinker(
       return { path, ...target }
     }
     const imported = namesByFile.get(path)?.imports.get(target.import)
-    let found = imported ? fromFile(path, imported, seen) : 'unknown'
+    let found: Found = imported ? fromFile(path, imported, seen) : 'unknown'
     for (const name of target.path) {
       // Only a whole file has names that can be read from it. A method of an object can be anything.
-      if (found === 'unknown' || !('file' in found)) {
+      if (typeof found === 'string' ||!('file' in found)) {
         return 'unknown'
       }
       found = exportOf(found.file, name, seen) ?? 'unknown'
@@ -62,7 +65,7 @@ export function createLinker(
     if (known !== undefined) {
       return known
     }
-    seen.set(key, null)
+    seen.set(key, 'circle')
     const found = findExport(path, name, seen)
     seen.set(key, found)
     return found
@@ -87,11 +90,16 @@ export function createLinker(
     for (const spec of names.stars) {
       const file = resolveFile(path, spec)
       const next = file === null ? null : exportOf(file, name, seen)
-      // Two files that export different things by one name cancel each other out.
-      if (next !== null && found !== null && keyOf(next) !== keyOf(found)) {
+      if (next === null) {
+        continue
+      }
+      // A circle adds nothing of its own, so it gives way to what another file exports.
+      if (found === null || found === 'circle') {
+        found = next
+      } else if (next !== 'circle' && keyOf(next) !== keyOf(found)) {
+        // Two files that export different things by one name cancel each other out.
         return 'unknown'
       }
-      found ??= next
     }
     return found
   }
@@ -111,7 +119,7 @@ export function createLinker(
     } else {
       found = { path, ...target }
     }
-    return found === null || found === 'unknown' || 'file' in found ? null : found
+    return found === null || typeof found === 'string' || 'file' in found ? null : found
   }
 }
 

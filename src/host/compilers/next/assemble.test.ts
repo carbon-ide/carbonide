@@ -387,6 +387,23 @@ describe('imports', () => {
     ])
   })
 
+  it.each([
+    ['by its name', { 'lib/loop.ts': ["export { save } from './index'"] }],
+    ['by an import', { 'lib/loop.ts': ["import { save } from './index'", 'export { save }'] }],
+    [
+      'through one more file',
+      { 'lib/loop.ts': ["export { save } from './more'"], 'lib/more.ts': ["export * from './index'"] }
+    ]
+  ])('links a function next to a file that passes it back in a circle %s', (_, loop) => {
+    const graph = graphOf({
+      'app/page.tsx': ["import { save } from '@/lib'", 'export default function Page() { save() }'],
+      'lib/index.ts': ["export * from './loop'", "export * from './origin'"],
+      'lib/origin.ts': ['export function save() {}'],
+      ...loop
+    })
+    expect(usesOf(graph, PAGE)).toEqual(['calls save:2 -> fn:lib/origin.ts::save:0'])
+  })
+
   it('links nothing when two files pass on different things by one name', () => {
     const graph = graphOf({
       'app/page.tsx': [
