@@ -1167,13 +1167,26 @@ function findWrites(source: ts.SourceFile): Writes {
       write(inner.left)
     }
   }
-  /** The name that an expression such as `nav.main` starts with, and how many steps follow it. */
+  /**
+   * The name that an expression such as `nav.main` starts with, and how many steps follow it. `sort` and `reverse` give
+   * back the list itself, so they are no step.
+   */
   const rootOf = (target: ts.Expression): { name: string | null; depth: number } => {
     let root = unwrap(target)
     let depth = 0
-    while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
-      root = unwrap(root.expression)
-      depth += 1
+    for (;;) {
+      if (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
+        root = unwrap(root.expression)
+        depth += 1
+      } else if (
+        ts.isCallExpression(root) &&
+        ts.isPropertyAccessExpression(root.expression) &&
+        MOVES_ENTRIES.has(root.expression.name.text)
+      ) {
+        root = unwrap(root.expression.expression)
+      } else {
+        break
+      }
     }
     return { name: ts.isIdentifier(root) ? root.text : null, depth }
   }

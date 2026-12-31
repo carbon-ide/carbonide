@@ -257,8 +257,13 @@ describe('the addresses', () => {
     expect(linksOfPage(jsx, {}, [list, move])).toEqual(['/ -> /login "Login"', '/ -> /bikes "Bikes"'])
   })
 
-  it('are unreadable when the pairs of a list get another order', () => {
-    const top = ['const links = [["/login", "/bikes"]]', 'links[0].reverse()']
+  it.each([
+    'links[0].reverse()',
+    'links.reverse()[0].reverse()',
+    'links.sort().reverse()[0].sort()',
+    'links.reverse()[0].splice(0, 1)'
+  ])('are unreadable when the pairs of a list change with %s', (change) => {
+    const top = ['const links = [["/login", "/bikes"]]', change]
     const graph = graphOfPage(['{links.map(([href]) => <Link href={href}>Go</Link>)}'], {}, top)
     expect(linksOf(graph)).toEqual([])
     expect(unreadable(graph)).toHaveLength(1)
