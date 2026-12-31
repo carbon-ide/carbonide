@@ -2,7 +2,7 @@
   "name": "carbonide-app",
   "version": "0.1.0",
   "private": true,
-  "description": "TypeScript + Electron v1 shell for Carbonide",
+  "description": "A desktop app that draws your Next.js project as a map and shows what coding agents change",
   "main": "./out/main/index.js",
   "author": "Carbonide",
   "license": "MIT",
