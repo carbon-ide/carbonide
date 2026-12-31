@@ -1,10 +1,15 @@
 <p align="center">
-  <img src="docs/assets/readme-hero.svg" alt="Carbonide" width="100%">
+  <a href="https://carbonide.dev">
+    <picture>
+      <source media="(prefers-color-scheme: light)" srcset="docs/assets/readme-hero-light.svg">
+      <img src="docs/assets/readme-hero-dark.svg" alt="Carbonide. Lead your agents. Visualize your agent’s work, in realtime." width="100%">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
-  <strong>Keep up with your agents.</strong><br>
-  A desktop app that draws your Next.js project as a live map, and lets you review what coding agents change before it reaches your files.
+  Carbonide is a desktop app that draws your Next.js project as a map.<br>
+  See what your coding agents change and what it touches, before it reaches your files.
 </p>
 
 <p align="center">
@@ -16,6 +21,7 @@
 </p>
 
 <p align="center">
+  <a href="https://carbonide.dev">Website</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#agents">Agents</a> ·
@@ -47,18 +53,23 @@ npm run launch -- --windows
 
 ## Features
 
-- **A map of your code.** Each file is a card with its route or function and a one-line brief. Lines show which files use each other, and the map updates when you save.
-- **Agents in their own copy.** An agent works in an isolated copy of the project. Your files change only when you choose **Accept**.
-- **Changes on the map.** Files that wait for review open on the map with their edits, next to the files they affect.
+- **Human context.** Each part of your code can have a one-line brief that says what it is for. Briefs are saved in your project, so agents can read them too, and Carbonide never overwrites a line that you wrote.
+- **Feature relationships.** Each file is a card on the map, and lines show which files use each other. The map updates when you save, and you see what a change touches before you accept it.
+- **Multi-provider adapters.** Use Claude, Codex and Cursor in the same app.
+- **You have the last word.** Agents work in their own copy of the project. Your files change only when you choose **Accept**.
 - **Several threads at once.** Give each task its own thread, fork a conversation, or go back to an earlier message.
-- **Terminal and tests.** Run your own shell and your project's test script in the bottom panel.
-- **Themes.** Use a built-in theme, write your own, or bring one from VS Code.
+- **The rest of your tools.** A terminal, your project's test script, and themes, including ones from VS Code.
 
-The [full guide](docs/guide.md) covers each of these in detail.
+Coming next:
+
+- **Agent feature preview.** New parts show up on the map as outlines, and nothing is written until you say yes.
+- **Infrastructure visualization.** The databases and servers that your code runs on, on the same map.
+
+The [full guide](docs/guide.md) covers everything that works today in detail.
 
 ## Agents
 
-Choose **Add** next to an agent on the start screen, in the model picker or under **Agents** in the settings. Carbonide says what it downloads from the vendor's packages on npm and how large it is, and starts only when you confirm. Then sign in from the same place. If you already have `claude` or `codex`, Carbonide can use that program. See [Adding an agent](docs/guide.md#adding-an-agent).
+Bring the agents you already use, or add them from inside the app. Choose **Add** next to an agent on the start screen, in the model picker or under **Agents** in the settings. Carbonide says what it downloads from the vendor's packages on npm and how large it is, and starts only when you confirm. Then sign in from the same place. If you already have `claude` or `codex`, Carbonide can use that program. See [Adding an agent](docs/guide.md#adding-an-agent).
 
 Signing in happens with the vendor, in your browser. Carbonide does not read the vendors' credential files.
 
@@ -95,4 +106,4 @@ See [Project layout](docs/guide.md#project-layout) for how the processes work to
 
 ## License
 
-Carbonide is released under the [MIT License](LICENSE). The Spline Sans Mono font keeps its own license, the [SIL Open Font License 1.1](src/renderer/public/licenses/SplineSansMono-OFL.txt).
+Carbonide is open source, under the [MIT License](LICENSE). The Spline Sans Mono font keeps its own license, the [SIL Open Font License 1.1](src/renderer/public/licenses/SplineSansMono-OFL.txt).
