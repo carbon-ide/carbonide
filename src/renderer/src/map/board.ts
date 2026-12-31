@@ -45,7 +45,9 @@ export const OPEN_WIDTH = 376
 export const FOLDER_SIZE: Size = { width: 196, height: 136 }
 export const FOLDER_NAMES = 3
 
-const CARD_GAP = 16
+/** The space between two rows of files, and of folders. */
+export const CARD_GAP = 16
+export const FOLDER_GAP = 44
 const COLUMN_GAP = 74
 /** Columns of one group stand closer together than groups. */
 const INNER_GAP = 24
@@ -53,7 +55,7 @@ const LABEL_HEIGHT = 28
 const GROUP_GAP = 40
 const MIN_ROWS = 6
 const FOLDER_COLUMN = FOLDER_SIZE.width + 52
-const FOLDER_ROW = FOLDER_SIZE.height + 44
+const FOLDER_ROW = FOLDER_SIZE.height + FOLDER_GAP
 
 /** The groups that share a column, one above the other. */
 const COLUMNS: FileGroup[][] = [['pages'], ['api', 'before'], ['shared'], ['new']]
