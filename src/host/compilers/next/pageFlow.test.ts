@@ -372,6 +372,17 @@ describe('middleware and proxy', () => {
     expect(unreadable(graph)).toEqual([])
   })
 
+  it.each([
+    ['at once', 'return NextResponse.redirect(new URL(target(request), request.url))'],
+    ['from a constant', 'const response = NextResponse.redirect(new URL(target(request), request.url)); return response']
+  ])('read a redirect in the arguments of an answer that is given back %s', (_name, body) => {
+    const graph = proxy(
+      [body],
+      [REDIRECT, 'function target(request) { if (!request.cookies.has("session")) redirect("/login"); return "/bikes" }']
+    )
+    expect(redirectsOf(graph)).toEqual(['middleware:proxy.ts -> /login signed-out', 'middleware:proxy.ts -> /bikes'])
+  })
+
   it('do not take an address that is made from the request for a path check', () => {
     const graph = proxy([`const answer = await fetch(new URL("/api/me", request.url)); if (!answer.ok) ${toLogin}`])
     expect(areasOf(graph)).toEqual(['null may -> /login: / /bikes /bikes/[id] /riders at proxy.ts:3'])

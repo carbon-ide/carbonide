@@ -554,9 +554,11 @@ function readOrigin(
       return
     }
     if (ts.isVariableDeclaration(node)) {
-      const isAnswerInName = ts.isIdentifier(node.name) && answerIn(node.name, env) !== null
-      // An answer sends nobody away before it is given back, and never when nothing uses it.
-      if (node.initializer && !(isAnswerInName && isOnlyGivenBack(node))) {
+      const answer = ts.isIdentifier(node.name) ? answerIn(node.name, env) : null
+      if (answer && isOnlyGivenBack(node)) {
+        // An answer sends nobody away before it is given back, and never when nothing uses it. Its arguments run here.
+        answer.call.arguments.forEach((argument) => walk(argument, answer.env, context))
+      } else if (node.initializer) {
         walkStored(node.initializer, env, context)
       }
       return
