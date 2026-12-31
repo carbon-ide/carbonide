@@ -513,6 +513,22 @@ describe('a redirect of the config', () => {
     expect(distancesOf(graph)).toEqual(['0 /'])
   })
 
+  const everywhere = '{ source: "/((?!closed).*)", destination: "/closed", permanent: false }'
+  it.each([
+    ['a spread', `return [...(process.env.CLOSED === "1" ? [${everywhere}] : [])]`],
+    ['another list', `if (process.env.OPEN) return []; return [${everywhere}]`],
+    ['another entry', `return [process.env.OPEN ? { source: "/x", destination: "/closed" } : ${everywhere}]`]
+  ])('moves nobody for sure when %s can leave it out', (_name, body) => {
+    const graph = graphOf({
+      ...pages('closed', 'bikes'),
+      'app/page.tsx': linking('/missing'),
+      'next.config.ts': [`export default { async redirects() { ${body} } }`]
+    })
+    expect(new Set(redirectsOf(graph))).toEqual(new Set(['config:next.config.ts -> /closed']))
+    expect(distancesOf(graph)).toEqual(['0 /'])
+    expect(graph.linkGaps?.noPage.map(({ address }) => address)).toEqual(['/missing'])
+  })
+
   it('counts before the ones after it, also when it opens no page', () => {
     const graph = withRedirects(
       ['{ source: "/old", destination: "/missing" }', '{ source: "/old", destination: "/bikes" }'],

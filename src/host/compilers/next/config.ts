@@ -13,7 +13,7 @@ export type ConfigRedirect = Place &
     | {
         pattern: Pattern
         destination: TextPart[]
-        /** False when it is only for some visitors, such as the ones with a cookie. */
+        /** False when it is only for some visitors, such as the ones with a cookie, or when it can be missing. */
         isSure: boolean
       }
     | { pattern: null }
@@ -48,26 +48,35 @@ export function readNextConfig(files: readonly string[], reader: Reader): NextCo
     basePath: found.size === 1 ? ([...found][0] ?? '') : '',
     redirects: configs.flatMap(({ props }) => {
       const redirects = props.get('redirects')
-      return redirects ? redirectsOf(redirects, reader, { file, line: 1 }) : []
+      return redirects ? redirectsOf(redirects, reader, { file, line: 1 }, configs.length === 1) : []
     })
   }
 }
 
-function redirectsOf(value: Value, reader: Reader, start: Place): ConfigRedirect[] {
-  return optionsOf(value).flatMap((option): ConfigRedirect[] => {
+/** `isOnly` is false when the config is one of several, so its redirects may not be there. */
+function redirectsOf(value: Value, reader: Reader, start: Place, isOnly: boolean): ConfigRedirect[] {
+  const options = optionsOf(value)
+  return options.flatMap((option): ConfigRedirect[] => {
     if (option.is !== 'function') {
       return [{ ...start, pattern: null }]
     }
     const place = placeOf(option.node)
-    return optionsOf(reader.resultOf(option, [])).flatMap((list): ConfigRedirect[] =>
-      list.is === 'list'
-        ? list.items.flatMap(optionsOf).map((entry) => redirectOf(entry, place))
-        : [{ ...place, pattern: null }]
-    )
+    const lists = optionsOf(reader.resultOf(option, []))
+    return lists.flatMap((list): ConfigRedirect[] => {
+      if (list.is !== 'list') {
+        return [{ ...place, pattern: null }]
+      }
+      const isWhole = isOnly && options.length === 1 && lists.length === 1 && !list.canMiss
+      return list.items.flatMap((item) => {
+        const entries = optionsOf(item)
+        return entries.map((entry) => redirectOf(entry, place, isWhole && entries.length === 1))
+      })
+    })
   })
 }
 
-function redirectOf(entry: Value, start: Place): ConfigRedirect {
+/** `isThere` is false when only the running app knows whether it has the entry. */
+function redirectOf(entry: Value, start: Place, isThere: boolean): ConfigRedirect {
   if (entry.is !== 'object') {
     return { ...start, pattern: null }
   }
@@ -79,7 +88,7 @@ function redirectOf(entry: Value, start: Place): ConfigRedirect {
   if (!pattern || to === null) {
     return { ...place, pattern: null }
   }
-  const isSure = !entry.isOpen && !entry.props.has('has') && !entry.props.has('missing')
+  const isSure = isThere && !entry.isOpen && !entry.props.has('has') && !entry.props.has('missing')
   return { ...place, pattern, destination: destinationParts(to), isSure }
 }
 
