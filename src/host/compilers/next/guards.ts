@@ -1,7 +1,18 @@
 import * as ts from 'typescript'
 import type { SignInState } from '../../../shared/graph'
 import { unwrap } from '../../graph/uses'
-import { contains, either, isRequestAddress, MAX_SELF, truthOf, UNKNOWN, type Env, type Reader, type Value } from '../../graph/values'
+import {
+  contains,
+  declaresName,
+  either,
+  isRequestAddress,
+  MAX_SELF,
+  truthOf,
+  UNKNOWN,
+  type Env,
+  type Reader,
+  type Value
+} from '../../graph/values'
 import { createSignInRule, type Reading } from './signIn'
 
 /** A condition that is met where the code is read. */
@@ -299,8 +310,18 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
         ? only
         : { value: either(targets.map(({ value }) => value)), isElsewhere: targets.some(({ isElsewhere }) => isElsewhere) }
     }
+    /** Whether the name means another variable at a node, as after `const url = …` in a block around it. */
+    const isShadowed = (node: ts.Node): boolean => {
+      const [variable = name] = name.split('.')
+      for (let around = node; around !== statement.parent; around = around.parent) {
+        if (declaresName(around, variable)) {
+          return true
+        }
+      }
+      return false
+    }
     if (ts.isBlock(statement)) {
-      return statement.statements.reduce((start, inner) => after(inner, start), target)
+      return isShadowed(statement) ? target : statement.statements.reduce((start, inner) => after(inner, start), target)
     }
     if (ts.isIfStatement(statement)) {
       const truth = truthOf(reader.evaluate(statement.expression, env))
@@ -325,7 +346,7 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     // In a loop or a `switch`, the code does not show which change comes last.
     const isChanged = contains(
       statement,
-      (node) => ts.isBinaryExpression(node) && afterChange(node, name, target, env) !== target
+      (node) => ts.isBinaryExpression(node) && afterChange(node, name, target, env) !== target && !isShadowed(node)
     )
     return isChanged ? { value: UNKNOWN, isElsewhere: true } : target
   }

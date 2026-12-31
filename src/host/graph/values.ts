@@ -1424,6 +1424,11 @@ function declares({ kind }: ts.Node): boolean {
   }
 }
 
+/** Whether a file, a block or a loop declares a name itself, so the name means something else in it. */
+export function declaresName(node: ts.Node, name: string): boolean {
+  return declares(node) && findDeclarations(node).has(name)
+}
+
 /** The names that a file, a block or a loop declares itself. */
 function findDeclarations(node: ts.Node): Map<string, Declaration> {
   const found = new Map<string, Declaration>()

@@ -797,6 +797,9 @@ describe('the redirects of a route handler', () => {
     ['a changed URL', 'const url = new URL(request.url); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
     ['a copy that can change', 'let url = request.nextUrl.clone(); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
     ['a change before that ends the code', 'const url = new URL("/pricing", request.url); if (id) { url.pathname = "/x"; return } return NextResponse.redirect(url)'],
+    ['another variable with the same name', 'const url = new URL("/pricing", request.url); { const url = new URL("/dashboard", request.url); url.pathname = "/x" } return NextResponse.redirect(url)'],
+    ['the same name in a loop', 'const url = new URL("/pricing", request.url); for (const id of ids) { const url = new URL(id); url.pathname = id } return NextResponse.redirect(url)'],
+    ['the same name around it', 'const url = new URL("/dashboard", request.url); { const url = new URL("/pricing", request.url); return NextResponse.redirect(url) }'],
     ['Response', 'return Response.redirect(new URL("/pricing", request.url))']
   ])('are read with %s', (_name, body) => {
     const graph = withHandler([body])
