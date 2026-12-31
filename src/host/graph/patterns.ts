@@ -1,11 +1,14 @@
-/** More of these one after another can take very long, because every way to share out the text is tried. */
-const MAX_REPEATS = 3
+/** With more ways to match a text, a pattern can take very long, because every one of them is tried. */
+const MAX_WAYS = 10_000_000
+/** How many ways a repeat counts for. */
+const REPEAT_WAYS = 100
 
 export type Pattern = { test: (text: string) => boolean }
 
 /**
  * A regular expression from the code of the project. Null when it is not valid, or when it could take very long: a
- * repeated group, as in `(a+)+`, or many repeats one after another, also in groups as in `(a*|b)(a*|b)`.
+ * repeated group, as in `(a+)+`, or many repeats, optional parts or alternatives one after another, as in
+ * `(a*|b)(a?|b)`.
  */
 export function createPattern(source: string, flags = ''): Pattern | null {
   // One part of an address after its slash can be shared out in one way only. What is escaped or stands in brackets is one
@@ -14,7 +17,7 @@ export function createPattern(source: string, flags = ''): Pattern | null {
     .replace(/\/\[\^\/\]\+/g, 'x')
     .replace(/\\./g, 'x')
     .replace(/\[[^\]]*\]/g, 'x')
-  if (/\)[*+{]/.test(plain) || repeatsIn(plain) > MAX_REPEATS) {
+  if (/\)[*+{]/.test(plain) || waysIn(plain) > MAX_WAYS) {
     return null
   }
   try {
@@ -26,25 +29,30 @@ export function createPattern(source: string, flags = ''): Pattern | null {
   }
 }
 
-/** The most repeats that one way through a pattern has. Of the alternatives of a group, only the longest one counts. */
-function repeatsIn(plain: string): number {
-  type Group = { most: number; current: number }
-  const total = ({ most, current }: Group): number => Math.max(most, current)
-  let group: Group = { most: 0, current: 0 }
+/** About how many ways a pattern has to match. Parts one after another multiply them, and alternatives add them up. */
+function waysIn(plain: string): number {
+  type Group = { others: number; current: number }
+  const total = ({ others, current }: Group): number => others + current
+  let group: Group = { others: 0, current: 1 }
   const around: Group[] = []
+  let last = ''
   for (const sign of plain) {
     if (sign === '(') {
       around.push(group)
-      group = { most: 0, current: 0 }
+      group = { others: 0, current: 1 }
     } else if (sign === ')') {
       // Without a group around it, the pattern is not valid.
-      const outer = around.pop() ?? { most: 0, current: 0 }
-      group = { ...outer, current: outer.current + total(group) }
+      const outer = around.pop() ?? { others: 0, current: 1 }
+      group = { ...outer, current: outer.current * total(group) }
     } else if (sign === '|') {
-      group = { most: total(group), current: 0 }
+      group = { others: total(group), current: 1 }
     } else if (/[*+{]/.test(sign)) {
-      group.current += 1
+      group.current *= REPEAT_WAYS
+    } else if (sign === '?' && !/[(*+?}]/.test(last)) {
+      // After these signs, it belongs to a group such as `(?:` or to a repeat such as `*?`.
+      group.current *= 2
     }
+    last = sign
   }
   return total(group)
 }
