@@ -5,6 +5,9 @@ import type { NameTarget } from './uses'
 type Found = NameEntry | { file: string } | 'unknown'
 type NameEntry = { path: string } & ({ fn: number } | { class: string })
 
+/** What each name of a file turned out to be during one lookup. It is null while the name is still being followed. */
+type Seen = Map<string, Found | null>
+
 type FileNames = {
   imports: Map<string, ParsedImport>
   exports: Map<string, ParsedExport>
@@ -25,7 +28,7 @@ export function createLinker(
   const namesByFile = new Map(files.map((file) => [file.path, namesOf(file)]))
   const cache = new Map<string, Found | null>()
 
-  function follow(path: string, target: NameTarget, seen: Set<string>): Found {
+  function follow(path: string, target: NameTarget, seen: Seen): Found {
     if (!('import' in target)) {
       return { path, ...target }
     }
@@ -41,7 +44,7 @@ export function createLinker(
     return found
   }
 
-  function fromFile(path: string, { from, source }: { from: string; source: string }, seen: Set<string>): Found {
+  function fromFile(path: string, { from, source }: { from: string; source: string }, seen: Seen): Found {
     const file = resolveFile(path, from)
     if (file === null) {
       return 'unknown'
@@ -49,14 +52,27 @@ export function createLinker(
     return source === '*' ? { file } : (exportOf(file, source, seen) ?? 'unknown')
   }
 
-  /** Null when the file does not export the name. `seen` ends a circle of files that pass a name on. */
-  function exportOf(path: string, name: string, seen: Set<string>): Found | null {
+  /**
+   * Null when the file does not export the name. `seen` ends a circle of files that pass a name on, and gives the same
+   * result again when two ways lead to one name.
+   */
+  function exportOf(path: string, name: string, seen: Seen): Found | null {
     const key = `${path}\0${name}`
+    const known = seen.get(key)
+    if (known !== undefined) {
+      return known
+    }
+    seen.set(key, null)
+    const found = findExport(path, name, seen)
+    seen.set(key, found)
+    return found
+  }
+
+  function findExport(path: string, name: string, seen: Seen): Found | null {
     const names = namesByFile.get(path)
-    if (!names || seen.has(key)) {
+    if (!names) {
       return null
     }
-    seen.add(key)
     const own = names.exports.get(name)
     if (own) {
       if ('from' in own) {
@@ -89,7 +105,7 @@ export function createLinker(
       const key = [path, target.import, ...target.path].join('\0')
       found = cache.get(key)
       if (found === undefined) {
-        found = follow(path, target, new Set())
+        found = follow(path, target, new Map())
         cache.set(key, found)
       }
     } else {

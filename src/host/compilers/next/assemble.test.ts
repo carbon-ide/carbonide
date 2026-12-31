@@ -291,6 +291,20 @@ describe('imports', () => {
     expect(usesOf(graph, PAGE)).toEqual(['calls same:2 -> fn:lib/same.ts::same:0', 'calls twice:2 -> null'])
   })
 
+  it('links a function that two files pass on by its name', () => {
+    const graph = graphOf({
+      'app/page.tsx': [
+        "import { save } from '@/lib'",
+        'export default function Page() { save() }'
+      ],
+      'lib/index.ts': ["export * from './a'", "export * from './b'"],
+      'lib/a.ts': ["export { save } from './origin'"],
+      'lib/b.ts': ["export { save } from './origin'"],
+      'lib/origin.ts': ['export function save() {}']
+    })
+    expect(usesOf(graph, PAGE)).toEqual(['calls save:2 -> fn:lib/origin.ts::save:0'])
+  })
+
   it('does not link a type', () => {
     const graph = graphOf({
       'app/page.tsx': [
