@@ -32,7 +32,9 @@ function put(provider: VendorProvider, folder: string, files: Record<string, str
   }
   for (const entry of packages) {
     write(join(packageDir(root, entry), 'package.json'), JSON.stringify({ name: entry.folder ?? entry.name, type: 'module' }))
-    entry.programs?.forEach((file) => write(join(packageDir(root, entry), file), ''))
+    for (const file of [...(entry.main ? [entry.main] : []), ...(entry.programs ?? [])]) {
+      write(join(packageDir(root, entry), file), '')
+    }
   }
   for (const [path, text] of Object.entries(files)) {
     write(join(root, 'node_modules', path), text)
@@ -121,6 +123,17 @@ describe('the added agents', () => {
     rmSync(join(root, 'node_modules', 'zod'), { recursive: true })
     expect(installedAgent('claude')?.state).toBe('broken')
     expect(readyAgent('claude')).toBeNull()
+  })
+
+  it.each([
+    ['claude', CLAUDE],
+    ['cursor', CURSOR]
+  ] as const)('are broken when the SDK file of %s is missing', (provider, file) => {
+    const root = put(provider, `${provider}-one`)
+    expect(installedAgent(provider)?.state).toBe('ready')
+    rmSync(join(root, 'node_modules', file))
+    expect(installedAgent(provider)?.state).toBe('broken')
+    expect(readyAgent(provider)).toBeNull()
   })
 
   it('never come from a folder outside', () => {

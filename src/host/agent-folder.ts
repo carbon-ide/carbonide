@@ -13,6 +13,8 @@ export type AgentPackage = {
   integrity: string
   /** Its folder in `node_modules`, when that is not its name. */
   folder?: string
+  /** The file of the SDK that the host loads. */
+  main?: string
   /** The files that have to be allowed to run. */
   programs?: string[]
 }
@@ -109,7 +111,7 @@ export function installedAgent(
     return { ...record, root, state: 'outdated' }
   }
   const files = wanted.flatMap((entry) =>
-    ['package.json', ...(entry.programs ?? [])].map((file) => join(packageDir(root, entry), file))
+    ['package.json', ...(entry.main ? [entry.main] : []), ...(entry.programs ?? [])].map((file) => join(packageDir(root, entry), file))
   )
   const complete = [...files, ...(record.program === null ? [] : [record.program])].every((file) => existsSync(file))
   return { ...record, root, state: complete ? 'ready' : 'broken' }
@@ -119,6 +121,13 @@ export function installedAgent(
 export function readyAgent(provider: VendorProvider): InstalledAgent | null {
   const installed = installedAgent(provider)
   return installed?.state === 'ready' ? installed : null
+}
+
+/** The SDK file of an added agent, or null when the host has to use the one in `node_modules`. */
+export function agentSdk(provider: VendorProvider): string | null {
+  const agent = readyAgent(provider)
+  const sdk = AGENT_PACKAGES[provider].common.find(({ main }) => main)
+  return agent && sdk?.main ? join(packageDir(agent.root, sdk), sdk.main) : null
 }
 
 /** The program of an added agent: its own, or the one of the user. */

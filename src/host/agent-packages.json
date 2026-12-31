@@ -5,7 +5,8 @@
       {
         "name": "@anthropic-ai/claude-agent-sdk",
         "version": "0.3.358",
-        "integrity": "sha512-rvQrBEsWvsh0fBhu0v9gUTtub2UPiw6cJxkrclM8MZrSc9Xzh+7yd9aI1+330vPDDdxZpk65GYoGyCnWIMnKJQ=="
+        "integrity": "sha512-rvQrBEsWvsh0fBhu0v9gUTtub2UPiw6cJxkrclM8MZrSc9Xzh+7yd9aI1+330vPDDdxZpk65GYoGyCnWIMnKJQ==",
+        "main": "sdk.mjs"
       },
       {
         "name": "zod",
@@ -146,7 +147,8 @@
       {
         "name": "@cursor/sdk",
         "version": "1.7.0",
-        "integrity": "sha512-Okn8tzugWVbHpGp3FQSr/uQ2UInG7GN/aZeACIttKdYHUutRRCKxPH+Jqn45OuZWOYkibN448ycFibzuQRa8Dw=="
+        "integrity": "sha512-Okn8tzugWVbHpGp3FQSr/uQ2UInG7GN/aZeACIttKdYHUutRRCKxPH+Jqn45OuZWOYkibN448ycFibzuQRa8Dw==",
+        "main": "dist/esm/index.js"
       },
       {
         "name": "@statsig/client-core",

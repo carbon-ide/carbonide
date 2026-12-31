@@ -27,7 +27,8 @@ function lockedPackage(name) {
   return { name, version: entry.version, integrity: entry.integrity }
 }
 
-function fromLock(sdk, others, programs) {
+/** `main` is the file of the SDK that the host loads. */
+function fromLock(sdk, main, others, programs) {
   const platforms = Object.keys(locked[`node_modules/${sdk}`].optionalDependencies)
     .sort()
     .map((name) => {
@@ -36,7 +37,7 @@ function fromLock(sdk, others, programs) {
     })
   return {
     version: lockedPackage(sdk).version,
-    common: [sdk, ...others].map(lockedPackage),
+    common: [{ ...lockedPackage(sdk), main }, ...others.map(lockedPackage)],
     platforms: Object.fromEntries(platforms)
   }
 }
@@ -70,9 +71,9 @@ async function codex(version) {
 
 const flag = process.argv.indexOf('--codex')
 const next = {
-  claude: fromLock('@anthropic-ai/claude-agent-sdk', ['zod'], (windows) => [windows ? 'claude.exe' : 'claude']),
+  claude: fromLock('@anthropic-ai/claude-agent-sdk', 'sdk.mjs', ['zod'], (windows) => [windows ? 'claude.exe' : 'claude']),
   codex: await codex(flag > 0 ? process.argv[flag + 1] : list.codex.version),
-  cursor: fromLock('@cursor/sdk', ['@statsig/client-core', '@statsig/js-client', 'zod'], (windows) =>
+  cursor: fromLock('@cursor/sdk', 'dist/esm/index.js', ['@statsig/client-core', '@statsig/js-client', 'zod'], (windows) =>
     windows ? ['bin/rg.exe'] : ['bin/rg', 'bin/cursorsandbox']
   )
 }

@@ -2,7 +2,7 @@ import { accessSync, constants, existsSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { delimiter, isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { readyAgent } from '../agent-folder'
+import { agentSdk, readyAgent } from '../agent-folder'
 import { resolveVendorCommand } from './login'
 
 const SDK_PACKAGE = '@anthropic-ai/claude-agent-sdk'
@@ -15,8 +15,7 @@ export type ClaudeBinary = {
 
 /** The SDK that the user added in the app. Null when it comes from `node_modules`. */
 function addedClaudeSdk(): string | null {
-  const agent = readyAgent('claude')
-  return agent && join(agent.root, 'node_modules', SDK_PACKAGE, 'sdk.mjs')
+  return agentSdk('claude')
 }
 
 /** Loads the SDK that was added in the app, or the one next to the code. It is looked up each time, so no restart is needed. */

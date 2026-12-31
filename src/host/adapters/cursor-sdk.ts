@@ -3,7 +3,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { AgentOptions, Run, SDKAgent, SDKModel } from '@cursor/sdk'
-import { readyAgent } from '../agent-folder'
+import { agentSdk } from '../agent-folder'
 
 export type CursorRun = Pick<Run, 'stream' | 'wait' | 'cancel' | 'steer'>
 
@@ -79,8 +79,7 @@ export function resolveCursorPlatform(
 
 /** The SDK that the user added in the app. Null when it comes from `node_modules`. */
 export function addedCursorSdk(): string | null {
-  const agent = readyAgent('cursor')
-  return agent && join(agent.root, 'node_modules', '@cursor', 'sdk', 'dist', 'esm', 'index.js')
+  return agentSdk('cursor')
 }
 
 function resolveBesideSdk(request: string): string {
