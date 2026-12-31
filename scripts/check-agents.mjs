@@ -137,13 +137,19 @@ try {
         throw new Error(added.error)
       }
       const state = (await states())[agent]
+      const asked = Date.now()
       const adapter = (await adapters())[agent]
+      const answerMs = Date.now() - asked
       // Each of them answers only through its loaded SDK or its running program, also without a login.
       if (state.state !== 'ready' || !adapter?.available || adapter.login?.state === 'unavailable') {
-        throw new Error(`it does not work after it was added: ${JSON.stringify({ state, adapter })}`)
+        // A second answer tells a program that starts slowly from one that does not work. Both fail the check.
+        const askedAgain = Date.now()
+        const { available, login } = (await adapters())[agent] ?? {}
+        const second = { available, login, answerMs: Date.now() - askedAgain }
+        throw new Error(`it does not work after it was added: ${JSON.stringify({ answerMs, second, state, adapter })}`)
       }
       const seconds = Math.round((Date.now() - started) / 1000)
-      console.log(`ok   ${agent}: ${packages.join(', ')} from ${from}, ${bytes} bytes, ${seconds} s, login ${adapter.login?.state}`)
+      console.log(`ok   ${agent}: ${packages.join(', ')} from ${from}, ${bytes} bytes, ${seconds} s, answered in ${answerMs} ms, login ${adapter.login?.state}`)
     }
     await check().catch((error) => {
       problems.push(agent)
