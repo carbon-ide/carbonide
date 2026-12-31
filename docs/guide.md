@@ -264,7 +264,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 3. The **Release** workflow stops if the tag is not the version in `package.json`. Otherwise it runs the tests, builds on each system, opens each app, and puts the downloads and their checksums into a draft release. If one system fails, there is no release.
 4. Open the draft on GitHub, try the downloads, and publish it.
 
-To try the workflow without a release, start it by hand under **Actions > Release > Run workflow**. The downloads are then with the run, under **Artifacts**. To make a release again, delete its draft first and run the workflow again.
+To try the workflow without a release, start it by hand under **Actions > Release > Run workflow**. The downloads are then with the run, under **Artifacts**. To make a release again from the same tag, delete its draft first. Then open the run that the tag started under **Actions > Release** and choose **Re-run all jobs**. **Run workflow** would not make a release.
 
 ### Signing
 
