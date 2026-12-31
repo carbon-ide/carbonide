@@ -342,11 +342,12 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
       return
     }
     const isRead = ts.isPropertyAccessExpression(callee)
-    addUse('calls', callee, isRead ? callee.name : callee)
     if (isRead) {
-      // `save.bind(…)` also hands over `save`.
+      // `save.bind(…)` also hands over `save`, which comes first in the code.
       visit(callee.expression)
-    } else if (!ts.isIdentifier(callee)) {
+    }
+    addUse('calls', callee, isRead ? callee.name : callee)
+    if (!isRead && !ts.isIdentifier(callee)) {
       visit(callee)
     }
   }

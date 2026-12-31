@@ -83,10 +83,23 @@ describe('what a function uses', () => {
       'lib/save.ts': ['export const limit = 5', 'export function save() {}']
     })
     expect(usesOf(graph, PAGE)).toEqual([
-      'calls save.bind:4 -> null',
       'passes save:4 -> fn:lib/save.ts::save:0',
+      'calls save.bind:4 -> null',
       'passes save:5 -> fn:lib/save.ts::save:0',
       'passes store.save:5 -> fn:lib/save.ts::save:0'
+    ])
+  })
+
+  it('has the calls of a chain in the order of the code', () => {
+    const graph = graphOf({
+      'lib/a.ts': ['function make() {}', 'export function run() {', '  make()', '    .start(make())', '    .stop()', '}']
+    })
+    const { uses } = codeOf(graph, 'fn:lib/a.ts::run:0')
+    expect(uses.map(({ line, to }) => [line, to])).toEqual([
+      [3, 'fn:lib/a.ts::make:0'],
+      [4, null],
+      [4, 'fn:lib/a.ts::make:0'],
+      [5, null]
     ])
   })
 
