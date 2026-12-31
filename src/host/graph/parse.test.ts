@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { heapUsed } from '../briefs/testkit'
 import { parseFile } from './parse'
 
 describe('parseFile', () => {
@@ -13,7 +14,36 @@ describe('parseFile', () => {
     const parsed = parseFile('app/page.tsx', source)
     expect(parsed.imports).toEqual(['@/lib/greet'])
     const page = parsed.functions.find((fun) => fun.name === 'Page')
-    expect(page?.calls).toContain('greet')
+    expect(page?.uses).toEqual([
+      { kind: 'calls', text: 'greet', line: 4, target: { import: 'greet', path: [] } }
+    ])
+  })
+
+  it('keeps no text of the source in memory', () => {
+    const size = 4_000_000
+    // Built at run time, so that nothing else holds the text.
+    const parse = (index: number) =>
+      parseFile(
+        `lib/file${index}.tsx`,
+        [
+          `import { importedFunctionName as renamedFunctionName } from './other-file-${index}'`,
+          "export { passedOnFunctionName } from './passed-on-file'",
+          'export function ComponentWithLongName() {',
+          '  someClientObject.someLongMethodName(renamedFunctionName)',
+          '  return <SomeOtherComponent />',
+          '}',
+          `// ${String(index).repeat(size)}`
+        ].join('\n')
+      )
+    parse(0)
+    const before = heapUsed()
+    const kept = [1, 2, 3, 4].map(parse)
+    expect(heapUsed() - before).toBeLessThan(size)
+    expect(kept[0]?.functions[0]?.uses.map(({ text }) => text)).toEqual([
+      'someClientObject.someLongMethodName',
+      'renamedFunctionName',
+      'SomeOtherComponent'
+    ])
   })
 
   it('marks client files and HTTP method exports', () => {

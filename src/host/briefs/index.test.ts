@@ -16,8 +16,10 @@ import {
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BriefSnapshot } from '../../shared/briefs'
+import { briefRequest } from '../../shared/brief-request'
+import type { BriefConfirmResult, BriefSnapshot } from '../../shared/briefs'
 import type { Graph } from '../../shared/graph'
+import { createAgentRunHost } from '../agent-runs'
 import { loadCompiledProject } from '../compilers'
 import { inventory } from '../graph/discover'
 import { HASH_TEXT_LIMIT, HASH_TURN_MS } from '../graph/sourceHash'
@@ -30,6 +32,7 @@ import {
   commitAll,
   git,
   heapUsed,
+  interruptGit,
   makeProject,
   put,
   waitFor,
@@ -60,11 +63,14 @@ type Opened = BriefIndex & {
   updates: BriefSnapshot[]
   reload: () => Promise<void>
   status: (id: string) => string | undefined
+  /** Without a revision, the user has seen the latest briefs. */
+  confirm: (id: string, line: string, revision?: number) => Promise<BriefConfirmResult>
 }
 
 const indexes: BriefIndex[] = []
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllEnvs()
   hashing.onFile = () => undefined
   for (const index of indexes.splice(0)) {
@@ -103,31 +109,22 @@ async function open(
     await index.refresh(true)
   }
   await reload()
-  return { ...index, updates, reload, status: (id) => index.snapshot()?.briefs[id]?.status }
+  return {
+    ...index,
+    updates,
+    reload,
+    status: (id) => index.snapshot()?.briefs[id]?.status,
+    confirm: (id, line, revision = index.snapshot()?.revision ?? 0) => index.confirm(id, line, revision)
+  }
+}
+
+/** The cards that requests to agents leave out. */
+function ignoredIds(index: BriefIndex): string[] {
+  return Object.entries(index.snapshot()?.briefs ?? {}).flatMap(([id, brief]) => (brief.ignored ? [id] : []))
 }
 
 function read(root: string, path: string): string {
   return readFileSync(join(root, path), 'utf8')
-}
-
-/** Puts a git first in PATH that runs a shell script before command number `turn` that fits the pattern. */
-function interruptGit(pattern: string, turn: number, script: string): void {
-  const path = process.env.PATH ?? ''
-  const real = path.split(delimiter).map((folder) => join(folder, 'git')).find((file) => existsSync(file))
-  const tools = mkdtempSync(join(tmpdir(), 'carbonide-git-'))
-  put(
-    tools,
-    'git',
-    `#!/bin/sh
-case "$*" in ${pattern})
-  echo >> '${tools}/turns'
-  if [ $(wc -l < '${tools}/turns') -eq ${turn} ]; then ${script}; fi;;
-esac
-exec '${real}' "$@"
-`
-  )
-  chmodSync(join(tools, 'git'), 0o755)
-  vi.stubEnv('PATH', `${tools}${delimiter}${path}`)
 }
 
 describe('saving briefs', () => {
@@ -247,6 +244,27 @@ describe('marking briefs', () => {
     expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
   })
 
+  it('has no brief for wrapped functions and functions inside others, and asks for none', async () => {
+    const card = [
+      "import { memo } from 'react'",
+      'export const Card = memo(() => null)',
+      'export function Panel() { function open() {} return <a onClick={open} /> }'
+    ].join('\n')
+    const root = makeProject({ 'components/Card.tsx': card })
+    writeBriefs(root, 'components/Card.tsx', {
+      brief: { line: 'Cards' },
+      symbols: { Panel: { line: 'Opens' } }
+    })
+    let graph: Graph | undefined
+    const index = await open(root, 60000, (loaded) => (graph = loaded))
+    const ids = graph?.nodes.filter(({ file }) => file === 'components/Card.tsx').map(({ id }) => id) ?? []
+    const [panel, wrapped, inner] = ['Panel', 'Card', 'open'].map((name) => `fn:components/Card.tsx::${name}:0`)
+    expect(ids).toEqual(expect.arrayContaining([panel, wrapped, inner]))
+    expect(['file:components/Card.tsx', panel!].map(index.status)).toEqual(['current', 'current'])
+    expect([wrapped!, inner!].map(index.status)).toEqual([undefined, undefined])
+    expect(briefRequest(graph!, index.snapshot()?.briefs ?? {}, ids)).toBeNull()
+  })
+
   it('stays current when only the line endings change', async () => {
     const root = makeProject()
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
@@ -347,11 +365,79 @@ describe('marking briefs', () => {
     put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
     put(root, GREET_PATH, CHANGED)
     const index = await open(root)
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words', edited: true })
     const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
     expect(saved).toEqual({ ok: true, kept: ['greet'] })
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'My own words', edited: true })
     expect(index.status(FILE)).toBe('current')
+  })
+
+  it('confirms the line of an agent, of a person and of a group, and leaves each line alone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'My own words'))
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    expect([FILE, HI].map(index.status)).toEqual(['stale', 'stale'])
+    const before = JSON.parse(read(root, briefFile(GREET_PATH)))
+    const fileLine = index.snapshot()?.briefs[FILE]?.line ?? ''
+
+    expect(await index.confirm(HI, 'My own words')).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
+    expect(index.status(FILE)).toBe('stale')
+    expect(await index.confirm(FILE, fileLine)).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[FILE]).toEqual({ status: 'current', line: fileLine })
+    const after = JSON.parse(read(root, briefFile(GREET_PATH)))
+    expect(after.brief).toEqual({ ...before.brief, inputHash: expect.any(String) })
+    expect(after.brief.inputHash).not.toBe(before.brief.inputHash)
+
+    const group = 'feat:shared:lib'
+    await index.save({ target: { kind: 'group', id: group }, drafts: { brief: { line: 'Shared' } } })
+    put(root, 'lib/more.ts', 'export const more = 1\n')
+    put(root, 'app/page.tsx', "import { more } from '../lib/more'\nexport default function Page() { return more }\n")
+    await index.reload()
+    expect(index.status(group)).toBe('stale')
+    expect(await index.confirm(group, 'Shared')).toEqual({ ok: true })
+    expect(index.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'Shared' })
+  })
+
+  it('does not confirm a line that changed since the user saw it, or a card that is gone', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hi', 'From git'))
+    const before = read(root, briefFile(GREET_PATH))
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: false, error: expect.stringContaining('changed') })
+    expect(await index.confirm('fn:lib/greet.ts::gone:0', 'Says hi')).toEqual({
+      ok: false,
+      error: 'That card is no longer on the map.'
+    })
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+  })
+
+  it('does not confirm a line for code that the user has not seen, or without code to compare', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    put(root, GREET_PATH, CHANGED)
+    const index = await open(root)
+    const before = read(root, briefFile(GREET_PATH))
+    const seen = index.snapshot()
+    put(root, GREET_PATH, CHANGED.replace('"hello"', '"hey"'))
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: false, error: expect.stringContaining('The code changed') })
+
+    // The briefs look the same as before, but they were judged with the new code.
+    await index.refresh()
+    expect(index.snapshot()?.briefs).toEqual(seen?.briefs)
+    const refused = { ok: false, error: expect.stringContaining('The briefs changed') }
+    expect(await index.confirm(HI, 'Says hi', seen?.revision)).toEqual(refused)
+    // This card has no brief, so nothing was judged.
+    expect(await index.confirm('file:app/page.tsx', 'Says hi')).toEqual(refused)
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
+    expect(await index.confirm(HI, 'Says hi')).toEqual({ ok: true })
   })
 
   it('does not mark briefs as missing while their brief file is left alone', async () => {
@@ -417,6 +503,194 @@ describe('marking briefs', () => {
     expect(index.snapshot()?.notices).toEqual([
       'Git ignores .carbon/ in this project, so teammates will not get its briefs.'
     ])
+  })
+
+  it('names ignored files, and groups that have one, only when agent runs leave them out', async () => {
+    const page = 'import { load } from "../../lib/client"\nexport default function Page() { return load() }\n'
+    const root = makeProject({
+      '.gitignore': 'next-env.d.ts\nlib/client.ts\n',
+      'next-env.d.ts': 'declare const env: string\n',
+      'lib/client.ts': 'export function load() { return 1 }\n',
+      'app/one/page.tsx': page,
+      'app/two/page.tsx': page
+    })
+    git(root, 'init', '-q', '-b', 'main')
+    const index = await open(root)
+    // Without commits, a run copies the whole folder.
+    expect(ignoredIds(index)).toEqual([])
+
+    commitAll(root)
+    await index.reload()
+    expect(ignoredIds(index)).toEqual(
+      expect.arrayContaining(['cap:shared', 'file:next-env.d.ts', 'file:lib/client.ts', 'fn:lib/client.ts::load:0'])
+    )
+    expect(ignoredIds(index)).not.toContain(FILE)
+    expect(ignoredIds(index)).not.toContain('cap:pages')
+  })
+
+  it('names files and groups whose brief files git ignores, although it has the source', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    const root = join(top, 'frontend')
+    // Python templates ignore every `lib` folder.
+    put(top, '.gitignore', 'lib/\n!frontend/lib/\ncap/\n')
+    put(root, 'package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(root, 'app/page.tsx', 'import { greet } from "../lib/greet"\nexport default function Page() { return greet() }\n')
+    put(root, GREET_PATH, GREET)
+    commitAll(top)
+    expect(git(root, 'ls-files', GREET_PATH)).toContain(GREET_PATH)
+    const index = await open(root)
+    expect(ignoredIds(index)).toEqual(expect.arrayContaining([FILE, HI, BYE, 'cap:pages']))
+    expect(ignoredIds(index)).not.toContain('file:app/page.tsx')
+
+    // A brief that is committed anyway is in the copy, and Accept takes its changes.
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    git(root, 'add', '-f', briefFile(GREET_PATH))
+    commitAll(top)
+    await index.reload()
+    expect(ignoredIds(index)).not.toContain(FILE)
+  })
+
+  it('names ignored files in a project with a submodule, which has its own rules', async () => {
+    const library = makeProject({ '.gitignore': 'gen.ts\n', 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\nindex.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'libs/ui')
+    commitAll(root)
+    put(root, 'libs/ui/gen.ts', 'export const gen = 1\n')
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/ui/index.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/gen.ts', 'file:next-env.d.ts'])
+  })
+
+  it('names files of another repository in the project, but not ones that the project tracks', async () => {
+    const root = makeProject({ 'vendor/own/index.ts': 'export const own = 1\n' })
+    commitAll(root)
+    put(root, 'vendor/lib/src/index.ts', 'export const lib = 1\n')
+    commitAll(join(root, 'vendor/lib'))
+    // This one was tracked before it got a repository of its own, so a run has its files, also the new ones.
+    git(join(root, 'vendor/own'), 'init', '-q', '-b', 'main')
+    put(root, 'vendor/own/new.ts', 'export const fresh = 1\n')
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:vendor/own/new.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:vendor/lib/src/index.ts'])
+
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { id, cwd } = started.run
+    expect(['vendor/lib/src/index.ts', 'vendor/own/new.ts'].map((path) => existsSync(join(cwd, path)))).toEqual([false, true])
+    host.discard(id)
+  })
+
+  it('names files of another repository in a submodule', async () => {
+    const library = makeProject({ 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject()
+    commitAll(root)
+    git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, 'libs/ui')
+    commitAll(root)
+    put(root, 'libs/ui/new.ts', 'export const fresh = 1\n')
+    put(root, 'libs/ui/vendor/lib/index.ts', 'export const lib = 1\n')
+    commitAll(join(root, 'libs/ui/vendor/lib'))
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/ui/new.ts']).toBeDefined()
+    expect(ignoredIds(index).filter((id) => id.startsWith('file:'))).toEqual(['file:libs/ui/vendor/lib/index.ts'])
+
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(root)
+    if (!started.ok) {
+      throw new Error(started.error)
+    }
+    const { id, cwd } = started.run
+    const copied = ['libs/ui/vendor/lib/index.ts', 'libs/ui/new.ts'].map((path) => existsSync(join(cwd, path)))
+    expect(copied).toEqual([false, true])
+    host.discard(id)
+  })
+
+  it('names files of another repository also when git cannot read one of the submodules', async () => {
+    const library = makeProject({ 'index.ts': 'export const ui = 1\n' })
+    commitAll(library)
+    const root = makeProject()
+    commitAll(root)
+    // Git lists the broken one first, so the other one is asked after the failure.
+    for (const folder of ['libs/broken', 'libs/ui']) {
+      git(root, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', library, folder)
+    }
+    commitAll(root)
+    for (const folder of ['vendor/lib', 'libs/ui/vendor/lib']) {
+      put(root, `${folder}/index.ts`, 'export const lib = 1\n')
+      commitAll(join(root, folder))
+    }
+    put(root, 'libs/broken/.git', `gitdir: ${join(root, 'missing')}\n`)
+    const index = await open(root)
+    expect(index.snapshot()?.briefs['file:libs/broken/index.ts']).toBeDefined()
+    const ids = ignoredIds(index).filter((id) => id.startsWith('file:'))
+    expect(ids.sort()).toEqual(['file:libs/ui/vendor/lib/index.ts', 'file:vendor/lib/index.ts'])
+  })
+
+  it('names ignored files in a folder of the repository, but not when git ignores the whole project', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    put(top, '.gitignore', 'next-env.d.ts\nsandbox/\n')
+    for (const path of ['packages/web', 'sandbox/app']) {
+      put(top, `${path}/package.json`, JSON.stringify({ dependencies: { next: '15.0.0' } }))
+      put(top, `${path}/app/page.tsx`, 'export default function Page() { return null }\n')
+      put(top, `${path}/next-env.d.ts`, 'declare const env: string\n')
+    }
+    commitAll(top)
+    const files = async (path: string): Promise<string[]> =>
+      ignoredIds(await open(join(top, path))).filter((id) => id.startsWith('file:'))
+    expect(await files('packages/web')).toEqual(['file:next-env.d.ts'])
+    // A run copies the whole folder there.
+    expect(await files('sandbox/app')).toEqual([])
+  })
+
+  it.skipIf(process.platform === 'win32')('asks again later when git could not tell which files it ignores', async () => {
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    interruptGit('*"check-ignore -z"*', 1, 'exit 128')
+    // The second question, without submodules, has to fail as well.
+    interruptGit('*"ls-files --stage"*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(ignoredIds(index)).toEqual([])
+    await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+  })
+
+  it.skipIf(process.platform === 'win32').each(['core.sparseCheckout', 'core.sparseCheckoutCone'])(
+    'asks again later when git could not tell %s',
+    async (setting) => {
+      const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+      commitAll(root)
+      git(root, 'config', 'core.sparseCheckout', 'true')
+      interruptGit(`*"--get ${setting}"`, 1, 'exit 128')
+      const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+      expect(ignoredIds(index)).toEqual([])
+      await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')('asks again later when git could not tell whether runs use a worktree', async () => {
+    const root = makeProject({ '.gitignore': 'next-env.d.ts\n', 'next-env.d.ts': 'declare const env: string\n' })
+    commitAll(root)
+    interruptGit('*show-prefix*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(ignoredIds(index)).toEqual([])
+    await waitFor(() => ignoredIds(index).includes('file:next-env.d.ts'))
+  })
+
+  it.skipIf(process.platform === 'win32')('marks no card when git could not tell whether it ignores the whole project', async () => {
+    const top = mkdtempSync(join(tmpdir(), 'carbonide-mono-'))
+    put(top, '.gitignore', 'sandbox/\n')
+    put(top, 'sandbox/app/package.json', JSON.stringify({ dependencies: { next: '15.0.0' } }))
+    put(top, 'sandbox/app/app/page.tsx', 'export default function Page() { return null }\n')
+    commitAll(top)
+    // The first two of these questions are about the files, and the third one is about `package.json`.
+    interruptGit('*"check-ignore -z"*', 3, 'kill -9 $$')
+    const index = await open(join(top, 'sandbox/app'))
+    expect(index.snapshot()?.briefs['file:app/page.tsx']).toBeDefined()
+    expect(ignoredIds(index)).toEqual([])
   })
 
   it('never lists .carbon files in the inventory', () => {
@@ -881,10 +1155,10 @@ describe('moving briefs', () => {
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     await index.reload()
     const line = (): unknown => index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']
-    expect(line()).toEqual({ status: 'current', line: 'My own words' })
+    expect(line()).toEqual({ status: 'current', line: 'My own words', edited: true })
     put(root, 'lib/hello.ts', CHANGED)
     await index.reload()
-    expect(line()).toEqual({ status: 'stale', line: 'My own words' })
+    expect(line()).toEqual({ status: 'stale', line: 'My own words', edited: true })
     expect(read(root, briefFile('lib/copy.ts'))).toBe(copy)
   })
 
@@ -900,7 +1174,7 @@ describe('moving briefs', () => {
 
     renameSync(join(root, 'lib/hello.ts'), join(root, GREET_PATH))
     await index.reload()
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
   })
 
   it("moves an agent's line with a second rename while closed, and leaves a person's hidden line in its old file", async () => {
@@ -954,7 +1228,7 @@ describe('moving briefs', () => {
     index.close()
 
     const again = await open(root, 0)
-    expect(again.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
+    expect(again.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words', edited: true })
     expect(existsSync(join(root, briefFile(GREET_PATH)))).toBe(false)
   })
 
@@ -967,7 +1241,7 @@ describe('moving briefs', () => {
     await index.reload()
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     await index.reload()
-    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words' })
+    expect(index.snapshot()?.briefs['fn:lib/hello.ts::greet:0']).toEqual({ status: 'current', line: 'My own words', edited: true })
   })
 
   it("keeps a person's later line at a name whose earlier line moved away, when its code goes too", async () => {
@@ -981,7 +1255,7 @@ describe('moving briefs', () => {
     writeBriefs(root, GREET_PATH, { symbols: { greet: { line: 'Says hello' } } })
     put(root, briefFile(GREET_PATH), read(root, briefFile(GREET_PATH)).replace('Says hello', 'My later words'))
     await index.reload()
-    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My later words' })
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My later words', edited: true })
     rmSync(join(root, GREET_PATH))
     await index.reload()
     await index.refresh()
@@ -1024,7 +1298,7 @@ describe('moving briefs', () => {
     const index = await open(root)
     const [old, moved] = [join(root, GREET_PATH), join(root, 'lib/hello.ts')]
     // The second conflict check is the last thing before the move.
-    interruptGit('*ls-files*', 2, `cp '${moved}' '${old}'`)
+    interruptGit('*"ls-files --unmerged"*', 2, `cp '${moved}' '${old}'`)
     renameSync(old, moved)
     await index.reload()
     expect(existsSync(old)).toBe(true)
@@ -1044,7 +1318,7 @@ describe('moving briefs', () => {
     })
     const signals = mkdtempSync(join(tmpdir(), 'carbonide-signals-'))
     const [waiting, go] = [join(signals, 'waiting'), join(signals, 'go')]
-    interruptGit('*ls-files*', 2, `touch '${waiting}'; while [ ! -f '${go}' ]; do sleep 0.02; done`)
+    interruptGit('*"ls-files --unmerged"*', 2, `touch '${waiting}'; while [ ! -f '${go}' ]; do sleep 0.02; done`)
     renameSync(join(root, GREET_PATH), join(root, 'lib/hello.ts'))
     const first = index.reload()
     await waitFor(() => existsSync(waiting), 'the move to wait')
@@ -1059,8 +1333,8 @@ describe('moving briefs', () => {
   })
 
   for (const [name, pattern, turn] of [
-    ['first conflict check', '*ls-files*', 1],
-    ['conflict check before writing', '*ls-files*', 2],
+    ['first conflict check', '*"ls-files --unmerged"*', 1],
+    ['conflict check before writing', '*"ls-files --unmerged"*', 2],
     ['cherry-pick check', '*CHERRY_PICK_HEAD*', 1],
     ['revert check before writing', '*REVERT_HEAD*', 2],
     ['search for old versions', '*batch-check*', 1]
@@ -1143,8 +1417,8 @@ describe('removing briefs', () => {
     put(root, GREET_PATH, GREET)
     put(root, blog, page)
     await second.reload()
-    expect(second.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words' })
-    expect(second.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'My blog' })
+    expect(second.snapshot()?.briefs[HI]).toEqual({ status: 'current', line: 'My own words', edited: true })
+    expect(second.snapshot()?.briefs[group]).toEqual({ status: 'current', line: 'My blog', edited: true })
   })
 
   it('keeps the brief of a file that comes back while git is asked', async (context) => {
@@ -1164,7 +1438,7 @@ describe('removing briefs', () => {
     put(
       tools,
       'git',
-      `#!/bin/sh\ncase "$*" in *ls-files*) [ -f '${away}' ] && mv '${away}' '${home}';; esac\nexec '${real}' "$@"\n`
+      `#!/bin/sh\ncase "$*" in *"ls-files --unmerged"*) [ -f '${away}' ] && mv '${away}' '${home}';; esac\nexec '${real}' "$@"\n`
     )
     chmodSync(join(tools, 'git'), 0o755)
     renameSync(home, away)
@@ -1202,7 +1476,7 @@ describe('removing briefs', () => {
       tools,
       'git',
       `#!/bin/sh
-case "$*" in *ls-files*)
+case "$*" in *"ls-files --unmerged"*)
   if [ -f '${checked}' ] && [ -d '${away}' ]; then mv '${away}'/* '${join(root, 'app')}' && rmdir '${away}'; fi
   touch '${checked}';;
 esac
@@ -1390,13 +1664,18 @@ exec '${real}' "$@"
     git(root, 'switch', '-q', 'main')
     writeBriefs(root, GREET_PATH, GREET_DRAFTS)
     const before = read(root, briefFile(GREET_PATH))
+    // Only the clock stands still, so a slow computer cannot use up the delay between the switches.
+    vi.useFakeTimers({ toFake: ['Date'] })
     const index = await open(root, 400)
 
     git(root, 'switch', '-q', 'without')
     await index.reload()
+    expect(read(root, briefFile(GREET_PATH))).toBe(before)
     git(root, 'switch', '-q', 'main')
     await index.reload()
+    vi.setSystemTime(Date.now() + 600)
     await new Promise((resolve) => setTimeout(resolve, 600))
+    await index.refresh()
     expect(read(root, briefFile(GREET_PATH))).toBe(before)
     expect(index.status(HI)).toBe('current')
   })
@@ -1506,7 +1785,7 @@ describe('git operations', () => {
     commitAll(root)
     const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000 })
     put(root, '.git/MERGE_HEAD', '')
-    interruptGit('*ls-files*', 1, 'exit 128')
+    interruptGit('*"ls-files --unmerged"*', 1, 'exit 128')
     const saved = await index.save({ target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS })
     expect(saved).toEqual({ ok: false, error: 'Finish the git operation before saving briefs.' })
   })
@@ -1547,6 +1826,17 @@ describe('git operations', () => {
     await waitFor(() => index.snapshot()?.settled === true)
     const request = { target: { kind: 'file', path: GREET_PATH }, drafts: GREET_DRAFTS } as const
     expect(await index.save(request)).toEqual({ ok: true, kept: [] })
+  })
+
+  it.skipIf(process.platform === 'win32')('says when git could not name the ignored files, until it can again', async () => {
+    const root = makeProject()
+    put(root, '.gitignore', `${GREET_PATH}\n`)
+    commitAll(root)
+    interruptGit('*"check-ignore -z"*', 1, 'exit 128')
+    const index = await open(root, 60000, undefined, undefined, { gitPollMs: 60000, gitRetryMs: 50 })
+    expect(index.snapshot()?.ignoredUnknown).toBe(true)
+    await waitFor(() => index.snapshot()?.ignoredUnknown === undefined)
+    expect(ignoredIds(index)).toContain(HI)
   })
 
   it.skipIf(process.platform === 'win32')('looks at HEAD again on its own when only that check failed', async () => {
@@ -1820,6 +2110,19 @@ describe('git operations', () => {
     } finally {
       process.env.PATH = path
     }
+  })
+
+  it('shows a brief as current when git fails but a version seen before has the same code', async () => {
+    const root = makeProject()
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    commitAll(root)
+    const index = await open(root)
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['current', 'current', 'current'])
+    vi.stubEnv('PATH', mkdtempSync(join(tmpdir(), 'carbonide-no-git-')))
+    put(root, GREET_PATH, CHANGED)
+    await index.refresh()
+    expect([FILE, HI, BYE].map(index.status)).toEqual(['stale', 'stale', 'current'])
+    expect(index.snapshot()?.briefs[HI]).toEqual({ status: 'stale', line: 'Says hi' })
   })
 
   it('still sees an operation when git cannot run', async () => {

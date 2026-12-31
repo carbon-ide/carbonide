@@ -166,7 +166,11 @@ describe('createCursorAdapter', () => {
     const sessionId = await start({ cwd })
 
     const permission = await next('permission')
-    expect(permission).toMatchObject({ tool: 'Shell', detail: 'npm test\nin /worktree' })
+    expect(permission).toMatchObject({
+      tool: 'Shell',
+      detail: 'npm test\nin /worktree',
+      subject: { kind: 'command', text: 'npm test', rest: 'in /worktree' }
+    })
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(executed).toEqual([])
     expect(events.some((event) => event.type === 'session.ended')).toBe(false)
@@ -371,6 +375,106 @@ describe('createCursorAdapter', () => {
       expect(fake.resumed).toEqual([])
     }
   )
+
+  /** Holds `send` until `release`, or until its signal aborts when `obeys` is set. */
+  function slowSend(obeys: boolean) {
+    const cancel = vi.fn(async () => undefined)
+    const fake = fakeSdk(({ signal }) => untilAborted(signal), {}, { cancel })
+    let release = (): void => undefined
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const reached = vi.fn()
+    const createAgent: CursorSdk['createAgent'] = async (options) => {
+      const agent = await fake.sdk.createAgent(options)
+      return {
+        ...agent,
+        send: async (message, sendOptions) => {
+          reached()
+          await new Promise<void>((resolve, reject) => {
+            void held.then(resolve)
+            if (obeys) {
+              sendOptions?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+            }
+          })
+          return agent.send(message, sendOptions)
+        }
+      }
+    }
+    return { sdk: { ...fake.sdk, createAgent }, cancel, disposed: fake.disposed, reached, release: () => release() }
+  }
+
+  it('confirms the start only after Cursor took the message', async () => {
+    const slow = slowSend(true)
+    const { host, start, next } = open(slow.sdk)
+    const started = vi.fn()
+    const starting = start().then((sessionId) => {
+      started()
+      return sessionId
+    })
+    await vi.waitFor(() => expect(slow.reached).toHaveBeenCalled())
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(started).not.toHaveBeenCalled()
+    slow.release()
+    host.cancel(await starting)
+    expect(await next('session.ended')).toMatchObject({ reason: 'cancelled' })
+  })
+
+  it.each([
+    ['stops at once', true],
+    ['finishes anyway', false]
+  ])('cancels a session whose message is still on its way, when the send %s', async (_name, obeys) => {
+    const slow = slowSend(obeys)
+    const { host, events, start, next } = open(slow.sdk)
+    const starting = start()
+    const { sessionId } = await next('session.started')
+    await vi.waitFor(() => expect(slow.reached).toHaveBeenCalled())
+    expect(host.cancel(sessionId)).toEqual({ ok: true })
+    if (!obeys) {
+      slow.release()
+    }
+    await starting
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([{ reason: 'cancelled' }])
+    expect(slow.cancel).toHaveBeenCalledTimes(obeys ? 0 : 1)
+    expect(slow.disposed).toHaveBeenCalledOnce()
+  })
+
+  it('fails the start when Cursor refuses the message, and can try again', async () => {
+    const fake = fakeSdk(async function* () {})
+    const refused = Object.assign(new Error('The key is not accepted.'), { name: 'AuthenticationError' })
+    const { host, events, start, next } = open({
+      ...fake.sdk,
+      createAgent: async (options) => ({
+        ...(await fake.sdk.createAgent(options)),
+        send: async () => Promise.reject(refused)
+      })
+    })
+    const error = `The key is not accepted. ${CURSOR_LOGIN_HINT}`
+    await expect(start()).rejects.toThrow(error)
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([{ reason: 'error', error }])
+    expect(fake.disposed).toHaveBeenCalledOnce()
+
+    const { sessionId } = await next('session.started')
+    await expect(host.resume({ sessionId, prompt: 'Again' })).resolves.toMatchObject({ ok: true })
+    expect(await next('session.ended', 1)).toMatchObject({ reason: 'completed' })
+  })
+
+  it('says when a usage limit made Cursor refuse the message', async () => {
+    const fake = fakeSdk(async function* () {})
+    const limited = Object.assign(new Error('Usage limit exceeded'), {
+      name: 'RateLimitError',
+      rateLimit: { reset: 1_800_000_000 }
+    })
+    const { events, start } = open({
+      ...fake.sdk,
+      createAgent: async (options) => ({
+        ...(await fake.sdk.createAgent(options)),
+        send: async () => Promise.reject(limited)
+      })
+    })
+    await expect(start()).rejects.toThrow('Usage limit exceeded')
+    expect(events.filter((event) => event.type === 'session.ended')).toMatchObject([
+      { reason: 'error', usagePause: { resetsAt: 1_800_000_000 } }
+    ])
+  })
 
   it('stops reading an attached image when the session is cancelled', async () => {
     const fake = fakeSdk(async function* () {})
@@ -646,19 +750,28 @@ describe('createCursorAdapter', () => {
       .fn<NonNullable<CursorRun['steer']>>()
       .mockResolvedValueOnce('complete_delivered')
       .mockResolvedValueOnce('revert_to_followup')
+      .mockRejectedValueOnce(Object.assign(new Error('Not on this plan.'), { name: 'FeatureUnavailableError' }))
+      .mockRejectedValueOnce(new Error('The connection closed.'))
     const fake = fakeSdk(({ signal }) => untilAborted(signal), {}, { steer })
     const { host, start, next } = open(fake.sdk)
     const sessionId = await start()
-    await vi.waitFor(async () => {
-      expect(await host.steer(sessionId, 'Cover errors')).toEqual({ ok: true })
-    })
+    expect((await host.describe('cursor')).capabilities).toMatchObject({ steer: true, steerTextOnly: true })
+    // The start is confirmed only once the run can be steered, so this needs no wait.
+    expect(await host.steer(sessionId, 'Cover errors')).toEqual({ ok: true })
     expect(steer).toHaveBeenCalledWith('Cover errors')
     await expect(host.steer(sessionId, 'See this', [{ kind: 'image', path: '/tmp/a.png' }])).resolves.toEqual({
       ok: false,
       error: 'Cursor takes only text while it runs. Send the attachments with a new message.'
     })
     expect(steer).toHaveBeenCalledTimes(1)
-    await expect(host.steer(sessionId, 'Too late')).resolves.toMatchObject({ ok: false })
+    await expect(host.steer(sessionId, 'Too late')).resolves.toEqual({ ok: false, error: expect.any(String) })
+    await expect(host.steer(sessionId, 'Go')).resolves.toEqual({ ok: false, error: 'Not on this plan.' })
+    // The message can have arrived before this.
+    await expect(host.steer(sessionId, 'Go')).resolves.toEqual({
+      ok: false,
+      error: 'The connection closed.',
+      unknown: true
+    })
     host.cancel(sessionId)
     await next('session.ended')
   })

@@ -1,6 +1,6 @@
 import {
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   type KeyboardEvent,
   type MouseEvent,
@@ -15,6 +15,11 @@ import { getFocusable, trapTabKey } from './overlay'
 const JUST_CLOSED_MS = 500
 let closedAt = -Infinity
 
+/** For something else that Escape closed, so a second press does not reach what is behind it. */
+export function noteDialogClosed(): void {
+  closedAt = Date.now()
+}
+
 /** Whether a key press can still be meant for a dialog that is gone. */
 export function dialogJustClosed(): boolean {
   return Date.now() - closedAt < JUST_CLOSED_MS
@@ -28,7 +33,8 @@ export type DialogProps = {
   description?: string
   kind?: DialogKind
   confirmLabel?: string
-  cancelLabel?: string
+  /** Null leaves the button out, for a dialog that only shows something. */
+  cancelLabel?: string | null
   confirmKind?: ButtonKind
   onConfirm?: () => void
   onCancel?: () => void
@@ -60,7 +66,9 @@ export function Dialog({
   const resolvedConfirmLabel = confirmLabel ?? (kind === 'form' ? 'Save' : 'Delete')
   const resolvedConfirmKind = confirmKind ?? (kind === 'form' ? 'primary' : 'danger')
 
-  useEffect(() => {
+  // A layout effect, so a key press cannot come between the dialog on screen and its focus. CommandPalette does the
+  // same: if only one of them did, a closing overlay could take the focus back from the one that takes its place.
+  useLayoutEffect(() => {
     if (!open || inline) {
       return
     }
@@ -75,7 +83,7 @@ export function Dialog({
     ;(focusable[0] ?? root).focus()
 
     return () => {
-      closedAt = Date.now()
+      noteDialogClosed()
       previousFocus.current?.focus()
     }
   }, [open, inline])
@@ -138,9 +146,11 @@ export function Dialog({
         </div>
         {kind === 'form' ? <div className="ui-dialog__body">{children}</div> : null}
         <div className="ui-dialog__footer">
-          <Button kind="secondary" onClick={close}>
-            {cancelLabel}
-          </Button>
+          {cancelLabel === null ? null : (
+            <Button kind="secondary" onClick={close}>
+              {cancelLabel}
+            </Button>
+          )}
           <Button kind={resolvedConfirmKind} onClick={confirm}>
             {resolvedConfirmLabel}
           </Button>

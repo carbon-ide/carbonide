@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 import {
   EMPTY_CAPABILITIES,
@@ -9,7 +9,8 @@ import {
 import type { ChatApi, ChatEvent } from '../../shared/chat'
 import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
 import { shortcutOf, stepEffort } from './modelChoice'
-import { setupRail } from './threads/rail.fixture'
+import { EffortKeyFields } from './ModelPicker'
+import { lines, setupRail } from './threads/rail.fixture'
 
 const ROOT = '/tmp/one'
 
@@ -300,9 +301,9 @@ describe('the model picker', () => {
     expect(listed('Working')).toEqual(
       expect.arrayContaining([expect.stringContaining('Claude · opus'), expect.stringContaining('Claude · haiku')])
     )
-    expect(listed('Active')).toEqual([expect.stringContaining('Codex · gpt')])
+    expect(listed('Done')).toEqual([expect.stringContaining('Codex · gpt')])
     await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
-    expect(screen.getByRole('log')).toHaveTextContent('CompareFrom GPT')
+    expect(lines()).toEqual(['Compare', 'From GPT'])
     // The other models were for that one message.
     expect(await send('Go on')).toMatchObject({ chatId: sent[2]?.chatId, model: 'gpt' })
   })
@@ -320,6 +321,285 @@ describe('the model picker', () => {
     expect(third).toMatchObject({ prompt: 'Add tests', provider: 'codex' })
     expect(third?.chatId).not.toBe(chatId)
     expect(screen.getByRole('log')).toHaveTextContent('Build itAdd tests')
+  })
+
+  const agentOf = (provider: VendorProvider, label: string): ChatEvent['event'] => ({
+    type: 'chat.agent',
+    provider,
+    label,
+    capabilities: { ...EMPTY_CAPABILITIES, steer: true, ...CAPABILITIES[provider] }
+  })
+  const ended = { type: 'session.ended', sessionId: 'a', reason: 'completed' } as const
+
+  it('sends the queue of a thread that the rail does not show, with the model of that thread', async () => {
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
+    fireEvent.click(await screen.findByText('More model options'))
+    await user.click(screen.getByRole('checkbox', { name: 'Codex GPT' }))
+    await send('Compare', 'Send to 2 threads')
+    const [claude = '', codex = ''] = api.send.mock.calls.map(([request]) => request.chatId)
+    await send('Next', 'Queue')
+    expect(api.send).toHaveBeenCalledTimes(2)
+    await user.click(screen.getByRole('button', { name: /^Compare.*Codex · gpt/ }))
+    expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+    emit(claude, ended)
+    expect(api.send).toHaveBeenCalledTimes(3)
+    expect(api.send.mock.lastCall?.[0]).toMatchObject({ chatId: claude, prompt: 'Next', provider: 'claude' })
+    // The thread on screen is still in its first turn.
+    expect(screen.getByRole('log')).not.toHaveTextContent('Next')
+    emit(codex, { ...ended, sessionId: 'b' })
+    expect(api.send).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses a model that the message names, and shows it in the picker', async () => {
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready', codex: 'ready' }))
+    await screen.findByRole('combobox', { name: 'Provider' })
+    await user.type(screen.getByLabelText('Message'), '@gpt')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    const { chatId = '' } = (await send('Hello')) ?? {}
+    expect(api.send).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'codex', model: 'gpt', effort: 'medium' })
+    )
+    expect(await value('Model')).toBe('GPT')
+    emit(chatId, agentOf('codex', 'Codex'))
+    emit(chatId, ended)
+    expect(await send('More')).toMatchObject({ provider: 'codex', model: 'gpt' })
+  })
+
+  describe('a new goal', () => {
+    const LABELS = { claude: 'Claude', codex: 'Codex' }
+    const withGoals = () =>
+      vendors({ claude: 'ready', codex: 'ready' }).map((adapter) => ({
+        ...adapter,
+        capabilities: { ...adapter.capabilities, goals: adapter.provider === 'codex' }
+      }))
+    const agentWithGoals = (provider: 'claude' | 'codex'): ChatEvent['event'] => ({
+      type: 'chat.agent',
+      provider,
+      label: LABELS[provider],
+      capabilities: { ...EMPTY_CAPABILITIES, goals: provider === 'codex' }
+    })
+    const message = (): HTMLElement => screen.getByLabelText('Message')
+
+    it.each([
+      ['claude', 'codex'],
+      ['codex', 'claude']
+    ] as const)('goes by the picked agent after a turn with %s', async (first, second) => {
+      const { api, user, pick, send, emit } = await setup({}, {}, async () => withGoals())
+      await pick('Provider', LABELS[first])
+      const { chatId = '' } = (await send('Work')) ?? {}
+      emit(chatId, agentWithGoals(first))
+      emit(chatId, ended)
+      await pick('Provider', LABELS[second])
+      await user.type(message(), '/go')
+      expect(screen.queryAllByRole('option', { name: /^\/goal/ })).toHaveLength(second === 'codex' ? 1 : 0)
+      await user.type(message(), 'al All tests pass{Enter}')
+      if (second === 'codex') {
+        expect(api.send).toHaveBeenLastCalledWith(
+          expect.objectContaining({ provider: 'codex', goal: 'All tests pass' })
+        )
+      } else {
+        expect(api.send).toHaveBeenCalledOnce()
+        expect(screen.getByText('Claude does not support goals.')).toBeInTheDocument()
+      }
+    })
+
+    it('goes by the agent of a model that the message names', async () => {
+      const { api, user } = await setup({}, {}, async () => withGoals())
+      api.agents.mockResolvedValue(withGoals())
+      expect(await value('Provider')).toBe('Claude')
+      await user.type(message(), '/go')
+      expect(screen.queryByRole('option', { name: /^\/goal/ })).not.toBeInTheDocument()
+      await user.clear(message())
+      await user.type(message(), '@gpt')
+      await user.click(await screen.findByRole('option', { name: /GPT/ }))
+      await user.type(message(), '/go')
+      expect(screen.getByRole('option', { name: /^\/goal/ })).toBeInTheDocument()
+      await user.type(message(), 'al All tests pass{Enter}')
+      expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ provider: 'codex', goal: 'All tests pass' }))
+    })
+
+    it('goes to the running agent while a turn runs, also after another one was picked', async () => {
+      const { api, user, pick, send, emit } = await setup({}, {}, async () => withGoals())
+      await pick('Provider', 'Codex')
+      const { chatId = '' } = (await send('Work')) ?? {}
+      emit(chatId, agentWithGoals('codex'))
+      emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+      await pick('Provider', 'Claude')
+      await user.type(message(), '/goal All tests pass{Enter}')
+      expect(api.control).toHaveBeenCalledWith(
+        expect.objectContaining({ control: { type: 'goal', objective: 'All tests pass' } })
+      )
+    })
+  })
+
+  it('queues a message for a model that was picked during the turn, instead of steering', async () => {
+    const { api, pick, send, emit, user } = await setup({ claude: 'ready' })
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), 'Use tabs{Control>}{Enter}{/Control}')
+    expect(api.steer).toHaveBeenCalledOnce()
+    await pick('Model', 'Opus')
+    await user.type(screen.getByLabelText('Message'), 'Then test{Control>}{Enter}{/Control}')
+    expect(api.steer).toHaveBeenCalledOnce()
+    emit(chatId, ended)
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
+  })
+
+  it.each([
+    ['joins the turn when it names the model of that turn', 'Opus', true],
+    ['waits in the queue when it names another model', 'Haiku', false]
+  ])('sends a message into the running turn with the shortcut, which %s', async (_name, model, joins) => {
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), `@${model.toLowerCase()}`)
+    await user.click(await screen.findByRole('option', { name: new RegExp(model) }))
+    await user.type(screen.getByLabelText('Message'), 'Use tabs{Control>}{Enter}{/Control}')
+    if (joins) {
+      expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'Use tabs' }))
+      expect(screen.queryByRole('region', { name: 'Queued messages' })).not.toBeInTheDocument()
+    } else {
+      expect(api.steer).not.toHaveBeenCalled()
+      expect(screen.getByRole('region', { name: 'Queued messages' })).toHaveTextContent('Use tabs')
+      emit(chatId, ended)
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Use tabs', model: 'haiku' }))
+    }
+  })
+
+  it('stops the turn for a message sent now after another model was picked', async () => {
+    const { api, pick, send, emit, user } = await setup({ claude: 'ready' })
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await pick('Model', 'Opus')
+    await send('Then test', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Then test', model: 'opus' }))
+    )
+    expect(api.stop).toHaveBeenCalledOnce()
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
+  it('gives two messages sent now that each name a model a full turn each', async () => {
+    const { api, user, send, emit } = await setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    for (const model of ['Opus', 'Haiku']) {
+      await user.type(screen.getByLabelText('Message'), `@${model.toLowerCase()}`)
+      await user.click(await screen.findByRole('option', { name: new RegExp(model) }))
+      await send(`Ask ${model}`, 'Queue')
+    }
+    await user.click(screen.getAllByRole('button', { name: 'Send now' })[0] as HTMLElement)
+    await user.click(screen.getAllByRole('button', { name: 'Send now' })[1] as HTMLElement)
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Send now' })).toHaveLength(1))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-2' })
+    expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Ask Opus', model: 'opus' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, ended)
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'Ask Haiku', model: 'haiku' }))
+    )
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
+  it('steers with a message sent now that names the model of the running turn', async () => {
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), '@opus')
+    await user.click(await screen.findByRole('option', { name: /Opus/ }))
+    await send('Use tabs', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(api.steer).toHaveBeenCalledWith(expect.objectContaining({ prompt: 'Use tabs' })))
+    expect(api.stop).not.toHaveBeenCalled()
+  })
+
+  it('stops the turn for a message sent now that names the same model after another effort was picked', async () => {
+    const { api, pick, user, send, emit } = await setup({ claude: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready' }))
+    await pick('Model', 'Opus')
+    await pick('Effort', 'low')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await pick('Effort', 'high')
+    await user.type(screen.getByLabelText('Message'), '@opus')
+    await user.click(await screen.findByRole('option', { name: /Opus/ }))
+    await send('Think hard', 'Queue')
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    expect(api.stop).toHaveBeenCalledOnce()
+    emit(chatId, { ...ended, reason: 'cancelled' })
+    await waitFor(() =>
+      expect(api.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({ prompt: 'Think hard', model: 'opus', effort: 'high' })
+      )
+    )
+    expect(api.steer).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['joins the turn', false],
+    ['starts after the turn refused it', true]
+  ])('does not stop the turn for a recalled model of another vendor, and says so once when the message %s', async (_name, refuse) => {
+    const { api, user, send, emit } = await setup({ claude: 'ready', codex: 'ready' })
+    api.agents.mockResolvedValue(vendors({ claude: 'ready', codex: 'ready' }))
+    await screen.findByRole('combobox', { name: 'Provider' })
+    await user.type(screen.getByLabelText('Message'), '@gpt')
+    await user.click(await screen.findByRole('option', { name: /GPT/ }))
+    const first = await send('First')
+    expect(first).toMatchObject({ provider: 'codex', model: 'gpt' })
+    emit(first?.chatId ?? '', ended)
+    await user.type(screen.getByLabelText('Message'), '/clear{Enter}')
+
+    const second = await send('Work')
+    const chatId = second?.chatId ?? ''
+    expect(second).toMatchObject({ provider: 'claude' })
+    emit(chatId, agentOf('claude', 'Claude'))
+    emit(chatId, { type: 'chat.turn', turnId: 'turn-1' })
+    await user.type(screen.getByLabelText('Message'), '{ArrowUp}{ArrowUp}')
+    expect(screen.getByLabelText('Message')).toHaveValue('First')
+    await user.click(screen.getByRole('button', { name: 'Queue' }))
+    if (refuse) {
+      api.steer.mockResolvedValueOnce({ ok: false, error: 'The agent is busy.' })
+    }
+    await user.click(screen.getByRole('button', { name: 'Send now' }))
+    await waitFor(() => expect(api.steer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ prompt: 'First' })))
+    if (refuse) {
+      await screen.findByText('The agent is busy. The message is sent next.')
+      emit(chatId, ended)
+      await waitFor(() => expect(api.send).toHaveBeenLastCalledWith(expect.objectContaining({ prompt: 'First' })))
+    }
+    expect(screen.getAllByText('GPT was not used, because this chat works with Claude.')).toHaveLength(1)
+    // Only /clear stopped a chat, the one before.
+    expect(api.stop).not.toHaveBeenCalledWith(chatId)
+  })
+
+  it('keeps the model in a fork, and goes back to the default after /clear', async () => {
+    const { pick, send, emit, user } = await setup({ claude: 'ready' }, { projectChoices: { [ROOT]: { provider: 'claude' } } })
+    await pick('Model', 'Haiku')
+    const { chatId = '' } = (await send('Work')) ?? {}
+    emit(chatId, ended)
+    await user.type(screen.getByLabelText('Message'), '/fork{Enter}')
+    expect(await value('Model')).toBe('Haiku')
+    await user.type(screen.getByLabelText('Message'), '/clear{Enter}')
+    expect(await value('Model')).toBe('Set in Claude')
   })
 
   it('offers the permission modes of the picked provider, and falls back when it lacks the chosen one', async () => {
@@ -340,6 +620,31 @@ describe('the model picker', () => {
     expect(screen.getByRole('option', { name: 'Auto' })).toBeInTheDocument()
     await user.click(screen.getByRole('option', { name: 'Supervised' }))
     expect(await send('Second')).toMatchObject({ provider: 'codex', permissionMode: 'supervised' })
+  })
+
+  it('warns about Auto with Cursor for the model that the message names, not for the picked one', async () => {
+    const listed = vendors({ claude: 'ready', cursor: 'ready' }).map((adapter) => ({
+      ...adapter,
+      capabilities: { ...adapter.capabilities, permissionModes: ['supervised' as const, 'auto' as const] }
+    }))
+    const { api, user, pick, send } = await setup({}, {}, async () => listed)
+    api.agents.mockResolvedValue(listed)
+    const caution = /Auto can run everything without review/
+    const name = async (query: string, option: RegExp): Promise<void> => {
+      await user.type(screen.getByLabelText('Message'), query)
+      await user.click(await screen.findByRole('option', { name: option }))
+    }
+    await pick('Permissions for Claude', 'Auto')
+    expect(screen.queryByText(caution)).not.toBeInTheDocument()
+    await name('@composer', /Composer/)
+    expect(screen.getByText(caution)).toBeInTheDocument()
+
+    await pick('Provider', 'Cursor')
+    await name('@opus', /Opus/)
+    expect(screen.queryByText(caution)).not.toBeInTheDocument()
+    await name('@composer', /Composer/)
+    expect(screen.getByText(caution)).toBeInTheDocument()
+    expect(await send('Go')).toMatchObject({ provider: 'cursor', permissionMode: 'auto' })
   })
 
   it('keeps the mode, requests and citations of each thread apart, and announces the others', async () => {
@@ -441,6 +746,7 @@ describe('the model picker', () => {
     await pick('Model', 'Opus')
     expect(await screen.findByText('5 hours: 42% used')).toBeInTheDocument()
     expect(api.limits).toHaveBeenLastCalledWith({ provider: 'claude', model: 'opus' })
+    expect(screen.getByText('Plan 42% used')).toHaveAttribute('title', '5 hours: 42% used')
     const { chatId = '' } = (await send('Work')) ?? {}
     const asked = api.limits.mock.calls.length
     emit(chatId, { type: 'session.ended', sessionId: 'a', reason: 'completed' })
@@ -483,6 +789,12 @@ describe('the model picker', () => {
   })
 })
 
+it('says that the window took a shortcut that was saved earlier', () => {
+  const preferences = { ...DEFAULT_CHAT_PREFERENCES, effortKeys: { increase: 'Ctrl+J', decrease: 'Ctrl+Shift+J' } }
+  render(<EffortKeyFields preferences={preferences} savePreferences={() => undefined} />)
+  expect(screen.getByText(/^Carbonide now uses/)).toHaveTextContent('Carbonide now uses Ctrl+J for something else.')
+})
+
 describe('stepEffort and shortcutOf', () => {
   it('stop at the ends, and take only combinations with a modifier', () => {
     const model = { id: 'm', label: 'M', efforts: ['low', 'high'] }
@@ -499,6 +811,11 @@ describe('stepEffort and shortcutOf', () => {
     expect(shortcutOf({ ...none, key: 'Control', ctrlKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'v', metaKey: true })).toBeNull()
     expect(shortcutOf({ ...none, key: 'e', altKey: true })).toBe('Alt+E')
+    for (const key of ['b', 'j', 'n', 'o', ',']) {
+      expect(shortcutOf({ ...none, key, ctrlKey: true })).toBeNull()
+    }
+    expect(shortcutOf({ ...none, key: 'B', ctrlKey: true, shiftKey: true })).toBeNull()
+    expect(shortcutOf({ ...none, key: 'J', ctrlKey: true, shiftKey: true })).toBe('Ctrl+Shift+J')
     // These move through the turns of a thread.
     expect(shortcutOf({ ...none, key: 'ArrowUp', altKey: true })).toBeNull()
   })

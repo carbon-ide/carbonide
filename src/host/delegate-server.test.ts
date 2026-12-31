@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { mcpHeadersStayPrivate } from '../shared/adapters'
-import { createDelegateServer, type DelegateServer, type DelegateTools } from './delegate-server'
+import { parseThemeFile, THEME_COLORS } from '../shared/themes'
+import { createDelegateServer, type DelegateServer, type DelegateTools, type OfferedTools } from './delegate-server'
 
 const servers: DelegateServer[] = []
 
@@ -8,15 +9,16 @@ afterEach(() => {
   servers.splice(0).forEach((server) => server.close())
 })
 
-async function setup() {
+async function setup(offered: OfferedTools = { delegates: true, visuals: false }) {
   const tools = {
     delegate: vi.fn<DelegateTools['delegate']>(async () => ({ text: 'Done' })),
-    wait: vi.fn<DelegateTools['wait']>(async () => ({ text: 'No such task', isError: true }))
+    wait: vi.fn<DelegateTools['wait']>(async () => ({ text: 'No such task', isError: true })),
+    show: vi.fn<DelegateTools['show']>(() => ({ text: 'Shown' }))
   }
   const server = createDelegateServer(tools)
   servers.push(server)
   const entry = async (chatId: string) => {
-    const found = (await server.serversFor(chatId)).carbonide
+    const found = (await server.serversFor(chatId, offered)).carbonide
     if (found?.type !== 'http') {
       throw new Error('No HTTP server.')
     }
@@ -67,6 +69,47 @@ describe('createDelegateServer', () => {
     })
     expect(tools.wait).toHaveBeenCalledExactlyOnceWith('a', 't')
     await expect(rpc('a', 'tools/call', { name: 'other' })).resolves.toMatchObject({ error: { code: -32602 } })
+  })
+
+  it('offers a chat only its own tools', async () => {
+    const { tools, rpc } = await setup({ delegates: false, visuals: true })
+    await expect(rpc('a', 'tools/list')).resolves.toMatchObject({ result: { tools: [{ name: 'show_visual' }] } })
+    const call = (name: string, args: object) => rpc('a', 'tools/call', { name, arguments: args })
+    await expect(call('show_visual', { html: '<p>Hi</p>', title: 'Chart' })).resolves.toMatchObject({
+      result: { content: [{ text: 'Shown' }] }
+    })
+    expect(tools.show).toHaveBeenCalledExactlyOnceWith('a', { html: '<p>Hi</p>', title: 'Chart' })
+    await expect(call('show_visual', {})).resolves.toMatchObject({ result: { isError: true } })
+    await expect(call('delegate_task', { prompt: 'x' })).resolves.toMatchObject({ error: { code: -32602 } })
+    expect(tools.delegate).not.toHaveBeenCalled()
+
+    const delegating = await setup()
+    await expect(
+      delegating.rpc('a', 'tools/call', { name: 'show_visual', arguments: { html: 'x' } })
+    ).resolves.toMatchObject({ error: { code: -32602 } })
+    expect(delegating.tools.show).not.toHaveBeenCalled()
+  })
+
+  it('tells an agent the themes folder and a format that Carbonide reads', async () => {
+    const { rpc } = await setup({ delegates: false, visuals: false, themesFolder: '/data/themes' })
+    await expect(rpc('a', 'tools/list')).resolves.toMatchObject({
+      result: { tools: [{ name: 'theme_format', annotations: { readOnlyHint: true } }] }
+    })
+    const { result } = (await rpc('a', 'tools/call', { name: 'theme_format' })) as {
+      result: { content: [{ text: string }]; isError: boolean }
+    }
+    const { text } = result.content[0]
+    expect(result.isError).toBe(false)
+    expect(text).toContain('/data/themes')
+    expect(text).toContain('- on button: button.text')
+    const example = parseThemeFile(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1), 'example.json')
+    expect(example).toMatchObject({ ok: true, notes: [], theme: { type: 'dark', extends: 'carbonide-dark' } })
+    expect(example.ok && Object.keys(example.theme.colors).sort()).toEqual([...THEME_COLORS].sort())
+
+    const other = await setup()
+    await expect(other.rpc('a', 'tools/call', { name: 'theme_format' })).resolves.toMatchObject({
+      error: { code: -32602 }
+    })
   })
 
   it('is only for this computer and for a known token', async () => {

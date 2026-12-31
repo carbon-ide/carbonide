@@ -442,7 +442,7 @@ exec '${real}' "$@"
   }
 
   const LINK_LOOKUP = '*ls-files*AGENTS.md*'
-  const IGNORED_LOOKUP = '*check-ignore*--stdin*'
+  const IGNORED_LOOKUP = '*"ls-files --stage -z"'
 
   function startHost(): { recorder: ReturnType<typeof createRecorder>; ask: ReturnType<typeof askThroughPort> } {
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-host-runs-'))
@@ -1059,6 +1059,64 @@ describe('host graph loads', () => {
 
     expect(recorder.snapshots).toHaveLength(0)
     expect(recorder.responses.at(-1)).toEqual({ id: 'graph', type: 'graph.state', snapshot: null })
+  })
+
+  it.each(['before', 'after'])('says which branch is checked out, with a git init %s the project opens', async (when) => {
+    const root = writeNextApp('one')
+    const git = (...args: string[]): unknown => execFileSync('git', args, { cwd: root, stdio: 'ignore' })
+    if (when === 'before') {
+      git('init', '-b', 'main')
+    }
+    const host = createHostRuntime({ watch: () => silentWatch(), gitFolderRetryMs: 20 })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const branch = async (): Promise<unknown> => {
+      await host.handleRequest({ id: 'project', type: 'project.get' })
+      const state = recorder.responses.at(-1)
+      return state?.type === 'project.state' ? state.branch : undefined
+    }
+    expect(await branch()).toBeNull()
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    if (when === 'after') {
+      expect(await branch()).toBeNull()
+      // Long enough for git to answer that there is no repository.
+      await new Promise((resolve) => setTimeout(resolve, 300))
+      expect(await branch()).toBeNull()
+      git('init', '-b', 'main')
+    }
+    await vi.waitFor(async () => expect(await branch()).toBe('main'), { timeout: 5000 })
+    git('checkout', '-b', 'feat/shell')
+    expect(await branch()).toBe('feat/shell')
+  })
+
+  it.each([
+    ['while it is open', 20],
+    ['and it is opened again', 60_000]
+  ])('finds a repository that is created for a project inside another one, %s', async (when, gitFolderRetryMs) => {
+    const outer = writeNextApp('outer')
+    const root = join(outer, 'web')
+    renameSync(writeNextApp('inner'), root)
+    const init = (cwd: string, branch: string): unknown =>
+      execFileSync('git', ['init', '-b', branch], { cwd, stdio: 'ignore' })
+    init(outer, 'outer')
+    const host = createHostRuntime({ watch: () => silentWatch(), gitFolderRetryMs })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const branch = async (): Promise<unknown> => {
+      await host.handleRequest({ id: 'project', type: 'project.get' })
+      const state = recorder.responses.at(-1)
+      return state?.type === 'project.state' ? state.branch : undefined
+    }
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await vi.waitFor(async () => expect(await branch()).toBe('outer'), { timeout: 5000 })
+    init(root, 'inner')
+    if (when !== 'while it is open') {
+      await host.handleRequest({ id: 'close', type: 'project.close' })
+      await host.handleRequest({ id: 'again', type: 'project.open', path: root })
+    }
+    await vi.waitFor(async () => expect(await branch()).toBe('inner'), { timeout: 5000 })
   })
 
   it('rejects an open that does not finish compiling in time', async () => {
@@ -2535,12 +2593,17 @@ describe('agent run isolation', () => {
         }),
         stop: () => ({ ok: false, error: 'unused' }),
         resume: () => ({ ok: false, error: 'unused', finished: true }),
-        unchanged: () => false,
+        clear: () => false,
+        renew: () => null,
+        isCleared: () => false,
         list: () => [],
         unreadable: () => [],
         relation: () => 'own',
         folder: () => null,
         foldersOf: () => [],
+        workspace: () => null,
+        unfinishedRestore: () => null,
+        refreshReview: () => undefined,
         blocksAgents: () => null,
         accept: () => {
           throw new Error('The isolated edits could not be applied.')
@@ -2768,7 +2831,9 @@ describe('a live session in the folder of a run', () => {
     const work = (id: string) =>
       respond({ id, type: 'adapter.start', provider: 'fake', cwd, prompt: 'Work', permissionMode: 'auto' })
     const ended = (): number => recorder.adapterEvents.filter((event) => event.type === 'session.ended').length
-    return { root, runId, cwd, runsDir, respond, work, ended }
+    /** How often the host sent the list of runs. */
+    const published = (): number => recorder.runUpdates.length
+    return { root, runId, cwd, runsDir, respond, work, ended, published }
   }
 
   it.each([false, true])('cannot start while the Accept of its run is not finished (git: %s)', async (git) => {
@@ -2912,6 +2977,30 @@ describe('a live session in the folder of a run', () => {
     expect(readFileSync(join(cwd, 'late.txt'), 'utf8')).toBe('late\n')
   })
 
+  it('keeps a change to review while its project is closed, and accepts it once the project is open again', async () => {
+    const { root, cwd, runId, respond, published } = await startLiveRun(false, true)
+    writeFileSync(join(cwd, 'reviewed.txt'), 'reviewed\n')
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    const before = published()
+    await respond({ id: 'close', type: 'project.close' })
+    expect(await respond({ id: 'project', type: 'project.get' })).toMatchObject({ root: null })
+    // The start screen shows the runs of every project, so it gets the list again.
+    expect(published()).toBe(before + 1)
+    const review = { id: runId, status: 'review', changed: ['reviewed.txt'] }
+    expect(await respond({ id: 'closed-list', type: 'agent-run.list' })).toMatchObject({ runs: [review] })
+    expect(existsSync(join(root, 'reviewed.txt'))).toBe(false)
+
+    await respond({ id: 'reopen', type: 'project.open', path: root })
+    expect(await respond({ id: 'open-list', type: 'agent-run.list' })).toMatchObject({
+      runs: [{ ...review, projectRoot: root }]
+    })
+    expect(await respond({ id: 'accept', type: 'agent-run.accept', runId })).toMatchObject({
+      type: 'agent-run.accepted',
+      changed: ['reviewed.txt']
+    })
+    expect(readFileSync(join(root, 'reviewed.txt'), 'utf8')).toBe('reviewed\n')
+  })
+
   it.each(['close', 'switch'])('does not keep the user in the project on a %s when it never ends', async (kind) => {
     const { runId, respond, work } = await startLiveRun(true)
     await work('session')
@@ -2995,8 +3084,28 @@ describe('a live session in the folder of a run', () => {
     })
   })
 
+  it('leaves nothing in a repository that was moved and opened again before the run was discarded', async () => {
+    const { root, cwd, runId, respond } = await startLiveRun(false, true)
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
+    // A Stop after the move would already connect the run to the moved repository.
+    await respond({ id: 'stop', type: 'agent-run.stop', runId })
+    await respond({ id: 'close', type: 'project.close' })
+    const moved = `${root}-moved`
+    renameSync(root, moved)
+    const git = (...args: string[]): string => execFileSync('git', args, { cwd: moved, encoding: 'utf8' })
+    git('update-ref', `refs/carbonide/checkpoints/${runId}/first`, 'HEAD')
+    await respond({ id: 'reopen', type: 'project.open', path: moved })
+    expect(git('worktree', 'list', '--porcelain')).toContain(runId)
+    expect(await respond({ id: 'discard', type: 'agent-run.discard', runId })).toMatchObject({
+      type: 'agent-run.discarded'
+    })
+    expect(git('for-each-ref', 'refs/carbonide')).toBe('')
+    expect(git('worktree', 'list', '--porcelain')).not.toContain(runId)
+  })
+
   it('stops and discards a run whose project folder is gone while another project is open', async () => {
     const { root, cwd, runId, respond } = await startLiveRun()
+    writeFileSync(join(cwd, 'new.txt'), 'new\n')
     await respond({ id: 'switch', type: 'project.open', path: writeNextApp('next') })
     rmSync(root, { recursive: true })
     expect(await respond({ id: 'stop', type: 'agent-run.stop', runId })).toMatchObject({

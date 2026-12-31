@@ -34,7 +34,7 @@ export type CodexConnection = {
    * `onResult` runs before any later message is handled. Code after an await runs only once every message
    * that arrived together with the reply has been handled.
    */
-  request: <Result>(method: string, params?: unknown, onResult?: () => void) => Promise<Result>
+  request: <Result>(method: string, params?: unknown, onResult?: (result: Result) => void) => Promise<Result>
   respond: (id: RpcId, result: unknown) => void
   refuse: (id: RpcId, message: string) => void
   close: () => void
@@ -61,6 +61,9 @@ export class CodexRpcError extends Error {
     return this.code === METHOD_NOT_FOUND
   }
 }
+
+/** The request went out, but no answer came. Codex may have acted on it. */
+export class CodexNoAnswerError extends Error {}
 
 type RpcMessage = {
   id?: RpcId
@@ -147,7 +150,7 @@ export async function connectCodex(
     }
     closed = true
     options.signal?.removeEventListener('abort', close)
-    rejectPending(new Error('Codex was stopped.'))
+    rejectPending(new CodexNoAnswerError('Codex was stopped.'))
     // The app-server exits when its input ends. The signals are for one that does not.
     void agent.remember().then(() => child.stdin?.end())
     const timers = [
@@ -216,7 +219,11 @@ export async function connectCodex(
     }
   }
 
-  function request<Result>(method: string, params: unknown = {}, onResult?: () => void): Promise<Result> {
+  function request<Result>(
+    method: string,
+    params: unknown = {},
+    onResult?: (result: Result) => void
+  ): Promise<Result> {
     return new Promise<Result>((resolve, reject) => {
       if (closed) {
         reject(new Error('Codex is not running.'))
@@ -226,12 +233,12 @@ export async function connectCodex(
       nextId += 1
       const timer = setTimeout(() => {
         pending.delete(id)
-        reject(new Error(`Codex did not answer ${method} in time.`))
+        reject(new CodexNoAnswerError(`Codex did not answer ${method} in time.`))
       }, REQUEST_TIMEOUT_MS)
       pending.set(id, {
         resolve: (result) => {
           clearTimeout(timer)
-          onResult?.()
+          onResult?.(result as Result)
           resolve(result as Result)
         },
         reject: (error) => {
@@ -273,7 +280,7 @@ export async function connectCodex(
         : new Error('Codex could not be started.')
     )
   })
-  child.on('close', () => exited(new Error('Codex stopped before it answered.')))
+  child.on('close', () => exited(new CodexNoAnswerError('Codex stopped before it answered.')))
   options.signal?.addEventListener('abort', close, { once: true })
 
   try {

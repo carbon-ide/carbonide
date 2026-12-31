@@ -65,8 +65,25 @@ describe('adapter shared types', () => {
     expect(isAdapterEvent({ type: 'text', sessionId: 's1' })).toBe(false)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'A file was skipped.' })).toBe(true)
     expect(isAdapterEvent({ type: 'warning', sessionId: 's1' })).toBe(false)
-    expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'Not sent.', unsent: 'Use pnpm' })).toBe(true)
-    expect(isAdapterEvent({ type: 'warning', sessionId: 's1', message: 'Not sent.', unsent: 1 })).toBe(false)
+    const unsent = { type: 'warning', sessionId: 's1', message: 'Not sent.', unsent: 'Use pnpm', messageId: 'p1' }
+    expect(isAdapterEvent(unsent)).toBe(true)
+    expect(isAdapterEvent({ ...unsent, unsent: 1 })).toBe(false)
+    expect(isAdapterEvent({ ...unsent, messageId: '' })).toBe(false)
+    const unknown = { type: 'warning', sessionId: 's1', message: 'Not known.', messageId: 'p1', unknown: true }
+    expect(isAdapterEvent(unknown)).toBe(true)
+    expect(isAdapterEvent({ ...unknown, messageId: undefined })).toBe(false)
+    const permission = { type: 'permission', sessionId: 's1', requestId: 'r', tool: 'Bash', detail: 'ls' }
+    expect(isAdapterEvent(permission)).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'ls', rest: '' } })).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: '', rest: '' } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'ls' } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', cut: true } })).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', cut: 'no' } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', grant: '/lib' } })).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'edit', text: 'a', rest: '', grant: {} } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'a', rest: '', folder: '/w' } })).toBe(true)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'command', text: 'a', rest: '', folder: {} } })).toBe(false)
+    expect(isAdapterEvent({ ...permission, subject: { kind: 'other', text: 'ls', rest: '' } })).toBe(false)
   })
 
   it('checks the optional parts of a start request', () => {

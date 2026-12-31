@@ -2,9 +2,19 @@ import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { VENDOR_PROVIDERS, type AdapterMcpServers } from '../shared/adapters'
+import { OWN_MCP_SERVER as SERVER_NAME } from '../shared/mcp'
+import {
+  BUILT_IN_THEMES,
+  CARBONIDE_DARK,
+  colorVariable,
+  READABLE_CONTRAST,
+  TEXT_PAIRS,
+  THEME_COLORS,
+  writeThemeFile,
+  type ThemeColor
+} from '../shared/themes'
+import type { VisualInput } from './visuals'
 
-/** The name that the agents know the tools of Carbonide by. */
-const SERVER_NAME = 'carbonide'
 const PROTOCOL_VERSION = '2025-06-18'
 const MAX_BODY_BYTES = 1_000_000
 
@@ -15,11 +25,15 @@ export type ToolReply = { text: string; isError?: true }
 export type DelegateTools = {
   delegate: (chatId: string, input: DelegateInput) => Promise<ToolReply>
   wait: (chatId: string, taskId: string) => Promise<ToolReply>
+  show: (chatId: string, input: VisualInput) => ToolReply
 }
+
+/** What the agent of a chat may use. */
+export type OfferedTools = { delegates: boolean; visuals: boolean; themesFolder?: string }
 
 export type DelegateServer = {
   /** The server for the sessions of one chat. It is the same each time, because a session keeps it when it resumes. */
-  serversFor: (chatId: string) => Promise<AdapterMcpServers>
+  serversFor: (chatId: string, offered: OfferedTools) => Promise<AdapterMcpServers>
   /** The sessions of the chat can no longer call the tools. */
   forget: (chatId: string) => void
   close: () => void
@@ -68,6 +82,58 @@ const TOOLS = [
   }
 ]
 
+const VISUAL_TOOL = {
+  name: 'show_visual',
+  title: 'Show a visual',
+  description:
+    'Shows an HTML page in the conversation, such as a chart, a diagram, a table, or a small interactive demo. ' +
+    'Use it when seeing something helps the user more than text. ' +
+    'The page runs in a sandbox without any network, so put all styles and scripts in the HTML itself. ' +
+    'An image in your working folder can be named by its path, and Carbonide puts it into the page. ' +
+    `Use the CSS variables ${THEME_COLORS.map(colorVariable).join(', ')}, and --font-ui, so the page fits the theme of the app. ` +
+    'The page stands on --color-panel-background. Use --color-string for success and --color-needs-you for warnings.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      html: text('The page, or only the content of its body.'),
+      title: text('A few words that name the visual.'),
+      text: text('What the visual says, in words. The user can search for it. Without it, the text of the page is used.')
+    },
+    required: ['html']
+  },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}
+
+const THEME_TOOL = {
+  name: 'theme_format',
+  title: 'Read the theme format',
+  description:
+    'Tells how to write a color theme for Carbonide, the app that this conversation is in: the folder, the file format and the names of the colors. ' +
+    'Call it when the user asks for a theme of the app or for a change to one. It changes nothing. You write the file yourself.',
+  inputSchema: { type: 'object', properties: {} },
+  annotations: { readOnlyHint: true, openWorldHint: false }
+}
+
+/** Everything an agent needs to write a theme file with its own tools, so the permission rules of the chat count. */
+function themeFormat(folder: string): string {
+  const { id: base, type, colors } = CARBONIDE_DARK
+  const backs = [...new Set(TEXT_PAIRS.map(([, back]) => back))]
+  const frontsOn = (back: ThemeColor): string =>
+    TEXT_PAIRS.flatMap(([front, on]) => (on === back ? [front] : [])).join(', ')
+  return [
+    `A theme is one JSON file in this folder: ${folder}`,
+    'Its name is the id of the theme, such as kelp.json. Write a new file with your own file tools, also when the folder is outside of the project. Do not replace a file that the user did not name.',
+    `The ids ${BUILT_IN_THEMES.map(({ id }) => id).join(', ')} are built in. They cannot be changed, but a theme can extend them.`,
+    'This example has every color, with the values of Carbonide Dark:',
+    writeThemeFile({ name: 'My theme', type, extends: base, colors }).trim(),
+    '"type" is "light" or "dark". A color that is left out comes from the theme in "extends". Colors are only #rgb or #rrggbb, without comments in the file. Unknown names are ignored.',
+    '"button", "danger", "needsYou" and "string" are also backgrounds of buttons and badges. "added" and "removed" are the backgrounds of changed lines.',
+    `Text needs a contrast of at least ${READABLE_CONTRAST} to 1 on its background. Check these pairs before you finish:`,
+    backs.map((back) => `- on ${back}: ${frontsOn(back)}`).join('\n'),
+    'Carbonide sees the file at once and lists it in the settings, under Appearance. Tell the user to choose it there. To change a theme, change only its values and keep the rest of the file.'
+  ].join('\n\n')
+}
+
 type Rpc = { id?: unknown; method?: unknown; params?: Record<string, unknown> }
 
 class RpcError extends Error {
@@ -103,19 +169,30 @@ function reply(response: ServerResponse, status: number, body?: unknown): void {
 }
 
 /**
- * Offers the delegate tools to the agents as an MCP server on this computer. Each chat has a token of its own, so a
+ * Offers the tools of Carbonide to the agents as an MCP server on this computer. Each chat has a token of its own, so a
  * call always belongs to the chat that makes it, and no other program can start work.
  */
 export function createDelegateServer(tools: DelegateTools): DelegateServer {
   const chats = new Map<string, string>()
   const tokens = new Map<string, string>()
+  const offers = new Map<string, OfferedTools>()
   let listening: Promise<{ server: Server; url: string }> | null = null
   let closed = false
 
   async function callTool(chatId: string, params: Record<string, unknown>): Promise<unknown> {
     const input = (params.arguments ?? {}) as Record<string, unknown>
+    const { delegates, visuals, themesFolder } = offers.get(chatId) ?? { delegates: false, visuals: false }
     let result: ToolReply
-    if (params.name === 'delegate_task') {
+    if (visuals && params.name === VISUAL_TOOL.name) {
+      const html = optionalText(input.html)
+      result = html
+        ? tools.show(chatId, { html, title: optionalText(input.title), text: optionalText(input.text) })
+        : { text: 'The visual needs HTML.', isError: true }
+    } else if (themesFolder && params.name === THEME_TOOL.name) {
+      result = { text: themeFormat(themesFolder) }
+    } else if (!delegates) {
+      throw new RpcError(-32602, 'Unknown tool.')
+    } else if (params.name === 'delegate_task') {
       const prompt = optionalText(input.prompt)
       const [title, provider, model] = [input.title, input.provider, input.model].map(optionalText)
       result = prompt
@@ -142,7 +219,14 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
       return {}
     }
     if (method === 'tools/list') {
-      return { tools: TOOLS }
+      const offered = offers.get(chatId)
+      return {
+        tools: [
+          ...(offered?.delegates ? TOOLS : []),
+          ...(offered?.visuals ? [VISUAL_TOOL] : []),
+          ...(offered?.themesFolder ? [THEME_TOOL] : [])
+        ]
+      }
     }
     if (method === 'tools/call') {
       return callTool(chatId, params)
@@ -205,10 +289,11 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
   }
 
   return {
-    serversFor: async (chatId) => {
+    serversFor: async (chatId, offered) => {
       if (closed) {
         throw new Error('The host is about to exit.')
       }
+      offers.set(chatId, offered)
       listening ??= listen()
       const { url } = await listening.catch((error: unknown) => {
         // The next turn tries again.
@@ -223,6 +308,7 @@ export function createDelegateServer(tools: DelegateTools): DelegateServer {
     forget: (chatId) => {
       chats.delete(tokens.get(chatId) ?? '')
       tokens.delete(chatId)
+      offers.delete(chatId)
     },
     close: () => {
       closed = true

@@ -256,6 +256,13 @@ export async function gitHead(root: string): Promise<string | null> {
   return results.map(({ output }) => output.toString('utf8').trim()).join(' ')
 }
 
+/** The branch that is checked out, without starting git. Null for a detached HEAD, or when git keeps it elsewhere. */
+export function checkedOutBranch(gitDir: string): string | null {
+  const branch = /^ref: refs\/heads\/(\S+)/.exec(readText(join(gitDir, 'HEAD')))?.[1]
+  // With the reftable format this file only holds a name that git does not allow.
+  return branch && branch !== '.invalid' ? branch : null
+}
+
 /**
  * Changes when HEAD moves for any reason. It can also change when HEAD stays, such as after a stash,
  * a hard reset or, with the reftable format, a fetch. `gitHead` tells whether it really moved.
@@ -302,10 +309,184 @@ export async function gitIgnoresBriefs(root: string): Promise<boolean> {
   return code === 0
 }
 
-/** The paths that git rules ignore. A file that is committed anyway is not ignored. */
-export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<string[]> {
-  const { code, output } = await runGit(root, ['check-ignore', '-z', '--stdin'], paths.map((path) => `${path}\0`).join(''))
-  return code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+/** `failed` means that git did not answer for every path, so more of them can be ignored. */
+export type IgnoredPaths = { ignored: string[]; failed: boolean }
+
+/**
+ * The paths that git rules ignore. A file that is committed anyway is not ignored. A file in a submodule follows the
+ * rules of that submodule. Paths below a link are never named, because git does not look there.
+ */
+export async function gitIgnoredPaths(root: string, paths: readonly string[]): Promise<IgnoredPaths> {
+  if (paths.length === 0) {
+    return { ignored: [], failed: false }
+  }
+  // Without the index, git does not know submodules. One path below a link makes it refuse the whole list.
+  const submodules = await submodulePaths(root)
+  if (!submodules) {
+    return { ignored: [], failed: true }
+  }
+  const own: string[] = []
+  const inside = new Map<string, string[]>()
+  const links = new Map<string, boolean>()
+  for (const path of paths) {
+    if (isBelowLink(root, path, links)) {
+      continue
+    }
+    const submodule = submodules.find((folder) => path.startsWith(`${folder}/`))
+    if (submodule === undefined) {
+      own.push(path)
+      continue
+    }
+    const files = inside.get(submodule) ?? []
+    files.push(path.slice(submodule.length + 1))
+    inside.set(submodule, files)
+  }
+  // With the index, git compares every path with every entry of it, which is slow in a large repository. So only the few
+  // paths that match a rule are asked about again that way, to leave out the ones that are committed. A sparse checkout
+  // can have a `.gitignore` only in the index, so there the first question needs it too. In cone mode, the ones that count
+  // are on disk.
+  const needIndex = await rulesNeedIndex(root)
+  if (needIndex === null) {
+    return { ignored: [], failed: true }
+  }
+  const matching = await checkIgnore(root, own, needIndex ? [] : ['--no-index'])
+  const result = matching.failed ? matching : await checkIgnore(root, matching.ignored)
+  for (const [submodule, files] of inside) {
+    const checkout = join(root, submodule)
+    // Without a `.git` of its own, this repository would answer again.
+    if (!existsSync(join(checkout, '.git'))) {
+      continue
+    }
+    const nested = await gitIgnoredPaths(checkout, files)
+    result.ignored.push(...nested.ignored.map((path) => `${submodule}/${path}`))
+    result.failed ||= nested.failed
+  }
+  return result
+}
+
+/** `failed` means that git did not answer for every folder, so more of the paths can be nested. */
+export type NestedPaths = { nested: string[]; failed: boolean }
+
+/**
+ * The paths in other git repositories inside this one or its submodules that are not submodules themselves, such as a
+ * cloned library. Git never lists their files, so a worktree does not get them.
+ */
+export async function gitNestedPaths(root: string, paths: readonly string[]): Promise<NestedPaths> {
+  const folders = new Set<string>()
+  for (const path of paths) {
+    for (let folder = dirname(path); folder !== '.' && !folders.has(folder); folder = dirname(folder)) {
+      folders.add(folder)
+    }
+  }
+  const checkouts = [...folders].filter((folder) => existsSync(join(root, folder, '.git')))
+  if (checkouts.length === 0) {
+    return { nested: [], failed: false }
+  }
+  // A folder with a `.git` can also be a submodule, or have files that this repository tracks. Git names only the other
+  // ones as a whole, with a slash at the end.
+  const { code, output } = await runGit(root, ['ls-files', '--others', '--exclude-standard', '-z'])
+  if (code !== 0) {
+    return { nested: [], failed: true }
+  }
+  const others = output.toString('utf8').split('\0').filter((entry) => entry.endsWith('/'))
+  const nested = paths.filter((path) => others.some((folder) => path.startsWith(folder)))
+  // Git does not look inside submodules here, so each one is asked itself.
+  const submodules = await submodulePaths(root)
+  if (!submodules) {
+    return { nested, failed: true }
+  }
+  const result: NestedPaths = { nested, failed: false }
+  for (const submodule of submodules.filter((folder) => checkouts.includes(folder))) {
+    const prefix = `${submodule}/`
+    const files = paths.filter((path) => path.startsWith(prefix)).map((path) => path.slice(prefix.length))
+    const inside = await gitNestedPaths(join(root, submodule), files)
+    result.nested.push(...inside.nested.map((path) => `${prefix}${path}`))
+    result.failed ||= inside.failed
+  }
+  return result
+}
+
+/** Whether a `.gitignore` that counts here can be missing on disk. Null when git could not tell. */
+async function rulesNeedIndex(root: string): Promise<boolean | null> {
+  const sparse = await isSet(root, 'core.sparseCheckout')
+  if (!sparse) {
+    return sparse
+  }
+  const cone = await isSet(root, 'core.sparseCheckoutCone')
+  return cone === null ? null : !cone
+}
+
+/** Null when git could not tell. */
+async function isSet(root: string, setting: string): Promise<boolean | null> {
+  const result = await runGit(root, ['config', '--type=bool', '--get', setting])
+  // Git answers 1 without the setting.
+  return result.code === 0 || result.code === 1 ? firstLine(result) === 'true' : null
+}
+
+async function checkIgnore(root: string, paths: readonly string[], options: readonly string[] = []): Promise<IgnoredPaths> {
+  if (paths.length === 0) {
+    return { ignored: [], failed: false }
+  }
+  const input = paths.map((path) => `${path}\0`).join('')
+  const { code, output } = await runGit(root, ['check-ignore', '-z', ...options, '--stdin'], input)
+  const ignored = code === 0 ? output.toString('utf8').split('\0').filter(Boolean) : []
+  // Git answers 1 when it ignores none of them.
+  return { ignored, failed: code !== 0 && code !== 1 }
+}
+
+/** The submodules below this folder, as git's index has them. Null when git could not tell. */
+async function submodulePaths(root: string): Promise<string[] | null> {
+  const { code, output } = await runGit(root, ['ls-files', '--stage', '-z'])
+  if (code !== 0) {
+    return null
+  }
+  // `<mode> <id> <stage>\t<path>`
+  const entries = output.toString('utf8').split('\0').filter((entry) => entry.startsWith('160000 '))
+  return entries.map((entry) => entry.slice(entry.indexOf('\t') + 1))
+}
+
+/** Whether a folder on the way to the path is a link. `known` keeps the answer for each folder. */
+function isBelowLink(root: string, path: string, known: Map<string, boolean>): boolean {
+  const folder = dirname(path)
+  if (folder === '.') {
+    return false
+  }
+  const answer = known.get(folder) ?? (isBelowLink(root, folder, known) || isLink(join(root, folder)))
+  known.set(folder, answer)
+  return answer
+}
+
+function isLink(path: string): boolean {
+  try {
+    return lstatSync(path).isSymbolicLink()
+  } catch {
+    // Nothing is there, or a file is in the place of a folder above it.
+    return false
+  }
+}
+
+/**
+ * Whether an agent run gets a git worktree, which leaves out what git ignores. Without commits, or when git ignores the
+ * project folder itself, a run copies the whole folder instead. `agent-runs.ts` decides that by the same rules. Null when
+ * the project uses git and git could not tell.
+ */
+export async function gitRunsUseWorktree(root: string): Promise<boolean | null> {
+  const result = await runGit(root, ['rev-parse', '--show-prefix', '--verify', '--quiet', 'HEAD'])
+  const prefix = firstLine(result)?.split(/\r?\n/)[0]
+  if (prefix === undefined) {
+    // Git answers 1 when there are no commits.
+    return result.code === 1 || result.noRepository || !hasGitEntry(root) ? false : null
+  }
+  if (prefix === '') {
+    return true
+  }
+  const { ignored, failed } = await gitIgnoredPaths(root, ['package.json'])
+  return ignored.length > 0 ? false : failed ? null : true
+}
+
+/** The top folder of the checkout. Null when git could not tell. */
+export async function gitTopFolder(root: string): Promise<string | null> {
+  return firstLine(await runGit(root, ['rev-parse', '--show-toplevel'])) || null
 }
 
 /** `target` is where the link leads, below the folder git was asked in. Null when it leads out of it or is unclear. */

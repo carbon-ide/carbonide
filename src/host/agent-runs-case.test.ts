@@ -2,8 +2,11 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import type { DiffScope } from '../shared/workspace'
 import { createAgentRunHost } from './agent-runs'
 import { commitAll, git, writeNextFiles } from './agent-runs.fixtures'
+import { createCheckpoints, endOf } from './checkpoints'
+import { readDiff } from './run-diffs'
 
 /** macOS ignores case in its temporary folder. Under WSL only the Windows drive does. */
 function findFolderThatIgnoresCase(): string | null {
@@ -97,6 +100,27 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     expect(host.accept(id, project)).toMatchObject({ ok: true, run: null })
     expect(readFileSync(join(project, 'button.tsx'), 'utf8')).toContain('edited')
     expect(spellings(project, 'button.tsx')).toEqual(['button.tsx'])
+  }, 30_000)
+
+  it('shows the old name as deleted in every diff when only the case changed', () => {
+    const root = newRoot()
+    const project = newProject(root, { 'Button.tsx': 'one\n', 'components/Card.tsx': 'two\n' })
+    const { host, id, cwd } = startRun(project, join(root, 'runs'))
+    const checkpoints = createCheckpoints()
+    const run = host.workspace(id)!
+    expect(checkpoints.save(run, 'first')).toEqual({ ok: true })
+    renameSync(join(cwd, 'Button.tsx'), join(cwd, 'button.tsx'))
+    renameSync(join(cwd, 'components'), join(cwd, 'Components'))
+    const changed = (scope: DiffScope): string[] => {
+      const diff = readDiff(run, checkpoints, scope)
+      return diff.ok ? diff.files.map(({ path, status }) => `${status} ${path}`).sort() : [diff.error]
+    }
+    const expected = ['added Components/Card.tsx', 'added button.tsx', 'deleted Button.tsx', 'deleted components/Card.tsx']
+    expect(changed({ type: 'turn', checkpointId: 'first' })).toEqual(expected)
+    // Under WSL, every file on the Windows drive can be run, so files that nobody changed are listed too.
+    expect(changed({ type: 'uncommitted' })).toEqual(expect.arrayContaining(expected))
+    expect(checkpoints.save(run, endOf('first'))).toEqual({ ok: true })
+    expect(changed({ type: 'turn', checkpointId: 'first' })).toEqual(expected)
   }, 30_000)
 
   it('accepts edits under a folder whose case on disk differs from git', () => {
@@ -242,30 +266,34 @@ describe.skipIf(base === null)('agent runs on a disk that ignores upper and lowe
     }
   }, 30_000)
 
-  it.runIf(runsKeepBothSpellings)('does not write into tool folders through another spelling', () => {
+  // Each spelling has its own test, because every review and Accept on a Windows drive takes seconds on a busy computer.
+  it.runIf(runsKeepBothSpellings).for([
+    { planted: '.GIT/hooks/planted' },
+    { planted: '.Git/config' },
+    { planted: 'Node_Modules/planted.js' },
+    { planted: 'GIT~1/hooks/planted' }
+  ])('does not write into tool folders through $planted', { timeout: 30_000 }, ({ planted }, { skip }) => {
     const root = newRoot()
     const project = newProject(root, { 'a.txt': 'start\n' })
     mkdirSync(join(project, 'node_modules'))
+    const folder = planted.split('/')[0] ?? ''
+    // Short names such as GIT~1 exist on some Windows disks only.
+    skip(folder === 'GIT~1' && !existsSync(join(project, folder)), 'this disk has no short names')
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
     roots.push(runsDir)
-    // Short names such as GIT~1 exist on some Windows disks only.
-    const shortName = existsSync(join(project, 'GIT~1')) ? ['GIT~1/hooks/planted'] : []
     const { host, id, cwd } = startRun(project, runsDir)
     writeFileSync(join(cwd, 'a.txt'), 'agent\n')
-    for (const planted of ['.GIT/hooks/planted', '.Git/config', 'Node_Modules/planted.js', ...shortName]) {
-      const folder = planted.split('/')[0] ?? ''
-      mkdirSync(join(cwd, planted, '..'), { recursive: true })
-      writeFileSync(join(cwd, planted), 'planted\n')
-      expect(host.stop(id).ok).toBe(true)
-      const accepted = host.accept(id, project)
-      expect(accepted.ok ? '' : accepted.error, planted).toMatch(/it would change \S+ in the open project/)
-      rmSync(join(cwd, folder), { recursive: true })
-    }
+    mkdirSync(join(cwd, planted, '..'), { recursive: true })
+    writeFileSync(join(cwd, planted), 'planted\n')
+    expect(host.stop(id).ok).toBe(true)
+    const accepted = host.accept(id, project)
+    expect(accepted.ok ? '' : accepted.error).toMatch(/it would change \S+ in the open project/)
+    rmSync(join(cwd, folder), { recursive: true })
     expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('start\n')
     expect(readFileSync(join(project, '.git/config'), 'utf8')).not.toContain('planted')
     expect(existsSync(join(project, '.git/hooks/planted'))).toBe(false)
     expect(readdirSync(join(project, 'node_modules'))).toEqual([])
     expect(host.stop(id).ok).toBe(true)
     expect(host.accept(id, project)).toMatchObject({ ok: true, run: null })
-  }, 30_000)
+  })
 })

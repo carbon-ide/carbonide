@@ -17,7 +17,13 @@ export const NODE_KINDS = [
 
 export type NodeKind = (typeof NODE_KINDS)[number]
 
-export const EDGE_KINDS = ['wraps', 'imports', 'calls', 'styles', 'contains'] as const
+/** `shows` is a component in JSX. `passes` hands a function over without calling it, as in `action={save}`. */
+export const USE_KINDS = ['calls', 'shows', 'passes'] as const
+
+export type UseKind = (typeof USE_KINDS)[number]
+
+/** `opens` goes from a page, or another file of the app such as a layout, to the page that a link in it leads to. */
+export const EDGE_KINDS = ['wraps', 'imports', 'styles', 'contains', ...USE_KINDS, 'opens'] as const
 
 export type EdgeKind = (typeof EDGE_KINDS)[number]
 
@@ -37,7 +43,9 @@ export const ROOT_FEATURE = '(root)'
  * - Symbols: `class:<path>:<name>:<index>`, `fn:<path>:<class>:<name>:<index>`
  *
  * Repeated names in one file are numbered by position, starting at 0. Methods use the
- * class name; free functions use an empty class segment.
+ * class name; free functions use an empty class segment. Functions inside others and functions
+ * that a call such as `memo` wraps are numbered after all others, so they never change an id
+ * that a brief is kept under. They have no brief, so their `symbol` is null.
  *
  * When two files claim the same URL, the first path in sorted inventory order is kept.
  */
@@ -54,19 +62,77 @@ export type GraphNode = {
   group: string | null
   doc: string | null
   symbol: string | null
+  /** Only functions, methods and classes have it. */
+  code?: NodeCode
+}
+
+export type NodeCode = {
+  line: number
+  endLine: number
+  /** Whether other files can import it. A method goes with its class. */
+  exported: boolean
+  serverAction: boolean
+  /** In the order of the code. The functions inside this one have their own. */
+  uses: NodeUse[]
+}
+
+export type NodeUse = {
+  kind: UseKind
+  /** What the code names, such as `restart`, `client.restart` or `Card.Title`. */
+  text: string
+  line: number
+  /** The id of the function or class. Null when the code does not show which one it is, or when it is not in the project. */
+  to: string | null
 }
 
 export type GraphEdge = {
   kind: EdgeKind
   from: string
   to: string
+  /** For `opens`, what you click. Empty when the code does not say it. */
   label: string
+  /** Only `opens` has it. */
+  link?: LinkCode
+}
+
+/** `link` is `Link` of Next.js, `a` a plain one, `push` and `replace` are the router, and `redirect` is both redirects. */
+export const LINK_KINDS = ['link', 'a', 'push', 'replace', 'redirect'] as const
+
+export type LinkKind = (typeof LINK_KINDS)[number]
+
+/**
+ * Where a label comes from. `code` is a text or an accessible name, `row` is "a row" for a repeated table row or list
+ * item, `saving` is "after saving" for a redirect in the submit action of a form, and `none` is no label.
+ */
+export const LABEL_SOURCES = ['code', 'row', 'saving', 'none'] as const
+
+export type LabelSource = (typeof LABEL_SOURCES)[number]
+
+export type LinkCode = {
+  kind: LinkKind
+  /** Whether you are sent there without a click. */
+  automatic: boolean
+  labelFrom: LabelSource
+  /** Where the address stands: in a list, where a component is given it, else at the link itself. */
+  file: string
+  line: number
+}
+
+/** A link that leads to no page that is known. `from` is the id of the page or the other file of the app that has it. */
+export type OpenLink = LinkCode & { from: string; label: string }
+
+export type LinkGaps = {
+  /** The code does not show where these lead. */
+  unreadable: OpenLink[]
+  /** The code shows the address, but no page has it. A `*` stands for a part that is only known when the app runs. */
+  noPage: Array<OpenLink & { address: string }>
+  /** The pages that no link was found to. That does not mean that nothing leads there. */
+  withoutLink: string[]
 }
 
 /**
  * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
- * the matching capability id. The canvas drills and restores layouts from these ids.
- */
+ * the matching capability id. */
 export type GraphGroup = {
   id: string
   kind: GroupKind
@@ -78,6 +144,8 @@ export type Graph = {
   nodes: GraphNode[]
   edges: GraphEdge[]
   groups: GraphGroup[]
+  /** What the links between the pages leave open. Data that was saved before links were read does not have it. */
+  linkGaps?: LinkGaps
 }
 
 export type GraphSnapshot = {
@@ -130,8 +198,42 @@ export function isGraphNode(value: unknown): value is GraphNode {
     typeof node.showOnApp === 'boolean' &&
     (node.group === null || (typeof node.group === 'string' && node.group.length > 0)) &&
     (node.doc === null || typeof node.doc === 'string') &&
-    (node.symbol === null || (typeof node.symbol === 'string' && node.symbol.length > 0))
+    (node.symbol === null || (typeof node.symbol === 'string' && node.symbol.length > 0)) &&
+    (node.code === undefined || (isSymbol(node.kind) && isNodeCode(node.code)))
   )
+}
+
+function isNodeCode(value: unknown): value is NodeCode {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const code = value as NodeCode
+  return (
+    isLine(code.line) &&
+    isLine(code.endLine) &&
+    code.endLine >= code.line &&
+    typeof code.exported === 'boolean' &&
+    typeof code.serverAction === 'boolean' &&
+    Array.isArray(code.uses) &&
+    code.uses.every(isNodeUse)
+  )
+}
+
+function isNodeUse(value: unknown): value is NodeUse {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const use = value as NodeUse
+  return (
+    (USE_KINDS as readonly string[]).includes(use.kind) &&
+    typeof use.text === 'string' &&
+    isLine(use.line) &&
+    (use.to === null || (typeof use.to === 'string' && use.to.length > 0))
+  )
+}
+
+function isLine(value: unknown): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 export function isGraphEdge(value: unknown): value is GraphEdge {
@@ -143,7 +245,43 @@ export function isGraphEdge(value: unknown): value is GraphEdge {
     isEdgeKind(edge.kind) &&
     typeof edge.from === 'string' &&
     typeof edge.to === 'string' &&
-    typeof edge.label === 'string'
+    typeof edge.label === 'string' &&
+    (edge.kind === 'opens' ? isLinkCode(edge.link) : edge.link === undefined)
+  )
+}
+
+function isLinkCode(value: unknown): value is LinkCode {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const link = value as LinkCode
+  return (
+    (LINK_KINDS as readonly string[]).includes(link.kind) &&
+    typeof link.automatic === 'boolean' &&
+    (LABEL_SOURCES as readonly string[]).includes(link.labelFrom) &&
+    typeof link.file === 'string' &&
+    link.file.length > 0 &&
+    isLine(link.line)
+  )
+}
+
+function isOpenLink(value: unknown): value is OpenLink {
+  const link = value as OpenLink
+  return isLinkCode(value) && typeof link.from === 'string' && typeof link.label === 'string'
+}
+
+function isLinkGaps(value: unknown): value is LinkGaps {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const gaps = value as LinkGaps
+  return (
+    Array.isArray(gaps.unreadable) &&
+    gaps.unreadable.every(isOpenLink) &&
+    Array.isArray(gaps.noPage) &&
+    gaps.noPage.every((link) => isOpenLink(link) && typeof link.address === 'string') &&
+    Array.isArray(gaps.withoutLink) &&
+    gaps.withoutLink.every((id) => typeof id === 'string')
   )
 }
 
@@ -172,7 +310,8 @@ export function isGraph(value: unknown): value is Graph {
     !Array.isArray(graph.edges) ||
     !graph.edges.every(isGraphEdge) ||
     !Array.isArray(graph.groups) ||
-    !graph.groups.every(isGraphGroup)
+    !graph.groups.every(isGraphGroup) ||
+    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps))
   ) {
     return false
   }
@@ -267,6 +406,26 @@ export function nodeById(graph: Graph, id: string): GraphNode | undefined {
 
 export function groupById(graph: Graph, id: string): GraphGroup | undefined {
   return graph.groups.find((group) => group.id === id)
+}
+
+/** The files in each group. A capability holds the files of its features. */
+export function groupMembers(graph: Graph): Map<string, string[]> {
+  const members = new Map<string, string[]>()
+  const parents = new Map(graph.groups.map((group) => [group.id, group.parent]))
+  for (const group of graph.groups) {
+    members.set(group.id, [])
+  }
+  for (const node of graph.nodes) {
+    if (!node.group || !node.file) {
+      continue
+    }
+    members.get(node.group)?.push(node.file)
+    const parent = parents.get(node.group)
+    if (parent) {
+      members.get(parent)?.push(node.file)
+    }
+  }
+  return members
 }
 
 function capabilityKeyFromId(id: string): string | undefined {

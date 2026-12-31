@@ -24,7 +24,8 @@ import {
   type AdapterUsagePause,
   type InstructionFile,
   type PermissionDecision,
-  type PermissionMode
+  type PermissionMode,
+  type PermissionSubject
 } from '../../shared/adapters'
 import { cursorToolResult, cursorUsagePause } from './cursor-results'
 import {
@@ -35,9 +36,17 @@ import {
   type CursorSdk,
   type CursorSdkFeatures
 } from './cursor-sdk'
-import type { AdapterSessionContext, AdapterSessionHandle, AgentAdapter, SteerResult } from './types'
+import {
+  UsageLimitError,
+  type AdapterSessionContext,
+  type AdapterSessionHandle,
+  type AgentAdapter,
+  type SteerResult
+} from './types'
 
 const MODEL_LIST_TIMEOUT_MS = 5000
+/** How long a failed start waits for its agent to close, so a new try does not overlap with it. */
+const CLOSE_WAIT_MS = 2000
 
 export const CURSOR_LOGIN_HINT =
   'Set CURSOR_API_KEY to a key from the Cursor dashboard, or sign in with Cursor.auth.login(), then try again. ' +
@@ -50,8 +59,8 @@ export const CURSOR_LOGIN_HINT =
  * keeps out any tool that Cursor adds later.
  *
  * `mcp` has one exception. The SDK runs the MCP tools on the user's Cursor team allowlist without
- * calling the approval handler, because it checks that list before the approval mode. The README
- * tells the user.
+ * calling the approval handler, because it checks that list before the approval mode. The guide
+ * (docs/guide.md) tells the user.
  */
 export const SUPERVISED_TOOLS = [
   'shell',
@@ -138,19 +147,36 @@ function withTimeout<T>(work: Promise<T>, timeoutMs: number, message: string): P
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
 }
 
-function describeApproval(request: ToolApprovalRequest): { tool: string; detail: string } | null {
+function describeApproval(
+  request: ToolApprovalRequest
+): { tool: string; detail: string; subject?: PermissionSubject } | null {
   switch (request.kind) {
-    case 'shell':
-      return { tool: 'Shell', detail: `${request.command}\nin ${request.workingDirectory}` }
+    case 'shell': {
+      const place = `in ${request.workingDirectory}`
+      return {
+        tool: 'Shell',
+        detail: `${request.command}\n${place}`,
+        subject: { kind: 'command', text: request.command, rest: place }
+      }
+    }
     case 'write':
       return {
         tool: 'Write',
-        detail: `${request.isNewFile ? 'Create' : 'Edit'} ${request.path}\n${request.diff}`
+        detail: `${request.isNewFile ? 'Create' : 'Edit'} ${request.path}\n${request.diff}`,
+        subject: { kind: 'edit', text: request.path, rest: request.diff }
       }
     case 'delete':
-      return { tool: 'Delete', detail: `Delete ${request.path}` }
+      return {
+        tool: 'Delete',
+        detail: `Delete ${request.path}`,
+        subject: { kind: 'delete', text: request.path, rest: '' }
+      }
     case 'read':
-      return { tool: 'Read', detail: `Read ${request.path} outside the run worktree` }
+      return {
+        tool: 'Read',
+        detail: `Read ${request.path} outside the run worktree`,
+        subject: { kind: 'read', text: request.path, rest: 'This is outside the run worktree.' }
+      }
     case 'mcp':
       return {
         tool: 'MCP',
@@ -223,6 +249,13 @@ async function toImage(
  */
 async function closeAgent(agent: CursorAgent): Promise<void> {
   await agent[Symbol.asyncDispose]().catch(() => undefined)
+}
+
+/** Closes an agent that has no run. One that does not close keeps the folder in use, but not the start open. */
+async function closeUnused(agent: CursorAgent, { hold }: AdapterSessionContext): Promise<void> {
+  const closed = closeAgent(agent)
+  hold?.(closed)
+  await withTimeout(closed, CLOSE_WAIT_MS, 'The agent did not close in time.').catch(() => undefined)
 }
 
 /**
@@ -302,7 +335,7 @@ function permissionOptions(
     // Auto-review decides first. The handler receives only the calls it blocks. A team admin can
     // turn Auto-review off, and the SDK then uses the mode the team allows, which can be Run
     // Everything. The SDK does not report this. Forcing its sandbox on would contain it, but a run
-    // fails on a computer that cannot sandbox, so the README tells the user instead.
+    // fails on a computer that cannot sandbox, so docs/guide.md tells the user instead.
     return { local: { autoReview: true, onToolApproval } }
   }
   if (mode === 'full-access') {
@@ -469,8 +502,8 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     context: AdapterSessionContext,
     turn: Turn,
     agent: CursorAgent,
+    run: CursorRun,
     conversation: StoredConversation,
-    message: SDKUserMessage,
     instructions: string,
     reader: RunReader
   ): Promise<{ reason: 'completed' | 'cancelled' | 'error'; error?: string; usagePause?: AdapterUsagePause }> {
@@ -479,14 +512,10 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       return { reason: 'error', error: text, ...(usagePause ? { usagePause } : {}) }
     }
     try {
-      turn.run = await agent.send(message, {
-        signal: turn.abort.signal,
-        onDelta: ({ update }) => reader.readDelta(update)
-      })
-      for await (const update of turn.run.stream()) {
+      for await (const update of run.stream()) {
         reader.read(update)
       }
-      const result = await turn.run.wait()
+      const result = await run.wait()
       if (turn.cancelled || result.status === 'cancelled') {
         return { reason: 'cancelled' }
       }
@@ -566,7 +595,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
         ? await client.resumeAgent(previous.agentId, agentOptions)
         : await client.createAgent(agentOptions)
       if (signal?.aborted) {
-        await closeAgent(agent)
+        await closeUnused(agent, context)
         signal.throwIfAborted()
       }
       const conversation = previous ?? { agentId: agent.agentId, instructions: null }
@@ -578,17 +607,32 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
           ? `<project_instructions>\n${instructions}\n</project_instructions>\n\n${context.prompt}`
           : context.prompt
 
-      void runTurn(
-        context,
-        turn,
-        agent,
-        conversation,
-        images.length > 0 ? { text, images } : { text },
-        instructions,
-        reader
-      ).then((ended) => {
+      // The start is confirmed only once Cursor has a run, because nothing can be steered before that. Without a run the
+      // start fails, so the message counts as not sent.
+      const message: SDKUserMessage = images.length > 0 ? { text, images } : { text }
+      signal?.addEventListener('abort', handle.cancel, { once: true })
+      let run: CursorRun
+      try {
+        run = await agent.send(message, {
+          signal: turn.abort.signal,
+          onDelta: ({ update }) => reader.readDelta(update)
+        })
+        if (turn.cancelled) {
+          // The cancel came before there was a run to stop.
+          await run.cancel()
+          signal?.throwIfAborted()
+        }
+      } catch (error) {
+        await closeUnused(agent, context)
+        const usagePause = cursorUsagePause(error)
+        throw usagePause ? new UsageLimitError(errorText(error), usagePause) : new Error(errorText(error))
+      } finally {
+        signal?.removeEventListener('abort', handle.cancel)
+      }
+      turn.run = run
+      void runTurn(context, turn, agent, run, conversation, instructions, reader).then((ended) =>
         context.emit({ type: 'session.ended', sessionId: context.sessionId, ...ended })
-      })
+      )
       return handle
     } catch (error) {
       if (!signal?.aborted) {
@@ -601,12 +645,14 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
 
   return {
     provider: 'cursor',
+    runsInHost: true,
     capabilities: () => ({
       permissionModes: features.autoReview ? ['supervised', 'auto', 'full-access'] : ['supervised', 'full-access'],
       models: models.map(describeModel),
       // Until the models are listed, `chooseModel` checks the level.
       effort: models.length === 0 || models.some((model) => parameterOf(model, EFFORT_PARAMETER)),
       steer: features.steer,
+      steerTextOnly: true,
       attachments: features.attachments,
       rewind: features.rewind,
       questions: false,
@@ -621,6 +667,19 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     resume: (context) => begin(context, conversations.get(context.sessionId))
   }
 }
+
+/**
+ * The errors by which Cursor says no, before or after it asked its server. Any other one, such as a lost connection, can
+ * come after the message went out.
+ */
+const STEER_REFUSALS = new Set([
+  'ConfigurationError',
+  'UnsupportedRunOperationError',
+  'FeatureUnavailableError',
+  'AuthenticationError',
+  'RateLimitError',
+  'AgentBusyError'
+])
 
 async function steer(turn: Turn, text: string, attachments: AdapterAttachment[]): Promise<SteerResult> {
   if (attachments.length > 0) {
@@ -638,6 +697,7 @@ async function steer(turn: Turn, text: string, attachments: AdapterAttachment[])
       ? { ok: false, error: 'The run ended before it took the message. Send it as a new message.' }
       : { ok: true }
   } catch (error) {
-    return { ok: false, error: errorText(error) }
+    const isRefusal = error instanceof Error && STEER_REFUSALS.has(error.name)
+    return { ok: false, error: errorText(error), ...(isRefusal ? {} : { unknown: true }) }
   }
 }

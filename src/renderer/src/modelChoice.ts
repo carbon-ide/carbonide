@@ -14,11 +14,23 @@ import {
   type CustomModel,
   type ModelChoice
 } from '../../shared/chat'
+import { WINDOW_KEY_LABELS } from '../../shared/keys'
 import type { ChatPreferences } from '../../shared/threads'
-import type { Chat } from './chat'
+import type { Chat, PickChoice } from './chat'
 
 export function providerLabel(provider: AdapterProvider): string {
   return PROVIDER_LABELS[provider]
+}
+
+export function sameChoice(left: ModelChoice | null | undefined, right: ModelChoice | null | undefined): boolean {
+  return (
+    !!left &&
+    !!right &&
+    left.provider === right.provider &&
+    left.model === right.model &&
+    left.effort === right.effort &&
+    left.serviceTier === right.serviceTier
+  )
 }
 
 /** The vendors that can take a message. One that allows only Auto or Full access is left out. */
@@ -34,7 +46,8 @@ export function readyAgents(adapters: AdapterDescriptor[]): ChatAgent[] {
     provider,
     label: providerLabel(provider),
     permissionModes: capabilities.permissionModes,
-    resume: capabilities.resume
+    resume: capabilities.resume,
+    goals: capabilities.goals === true
   }))
 }
 
@@ -98,8 +111,18 @@ export function stepEffort(choice: ModelChoice, model: AdapterModel | undefined,
   return effort ? { ...choice, effort } : null
 }
 
-/** Editing keys and the command palette. */
-const RESERVED = new Set(['A', 'C', 'K', 'V', 'X', 'Y', 'Z'])
+/** Editing keys, the command palette, the search in the chat, the terminal, and the keys that send a message. */
+const RESERVED = new Set(['A', 'C', 'F', 'K', 'V', 'X', 'Y', 'Z', '`', 'Enter'])
+
+function isReserved(key: string, shift: boolean): boolean {
+  return RESERVED.has(key) || Object.hasOwn(WINDOW_KEY_LABELS, shift ? `Mod+Shift+${key}` : `Mod+${key}`)
+}
+
+/** A shortcut that was saved before the window took its keys. It does nothing any more. */
+export function isTakenShortcut(shortcut: string): boolean {
+  const parts = shortcut.split('+')
+  return !parts.includes('Alt') && isReserved(parts.at(-1) ?? '', parts.includes('Shift'))
+}
 
 type KeyPress = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey'>
 
@@ -111,7 +134,7 @@ export function shortcutOf(event: KeyPress): string | null {
     return null
   }
   // Alt with these arrows moves through the turns of a thread.
-  if (altKey ? key === 'ArrowUp' || key === 'ArrowDown' : RESERVED.has(key)) {
+  if (altKey ? key === 'ArrowUp' || key === 'ArrowDown' : isReserved(key, shiftKey)) {
     return null
   }
   return [ctrlKey && 'Ctrl', metaKey && 'Cmd', altKey && 'Alt', shiftKey && 'Shift', key].filter(Boolean).join('+')
@@ -188,10 +211,20 @@ export function useModelChoices({
   // The other models were picked for the next message of one thread.
   useEffect(() => setExtras([]), [root, chat.activeId])
 
-  const started = chat.state.items.length > 0
-  const wanted =
-    chat.choice ?? (root ? preferences.projectChoices?.[root] : undefined) ?? preferences.lastChoice ?? null
-  const choice = adapters ? usableChoice(adapters, wanted, started, preferences.customModels) : wanted
+  const choiceFor: PickChoice = (thread, asked) => {
+    const wanted =
+      asked ??
+      thread.choice ??
+      (root ? preferences.projectChoices?.[root] : undefined) ??
+      preferences.lastChoice ??
+      null
+    // A command can leave a note in a thread that has sent nothing yet.
+    const started = thread.state.items.some(({ kind }) => kind === 'user')
+    return adapters ? usableChoice(adapters, wanted, started, preferences.customModels) : wanted
+  }
+  // Queued messages are sent without the composer, also in a thread that the rail does not show.
+  chat.pick.current = choiceFor
+  const choice = choiceFor(chat)
   const extras = picked.filter(({ provider, model }) => provider !== choice?.provider || model !== choice.model)
 
   const provider = choice?.provider

@@ -5,6 +5,7 @@ import {
   isAgentRunId,
   isChatHostRequest,
   type AgentRunList,
+  type BriefConfirmResult,
   type GraphSnapshot,
   type HeartbeatPayload,
   type HostEvent,
@@ -20,6 +21,9 @@ import {
   type SkillsState
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import type { ChatSetup } from '../shared/chat'
+import { isSearchRequest } from '../shared/search'
+import { isWorkspaceCall } from '../shared/workspace'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -41,12 +45,17 @@ import {
   type SaveBriefsRequest,
   type SaveBriefsResult
 } from './briefs'
+import { checkedOutBranch, findGitDir } from './briefs/git'
 import { createAgentRunHost, type AgentRunHost } from './agent-runs'
 import { createChatHost } from './chat'
+import { readChatCatalog, readProjectFolder } from './chat-catalog'
+import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
 import { folderIdentity, type FolderIdentity } from './run-files'
+import { createProjectSearch } from './search'
 import {
   addIgnoredNotice,
   addSkills,
@@ -57,6 +66,7 @@ import {
 } from './skills'
 import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
+import { createWorkspaceHost } from './workspace'
 
 export type HostPort = {
   on(event: 'message', listener: (event: { data: unknown }) => void): void
@@ -83,9 +93,14 @@ export type HostRuntimeOptions = {
   briefCleanupDelayMs?: number
   briefMarkDelayMs?: number
   gitPollMs?: number
+  /** How long to wait before the git folder of the project is looked for again. */
+  gitFolderRetryMs?: number
   delegateWaitMs?: number
+  connectMcp?: ConnectMcp
   sessionEndTimeoutMs?: number
   adapters?: AgentAdapter[]
+  /** The home folder with the user's own skills and MCP servers. */
+  home?: string
 }
 
 const HEARTBEAT_INTERVAL_MS = 1000
@@ -94,6 +109,7 @@ const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
+const GIT_FOLDER_RETRY_MS = 10000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
@@ -119,7 +135,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
-  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir })
+  const checkpoints = createCheckpoints()
+  const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir, checkpoints })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
   const sessionEndTimeoutMs = options.sessionEndTimeoutMs ?? SESSION_END_TIMEOUT_MS
 
@@ -128,6 +145,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let canonicalCurrentRoot: string | null = null
   /** The folder that was at the path when the project was opened. The path can lead to another one later. */
   let currentFolder: FolderIdentity | null = null
+  /**
+   * Where git keeps the open project, once git has said so. The window asks for the branch every second, so git
+   * is only asked again after `retryAt`. The user can run `git init` later, also in a folder of another repository.
+   */
+  let gitFolder: { root: string; path: string | null; retryAt: number } | null = null
+
+  function currentBranch(): string | null {
+    const root = canonicalCurrentRoot
+    if (root === null) {
+      return null
+    }
+    if (gitFolder?.root !== root || performance.now() >= gitFolder.retryAt) {
+      // No second search starts while this one runs, and the folder from before counts until it ends.
+      const found = { root, path: gitFolder?.root === root ? gitFolder.path : null, retryAt: Infinity }
+      gitFolder = found
+      void findGitDir(root)
+        .catch(() => found.path)
+        .then((path) => {
+          found.path = path
+          found.retryAt = performance.now() + (options.gitFolderRetryMs ?? GIT_FOLDER_RETRY_MS)
+        })
+    }
+    return gitFolder.path === null ? null : checkedOutBranch(gitFolder.path)
+  }
+
   let pendingOpenRoot: string | null = null
   let deferredWatchFault: string | null = null
   let watcher: ProjectWatcher | null = null
@@ -152,6 +194,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const resolveWatchFailure = new WeakMap<ProjectWatcher, () => void>()
   const publishListeners = new Set<() => void>()
   const hostId = randomUUID()
+  /** What waits for the settings, by the id of its question to the main process. */
+  const wantedSetups = new Map<string, (setup: ChatSetup | null) => void>()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
   const sessions = createSessionHost({
     blocked: (cwd) => agentRuns.blocksAgents(cwd),
@@ -168,9 +212,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       createCursorAdapter()
     ]
   })
+  const workspace = createWorkspaceHost({
+    agentRuns,
+    checkpoints,
+    projectRoot: () => canonicalCurrentRoot ?? currentRoot,
+    openedRoot: () => currentRoot
+  })
+  const search = createProjectSearch()
   const chat = createChatHost({
     sessions,
     agentRuns,
+    checkpoints,
     project: () =>
       currentRoot
         ? {
@@ -183,7 +235,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       send({ type: HOST_MESSAGE.event, event: { type: 'chat.event', payload } })
     },
     publishRuns,
-    delegateWaitMs: options.delegateWaitMs
+    home: options.home,
+    delegateWaitMs: options.delegateWaitMs,
+    connectMcp: options.connectMcp,
+    readSetup: (root) =>
+      new Promise((resolve) => {
+        const id = randomUUID()
+        wantedSetups.set(id, resolve)
+        send({ type: HOST_MESSAGE.event, event: { type: 'chat.setup-wanted', payload: { id, root } } })
+      })
   })
   sessions.onEvent((event) => {
     if (!chat.take(event)) {
@@ -193,6 +253,34 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       })
     }
   })
+  /** The runs for which the window was asked to offer a restart, until their agent has ended. */
+  const stuckRuns = new Set<string>()
+  /** The ones of them whose refusal is not sent yet. */
+  const refusing = new Set<string>()
+  sessions.onWorkChanged(publishFreedRuns)
+
+  /**
+   * Nothing else about the run has to change, so only this list tells the window that no restart is needed any more. It
+   * does not wait for the other requests, which can take long. Before the refusal it would be of no use, because the
+   * window only asks once it has that.
+   */
+  function publishFreedRuns(): void {
+    const freed = [...stuckRuns].filter((runId) => {
+      const folder = agentRuns.folder(runId)
+      return !refusing.has(runId) && (!folder || !sessions.needsRestart(folder))
+    })
+    if (freed.length === 0) {
+      return
+    }
+    freed.forEach((runId) => stuckRuns.delete(runId))
+    publishRuns()
+  }
+
+  function refuseBusyRun(id: string, runId: string, busy: { error: string; asksToRestart?: true }): void {
+    send({ id, type: 'agent-run.rejected', ...busy })
+    refusing.delete(runId)
+    publishFreedRuns()
+  }
   const heartbeatTimer = setInterval(() => {
     count += 1
     send({
@@ -211,7 +299,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   function runsForOpenProject(): AgentRunList['runs'] {
-    return agentRuns.list().map((run) => {
+    return agentRuns.list().map((listed) => {
+      const run = stuckRuns.has(listed.id) ? { ...listed, needsRestart: true } : listed
       const relation = currentRoot ? agentRuns.relation(run.id, currentRoot) : null
       if (currentRoot && (relation === 'own' || relation === 'moved')) {
         return { ...run, projectRoot: currentRoot }
@@ -231,12 +320,20 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   }
 
   /** An agent that is still writing would change the files that Stop, Accept or Discard work with. */
-  async function endRunSessions(runId: string): Promise<string | null> {
+  async function endRunSessions(runId: string): Promise<{ error: string; asksToRestart?: true } | null> {
     const folder = agentRuns.folder(runId)
     if (!folder || (await sessions.stopSessionsIn([folder], { timeoutMs: sessionEndTimeoutMs }))) {
       return null
     }
-    return 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    const error = 'The agent did not stop in time, so nothing was changed. Try again in a moment.'
+    if (!sessions.needsRestart(folder)) {
+      return { error }
+    }
+    // The window compares later lists with this one, so it has to arrive before the answer.
+    stuckRuns.add(runId)
+    refusing.add(runId)
+    publishRuns()
+    return { error, asksToRestart: true }
   }
 
   /**
@@ -443,12 +540,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function closeWatcher(): Promise<void> {
     invalidateLoads()
+    search.cancel()
     const closing = watcher
     const root = currentRoot
     watcher = null
     currentRoot = null
     canonicalCurrentRoot = null
     currentFolder = null
+    gitFolder = null
     clearGraph()
     briefIndex?.close()
     briefIndex = null
@@ -561,6 +660,48 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.steer') {
+      send({ id: request.id, type: 'chat.done', result: await chat.steer(request) })
+      return
+    }
+
+    if (request.type === 'chat.control') {
+      send({ id: request.id, type: 'chat.done', result: await chat.control(request) })
+      return
+    }
+
+    if (request.type === 'chat.catalog' || request.type === 'chat.folder') {
+      if (request.root !== currentRoot) {
+        send({ id: request.id, type: 'chat.catalog-rejected', error: 'That project is not open.' })
+        return
+      }
+      if (request.type === 'chat.folder') {
+        const listing = await readProjectFolder(currentRoot, request.folder, request.limit)
+        send({ id: request.id, type: 'chat.folder', listing })
+        return
+      }
+      const catalog = await readChatCatalog(currentRoot, options.home)
+      send({ id: request.id, type: 'chat.cataloged', catalog })
+      return
+    }
+
+    if (request.type === 'search.cancel') {
+      search.cancel()
+      send({ id: request.id, type: 'search.done', result: { ok: false, canceled: true } })
+      return
+    }
+
+    if (request.type === 'search.find') {
+      const { id, root, text, matchCase, wholeWord } = request
+      const folder = root === currentRoot ? canonicalCurrentRoot : null
+      const result =
+        folder === null
+          ? ({ ok: false, canceled: false, error: 'That project is not open.' } as const)
+          : await search.find(folder, { text, matchCase, wholeWord })
+      send({ id, type: 'search.done', result })
+      return
+    }
+
     if (request.type === 'chat.agent') {
       send({ id: request.id, type: 'chat.agent', result: await chat.agent(request.chatId) })
       return
@@ -576,6 +717,28 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.rewind') {
+      send({ id: request.id, type: 'chat.rewound', result: await chat.rewind(request) })
+      return
+    }
+
+    if (request.type === 'workspace') {
+      send({ id: request.id, type: 'workspace', result: workspace.handle(request.call) })
+      return
+    }
+
+    if (request.type === 'chat.setup') {
+      wantedSetups.get(request.id)?.(request.setup)
+      wantedSetups.delete(request.id)
+      send({ id: request.id, type: 'chat.done', result: { ok: true } })
+      return
+    }
+
+    if (request.type === 'chat.app') {
+      send({ id: request.id, type: 'chat.app-done', result: await chat.app(request) })
+      return
+    }
+
     if (isAdapterHostRequest(request)) {
       send(await handleAdapterRequest(sessions, request))
       return
@@ -587,7 +750,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: 'project.state',
         root: currentRoot,
         canonicalRoot: canonicalCurrentRoot,
-        folder: currentFolder
+        folder: currentFolder,
+        branch: currentBranch()
       })
       return
     }
@@ -602,18 +766,25 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'briefs.confirm') {
+      send({ id: request.id, type: 'briefs.confirmed', result: await confirmBrief(request) })
+      return
+    }
+
     if (isSkillsHostRequest(request)) {
       send(await handleSkills(request.id, request))
       return
     }
 
     if (request.type === 'project.close') {
-      chat.releaseOthers(null)
       const releasedRoot = canonicalCurrentRoot ?? (currentRoot ? canonicalRoot(currentRoot) : null)
       const ending = releasedRoot ? endProjectSessions(releasedRoot) : null
       await closeWatcher()
       await ending
+      // As when another project opens, the chats go last, so their threads still get the end of the turn.
+      chat.releaseOthers(null)
       send({ id: request.id, type: 'project.closed' })
+      publishRuns()
       return
     }
 
@@ -674,7 +845,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
         const stopped = agentRuns.stop(request.runId, currentRoot)
@@ -682,6 +853,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           send({ id: request.id, type: 'agent-run.rejected', error: stopped.error })
           return
         }
+        // Without edits there is nothing to review.
+        agentRuns.clear(request.runId)
         publishRuns()
         send({ id: request.id, type: 'agent-run.updated', run: stopped.run })
       } catch (error) {
@@ -700,7 +873,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         const busy =
           currentRoot && !runBelongsToOtherProject(request.runId) ? await endRunSessions(request.runId) : null
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
         const accepted = agentRuns.accept(request.runId, currentRoot)
@@ -734,10 +907,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
         const busy = await endRunSessions(request.runId)
         if (busy) {
-          send({ id: request.id, type: 'agent-run.rejected', error: busy })
+          refuseBusyRun(request.id, request.runId, busy)
           return
         }
-        const discarded = agentRuns.discard(request.runId, request.copyQuestionShown === true, request.discardToken)
+        const { runId, copyQuestionShown, discardToken: shownToken } = request
+        const discarded = agentRuns.discard(runId, copyQuestionShown === true, shownToken, currentRoot)
         if (!discarded.ok) {
           publishRuns()
           const { error, asksAboutCopy, discardToken } = discarded
@@ -925,6 +1099,29 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       deferredWatchFault = null
     }
     publishRuns()
+  }
+
+  /** Always answers, because the window waits without a time limit. */
+  async function confirmBrief(request: {
+    root: string
+    node: string
+    line: string
+    revision: number
+    hostId: string
+  }): Promise<BriefConfirmResult> {
+    if (request.hostId !== hostId) {
+      // The revisions start again with each host, so this one can have other briefs with the same revision.
+      return { ok: false, error: 'The background process was restarted, so the briefs were read again. Look at the brief again first.' }
+    }
+    try {
+      // An open or an Accept that was asked for before this request has to finish first.
+      const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
+      return index
+        ? await index.confirm(request.node, request.line, request.revision)
+        : { ok: false, error: 'That project is no longer open.' }
+    } catch {
+      return { ok: false, error: 'The brief could not be saved.' }
+    }
   }
 
   /** Always answers, because the window waits without a time limit. */
@@ -1143,10 +1340,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       request.type === 'project.close' ||
       request.type === 'graph.get' ||
       request.type === 'briefs.get' ||
+      request.type === 'search.cancel' ||
       request.type === 'agent-run.start' ||
       request.type === 'agent-run.list'
     ) {
       return true
+    }
+    if (request.type === 'search.find') {
+      return isSearchRequest(request)
     }
     if (
       request.type === 'agent-run.stop' ||
@@ -1155,8 +1356,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     ) {
       return isAgentRunId(request.runId)
     }
+    if (request.type === 'briefs.confirm') {
+      return (
+        [request.root, request.node, request.line, request.hostId].every((text) => typeof text === 'string') &&
+        typeof request.revision === 'number'
+      )
+    }
     if (isChatHostRequest(request) || isAdapterHostRequest(request) || isSkillsHostRequest(request)) {
       return true
+    }
+    if (request.type === 'workspace') {
+      return isWorkspaceCall(request.call)
     }
     return (
       request.type === 'project.open' &&
@@ -1185,7 +1395,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         request.type === 'agent-run.stop' ||
         request.type === 'agent-run.list' ||
         request.type === 'agent-run.accept' ||
-        request.type === 'agent-run.discard'
+        request.type === 'agent-run.discard' ||
+        request.type === 'workspace'
       ) {
         const receivedAt = Date.now()
         enqueueProjectWork(() => handleRequest(request, receivedAt))

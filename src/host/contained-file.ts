@@ -31,6 +31,7 @@ type Refusal =
   | { status: 'unreadable' }
 
 export type ContainedRead = { status: 'ok'; text: string } | Refusal
+export type ContainedBytes = { status: 'ok'; bytes: Buffer; mode: number } | Refusal
 export type ContainedProbe = { status: 'ok'; text?: undefined } | Refusal
 
 /** Reads a file after checking the opened file itself, so replacing its path cannot lead the read outside `root`. */
@@ -42,6 +43,19 @@ export function readContainedFile(
   return useContainedFile<ContainedRead>(root, absolutePath, options, (fd, size) => ({
     status: 'ok',
     text: readOpenedFile(fd, size).toString(options.encoding ?? 'utf8')
+  }))
+}
+
+/** Like `readContainedFile`, for the bytes and the permissions that the file had when it was checked. */
+export function readContainedBytes(
+  root: string,
+  absolutePath: string,
+  options: Omit<ContainedFileOptions, 'encoding'> = {}
+): ContainedBytes {
+  return useContainedFile<ContainedBytes>(root, absolutePath, options, (fd, size) => ({
+    status: 'ok',
+    bytes: readOpenedFile(fd, size),
+    mode: fstatSync(fd).mode
   }))
 }
 
@@ -196,7 +210,8 @@ function locateOpenedFile(
   return openedFileStillNamed(fd, opened, realPath) ? 'inside' : 'changed'
 }
 
-function readOpenedFile(fd: number, size: number): Buffer {
+/** Reads at most `size` bytes, so a file without an end cannot hold the read. */
+export function readOpenedFile(fd: number, size: number): Buffer {
   const buffer = Buffer.alloc(size)
   let offset = 0
   while (offset < size) {

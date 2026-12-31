@@ -29,7 +29,7 @@ export function rulePath(cwd: string, platform: NodeJS.Platform = process.platfo
 }
 
 /** The nearest folder at or above `cwd` that holds a `.git` entry, or null outside a repository. */
-function checkoutRoot(cwd: string): string | null {
+export function checkoutRoot(cwd: string): string | null {
   for (let folder = cwd; ; folder = dirname(folder)) {
     if (existsSync(join(folder, '.git'))) {
       return folder
@@ -41,7 +41,7 @@ function checkoutRoot(cwd: string): string | null {
 }
 
 /** The root of the main checkout when `root` is a linked git worktree, and `root` itself otherwise. */
-function mainCheckoutRoot(root: string): string {
+export function mainCheckoutRoot(root: string): string {
   try {
     // A command in the run can replace these files, so they are read without waiting on a pipe or a device.
     const gitDir = /^gitdir: (.+)/.exec(readBoundedFile(root, join(root, '.git'))?.text ?? '')?.[1]?.trim()

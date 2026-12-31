@@ -1,187 +1,140 @@
 /// <reference types="node" />
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import {
+  BUILT_IN_THEMES,
+  colorVariable,
+  contrast,
+  FILL_COLORS,
+  fillTextVariable,
+  textOn,
+  THEME_COLORS,
+  weakPairs,
+  type Theme,
+  type ThemeColor
+} from '../../shared/themes'
 
 const rendererDir = dirname(fileURLToPath(import.meta.url))
-const tokensCss = readFileSync(join(rendererDir, 'tokens.css'), 'utf8')
-const stylesCss = readFileSync(join(rendererDir, 'styles.css'), 'utf8')
-const mainTsx = readFileSync(join(rendererDir, 'main.tsx'), 'utf8')
+const read = (path: string): string => readFileSync(join(rendererDir, path), 'utf8')
+const withoutComments = (text: string): string => text.replace(/\/\*[\s\S]*?\*\//g, '')
+const tokensCss = withoutComments(read('tokens.css'))
+const stylesCss = withoutComments(read('styles.css'))
 
-const sharedTokenNames = [
-  '--color-bg',
-  '--color-panel',
-  '--color-raised',
-  '--color-sunken',
-  '--color-stroke',
-  '--color-stroke-strong',
-  '--color-text',
-  '--color-text-weak',
-  '--color-primary',
-  '--color-on-primary',
-  '--color-secondary',
-  '--color-on-secondary',
-  '--color-danger',
-  '--color-on-danger',
-  '--color-warning',
-  '--color-success',
-  '--font-ui',
-  '--font-code',
-  '--radius-button',
-  '--radius-control',
-  '--control-height',
-  '--stroke-width',
-  '--gap-1',
-  '--gap-2',
-  '--gap-3',
-  '--text-sm',
-  '--text-md',
-  '--text-lg'
-] as const
+/** Every file that the window is made of. */
+const sources = [
+  '../index.html',
+  ...readdirSync(rendererDir, { recursive: true, encoding: 'utf8' }).filter(
+    (path) => /\.(css|tsx?|svg)$/.test(path) && !/\.(test|fixtures?)\.tsx?$/.test(path)
+  )
+]
 
-const graphiteValues: Record<(typeof sharedTokenNames)[number], string> = {
-  '--color-bg': '#101114',
-  '--color-panel': '#181a1e',
-  '--color-raised': '#202228',
-  '--color-sunken': '#0e0f12',
-  '--color-stroke': '#3a3e48',
-  '--color-stroke-strong': '#6e7686',
-  '--color-text': '#e2e4ea',
-  '--color-text-weak': '#949aa8',
-  '--color-primary': '#f4f5f7',
-  '--color-on-primary': '#121316',
-  '--color-secondary': '#3a3e48',
-  '--color-on-secondary': '#e2e4ea',
-  '--color-danger': '#c45454',
-  '--color-on-danger': '#ffffff',
-  '--color-warning': '#d6a448',
-  '--color-success': '#6eb082',
-  '--font-ui': '"Switzer", sans-serif',
-  '--font-code': '"JetBrains Mono", monospace',
-  '--radius-button': '6px',
-  '--radius-control': '8px',
-  '--control-height': '28px',
-  '--stroke-width': '1px',
-  '--gap-1': '4px',
-  '--gap-2': '8px',
-  '--gap-3': '12px',
-  '--text-sm': '11px',
-  '--text-md': '13px',
-  '--text-lg': '16px'
+type Rule = { selector: string; values: Map<string, string> }
+
+const rules: Rule[] = [...stylesCss.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector = '', body = '']) => ({
+  selector: selector.trim(),
+  values: new Map(
+    [...body.matchAll(/([\w-]+)\s*:\s*([^;]+);/g)].map(([, name = '', value = '']) => [name, value.trim()])
+  )
+}))
+
+function contrastIn(theme: Theme, front: ThemeColor, back: ThemeColor): number {
+  return contrast(theme.colors[front], theme.colors[back])
 }
 
-const componentOnlyNames = [
-  '--color-label',
-  '--color-primary-hover',
-  '--color-primary-pressed',
-  '--color-on-success',
-  '--color-field-hover',
-  '--color-toggle-pressed',
-  '--radius-toggle',
-  '--flow-if-fill',
-  '--flow-if-stroke',
-  '--flow-loop-fill',
-  '--flow-loop-stroke',
-  '--flow-try-fill',
-  '--flow-try-stroke',
-  '--flow-return-fill',
-  '--flow-return-stroke',
-  '--flow-merge-fill',
-  '--flow-merge-stroke',
-  '--flow-statement-fill',
-  '--flow-statement-stroke',
-  '--flow-other-fill',
-  '--flow-other-stroke'
-] as const
+const byVariable = new Map(THEME_COLORS.map((name) => [`var(${colorVariable(name)})`, name]))
 
-function stripComments(css: string): string {
-  return css.replace(/\/\*[\s\S]*?\*\//g, '')
-}
+describe('colors of the renderer', () => {
+  it('finds the files', () => {
+    expect(sources.length).toBeGreaterThan(50)
+    expect(sources.every((path) => statSync(join(rendererDir, path)).isFile())).toBe(true)
+  })
 
-function declarations(css: string): Map<string, string> {
-  const map = new Map<string, string>()
-  const pattern = /(--[a-z0-9-]+)\s*:\s*([^;]+);/gi
-  for (const match of stripComments(css).matchAll(pattern)) {
-    const name = match[1]
-    const value = match[2]
-    if (name && value) {
-      map.set(name, value.trim())
+  it.each(sources)('has no fixed color in %s', (path) => {
+    const text = withoutComments(read(path))
+    // A hex color, a color function, or a named color as the value of a property.
+    expect(text).not.toMatch(/(?<![\w&/])#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b/i)
+    expect(text).not.toMatch(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/i)
+    expect(text).not.toMatch(/(?:color|background|fill|stroke|border)["']?\s*[:=]\s*\{?["']?(?:white|black|gr[ae]y|red)\b/i)
+  })
+
+  it('uses only names that a theme has', () => {
+    const known = new Set(THEME_COLORS.map(colorVariable))
+    const used = sources.flatMap((path) => read(path).match(/--color-[a-z-]*[a-z]/g) ?? [])
+    expect(used.length).toBeGreaterThan(100)
+    expect([...new Set(used)].filter((name) => !known.has(name))).toEqual([])
+    expect(stylesCss).not.toMatch(/--color-[a-z-]+\s*:/)
+  })
+
+  it('declares every other variable that it uses', () => {
+    const declared = new Set((tokensCss + stylesCss).match(/--[a-z-]+(?=\s*:)/g))
+    const used = (stylesCss.match(/(?<=var\()--[a-z-]+/g) ?? []).filter((name) => !name.startsWith('--color-'))
+    expect(used.filter((name) => !declared.has(name))).toEqual([])
+  })
+})
+
+describe.each(BUILT_IN_THEMES.map((theme) => [theme.name, theme] as const))('contrast of %s', (_name, theme) => {
+  it('is at least 4.5 to 1 for text on every surface', () => {
+    expect(weakPairs(theme.colors)).toEqual([])
+  })
+
+  it('is at least 4.5 to 1 in every rule that sets both colors', () => {
+    const pairs = rules.flatMap(({ selector, values }) => {
+      const front = byVariable.get(values.get('color') ?? '')
+      const back = byVariable.get(values.get('background') ?? '')
+      return front && back ? [{ selector, ratio: contrastIn(theme, front, back) }] : []
+    })
+    expect(pairs.length).toBeGreaterThan(10)
+    expect(pairs.filter(({ ratio }) => ratio < 4.5)).toEqual([])
+  })
+
+  it('needs no other text color than the one of the button on a fill', () => {
+    const { colors } = theme
+    expect(FILL_COLORS.map((name) => textOn(colors[name], colors['button.text']))).toEqual(
+      FILL_COLORS.map(() => colors['button.text'])
+    )
+  })
+})
+
+describe('text on a fill', () => {
+  it.each(FILL_COLORS)('has the color for %s in every rule', (name) => {
+    const fills = rules.filter(
+      ({ values }) => values.get('background') === `var(${colorVariable(name)})` && values.has('color')
+    )
+    expect(fills.length).toBeGreaterThan(0)
+    for (const { selector, values } of fills) {
+      expect(values.get('color'), selector).toBe(`var(${fillTextVariable(name)})`)
     }
-  }
-  return map
-}
-
-function firstBlock(css: string, selector: string): string {
-  const source = stripComments(css)
-  const start = source.indexOf(selector)
-  if (start < 0) {
-    throw new Error(`Missing selector ${selector}`)
-  }
-  const open = source.indexOf('{', start)
-  const close = source.indexOf('}', open)
-  return source.slice(open + 1, close)
-}
-
-describe('shared CSS tokens', () => {
-  it('loads styles.css from the renderer entry', () => {
-    expect(mainTsx).toMatch(/import\s+['"]\.\/styles\.css['"]/)
   })
+})
 
-  it('imports the shared token file from styles.css', () => {
-    expect(stylesCss.startsWith("@import './tokens.css';")).toBe(true)
-  })
-
-  it('defines every shared name in tokens.css with the graphite values', () => {
-    const graphite = declarations(firstBlock(tokensCss, ':root'))
-    for (const name of sharedTokenNames) {
-      expect(graphite.get(name), name).toBe(graphiteValues[name])
+describe('font', () => {
+  it('is Spline Sans Mono everywhere, from files of the app', () => {
+    expect(tokensCss).toContain('--font-ui: "Spline Sans Mono", monospace;')
+    const families = rules.flatMap(({ values }) => values.get('font-family') ?? [])
+    expect(new Set(families)).toEqual(new Set(["'Spline Sans Mono'", 'var(--font-ui)']))
+    const files = [...stylesCss.matchAll(/url\('([^']+)'\)/g)].map(([, path = '']) => path)
+    expect(files).toHaveLength(6)
+    for (const file of files) {
+      expect(readFileSync(join(rendererDir, file)).subarray(0, 4).toString('latin1'), file).toBe('wOF2')
     }
   })
 
-  it('includes the light docs theme block', () => {
-    expect(tokensCss).toContain('[data-theme="docs"]')
-    const docs = declarations(firstBlock(tokensCss, '[data-theme="docs"]'))
-    expect(docs.get('--color-bg')).toBe('#f6f7fa')
-    expect(docs.get('--color-text')).toBe('#1c1e26')
+  it('ships with its license', () => {
+    // Vite copies the public folder into the build as it is.
+    const license = read('../public/licenses/SplineSansMono-OFL.txt')
+    expect(license).toContain('The Spline Sans Mono Project Authors')
+    expect(license).toContain('SIL OPEN FONT LICENSE Version 1.1')
   })
+})
 
-  it('does not redeclare shared names in styles.css', () => {
-    const local = declarations(stylesCss)
-    for (const name of sharedTokenNames) {
-      expect(local.has(name), name).toBe(false)
-    }
-  })
-
-  it('keeps component-only values in styles.css', () => {
-    const local = declarations(stylesCss)
-    for (const name of componentOnlyNames) {
-      expect(local.has(name), name).toBe(true)
-      expect(tokensCss.includes(`${name}:`)).toBe(false)
-    }
-  })
-
-  it('paints the shell from shared variable names', () => {
-    expect(stylesCss).toContain('background: var(--color-bg)')
-    expect(stylesCss).toContain('color: var(--color-text)')
-    expect(stylesCss).toContain('font-family: var(--font-ui)')
-    expect(stylesCss).toContain('min-height: var(--control-height)')
-    expect(stylesCss).toContain('border-radius: var(--radius-button)')
-    expect(stylesCss).toContain('border-radius: var(--radius-control)')
-  })
-
-  it('exposes the same graphite values on :root after both files load', () => {
-    const style = document.createElement('style')
-    style.textContent = `:root {${firstBlock(tokensCss, ':root')}}\n:root {${firstBlock(stylesCss, ':root')}}`
-    document.head.append(style)
-
-    const computed = getComputedStyle(document.documentElement)
-    expect(computed.getPropertyValue('--color-bg').trim().toLowerCase()).toBe('#101114')
-    expect(computed.getPropertyValue('--color-text').trim().toLowerCase()).toBe('#e2e4ea')
-    expect(computed.getPropertyValue('--font-ui').trim()).toMatch(/Switzer/)
-    expect(computed.getPropertyValue('--radius-button').trim()).toBe('6px')
-    expect(computed.getPropertyValue('--color-label').trim().toLowerCase()).toBe('#a2a8b0')
-
-    style.remove()
+describe('first paint', () => {
+  it('leaves the color to the window until the theme is set', () => {
+    const page = read('../index.html')
+    expect(page).not.toMatch(/background\s*:|color-scheme/)
+    const main = read('main.tsx')
+    expect(main.indexOf('startTheme(')).toBeGreaterThan(-1)
+    expect(main.indexOf('startTheme(')).toBeLessThan(main.indexOf('createRoot(root)'))
   })
 })

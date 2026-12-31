@@ -3,8 +3,9 @@ import './styles.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
+import { startTheme } from './theme'
 
-document.documentElement.dataset.theme = 'graphite'
+startTheme(window.carbonide?.theme)
 
 const root = document.getElementById('root')
 

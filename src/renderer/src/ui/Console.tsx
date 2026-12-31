@@ -1,14 +1,14 @@
 import { useMemo, useState, type ReactElement, type ReactNode } from 'react'
 import { IconButton } from './IconButton'
-import { CopyIcon, PlayIcon, TerminalIcon, TrashIcon } from './icons/Icon'
-import { Tabs } from './Tabs'
+import { CloseIcon, CopyIcon, PlayIcon, TerminalIcon, TrashIcon } from './icons/Icon'
+import { Tabs, type TabItem } from './Tabs'
 
 export type ConsoleLine = {
   text: string
   tone?: 'command' | 'output'
 }
 
-export type ConsoleTab = 'console' | 'problems'
+export type ConsoleTab = 'terminal' | 'tests' | 'console' | 'problems'
 
 export type ConsoleProps = {
   lines?: ConsoleLine[]
@@ -20,13 +20,19 @@ export type ConsoleProps = {
   onPlay?: () => void
   onCopy?: (text: string) => void
   onClear?: () => void
+  /** Shows a button that closes the panel around the console. */
+  onClose?: () => void
   emptyLabel?: string
   className?: string
   label?: string
   showPlay?: boolean
+  /** Adds the tab of the terminal, with its own buttons. What is in it stays while another tab is shown. */
+  terminal?: { panel: ReactNode; actions: ReactNode }
+  /** Adds the tab of the tests. Its name shows how many there are, and `alert` stands next to it. */
+  tests?: { panel: ReactNode; count: number | null; alert: string | null }
 }
 
-const CONSOLE_TABS = [
+const CONSOLE_TABS: TabItem[] = [
   { id: 'console', label: 'Console' },
   { id: 'problems', label: 'Problems' }
 ]
@@ -45,14 +51,27 @@ export function Console({
   onPlay,
   onCopy,
   onClear,
+  onClose,
   emptyLabel = 'No output yet.',
   className,
   label = 'Console',
-  showPlay = true
+  showPlay = true,
+  terminal,
+  tests
 }: ConsoleProps): ReactElement {
   const [uncontrolledTab, setUncontrolledTab] = useState<ConsoleTab>(defaultTab)
   const currentTab = tab ?? uncontrolledTab
+  const showingTerminal = terminal !== undefined && currentTab === 'terminal'
+  const showingTests = tests !== undefined && currentTab === 'tests'
+  const showingLines = !showingTerminal && !showingTests
   const showingProblems = currentTab === 'problems'
+  const tabs: TabItem[] = [
+    ...(terminal ? [{ id: 'terminal', label: 'Terminal' }] : []),
+    ...(tests
+      ? [{ id: 'tests', label: tests.count === null ? 'Tests' : `Tests ${tests.count}`, alert: tests.alert ?? undefined }]
+      : []),
+    ...CONSOLE_TABS
+  ]
   const activeLines = showingProblems ? problems : lines
   const isEmpty = empty ?? activeLines.length === 0
   const copyText = useMemo(() => linesText(activeLines), [activeLines])
@@ -61,7 +80,7 @@ export function Console({
     .join(' ')
 
   function setTab(next: string): void {
-    const resolved: ConsoleTab = next === 'problems' ? 'problems' : 'console'
+    const resolved: ConsoleTab = next === 'problems' || next === 'terminal' || next === 'tests' ? next : 'console'
     if (tab === undefined) {
       setUncontrolledTab(resolved)
     }
@@ -106,27 +125,49 @@ export function Console({
       <div className="ui-console__header">
         <Tabs
           className="ui-console__tabs"
-          items={CONSOLE_TABS}
+          items={tabs}
           value={currentTab}
           onValueChange={setTab}
           label={`${label} views`}
         />
         <div className="ui-console__actions">
-          {showPlay ? (
+          {showPlay && showingLines ? (
             <IconButton label="Run" onClick={onPlay}>
               <PlayIcon size={16} />
             </IconButton>
           ) : null}
-          <IconButton label="Copy" onClick={() => void copy()}>
-            <CopyIcon size={16} />
-          </IconButton>
-          <IconButton label="Clear" onClick={onClear}>
-            <TrashIcon size={16} />
-          </IconButton>
+          {showingTerminal ? terminal.actions : null}
+          {showingLines ? (
+            <>
+              <IconButton label="Copy" onClick={() => void copy()}>
+                <CopyIcon size={16} />
+              </IconButton>
+              <IconButton label="Clear" onClick={onClear}>
+                <TrashIcon size={16} />
+              </IconButton>
+            </>
+          ) : null}
+          {onClose ? (
+            <IconButton label="Close bottom panel" onClick={onClose}>
+              <CloseIcon size={16} />
+            </IconButton>
+          ) : null}
         </div>
       </div>
       <div className="ui-console__sash" role="separator" />
-      <div className="ui-console__body">{body}</div>
+      {terminal ? (
+        <div className="ui-console__terminal" role="tabpanel" aria-label="Terminal" hidden={!showingTerminal}>
+          {terminal.panel}
+        </div>
+      ) : null}
+      {tests ? (
+        <div className="ui-console__tests" role="tabpanel" aria-label="Tests" hidden={!showingTests}>
+          {tests.panel}
+        </div>
+      ) : null}
+      <div className="ui-console__body" hidden={!showingLines}>
+        {body}
+      </div>
     </section>
   )
 }

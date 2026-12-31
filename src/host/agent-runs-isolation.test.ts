@@ -345,7 +345,7 @@ describe('createAgentRunHost', () => {
   })
 
   it('looks up git from a trusted working directory', () => {
-    const source = readFileSync(new URL('./agent-runs.ts', import.meta.url), 'utf8')
+    const source = readFileSync(new URL('./run-git.ts', import.meta.url), 'utf8')
     expect(source).toContain("spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args]")
     expect(source).toContain("'core.fsmonitor=false'")
     expect(source).toContain("'core.hooksPath=/dev/null'")
@@ -353,7 +353,7 @@ describe('createAgentRunHost', () => {
     expect(source).toContain("'filter.lfs.required=false'")
     expect(source).toContain('cwd: tmpdir()')
     expect(source).toContain("LC_ALL: 'C'")
-    expect(source).toContain('GIT_STATUS_TIMEOUT_MS')
+    expect(readFileSync(new URL('./agent-runs.ts', import.meta.url), 'utf8')).toContain('GIT_STATUS_TIMEOUT_MS')
     const project = initGitProject('gitcwd')
     const runsDir = mkdtempSync(join(tmpdir(), 'carbonide-runs-'))
     const host = createAgentRunHost({ runsDir })
@@ -1482,7 +1482,11 @@ describe('createAgentRunHost', () => {
     if (!stopped.ok) {
       return
     }
-    expect(stopped.run.changes).toContainEqual({ path: 'app/page.tsx', kind: 'deleted' })
+    expect(stopped.run.changes).toContainEqual({
+      path: 'app/page.tsx',
+      kind: 'deleted',
+      lines: { added: 0, removed: 1 }
+    })
     host.discard(started.run.id)
   })
 
@@ -1764,6 +1768,58 @@ describe('createAgentRunHost', () => {
     }
     expect(readFileSync(join(project, 'src/lib/a.ts'), 'utf8')).toBe(before)
     expect(readFileSync(join(started.run.cwd, 'lib/a.ts'), 'utf8')).toContain('a = 2')
+    host.discard(started.run.id)
+  })
+
+  it('replaces or removes a committed link that leads to nothing in the new worktree', () => {
+    if (!canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('ignored-link')
+    writeFileSync(join(project, '.gitignore'), 'node_modules\n')
+    mkdirSync(join(project, 'node_modules'))
+    symlinkSync('../app', join(project, 'node_modules/app'))
+    symlinkSync('node_modules/app', join(project, 'linked'))
+    symlinkSync('missing', join(project, 'deleted'))
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'links'])
+    unlinkSync(join(project, 'deleted'))
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { warning: null } })
+    if (!started.ok) {
+      return
+    }
+    expect(readlinkSync(join(started.run.cwd, 'linked'))).toBe('app')
+    expect(lstatSync(join(started.run.cwd, 'deleted'), { throwIfNoEntry: false })).toBeUndefined()
+    host.discard(started.run.id)
+  })
+
+  it.each(['file', 'link'])('starts when a staged %s is in place of a committed folder', (kind) => {
+    if (kind === 'link' && !canCreateSymlink()) {
+      return
+    }
+    const project = initGitProject('folder-replaced')
+    mkdirSync(join(project, 'config'))
+    writeFileSync(join(project, 'config/value.ts'), 'export const value = 1\n')
+    git(project, ['add', '.'])
+    git(project, ['commit', '-m', 'config'])
+    rmSync(join(project, 'config'), { recursive: true })
+    if (kind === 'link') {
+      symlinkSync('app/page.tsx', join(project, 'config'))
+    } else {
+      writeFileSync(join(project, 'config'), 'plain\n')
+    }
+    git(project, ['add', '-A'])
+    const host = createAgentRunHost({ runsDir: mkdtempSync(join(tmpdir(), 'carbonide-runs-')) })
+    const started = host.start(project)
+    expect(started).toMatchObject({ ok: true, run: { isolation: 'worktree', warning: null } })
+    if (!started.ok) {
+      return
+    }
+    const copy = join(started.run.cwd, 'config')
+    expect(lstatSync(copy).isSymbolicLink()).toBe(kind === 'link')
+    expect(readFileSync(copy, 'utf8')).toBe(readFileSync(join(project, 'config'), 'utf8'))
     host.discard(started.run.id)
   })
 

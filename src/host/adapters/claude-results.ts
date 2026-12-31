@@ -1,4 +1,5 @@
 import type { ToolResult } from '../../shared/adapters'
+import { isRecord, type McpToolResult } from '../../shared/mcp-apps'
 
 export type ClaudeToolResult = {
   callId: string
@@ -6,6 +7,7 @@ export type ClaudeToolResult = {
   output?: string
   exitCode?: number
   diff?: string
+  result?: McpToolResult
 }
 
 type Fields = Record<string, unknown>
@@ -58,6 +60,14 @@ function exitCode(details: Fields, failed: boolean, output: string): number | un
     : undefined
 }
 
+/** Claude turns images of the server into a form of its own, so only the text and the structured part are passed on. */
+function mcpResult(output: string, { structuredContent }: Fields): McpToolResult {
+  return {
+    content: output ? [{ type: 'text', text: output }] : [],
+    ...(isRecord(structuredContent) ? { structuredContent } : {})
+  }
+}
+
 /** Reads the finished tool calls from a user message, which is where Claude reports them. */
 export function toolResults(content: unknown, toolUseResult: unknown, names: Map<string, string>): ClaudeToolResult[] {
   const blocks = (Array.isArray(content) ? content : [])
@@ -76,7 +86,8 @@ export function toolResults(content: unknown, toolUseResult: unknown, names: Map
       status: failed ? 'error' : 'completed',
       ...(output ? { output } : {}),
       ...(code === undefined ? {} : { exitCode: code }),
-      ...(diff ? { diff } : {})
+      ...(diff ? { diff } : {}),
+      ...(names.get(callId)?.startsWith('mcp__') ? { result: mcpResult(output, details) } : {})
     }
   })
 }

@@ -1,4 +1,7 @@
-export const ADAPTER_PROVIDERS = ['claude', 'codex', 'cursor', 'fake'] as const
+import { isMcpApp, type McpApp, type McpCall, type McpToolResult } from './mcp-apps'
+import { isVisual, type Visual } from './visual'
+
+export const ADAPTER_PROVIDERS =['claude', 'codex', 'cursor', 'fake'] as const
 
 export type AdapterProvider = (typeof ADAPTER_PROVIDERS)[number]
 
@@ -48,6 +51,8 @@ export type AdapterCapabilities = {
   permissionModes: PermissionMode[]
   models: AdapterModel[]
   steer: boolean
+  /** A running turn takes a message only without images. Other files are text for it, see `isSentAsImage`. */
+  steerTextOnly?: boolean
   attachments: boolean
   rewind: boolean
   questions: boolean
@@ -63,7 +68,15 @@ export type AdapterCapabilities = {
   customModels?: boolean
 }
 
-const OPTIONAL_CAPABILITIES = ['effort', 'compact', 'goals', 'plans', 'usageLimits', 'customModels'] as const
+const OPTIONAL_CAPABILITIES = [
+  'steerTextOnly',
+  'effort',
+  'compact',
+  'goals',
+  'plans',
+  'usageLimits',
+  'customModels'
+] as const
 
 /** File contents the caller already holds, or a file on this computer named by its absolute path. */
 export type AdapterAttachment =
@@ -96,6 +109,9 @@ export type AdapterMcpServer =
     }
 
 export type AdapterMcpServers = Record<string, AdapterMcpServer>
+
+/** A skill that the user hid, with the absolute path of its `SKILL.md`. */
+export type HiddenSkill = { name: string; path: string }
 
 export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
 
@@ -134,6 +150,8 @@ export type AdapterStartRequest = AdapterTurnOptions & {
   permissionMode: PermissionMode
   /** Servers for this session only. They are never written to the vendor's config files. */
   mcpServers?: AdapterMcpServers
+  /** The agent does not load these. An adapter whose vendor cannot leave a skill out ignores them. */
+  hiddenSkills?: HiddenSkill[]
   /** Set only after the user says they trust the project. Its own settings can run commands without asking. */
   trustProject?: boolean
 }
@@ -141,27 +159,23 @@ export type AdapterStartRequest = AdapterTurnOptions & {
 export type AdapterResumeRequest = AdapterTurnOptions & {
   sessionId: string
   prompt: string
+  /** Skills, plugins, or MCP servers changed, so the agent is told about its skills again. */
+  reloaded?: boolean
   /** For this turn and the later ones. Without it the session keeps its mode. */
   permissionMode?: PermissionMode
   /** The model, effort and service tier replace the earlier ones, also when they are absent. */
   replaceModel?: true
 }
 
-/** What going back to a checkpoint did to the files. */
-export type AdapterRewindResult = {
-  changed: string[]
-  /** Files the vendor could not safely restore. */
-  skipped: number
-}
-
 /**
  * Rewind drops turns from the conversation. It does not change files. An adapter that sends
- * `checkpoint` events goes back to one of those instead, which also restores files.
+ * `checkpoint` events goes back to one of those instead.
  */
 export type AdapterControl =
   | { type: 'compact' }
   | { type: 'rewind'; turns: number }
-  | { type: 'goal'; objective: string | null }
+  /** Null clears the goal. A paused goal is kept, but the agent does not work on it. */
+  | { type: 'goal'; objective: string | null; paused?: boolean }
 
 export type AdapterPlanStep = {
   step: string
@@ -196,6 +210,8 @@ export type AdapterUsagePause = { resetsAt: number | null }
 
 export type AdapterEvent =
   | { type: 'session.started'; sessionId: string; provider: AdapterProvider; cwd: string }
+  /** The vendor began a turn. Only an adapter whose session can go on to another turn by itself sends it. */
+  | { type: 'turn.started'; sessionId: string; turnId: string }
   /** With a `subagentId`, a subagent wrote it. It belongs to the timeline of that subagent, not to the answer. */
   | { type: 'text'; sessionId: string; text: string; subagentId?: string }
   /** What the model thinks before it answers. It streams like `text`, and only some vendors send it. */
@@ -207,6 +223,10 @@ export type AdapterEvent =
       message: string
       /** What the user wrote with a denial, when the agent did not get it. The denial itself still counts. */
       unsent?: string
+      /** The message of the user that this is about. A reply with a denial has the id of the permission request. */
+      messageId?: string
+      /** The message with `messageId` went out, but nothing says if the agent got it. */
+      unknown?: true
     }
   | {
       type: 'tool'
@@ -217,6 +237,8 @@ export type AdapterEvent =
       target: string | null
       /** The subagent that made the call, when the vendor names it. */
       subagentId?: string
+      /** Set for a tool of an MCP server. It is only for the host, and the window does not get it. */
+      mcp?: McpCall
     }
   /** More output of a call that still runs. */
   | { type: 'tool.output'; sessionId: string; callId: string; text: string }
@@ -230,7 +252,11 @@ export type AdapterEvent =
       exitCode?: number
       /** What the call changed in files, as a unified diff. */
       diff?: string
+      /** What the MCP server answered. Like `mcp` of the call, it is only for the host. */
+      result?: McpToolResult
     }
+  /** The MCP server has a page for this call. It can come after the end of the turn. */
+  | { type: 'app'; sessionId: string; callId: string; app: McpApp }
   | {
       type: 'subagent'
       sessionId: string
@@ -244,11 +270,16 @@ export type AdapterEvent =
       sessionId: string
       requestId: string
       tool: string
+      /** Everything that the user approves, as one text. */
       detail: string
+      /** The same, with the command or path on its own. Absent for other requests, and when the detail is cut. */
+      subject?: PermissionSubject
       /** The name of the subagent that asks. Absent when the main agent asks, or when the vendor does not say. */
       subagent?: string
       /** Carbonide asks whether the agent may start a child thread. */
       delegate?: true
+      /** What the page of an MCP server wants to do, such as "save a file". `tool` is then the name of the server. */
+      app?: string
     }
   | {
       type: 'question'
@@ -270,6 +301,12 @@ export type AdapterEvent =
   | { type: 'instructions'; sessionId: string; files: string[] }
   /** A plan written as text arrives in `explanation`, without steps. */
   | { type: 'plan'; sessionId: string; explanation: string | null; steps: AdapterPlanStep[] }
+  /** An image or video the agent made or looked at. The path can be relative to the session's folder. */
+  | { type: 'media'; sessionId: string; path: string }
+  /** A page that the agent published with the tool of Carbonide. */
+  | ({ type: 'visual'; sessionId: string } & Visual)
+  /** What the user may want to ask next. */
+  | { type: 'suggestion'; sessionId: string; text: string }
   | { type: 'goal'; sessionId: string; objective: string | null; status: string | null }
   | { type: 'usage-limits'; sessionId: string; windows: AdapterUsageWindow[] }
   /** How full the context window of the running model is. */
@@ -357,6 +394,20 @@ function isNullableNumber(value: unknown): value is number | null {
   return value === null || typeof value === 'number'
 }
 
+export function isUsageWindows(value: unknown): value is AdapterUsageWindow[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (window: Partial<AdapterUsageWindow> | null) =>
+        !!window &&
+        typeof window.label === 'string' &&
+        typeof window.usedPercent === 'number' &&
+        isNullableNumber(window.windowMinutes) &&
+        isNullableNumber(window.resetsAt)
+    )
+  )
+}
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.trim().length > 0
 }
@@ -383,12 +434,17 @@ export function isAdapterAttachment(value: unknown): value is AdapterAttachment 
   )
 }
 
-function isLoopbackUrl(value: string): boolean {
+export function isLoopbackUrl(value: string): boolean {
   try {
     return ['localhost', '127.0.0.1', '[::1]'].includes(new URL(value).hostname)
   } catch {
     return false
   }
+}
+
+/** The host refuses a whole message for one server that fails this. `new URL` also takes `https:/example.com`. */
+export function isMcpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value) && URL.canParse(value)
 }
 
 /** Headers often carry credentials, so they may only leave this computer over https. */
@@ -415,7 +471,7 @@ function isAdapterMcpServer(value: unknown): value is AdapterMcpServer {
     (server.type === 'http' || server.type === 'sse') &&
     typeof server.url === 'string' &&
     server.trusted === undefined &&
-    /^https?:\/\//i.test(server.url) &&
+    isMcpUrl(server.url) &&
     (server.headers === undefined || isStringRecord(server.headers))
   )
 }
@@ -473,7 +529,11 @@ export function isAdapterControl(value: unknown): value is AdapterControl {
   if (control.type === 'rewind') {
     return Number.isInteger(control.turns) && control.turns >= 1
   }
-  return control.type === 'goal' && (control.objective === null || isNonEmptyString(control.objective))
+  return (
+    control.type === 'goal' &&
+    (control.objective === null || isNonEmptyString(control.objective)) &&
+    (control.paused === undefined || typeof control.paused === 'boolean')
+  )
 }
 
 export function isAdapterCapabilities(value: unknown): value is AdapterCapabilities {
@@ -538,6 +598,45 @@ export function isAdapterDescriptor(value: unknown): value is AdapterDescriptor 
   )
 }
 
+/** The most text of one output or diff that the window gets. */
+export const MAX_TOOL_TEXT = 100_000
+/** The host puts these before an output and a diff that it cut. */
+export const CUT_OUTPUT_NOTE = `Only the last ${MAX_TOOL_TEXT} characters are shown.\n`
+export const CUT_DIFF_NOTE = `Only the first ${MAX_TOOL_TEXT} characters are shown.\n`
+
+const SUBJECT_KINDS = ['command', 'edit', 'delete', 'read'] as const
+
+export type PermissionSubject = {
+  kind: (typeof SUBJECT_KINDS)[number]
+  /** The whole command, or the paths with one on each line. */
+  text: string
+  /** Everything else that the user approves. Empty when that is all. */
+  rest: string
+  /**
+   * The access that the request itself asks for on top of that. `rest` shows it too, but next to a reason that the agent
+   * wrote, which can look just like it.
+   */
+  grant?: string
+  /** The folder a command runs in, when `rest` shows it next to such a reason. */
+  folder?: string
+  /** `rest` does not show everything, so a later request that looks the same can differ. */
+  cut?: true
+}
+
+function isPermissionSubject(value: unknown): value is PermissionSubject {
+  const subject = (value && typeof value === 'object' ? value : {}) as Partial<PermissionSubject>
+  const { kind, text, rest, grant, folder, cut } = subject
+  return (
+    kind !== undefined &&
+    SUBJECT_KINDS.includes(kind) &&
+    isNonEmptyString(text) &&
+    typeof rest === 'string' &&
+    (grant === undefined || typeof grant === 'string') &&
+    (folder === undefined || typeof folder === 'string') &&
+    (cut === undefined || cut === true)
+  )
+}
+
 export function isAdapterEvent(value: unknown): value is AdapterEvent {
   if (!value || typeof value !== 'object') {
     return false
@@ -548,6 +647,9 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
   }
   if (event.type === 'session.started') {
     return isAdapterProvider(event.provider) && typeof event.cwd === 'string' && event.cwd.length > 0
+  }
+  if (event.type === 'turn.started') {
+    return typeof event.turnId === 'string' && event.turnId.length > 0
   }
   if (event.type === 'text' || event.type === 'reasoning') {
     return (
@@ -567,7 +669,12 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
     )
   }
   if (event.type === 'warning') {
-    return typeof event.message === 'string' && (event.unsent === undefined || typeof event.unsent === 'string')
+    return (
+      typeof event.message === 'string' &&
+      (event.unsent === undefined || typeof event.unsent === 'string') &&
+      (event.messageId === undefined || isNonEmptyString(event.messageId)) &&
+      (event.unknown === undefined || (event.unknown === true && event.messageId !== undefined))
+    )
   }
   if (event.type === 'tool') {
     return (
@@ -591,8 +698,10 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       event.requestId.length > 0 &&
       typeof event.tool === 'string' &&
       typeof event.detail === 'string' &&
+      (event.subject === undefined || isPermissionSubject(event.subject)) &&
       (event.subagent === undefined || typeof event.subagent === 'string') &&
-      (event.delegate === undefined || event.delegate === true)
+      (event.delegate === undefined || event.delegate === true) &&
+      (event.app === undefined || isNonEmptyString(event.app))
     )
   }
   if (event.type === 'question') {
@@ -630,21 +739,23 @@ export function isAdapterEvent(value: unknown): value is AdapterEvent {
       )
     )
   }
+  if (event.type === 'media') {
+    return typeof event.path === 'string' && event.path.length > 0
+  }
+  if (event.type === 'app') {
+    return isNonEmptyString(event.callId) && isMcpApp(event.app)
+  }
+  if (event.type === 'visual') {
+    return isVisual(event)
+  }
+  if (event.type === 'suggestion') {
+    return typeof event.text === 'string' && event.text.length > 0
+  }
   if (event.type === 'goal') {
     return isNullableString(event.objective) && isNullableString(event.status)
   }
   if (event.type === 'usage-limits') {
-    return (
-      Array.isArray(event.windows) &&
-      event.windows.every(
-        (window) =>
-          !!window &&
-          typeof window.label === 'string' &&
-          typeof window.usedPercent === 'number' &&
-          isNullableNumber(window.windowMinutes) &&
-          isNullableNumber(window.resetsAt)
-      )
-    )
+    return isUsageWindows(event.windows)
   }
   if (event.type === 'context-usage') {
     return Number.isFinite(event.usedTokens) && Number.isFinite(event.maxTokens) && event.maxTokens > 0

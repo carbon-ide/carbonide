@@ -1,39 +1,66 @@
-import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { flushSync } from 'react-dom'
-import { PERMISSION_MODES } from '../../shared/adapters'
-import { TOO_MANY_FILES, describeLeftOut, leftOutName } from '../../shared/chat'
-import { TOOL_DISPLAYS, type ChatViewPreferences, type ToolDisplay } from '../../shared/ipc'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { TOO_MANY_FILES, describeLeftOut, leftOutName, type FilesApi } from '../../shared/chat'
+import {
+  DEFAULT_CHAT_SETTINGS,
+  TOOL_DISPLAYS,
+  type AgentRunSnapshot,
+  type ChatSettings,
+  type ChatViewPreferences,
+  type ToolDisplay
+} from '../../shared/ipc'
+import { chatKeys, isPressed } from '../../shared/keys'
 import { APP_NAME } from '../../shared/shell'
-import type { Thread, ThreadLeftOut } from '../../shared/threads'
-import { ChatPlan, ChatReasoning, ChatToolGroup, DiffDialog, SubagentTimeline } from './ChatActivity'
-import { mentionOf, modeCaution, permissionModeOptions, suggestedModels, type ChatReply } from './chat'
+import type { Thread, ThreadLeftOut, ThreadVisual } from '../../shared/threads'
+import type { Chat, ChatReply } from './chat'
+import { ChatReasoning, ChatToolGroup, ChatVisual, DiffDialog, SubagentTimeline } from './ChatActivity'
+import { ChatFind } from './ChatFind'
+import { REGION, isBehindDialog } from './ChatKeys'
 import {
   EMPTY_CHAT,
   type ChatAsk,
+  type ChatItem,
+  type ChatMedia,
   type ChatState,
   type ChatSubagent,
   type ChatText,
   type ChatTool
 } from './chatState'
-import { TOOL_DISPLAY_LABELS, announcements, callStatus, chatEntries, chatStatus, matches } from './chatView'
+import {
+  TOOL_DISPLAY_LABELS,
+  announcements,
+  callStatus,
+  chatEntries,
+  chatStatus,
+  matches,
+  permissionText
+} from './chatView'
+import { CommentForm } from './CommentForm'
+import { Composer } from './Composer'
+import { filesOf, quoteChip } from './draft'
+import { InlineMedia } from './FilePreview'
+import { McpAppFrame } from './McpAppFrame'
 import type { ModelChoices } from './modelChoice'
-import { canStop, chatState, statusOf, visiblePanes, type SendMode, type ThreadManager, type ThreadsState } from './threads/manager'
+import { permissionEffect, permissionKey, permissionTitle, type PermissionAsk } from './permission'
+import type { ReviewTarget } from './review/ReviewPane'
+import { chatState, statusOf, visiblePanes, type ThreadManager, type ThreadsState } from './threads/manager'
 import {
   STATUS_LABELS,
+  awaitsResend,
   canResumeAtReset,
   fileName,
   hasWork,
   isPrompt,
   isReply,
-  sideCommand,
   sideName,
-  takeReferences,
   threadTitle
 } from './threads/model'
-import { dragsFiles, droppedFiles, formatTime } from './threads/ThreadList'
+import { formatTime } from './threads/ThreadList'
 import type { LostProject } from './threads/useThreads'
-import { Button, Checkbox, Field, IconButton, SearchField, Select, dialogJustClosed } from './ui'
-import { CaretDownIcon, CopyIcon, XCircleIcon } from './ui/icons/Icon'
+import { ReplyText, selectedSource } from './ReplyText'
+import { shownMedia } from './transcriptText'
+import { UsageDialog } from './UsageDialog'
+import { Button, Checkbox, Dialog, Field, IconButton, Select, dialogJustClosed } from './ui'
+import { CaretDownIcon, CloseIcon, CopyIcon, FileIcon } from './ui/icons/Icon'
 
 function PermissionCard({
   ask,
@@ -41,28 +68,29 @@ function PermissionCard({
   onAnswer,
   onAlwaysAllow
 }: {
-  ask: Extract<ChatAsk, { type: 'permission' }>
+  ask: PermissionAsk
   answering: boolean
   onAnswer: (ask: ChatAsk, reply: ChatReply) => void
   /** Null when the answer cannot be remembered. */
   onAlwaysAllow: (() => void) | null
 }): ReactElement {
+  const { subject } = ask
   return (
     <section className="chat-rail__ask" aria-label="Permission request">
-      <p className="chat-rail__item">
-        {ask.subagent ? `The subagent ${ask.subagent}` : 'The agent'} asks to{' '}
-        {ask.delegate ? 'start a child thread' : `use ${ask.tool}`}.
-      </p>
-      <pre className="chat-rail__detail">{ask.detail}</pre>
+      <h3 className="chat-rail__ask-title">{permissionTitle(ask)}</h3>
+      {/* The title is enough for a command or a file of the agent itself. */}
+      {subject && !ask.subagent ? null : <p className="chat-rail__item">{permissionText(ask)}</p>}
+      <pre className={`chat-rail__subject${subject?.kind === 'command' ? ' chat-rail__subject--command' : ''}`}>
+        {subject ? subject.text : ask.detail}
+      </pre>
+      {subject?.rest ? (
+        // The options of a command can matter as much as the command. The text of an edit can be a whole file.
+        <pre className={`chat-rail__detail${subject.kind === 'command' ? ' chat-rail__detail--whole' : ''}`}>
+          {subject.rest}
+        </pre>
+      ) : null}
+      <p className="chat-rail__effect">{permissionEffect(ask)}</p>
       <div className="chat-rail__actions">
-        <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
-          Allow
-        </Button>
-        {onAlwaysAllow ? (
-          <Button size="small" kind="secondary" disabled={answering} onClick={onAlwaysAllow}>
-            Always allow in this project
-          </Button>
-        ) : null}
         <Button
           size="small"
           kind="secondary"
@@ -71,6 +99,26 @@ function PermissionCard({
         >
           Deny
         </Button>
+        <span className="chat-rail__allow">
+          {onAlwaysAllow ? (
+            <Button
+              size="small"
+              kind="secondary"
+              disabled={answering}
+              title={
+                ask.delegate
+                  ? undefined
+                  : 'Allows exactly this request in this thread, until you change the permission mode or close Carbonide'
+              }
+              onClick={onAlwaysAllow}
+            >
+              {ask.delegate ? 'Always allow in this project' : 'Always allow'}
+            </Button>
+          ) : null}
+          <Button size="small" disabled={answering} onClick={() => onAnswer(ask, { decision: 'allow' })}>
+            Allow once
+          </Button>
+        </span>
       </div>
     </section>
   )
@@ -186,130 +234,342 @@ function QuestionCard({
   )
 }
 
-/** A file, a thread or a passage that goes with a message. */
-function Chip({ children, title, onRemove }: { children: string; title?: string; onRemove?: () => void }): ReactElement {
+type PreviewProps = {
+  files?: FilesApi
+  /** The folders that a relative path in a reply can belong to. */
+  bases?: string[]
+  onPreview?: (path: string) => void
+  /** Opens changes or a file next to the thread. It must stay the same function, or every message renders again. */
+  onReview?: (target: ReviewTarget) => void
+}
+
+/** Asks before the thread goes back, because the later messages are gone then. */
+function RewindDialog({
+  canRevert,
+  mustRevert,
+  plainCopy,
+  onRewind,
+  onClose
+}: {
+  canRevert: boolean
+  /** An earlier try did not finish, and the host refuses to go back without the files until one works. */
+  mustRevert: boolean
+  /** The run works in a copied folder, where no file counts as ignored. */
+  plainCopy: boolean
+  onRewind: (revertFiles: boolean) => void
+  onClose: () => void
+}): ReactElement {
+  const [wanted, setWanted] = useState(false)
+  const revertFiles = canRevert && (mustRevert || wanted)
   return (
-    <span className="chat-rail__chip" title={title}>
-      <span className="chat-rail__chip-label">{children}</span>
-      {onRemove ? (
-        <button type="button" aria-label={`Remove ${children}`} onClick={onRemove}>
-          <XCircleIcon size={12} />
-        </button>
-      ) : null}
-    </span>
+    <Dialog
+      open
+      title="Edit from here"
+      description="This message and everything after it leave the thread. The message goes back to the message field, so you can change it and send it again."
+      kind="form"
+      confirmLabel="Go back"
+      onConfirm={() => onRewind(revertFiles)}
+      onOpenChange={onClose}
+    >
+      <Checkbox
+        checked={revertFiles}
+        disabled={!canRevert || mustRevert}
+        onChange={(event) => setWanted(event.target.checked)}
+      >
+        Also put the files back as they were before this message
+      </Checkbox>
+      <p className="chat-rail__weak">
+        {canRevert
+          ? `This also undoes your own edits since then. Newer files are deleted, even if ${
+              plainCopy
+                ? '.gitignore ignores them, and ignored files such as .env.local are put back too.'
+                : 'a rule added to .gitignore since then ignores them. Files that the earlier rules ignore stay as they are.'
+            } Tool folders such as node_modules stay as they are.${
+              plainCopy ? '' : ' Commits and staged edits stay too, so tell the agent when it should undo a commit.'
+            } Carbonide changes only the isolated copy, not the open project.`
+          : 'The files from before this message are not available, so the files stay as they are.'}
+      </p>
+    </Dialog>
   )
 }
 
-function ChatTranscript({
-  thread,
-  chat,
-  manager,
-  display,
-  onDisplayChange
-}: {
-  thread: Thread | null
-  chat: ChatState
-  /** Null when the thread can only be read. */
-  manager: ThreadManager | null
-  display: ToolDisplay
-  onDisplayChange: (display: ToolDisplay) => void
+/** The text the user selected inside the message, or all of it. */
+function selectedIn(element: HTMLElement | null, text: string): string {
+  const selection = window.getSelection()
+  const range = selection && selection.rangeCount > 0 ? selection.getRangeAt(0) : null
+  const inside = range && element?.contains(range.commonAncestorContainer)
+  return (inside && selection ? selectedSource(selection) : '') || text
+}
+
+const TranscriptItem = memo(function TranscriptItem({
+  item,
+  index,
+  files,
+  bases = [],
+  addChip,
+  cite,
+  resend,
+  openThread,
+  fork,
+  enabled,
+  canSend,
+  canFork,
+  onPreview,
+  onReview
+}: PreviewProps & {
+  item: ChatText | ChatMedia
+  index: number
+  addChip: Chat['addChip']
+  cite: Chat['cite']
+  resend: Chat['resend']
+  openThread: Chat['openThread']
+  fork: Chat['fork']
+  /** False when the thread can only be read. */
+  enabled: boolean
+  canSend: boolean
+  /** The message is complete, so a new thread can go on from it. */
+  canFork: boolean
 }): ReactElement {
-  const { items, asks, answering, status } = chat
+  const [quote, setQuote] = useState<string | null>(null)
+  const line = useRef<HTMLParagraphElement>(null)
+  if (item.kind === 'media') {
+    return <InlineMedia files={files} path={item.text} bases={bases} onPreview={onPreview} />
+  }
+  const isPlan = item.kind === 'plan'
+  const fromAgent = item.kind === 'agent' || isPlan
+  const attached = filesOf(item.files, item.attached)
+  const message = (
+    <>
+      {item.kind === 'side' ? (
+        <span className="chat-rail__source">{`From a ${sideName(item).toLowerCase()}`}</span>
+      ) : null}
+      <p
+        ref={line}
+        data-item={index}
+        className={`chat-rail__item chat-rail__item--${item.kind}`}
+        {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
+      >
+        {fromAgent ? (
+          <ReplyText text={item.text} bases={bases} onPreview={onPreview} onReview={onReview} />
+        ) : (
+          item.text
+        )}
+      </p>
+      {attached.length > 0 || item.chips?.length || item.threads?.length ? (
+        <ul className="chat-composer__chips" aria-label="Sent with the message">
+          {attached.map((file) => (
+            <li key={file.path} className="chat-chip">
+              {file.kind === 'folder' || !onPreview ? (
+                <span className="chat-chip__label" title={file.path}>
+                  {file.name}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className="chat-chip__label chat-link"
+                  title={file.path}
+                  onClick={() => onPreview(file.path)}
+                >
+                  {file.name}
+                </button>
+              )}
+            </li>
+          ))}
+          {item.chips?.map((chip) => (
+            <li key={chip.id} className="chat-chip">
+              <span className="chat-chip__label">{chip.label}</span>
+            </li>
+          ))}
+          {item.threads?.map((link) => (
+            <li key={link.id} className="chat-chip">
+              <button type="button" className="chat-chip__label chat-link" onClick={() => openThread(link.id)}>
+                {`Thread: ${link.title}`}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {item.delivery ? (
+        <p className="chat-rail__item chat-rail__item--note">It is not known if the agent got this message.</p>
+      ) : null}
+      {item.delivery === 'unknown' ? (
+        <div className="chat-rail__actions">
+          <Button size="small" kind="secondary" disabled={!canSend} onClick={() => resend(item)}>
+            Send again
+          </Button>
+        </div>
+      ) : null}
+      {fromAgent
+        ? shownMedia(item.text).map((path) => (
+            <InlineMedia key={path} files={files} path={path} bases={bases} onPreview={onPreview} />
+          ))
+        : null}
+      {!fromAgent || !enabled ? null : quote === null ? (
+        // A press would clear the selection before the click can read it.
+        <div
+          className={isPlan ? 'chat-rail__actions' : 'chat-rail__actions chat-rail__quiet'}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          {isPlan ? (
+            <Button
+              size="small"
+              kind="secondary"
+              title="Quotes the selected part of the plan, or all of it, in your next message"
+              onClick={() => cite(selectedIn(line.current, item.text))}
+            >
+              Cite
+            </Button>
+          ) : null}
+          <Button size="small" kind="ghost" onClick={() => setQuote(selectedIn(line.current, item.text))}>
+            Quote
+          </Button>
+          {canFork ? (
+            <Button size="small" kind="ghost" onClick={() => fork(index)}>
+              Fork from here
+            </Button>
+          ) : null}
+        </div>
+      ) : (
+        <>
+          <blockquote className="chat-rail__quoted">{quote}</blockquote>
+          <CommentForm
+            label="Comment (optional)"
+            confirmLabel="Add quote"
+            optional
+            onAdd={(comment) => {
+              addChip(quoteChip(isPlan ? 'plan' : 'reply', quote, comment))
+              setQuote(null)
+            }}
+            onCancel={() => setQuote(null)}
+          />
+        </>
+      )}
+    </>
+  )
+  return isPlan ? (
+    <section className="chat-rail__ask" aria-label="Plan from the agent">
+      {message}
+    </section>
+  ) : (
+    <div className="chat-rail__message">{message}</div>
+  )
+})
+
+export function ChatTranscript({
+  chat,
+  display = 'all',
+  onDisplayChange,
+  toolsOpen = false,
+  files,
+  bases,
+  onPreview,
+  runs = [],
+  onReview,
+  findKey = chatKeys(DEFAULT_CHAT_SETTINGS).find
+}: PreviewProps & {
+  /** The shortcut that opens the search. Null when there is none. */
+  findKey?: string | null
+  chat: Chat
+  display?: ToolDisplay
+  onDisplayChange?: (display: ToolDisplay) => void
+  /** Shows the search and the choice of tool calls. The shortcut shows the search in any case. */
+  toolsOpen?: boolean
+  runs?: AgentRunSnapshot[]
+}): ReactElement {
+  const { enabled, isSide } = chat
+  const { items, asks, answering, status } = chat.state
+  /** The index of the message that the user wants to go back to. */
+  const [rewindIndex, setRewindIndex] = useState<number | null>(null)
+  const rewindItem = rewindIndex === null ? undefined : items[rewindIndex]
+  /** The run still has the files from before the message, and nobody accepted or discarded it. */
+  const checkpointRun = (item: ChatItem): AgentRunSnapshot | undefined =>
+    isPrompt(item) && item.checkpoint !== undefined
+      ? runs.find((run) => run.id === item.checkpoint?.runId && !run.settled)
+      : undefined
+  const hasCheckpoint = (item: ChatItem): boolean => checkpointRun(item) !== undefined
   const [query, setQuery] = useState('')
-  const [position, setPosition] = useState(0)
+  /** How often the user asked for the search since it was closed. Zero when it is closed. */
+  const [finding, setFinding] = useState(0)
   /** The call whose diff is open. */
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   const log = useRef<HTMLDivElement>(null)
-  const found = items.flatMap((item, index) => (matches(item, query) ? [index] : []))
-  const current = found.length > 0 ? found[position % found.length] : undefined
-  const isSide = thread?.parentId != null
 
   useEffect(() => {
-    if (current !== undefined) {
-      log.current?.querySelector('.is-current')?.scrollIntoView?.({ block: 'nearest' })
+    if (isSide) {
+      // The search is for the main thread, which is on screen too.
+      return
     }
-  }, [current])
+    const onKey = (event: globalThis.KeyboardEvent): void => {
+      // Behind a dialog, the search would take the focus out of it.
+      if (!event.defaultPrevented && !isBehindDialog() && isPressed(event, findKey)) {
+        event.preventDefault()
+        setFinding((count) => count + 1)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [findKey, isSide])
+
+  const closeFind = useCallback(() => {
+    setFinding(0)
+    setQuery('')
+  }, [])
 
   const subagentName = (id: string): string => {
     const subagent = items.find((item) => item.kind === 'subagent' && item.id === id)
     return subagent?.kind === 'subagent' ? subagent.text : 'a subagent'
   }
 
-  const withThread = (run: (manager: ThreadManager, id: string) => void): void => {
-    if (manager && thread) {
-      run(manager, thread.id)
-    }
-  }
-  const onAnswer = (ask: ChatAsk, reply: ChatReply): void => withThread((to, id) => to.answer(id, ask, reply))
-
-  const renderText = (item: ChatText, index: number): ReactElement => {
-    if (item.kind === 'plan') {
-      return <ChatPlan text={item.text} onCite={(text) => withThread((to, id) => to.cite(id, text))} />
+  const renderText = (item: ChatText | ChatMedia | ThreadVisual, index: number): ReactElement => {
+    if (item.kind === 'visual') {
+      return <ChatVisual visual={item} index={index} found={matches(item, query) ? query : null} />
     }
     if (item.kind === 'reasoning') {
       const streams = status !== 'idle' && index === items.length - 1
-      return <ChatReasoning text={item.text} active={streams || matches(item, query)} />
+      return <ChatReasoning text={item.text} index={index} active={streams} found={matches(item, query) ? query : null} />
     }
     return (
-      <>
-        {item.kind === 'side' ? (
-          <span className="chat-rail__source">{`From a ${sideName(item).toLowerCase()}`}</span>
-        ) : null}
-        <p
-          className={`chat-rail__item chat-rail__item--${item.kind}`}
-          {...(isPrompt(item) ? { 'data-turn': '', tabIndex: -1 } : {})}
-        >
-          {item.text}
-        </p>
-        {item.files?.length || item.threads?.length ? (
-          <div className="chat-rail__chips">
-            {item.files?.map((path) => (
-              <Chip key={path} title={path}>
-                {fileName(path)}
-              </Chip>
-            ))}
-            {item.threads?.map((link) => (
-              <Button key={link.id} size="small" kind="ghost" onClick={() => manager?.open(link.id)}>
-                {`Thread: ${link.title}`}
-              </Button>
-            ))}
-          </div>
-        ) : null}
-      </>
+      <TranscriptItem
+        item={item}
+        index={index}
+        files={files}
+        bases={bases}
+        addChip={chat.addChip}
+        cite={chat.cite}
+        resend={chat.resend}
+        openThread={chat.openThread}
+        fork={chat.fork}
+        enabled={enabled}
+        canSend={enabled && (status !== 'idle' || chat.mode !== null)}
+        // The last reply is not complete while the turn runs.
+        canFork={enabled && (status === 'idle' || index < items.length - 1)}
+        onPreview={onPreview}
+        onReview={onReview}
+      />
     )
   }
 
   return (
     <>
       {isSide ? null : (
-        <div className="chat-rail__tools">
-          <SearchField
-            label="Find in chat"
-            placeholder="Find in chat"
-            value={query}
-            onChange={(event) => {
-              setQuery(event.target.value)
-              setPosition(0)
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter' && found.length > 0) {
-                setPosition((position + (event.shiftKey ? found.length - 1 : 1)) % found.length)
-              } else if (event.key === 'Escape') {
-                setQuery('')
-              }
-            }}
+        // Hidden and not gone, so the search can take its mark off the transcript when it closes.
+        <div className="chat-rail__tools" hidden={!toolsOpen && finding === 0 && query === ''}>
+          <ChatFind
+            items={items}
+            log={log}
+            query={query}
+            onQueryChange={setQuery}
+            asked={finding}
+            onClose={closeFind}
           />
-          {query.trim() ? (
-            <span className="chat-rail__weak">
-              {found.length === 0 ? 'No matches' : `${(position % found.length) + 1} of ${found.length}`}
-            </span>
+          {toolsOpen ? (
+            <Select
+              label="Tool calls"
+              value={display}
+              options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
+              onValueChange={(value) => onDisplayChange?.(value as ToolDisplay)}
+            />
           ) : null}
-          <Select
-            label="Tool calls"
-            value={display}
-            options={TOOL_DISPLAYS.map((value) => ({ value, label: TOOL_DISPLAY_LABELS[value] }))}
-            onValueChange={(value) => onDisplayChange(value as ToolDisplay)}
-          />
         </div>
       )}
       {/* The status region says what matters, so the text does not interrupt a screen reader while it streams. */}
@@ -317,42 +577,62 @@ function ChatTranscript({
         ref={log}
         className="chat-rail__transcript"
         role="log"
-        aria-label={isSide ? (thread.delegated ? 'Child conversation' : 'Side conversation') : 'Conversation'}
+        tabIndex={-1}
+        {...{ [REGION]: 'conversation' }}
+        aria-label={isSide ? (chat.delegated ? 'Child conversation' : 'Side conversation') : 'Conversation'}
         aria-live="off"
       >
         {chatEntries(items, display, query).map((entry) => {
-          const indexes = entry.kind === 'group' ? entry.calls.map(({ index }) => index) : [entry.index]
-          const isCurrent = current !== undefined && indexes.includes(current)
-          const canFork =
-            manager !== null &&
-            entry.kind === 'item' &&
-            (entry.item.kind === 'agent' || entry.item.kind === 'plan') &&
-            // The last reply is not complete while the turn runs.
-            (status === 'idle' || entry.index < items.length - 1)
+          const prompt = entry.kind === 'item' && isPrompt(entry.item) ? entry.item : null
+          const { checkpoint } = prompt && hasCheckpoint(prompt) ? prompt : {}
           return (
-            <div key={entry.index} className={isCurrent ? 'chat-rail__entry is-current' : 'chat-rail__entry'}>
+            <div
+              key={entry.index}
+              className="chat-rail__entry"
+              data-items={entry.kind === 'group' ? entry.calls.map(({ index }) => index).join(' ') : entry.index}
+            >
               {entry.kind === 'group' ? (
                 <ChatToolGroup
                   group={entry}
                   subagentName={subagentName}
                   query={query}
                   onOpenDiff={setDiffCall}
-                  onOpenSubagent={
-                    manager && thread ? (subagentId) => manager.openSubagent(thread.id, subagentId) : undefined
-                  }
+                  onOpenSubagent={enabled ? chat.openSubagent : undefined}
                 />
               ) : (
                 renderText(entry.item, entry.index)
               )}
-              {canFork ? (
-                <Button
-                  size="small"
-                  kind="ghost"
-                  className="chat-rail__fork"
-                  onClick={() => withThread((to, id) => to.fork(id, entry.index))}
-                >
-                  Fork from here
-                </Button>
+              {/* Outside of the group, so a page is there without opening the call, and closing the call keeps it. */}
+              {entry.kind === 'group'
+                ? entry.calls.map(({ index, item }) =>
+                    item.kind === 'tool' && item.app ? (
+                      <McpAppFrame
+                        key={index}
+                        app={item.app}
+                        running={enabled && status === 'running'}
+                        onAction={chat.useApp}
+                        files={files}
+                      />
+                    ) : null
+                  )
+                : null}
+              {prompt && enabled && (status === 'idle' || (checkpoint && onReview)) ? (
+                <div className="chat-rail__actions chat-rail__quiet">
+                  {checkpoint && onReview ? (
+                    <Button
+                      size="small"
+                      kind="ghost"
+                      onClick={() => onReview({ runId: checkpoint.runId, checkpointId: checkpoint.id })}
+                    >
+                      View changes
+                    </Button>
+                  ) : null}
+                  {status === 'idle' ? (
+                    <Button size="small" kind="ghost" onClick={() => setRewindIndex(entry.index)}>
+                      Edit from here
+                    </Button>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           )
@@ -363,22 +643,33 @@ function ChatTranscript({
               key={ask.requestId}
               ask={ask}
               answering={answering.includes(ask.requestId)}
-              onAnswer={onAnswer}
-              onAlwaysAllow={ask.delegate && manager?.canAllowDelegates() ? () => manager.allowDelegates() : null}
+              onAnswer={chat.answer}
+              onAlwaysAllow={
+                ask.delegate ? chat.allowDelegates : permissionKey(ask) === null ? null : () => chat.alwaysAllow(ask)
+              }
             />
           ) : (
             <QuestionCard
               key={ask.requestId}
               ask={ask}
-              chat={chat}
-              onAnswer={onAnswer}
-              onPickFiles={(question) => withThread((to, id) => to.pickAnswerFiles(id, question))}
-              onDropFile={(question, path) => withThread((to, id) => to.dropAnswerFile(id, question, path))}
+              chat={chat.state}
+              onAnswer={chat.answer}
+              onPickFiles={chat.attach}
+              onDropFile={chat.detach}
             />
           )
         )}
       </div>
       {diffCall ? <DiffDialog tool={diffCall} onClose={() => setDiffCall(null)} /> : null}
+      {rewindItem && rewindIndex !== null && status === 'idle' ? (
+        <RewindDialog
+          canRevert={hasCheckpoint(rewindItem)}
+          mustRevert={checkpointRun(rewindItem)?.restoreUnfinished === true}
+          plainCopy={checkpointRun(rewindItem)?.isolation === 'copy'}
+          onRewind={(revertFiles) => void chat.rewind(rewindIndex, revertFiles)}
+          onClose={() => setRewindIndex(null)}
+        />
+      ) : null}
     </>
   )
 }
@@ -399,7 +690,6 @@ export function SubagentPane({
   waitsFor,
   manager,
   wide,
-  lead,
   children
 }: {
   subagent: ChatSubagent
@@ -408,20 +698,24 @@ export function SubagentPane({
   waitsFor: 'approval' | 'input' | null
   manager: ThreadManager | null
   wide: boolean
-  lead?: ReactNode
   children?: ReactNode
 }): ReactElement {
   const [diffCall, setDiffCall] = useState<ChatTool | null>(null)
   return (
-    <div className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'} role="region" aria-label="Subagent">
+    <div
+      className={wide ? 'chat-pane' : 'chat-pane chat-pane--side'}
+      role="region"
+      aria-label="Subagent"
+      tabIndex={-1}
+      {...{ [REGION]: 'panel' }}
+    >
       <div className="chat-pane__top">
-        {lead}
         <div className="product-shell__chat-tab">{`Subagent: ${subagent.text}`}</div>
         {manager ? (
           <>
             <PlaceButton wide={wide} manager={manager} />
             <IconButton label="Close subagent" onClick={() => manager.closeSubagent()}>
-              <XCircleIcon size={16} />
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}
@@ -475,11 +769,14 @@ function ChatRecovery({
   models?: ModelChoices
 }): ReactElement | null {
   const { limit, id, items } = thread
-  if (thread.running || !(limit || chat.recovery)) {
+  // A message that the agent may have got has its own Send again in the transcript.
+  if (thread.running || !(limit || (chat.recovery && !chat.recovery.lost))) {
     return null
   }
   // The prompt of a turn that never began can always be sent again. To go on, the agent must resume the conversation.
-  const possible = !hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false
+  const possible =
+    !awaitsResend(thread) &&
+    (!hasWork(items.slice(items.findLastIndex(isPrompt))) || manager.agentOf(id)?.resume !== false)
   const blocked = manager.modeOf(id) === null || models?.blocked === true
   const goOn = (label: string): ReactElement | null =>
     possible ? (
@@ -572,8 +869,11 @@ function LeftOutNotice({
 const TEXT_INPUT =
   'textarea, select, [contenteditable]:not([contenteditable="false"]), input:not([type="checkbox"]):not([type="radio"]):not([type="button"])'
 
-/** Escape stops the turn, unless it could mean something else where the focus is. Null while there is nothing to stop. */
-export function useEscapeToStop(stop: (() => void) | null): void {
+/**
+ * The shortcut stops the turn. Escape does so only where it cannot mean something else. `stop` is null while there is
+ * nothing to stop.
+ */
+export function useStopKey(stop: (() => void) | null, shortcut: string | null): void {
   const latest = useRef(stop)
   latest.current = stop
   const running = stop !== null
@@ -582,10 +882,12 @@ export function useEscapeToStop(stop: (() => void) | null): void {
       return
     }
     const onKey = (event: KeyboardEvent): void => {
-      const typing = document.activeElement?.closest(TEXT_INPUT)
-      const forDialog = document.querySelector('[aria-modal="true"]') !== null || dialogJustClosed()
+      const isEscape = event.key === 'Escape'
+      const pressed = shortcut === 'Escape' ? isEscape : isPressed(event, shortcut)
+      const typing = isEscape && document.activeElement?.closest(TEXT_INPUT)
+      const forDialog = isBehindDialog() || (isEscape && dialogJustClosed())
       // A held key repeats, also after it closed a dialog.
-      if (event.key !== 'Escape' || event.repeat || event.defaultPrevented || typing || forDialog) {
+      if (!pressed || event.repeat || event.defaultPrevented || typing || forDialog) {
         return
       }
       event.preventDefault()
@@ -593,254 +895,17 @@ export function useEscapeToStop(stop: (() => void) | null): void {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [running])
-}
-
-/** The most models that the message field suggests at once. */
-const MAX_SUGGESTED = 8
-
-function ChatInput({
-  thread,
-  chat,
-  childRuns,
-  manager,
-  models,
-  pathOf
-}: {
-  /** A child thread still works after the turn that started it, and can be stopped. */
-  childRuns: boolean
-  thread: Thread | null
-  chat: ChatState
-  /** Null when the thread can only be read. */
-  manager: ThreadManager | null
-  /** Absent in a side chat, which keeps the model it started with. */
-  models?: ModelChoices
-  pathOf: (file: File) => string | null
-}): ReactElement {
-  const { status, asks, answering } = chat
-  const enabled = thread !== null && manager !== null
-  const draft = thread?.draft
-  const isSide = thread?.parentId != null
-  const side = thread?.delegated ? 'Child' : 'Side'
-  const text = draft?.text ?? ''
-  const citations = draft?.citations ?? []
-  const isSideQuestion = sideCommand(text) !== null
-  const agent = enabled ? manager.agentOf(thread.id) : null
-  const mode = enabled ? manager.modeOf(thread.id) : null
-  const caution = agent ? modeCaution(agent, mode) : null
-  const written = enabled && text.trim().length > 0
-  // A side question does not wait for the turn.
-  const canSend = written && mode !== null && !models?.blocked && (status === 'idle' || isSideQuestion)
-  /** The request that the message declines. */
-  const approval =
-    status === 'running' && !isSideQuestion ? asks.find((ask) => ask.type === 'permission') : undefined
-  const canDecline = written && approval !== undefined && !answering.includes(approval.requestId)
-  const targets = models?.choice ? [models.choice, ...models.extras] : []
-  // Only a thread of the list can delegate.
-  const suggested =
-    enabled && !isSide && !thread.delegated && !isSideQuestion
-      ? suggestedModels(text, manager.getState().target.models ?? []).slice(0, MAX_SUGGESTED)
-      : []
-
-  const send = (sendMode: SendMode): void => {
-    if (canSend) {
-      manager.send(thread.id, sendMode, targets)
-      // A side question goes to one model only, so the others still wait for the next message.
-      if (!isSideQuestion) {
-        models?.setExtras([])
-      }
-    }
-  }
-
-  return (
-    <form
-      className="chat-rail__composer"
-      onSubmit={(event) => {
-        event.preventDefault()
-        if (canDecline) {
-          manager?.answer(thread.id, approval, { decision: 'deny', feedback: text.trim() })
-        } else {
-          send('stay')
-        }
-      }}
-      onDragOver={(event) => {
-        if (enabled && dragsFiles(event)) {
-          event.preventDefault()
-        }
-      }}
-      onDrop={(event) => {
-        const files = droppedFiles(event, pathOf)
-        if (enabled && files.length > 0) {
-          event.preventDefault()
-          manager.attach(thread.id, files)
-        }
-      }}
-    >
-      {citations.length > 0 && thread ? (
-        <ul className="chat-rail__files" aria-label="Cited in your message">
-          {citations.map((citation, index) => (
-            <li key={citation}>
-              <blockquote className="chat-rail__citation">{citation}</blockquote>
-              <Button
-                size="small"
-                kind="ghost"
-                aria-label="Remove citation"
-                onClick={() => manager?.uncite(thread.id, index)}
-              >
-                Remove
-              </Button>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {thread && draft && (draft.quote !== null || draft.files.length > 0 || draft.threads.length > 0) ? (
-        <div className="chat-rail__chips">
-          {draft.quote !== null ? (
-            <Chip title={draft.quote} onRemove={() => manager?.setDraft(thread.id, { quote: null })}>
-              Selected passage
-            </Chip>
-          ) : null}
-          {draft.files.map((path) => (
-            <Chip
-              key={path}
-              title={path}
-              onRemove={() => manager?.setDraft(thread.id, { files: draft.files.filter((entry) => entry !== path) })}
-            >
-              {fileName(path)}
-            </Chip>
-          ))}
-          {draft.threads.map((link) => (
-            <Chip
-              key={link.id}
-              onRemove={() =>
-                manager?.setDraft(thread.id, { threads: draft.threads.filter((entry) => entry.id !== link.id) })
-              }
-            >
-              {`Thread: ${link.title}`}
-            </Chip>
-          ))}
-        </div>
-      ) : null}
-      {suggested.length > 0 && thread ? (
-        <div className="chat-rail__actions" role="group" aria-label="Models to delegate to">
-          {suggested.map((model) => (
-            <Button
-              key={mentionOf(model)}
-              size="small"
-              kind="ghost"
-              title={`Delegate to ${model.label}`}
-              onClick={(event) => {
-                manager?.setDraft(thread.id, { text: text.replace(/@\S*$/, () => `${mentionOf(model)} `) })
-                event.currentTarget.form?.querySelector<HTMLInputElement>('.chat-rail__form input')?.focus()
-              }}
-            >
-              {mentionOf(model)}
-            </Button>
-          ))}
-        </div>
-      ) : null}
-      <div className="chat-rail__form">
-        <Field
-          label={isSide ? `${side} message` : 'Message'}
-          placeholder={
-            !enabled
-              ? 'Open a project to chat'
-              : approval
-                ? 'Decline and say what to do instead'
-                : 'Ask anything, or /side for a side chat'
-          }
-          autoComplete="off"
-          disabled={!enabled}
-          value={text}
-          onFocus={() => {
-            if (enabled && !agent) {
-              manager.findAgent(thread.id)
-            }
-          }}
-          onChange={(event) => thread && manager?.setDraft(thread.id, { text: event.target.value })}
-          onPaste={(event) => {
-            if (!thread || !draft || !manager) {
-              return
-            }
-            const pasted = takeReferences(event.clipboardData.getData('text/plain'), manager.find)
-            if (pasted.threads.length === 0) {
-              return
-            }
-            event.preventDefault()
-            const input = event.currentTarget
-            const start = input.selectionStart ?? text.length
-            const end = input.selectionEnd ?? start
-            // The field has a single line and would drop line breaks, so they become spaces, as in a normal paste.
-            const line = pasted.text.replace(/\r\n|\r|\n/g, ' ')
-            const known = new Set(draft.threads.map((link) => link.id))
-            // The new text must be in the field before the cursor is placed, or the cursor would go to its end.
-            flushSync(() =>
-              manager.setDraft(thread.id, {
-                text: text.slice(0, start) + line + text.slice(end),
-                threads: [...draft.threads, ...pasted.threads.filter((link) => !known.has(link.id))]
-              })
-            )
-            const cursor = start + line.length
-            input.setSelectionRange(cursor, cursor)
-          }}
-        />
-        {approval ? (
-          <Button type="submit" size="small" disabled={!canDecline}>
-            Decline and send
-          </Button>
-        ) : null}
-        {status === 'idle' ? (
-          <Button type="submit" size="small" disabled={!canSend}>
-            {targets.length > 1 && !isSideQuestion ? `Send to ${targets.length} threads` : 'Send'}
-          </Button>
-        ) : (
-          <Button
-            size="small"
-            kind="secondary"
-            disabled={status === 'stopping'}
-            onClick={() => thread && manager?.stop(thread.id)}
-          >
-            {status === 'stopping' ? 'Stopping' : 'Stop turn'}
-          </Button>
-        )}
-        {status === 'idle' && childRuns ? (
-          <Button size="small" kind="secondary" onClick={() => thread && manager?.stop(thread.id)}>
-            Stop child threads
-          </Button>
-        ) : null}
-      </div>
-      {enabled && !isSide ? (
-        <div className="chat-rail__actions">
-          <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('background')}>
-            Send in background
-          </Button>
-          <Button size="small" kind="ghost" disabled={!canSend} onClick={() => send('next')}>
-            Send and go to next
-          </Button>
-        </div>
-      ) : null}
-      {enabled && agent ? (
-        <Select
-          label={`${isSide ? `${side} permissions` : 'Permissions'} for ${agent.label}`}
-          disabled={status !== 'idle'}
-          value={mode ?? ''}
-          placeholder="Choose a permission mode"
-          options={permissionModeOptions(agent, manager.modeLimit(thread.id))}
-          onValueChange={(value) => {
-            const next = PERMISSION_MODES.find((entry) => entry === value)
-            if (next) {
-              manager.setMode(thread.id, next)
-            }
-          }}
-        />
-      ) : null}
-      {caution ? <p className="chat-rail__weak">{caution}</p> : null}
-    </form>
-  )
+  }, [running, shortcut])
 }
 
 /** Old lines are dropped. A screen reader has read them by then. */
 const MAX_ANNOUNCED = 20
+
+/** The status of the open thread for the title of the window. Null when there is none, or when the user does not want it. */
+export function titleStatusOf(state: ThreadsState | null, { titleStatus }: ChatViewPreferences): string | null {
+  const open = state?.threads.find((thread) => thread.id === state.openId)
+  return titleStatus && state && open ? chatStatus(chatState(state, open)) : null
+}
 
 /** Says what happens in the threads to a screen reader, and in the window title when the user wants that. */
 export function ChatAnnouncer({
@@ -850,7 +915,7 @@ export function ChatAnnouncer({
   state: ThreadsState | null
   preferences: ChatViewPreferences
 }): ReactElement {
-  const { announceMessages, announceSteps, titleStatus } = preferences
+  const { announceMessages, announceSteps } = preferences
   const [lines, setLines] = useState<Array<{ id: number; text: string }>>([])
   const previous = useRef<ThreadsState | null>(null)
   const nextId = useRef(0)
@@ -882,8 +947,8 @@ export function ChatAnnouncer({
     }
   }, [announceMessages, announceSteps, state])
 
-  const open = state?.threads.find((thread) => thread.id === state.openId)
-  const status = titleStatus && state && open ? chatStatus(chatState(state, open)) : null
+  // The taskbar and the window switcher show this title. The page draws the title bar, which has the status too.
+  const status = titleStatusOf(state, preferences)
   useEffect(() => {
     document.title = status ? `${status} · ${APP_NAME}` : APP_NAME
     return () => {
@@ -906,20 +971,36 @@ export type ThreadPaneProps = {
   state: ThreadsState | null
   /** Null while no project was open yet or its threads are read. */
   thread: Thread | null
+  /** What the user can do in this thread. */
+  chat: Chat
   /** Set when the project of the thread is no longer open. */
   lost?: LostProject | null
   /** Absent in a side chat, which keeps the model it started with. */
   models?: ModelChoices
-  /** Shown above the message, for the model of the thread. */
-  picker?: ReactNode
+  /** The open project, whose agents can be chosen for the thread. */
+  pickerRoot?: string | null
+  /** Shows what the message field offers less often. */
+  optionsOpen: boolean
+  onToggleOptions: () => void
   display: ToolDisplay
   onDisplayChange: (display: ToolDisplay) => void
-  pathOf: (file: File) => string | null
+  /** How the composer works. */
+  composer: ChatSettings
+  files?: FilesApi
+  /** Where the agent of the thread works. Null while it has no copy of the project. */
+  folder: string | null
+  /** `bases` are the folders that a relative path can belong to. */
+  onPreview: (path: string, bases: string[], threadId: string | undefined) => void
   onCopy: (text: string) => void
-  /** Shown before the title, for the button that shows or hides the list. */
-  lead?: ReactNode
+  runs: AgentRunSnapshot[]
+  /** Opens changes or a file of the thread. Absent when the thread can only be read. */
+  onReview?: (threadId: string, target: ReviewTarget) => void
   /** The side chat takes the place of its parent. */
   wide?: boolean
+  /** The tab of the open thread, and the id of this pane that the tab names. Absent in a side chat. */
+  tab?: { id: string; paneId: string }
+  /** Shows the tools for the open thread. A side chat always shows its own. */
+  toolsOpen?: boolean
   /** The run reviews of this thread. */
   children?: ReactNode
 }
@@ -929,25 +1010,44 @@ export function ThreadPane({
   manager,
   state,
   thread,
+  chat,
   lost,
   models,
-  picker,
+  pickerRoot,
+  optionsOpen,
+  onToggleOptions,
   display,
   onDisplayChange,
-  pathOf,
+  composer,
+  files,
+  folder,
+  onPreview,
   onCopy,
-  lead,
+  runs,
+  onReview,
   wide = false,
+  tab,
+  toolsOpen = false,
   children
 }: ThreadPaneProps): ReactElement {
+  const threadId = thread?.id
+  const openReview = useMemo(
+    () => (threadId !== undefined && onReview ? (target: ReviewTarget) => onReview(threadId, target) : undefined),
+    [onReview, threadId]
+  )
   const body = useRef<HTMLDivElement>(null)
   const turn = useRef<{ threadId: string | undefined; element: HTMLElement } | null>(null)
   const [selected, setSelected] = useState<{ threadId: string; text: string } | null>(null)
+  const [usageOpen, setUsageOpen] = useState(false)
   // The pane stays when another thread opens, and neither the turn nor the passage belongs to that one.
   const passage = selected && selected.threadId === thread?.id ? selected.text : null
-  const chat = thread && state ? chatState(state, thread) : EMPTY_CHAT
-  const isSide = thread?.parentId != null
-  const hasTurns = chat.items.some((item) => item.kind === 'user')
+  const { isSide, root } = chat
+  const name = sideName(thread ?? {})
+  const { items, status } = chat.state
+  // The agent names files in its own copy first. A file it did not change is also in the project.
+  const bases = useMemo(() => [folder, root].filter((base): base is string => base !== null), [folder, root])
+  const preview = useCallback((path: string) => onPreview(path, bases, threadId), [bases, onPreview, threadId])
+  const hasTurns = items.some((item) => item.kind === 'user')
   const sides = state?.threads.filter((entry) => thread && entry.parentId === thread.id) ?? []
 
   const goToTurn = (step: 1 | -1): void => {
@@ -965,15 +1065,17 @@ export function ThreadPane({
   const readSelection = (): void => {
     const selection = window.getSelection()
     const log = body.current?.querySelector('[role="log"]')
-    const text = selection?.toString().trim() ?? ''
+    const text = selection ? selectedSource(selection) : ''
     setSelected(thread && text && log?.contains(selection?.anchorNode ?? null) ? { threadId: thread.id, text } : null)
   }
 
   return (
     <div
       className={isSide && !wide ? 'chat-pane chat-pane--side' : 'chat-pane'}
-      role={isSide ? 'region' : undefined}
-      aria-label={isSide ? sideName(thread) : undefined}
+      id={tab?.paneId}
+      role={isSide ? 'region' : tab ? 'tabpanel' : undefined}
+      aria-label={isSide ? name : undefined}
+      aria-labelledby={tab?.id}
       onKeyDown={(event) => {
         if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           event.preventDefault()
@@ -981,11 +1083,13 @@ export function ThreadPane({
         }
       }}
     >
-      <div className="chat-pane__top">
-        {lead}
-        <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
-          {thread ? `${isSide ? `${sideName(thread)}: ` : ''}${threadTitle(thread)}` : 'Start the first graph'}
-        </div>
+      <div className="chat-pane__top" hidden={thread !== null && !isSide && !toolsOpen}>
+        {/* The tab already names the open thread. */}
+        {thread && !isSide ? null : (
+          <div className="product-shell__chat-tab" title={thread?.branch ? `Branch ${thread.branch}` : undefined}>
+            {thread ? `${name}: ${threadTitle(thread)}` : 'Start the first graph'}
+          </div>
+        )}
         {hasTurns ? (
           <>
             <IconButton label="Previous turn" onClick={() => goToTurn(-1)}>
@@ -996,16 +1100,29 @@ export function ThreadPane({
             </IconButton>
           </>
         ) : null}
+        {openReview ? (
+          <IconButton label="Open changes and files" onClick={() => openReview({})}>
+            <FileIcon size={16} />
+          </IconButton>
+        ) : null}
         {thread && manager && hasTurns && !isSide ? (
           <IconButton label="Copy thread reference" onClick={() => onCopy(manager.reference(thread.id))}>
             <CopyIcon size={16} />
           </IconButton>
         ) : null}
+        {thread && state && !isSide ? (
+          <Button size="small" kind="ghost" onClick={() => setUsageOpen(true)}>
+            Usage
+          </Button>
+        ) : null}
+        {thread && state && usageOpen ? (
+          <UsageDialog thread={thread} threads={state.threads} models={models} onClose={() => setUsageOpen(false)} />
+        ) : null}
         {isSide && manager ? (
           <>
             <PlaceButton wide={wide} manager={manager} />
-            <IconButton label={`Close ${sideName(thread).toLowerCase()}`} onClick={() => manager.closeSide()}>
-              <XCircleIcon size={16} />
+            <IconButton label={`Close ${name.toLowerCase()}`} onClick={() => manager.closeSide()}>
+              <CloseIcon size={16} />
             </IconButton>
           </>
         ) : null}
@@ -1014,13 +1131,18 @@ export function ThreadPane({
         <ChatTranscript
           // The search and the open parts of the log belong to one thread.
           key={thread?.id ?? 'none'}
-          thread={thread}
           chat={chat}
-          manager={manager}
           display={display}
           onDisplayChange={onDisplayChange}
+          toolsOpen={toolsOpen}
+          files={files}
+          bases={bases}
+          onPreview={preview}
+          runs={runs}
+          onReview={openReview}
+          findKey={chatKeys(composer).find}
         />
-        {thread && manager ? <ChatRecovery thread={thread} chat={chat} manager={manager} models={models} /> : null}
+        {thread && manager ? <ChatRecovery thread={thread} chat={chat.state} manager={manager} models={models} /> : null}
         {thread?.leftOut && state && manager ? (
           <LeftOutNotice
             id={thread.id}
@@ -1049,10 +1171,10 @@ export function ThreadPane({
             </Button>
           ) : null}
           {sides.map((side) => {
-            const status = state ? statusOf(state, side) : 'idle'
+            const sideStatus = state ? statusOf(state, side) : 'idle'
             return (
               <Button key={side.id} size="small" kind="ghost" onClick={() => manager.open(side.id)}>
-                {`${sideName(side)}: ${threadTitle(side)}${status === 'idle' ? '' : ` (${STATUS_LABELS[status]})`}`}
+                {`${sideName(side)}: ${threadTitle(side)}${sideStatus === 'idle' ? '' : ` (${STATUS_LABELS[sideStatus]})`}`}
               </Button>
             )
           })}
@@ -1060,7 +1182,7 @@ export function ThreadPane({
             <Button
               size="small"
               kind="secondary"
-              disabled={chat.status !== 'idle' || !chat.items.some(isReply)}
+              disabled={status !== 'idle' || !items.some(isReply)}
               onClick={() => manager.addSideResult(thread.id)}
             >
               Add result to thread
@@ -1068,15 +1190,17 @@ export function ThreadPane({
           ) : null}
         </div>
       ) : null}
-      {picker}
-      <ChatInput
-        key={thread?.id ?? 'none'}
-        thread={thread}
+      <Composer
+        // What the user recalls, or closes in a menu, belongs to one thread.
+        key={`${thread?.id ?? 'none'}:composer`}
         chat={chat}
-        childRuns={thread !== null && state !== null && !thread.running && canStop(state, thread)}
-        manager={manager}
+        files={files}
+        settings={composer}
         models={models}
-        pathOf={pathOf}
+        pickerRoot={pickerRoot}
+        optionsOpen={optionsOpen}
+        onToggleOptions={onToggleOptions}
+        onPreview={preview}
       />
     </div>
   )

@@ -5,19 +5,28 @@ import type {
   AdapterUsageWindow,
   SubagentStatus
 } from '../../shared/adapters'
+import { isRecord, type McpToolResult } from '../../shared/mcp-apps'
+
+type CodexChange = {
+  path?: string
+  kind?: string | { type?: string; move_path?: string | null }
+  diff?: string
+}
 
 export type CodexItem = {
   id: string
   type: string
   text?: string
   command?: string
-  changes?: Array<{ path?: string; kind?: string | { type?: string }; diff?: string }>
+  changes?: CodexChange[]
   status?: string
   aggregatedOutput?: string | null
   exitCode?: number | null
   summary?: string[]
   content?: unknown
-  result?: { content?: unknown } | null
+  result?: { content?: unknown; structuredContent?: unknown } | null
+  /** The input of an MCP tool. */
+  arguments?: unknown
   error?: { message?: string } | null
   server?: string
   tool?: string
@@ -27,6 +36,10 @@ export type CodexItem = {
   agentsStates?: Record<string, { status?: string; message?: string | null } | undefined>
   kind?: string
   agentThreadId?: string
+  /** The image an `imageView` looked at. */
+  path?: string
+  /** The image an `imageGeneration` made. */
+  savedPath?: string | null
 }
 
 type CodexWindow = { usedPercent?: number; windowDurationMins?: number | null; resetsAt?: number | null }
@@ -83,21 +96,67 @@ function subagentEvents(sessionId: string, item: CodexItem): AdapterEvent[] {
   })
 }
 
+function changeType({ kind }: CodexChange): string | undefined {
+  return typeof kind === 'string' ? kind : kind?.type
+}
+
 /** Codex gives a new or deleted file as its whole text, and a changed one as a diff. */
+function changeBody(change: CodexChange): string {
+  const type = changeType(change)
+  const sign = type === 'add' ? '+' : type === 'delete' ? '-' : null
+  // Only the last line break goes. Spaces at the end of a line are part of the change.
+  const text = (change.diff ?? '').replace(/\n$/, '')
+  return sign ? text.split('\n').map((line) => `${sign}${line}`).join('\n') : text
+}
+
+/** A whole file gets a hunk header, because one of its lines can look like the header of the next file. */
+function changeHunk(change: CodexChange): string {
+  const type = changeType(change)
+  const body = changeBody(change)
+  const count = body.split('\n').length
+  const header = type === 'add' ? `@@ -0,0 +1,${count} @@\n` : type === 'delete' ? `@@ -1,${count} +0,0 @@\n` : ''
+  return header + body
+}
+
 function changesDiff(item: CodexItem): string {
   return (item.changes ?? [])
-    .flatMap(({ path, kind, diff }) => {
-      if (!diff) {
-        return []
-      }
-      const type = typeof kind === 'string' ? kind : kind?.type
-      const sign = type === 'add' ? '+' : type === 'delete' ? '-' : null
-      // Only the last line break goes. Spaces at the end of a line are part of the change.
-      const text = diff.replace(/\n$/, '')
-      const body = sign ? text.split('\n').map((line) => `${sign}${line}`).join('\n') : text
-      return [`--- ${path ?? 'file'}\n${body}`]
-    })
+    .flatMap((change) => (change.diff ? [`--- ${change.path ?? 'file'}\n${changeHunk(change)}`] : []))
     .join('\n')
+}
+
+const CHANGE_LABELS: Record<string, string | undefined> = { add: 'Create', update: 'Edit', delete: 'Delete' }
+
+/**
+ * Everything a file change does, so that two different changes do not read the same. Null when Codex did not say all
+ * of it. A path with a line break can look like the text after it, so `ambiguous` says that the text can also fit
+ * another change.
+ */
+export function describeChanges(
+  item: CodexItem | undefined
+): { deletes: boolean; ambiguous: boolean; text: string } | null {
+  const changes = item?.changes ?? []
+  const parts: string[] = []
+  let ambiguous = false
+  for (const change of changes) {
+    const { path, kind, diff } = change
+    const type = changeType(change)
+    const label = CHANGE_LABELS[type ?? '']
+    if (!path || !label || typeof diff !== 'string') {
+      return null
+    }
+    const target = typeof kind === 'object' ? kind.move_path : null
+    ambiguous ||= path.includes('\n') || Boolean(target?.includes('\n'))
+    parts.push(`${label} ${path}${target ? ` and move it to ${target}` : ''}`)
+    if (diff) {
+      parts.push(changeBody(change))
+      if (type !== 'update' && !diff.endsWith('\n')) {
+        parts.push('\\ No newline at end of file')
+      }
+    }
+  }
+  return changes.length > 0
+    ? { deletes: changes.every((change) => changeType(change) === 'delete'), ambiguous, text: parts.join('\n') }
+    : null
 }
 
 function toolOutput(item: CodexItem): string {
@@ -106,6 +165,13 @@ function toolOutput(item: CodexItem): string {
   }
   const content = Array.isArray(item.result?.content) ? (item.result.content as Array<{ text?: unknown } | null>) : []
   return content.flatMap((block) => (typeof block?.text === 'string' ? [block.text] : [])).join('\n')
+}
+
+function mcpResult(result: CodexItem['result']): { result?: McpToolResult } {
+  const { content, structuredContent } = result ?? {}
+  return Array.isArray(content)
+    ? { result: { content, ...(isRecord(structuredContent) ? { structuredContent } : {}) } }
+    : {}
 }
 
 function toolEnded(sessionId: string, item: CodexItem): AdapterEvent {
@@ -118,7 +184,8 @@ function toolEnded(sessionId: string, item: CodexItem): AdapterEvent {
     status: item.status === 'failed' || item.status === 'declined' ? 'error' : 'completed',
     ...(output ? { output } : {}),
     ...(typeof item.exitCode === 'number' ? { exitCode: item.exitCode } : {}),
-    ...(diff ? { diff } : {})
+    ...(diff ? { diff } : {}),
+    ...(item.type === 'mcpToolCall' ? mcpResult(item.result) : {})
   }
 }
 
@@ -131,7 +198,13 @@ function toolStarted(sessionId: string, item: CodexItem): AdapterEvent | null {
     return { ...call, name: 'Edit', target: changedPaths(item).join(', ') || null }
   }
   if (item.type === 'mcpToolCall') {
-    return { ...call, name: item.tool ?? 'MCP tool', target: item.server ?? null }
+    const { server, tool, arguments: input } = item
+    return {
+      ...call,
+      name: tool ?? 'MCP tool',
+      target: server ?? null,
+      ...(server && tool ? { mcp: { server, tool, input: isRecord(input) ? input : {} } } : {})
+    }
   }
   return item.type === 'webSearch' ? { ...call, name: 'Web search', target: item.query || null } : null
 }
@@ -160,6 +233,10 @@ export function itemEvents(sessionId: string, item: CodexItem, phase: 'started' 
   }
   if (item.type === 'plan' && item.text) {
     return [{ type: 'plan', sessionId, explanation: item.text, steps: [] }]
+  }
+  const image = item.type === 'imageView' ? item.path : item.type === 'imageGeneration' ? item.savedPath : null
+  if (image) {
+    return [{ type: 'media', sessionId, path: image }]
   }
   return item.type === 'contextCompaction' ? [{ type: 'compacted', sessionId }] : []
 }

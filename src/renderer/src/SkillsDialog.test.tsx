@@ -1,6 +1,6 @@
 import { act, renderHook, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SkillsApi, SkillsCheck } from '../../shared/skills'
 import { SkillsDialog } from './SkillsDialog'
@@ -54,6 +54,9 @@ let ask: (kind: SkillsDialogKind) => void
 let refresh: () => void
 let shown: () => SkillsCheck | null
 
+/** By the title of a dialog, whether it had the focus as soon as it was on the page. */
+const hadFocusAtOnce = new Map<string, boolean>()
+
 function Window({ root }: { root: string | null }): React.ReactElement {
   const currentProject = useRef(root)
   currentProject.current = root
@@ -61,11 +64,20 @@ function Window({ root }: { root: string | null }): React.ReactElement {
   ask = skills.ask
   refresh = skills.refresh
   shown = () => skills.state
+  // Runs in the commit that puts a dialog on the page, before any useEffect.
+  useLayoutEffect(() => {
+    const dialog = document.querySelector('[role="dialog"]')
+    const title = dialog?.querySelector('h2')?.textContent
+    if (dialog && title && !hadFocusAtOnce.has(title)) {
+      hadFocusAtOnce.set(title, dialog.contains(document.activeElement))
+    }
+  })
   return <SkillsDialog skills={skills} hidden={false} />
 }
 
 beforeEach(() => {
   vi.resetAllMocks()
+  hadFocusAtOnce.clear()
   api.check.mockResolvedValue(MISSING)
   api.add.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
   api.remove.mockResolvedValue({ ok: true, changed: ['AGENTS.md'] })
@@ -252,6 +264,8 @@ describe('SkillsDialog', () => {
     await screen.findByRole('button', { name: 'Update files' })
     act(() => ask('remove'))
     const dialog = await screen.findByRole('dialog', { name: 'Remove the brief skills?' })
+    // A dialog that takes the focus a moment later would leave a key press to the page.
+    expect(hadFocusAtOnce.get('Remove the brief skills?')).toBe(true)
     expect(dialog).toContainElement(document.activeElement as HTMLElement)
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -430,6 +444,30 @@ describe('SkillsDialog', () => {
     await waitFor(() => expect(report).toHaveBeenCalledWith('Added AGENTS.md'))
     // Neither the answered check nor the finished command clears an error that arrived since.
     expect(fail).toHaveBeenCalledOnce()
+  })
+
+  it('offers the files before an agent is asked for briefs, only when one that it needs is not there', async () => {
+    const pointer = MISSING.changes.slice(1)
+    api.check.mockResolvedValue({ ...MISSING, ask: false, changes: pointer })
+    const { result } = renderHook(() => useSkills(api, ROOT, { current: ROOT }, report, fail, clearGitCheckError))
+    await act(async () => expect(await result.current.ensure()).toBe(true))
+    expect(result.current.asking).toBeNull()
+
+    api.check.mockResolvedValue({ ...MISSING, ask: false })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(result.current.asking?.kind).toBe('offer')
+    expect(api.add).not.toHaveBeenCalled()
+
+    // Adding the files would not help, so it does not offer that.
+    act(() => result.current.cancel())
+    api.check.mockResolvedValue({ ...MISSING, ask: false, askRefusal: 'Git ignores .carbon/briefs.' })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(result.current.asking).toBeNull()
+    expect(fail).toHaveBeenLastCalledWith('Git ignores .carbon/briefs.')
+
+    api.check.mockResolvedValue({ error: 'Open the project again.' })
+    await act(async () => expect(await result.current.ensure()).toBe(false))
+    expect(fail).toHaveBeenLastCalledWith('Open the project again.')
   })
 
   it('closes when the project changes, and ignores a late answer about the old one', async () => {

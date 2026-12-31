@@ -7,10 +7,10 @@ import {
   isAdapterHostRequest,
   isHeartbeatPayload,
   isProjectChangedEvent,
-  isThemeName,
   parseSettings,
   rememberRecentProject
 } from './ipc'
+import { DEFAULT_PANELS } from './panels'
 
 describe('isHeartbeatPayload', () => {
   it('accepts a finite timestamp and a non-negative count', () => {
@@ -175,43 +175,63 @@ describe('isAbsoluteProjectPath', () => {
 })
 
 describe('theme and settings', () => {
-  it('accepts graphite and docs themes only', () => {
-    expect(isThemeName('graphite')).toBe(true)
-    expect(isThemeName('docs')).toBe(true)
-    expect(isThemeName('dark')).toBe(false)
+  it('falls back to defaults for malformed persisted settings', () => {
+    const theme = { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' }
+    for (const older of ['graphite', 'docs', 'neon', undefined]) {
+      expect(parseSettings({ theme: older }).theme).toEqual(theme)
+    }
+    expect(parseSettings(null).theme).toEqual(theme)
+    expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
   })
 
-  it('falls back to defaults for malformed persisted settings', () => {
-    expect(parseSettings(null).theme).toBe('graphite')
-    expect(parseSettings({ theme: 'neon' }).theme).toBe('graphite')
-    expect(parseSettings({ lastProjectPath: 3 }).lastProjectPath).toBeNull()
+  it('keeps the valid chat settings and replaces the others', () => {
+    expect(parseSettings({ composer: { liveMarkdown: false, followUp: 'steer', sendKey: 'space' } }).composer).toEqual({
+      liveMarkdown: false,
+      followUp: 'steer',
+      sendKey: 'enter'
+    })
   })
 
   it('keeps a valid last path, recents, and window bounds', () => {
     const parsed = parseSettings({
-      theme: 'docs',
+      theme: { mode: 'dark', light: 'docs', dark: 7 },
+      appearance: { font: 'Fira Code', textSize: 99 },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next', 2, ''],
+      projectsOpenedAt: { '/tmp/mini-next': 5, '/tmp/other': 'today' },
+      newProjectsFolder: 7,
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', titleStatus: 'yes' },
+      terminal: { screenReader: 'yes' },
+      diffView: { layout: 'sideways', colorblind: true },
       permissionModes: {
         '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } },
         '/tmp/other': { mode: 'root', folder: { ino: '1', birthtime: null } },
         '/tmp/no-folder': { mode: 'full-access' }
       },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null }, '/tmp/no-folder': true }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null }, '/tmp/no-folder': true },
+      panels: { '/tmp/mini-next': { left: { size: 300, open: false } }, '/tmp/other': 'wide' }
     })
 
     expect(parsed).toEqual({
-      theme: 'docs',
+      theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      appearance: { font: 'Fira Code', textSize: 12 },
+      composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',
       recentProjects: ['/tmp/mini-next'],
+      projectsOpenedAt: { '/tmp/mini-next': 5 },
+      newProjectsFolder: null,
       windowBounds: { x: 10, y: 20, width: 1280, height: 800 },
       chat: { ...DEFAULT_SETTINGS.chat, lastChoice: { provider: 'claude', model: 'opus' } },
       chatView: { toolDisplay: 'hide-all', announceMessages: false, announceSteps: false, titleStatus: false },
+      terminal: { screenReader: false },
+      diffView: { layout: 'unified', hideWhitespace: false, colorblind: true, collapsed: false },
       permissionModes: { '/tmp/mini-next': { mode: 'auto', folder: { ino: '1', birthtime: null } } },
-      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } }
+      delegateApprovals: { '/tmp/mini-next': { ino: '1', birthtime: null } },
+      panels: { '/tmp/mini-next': { ...DEFAULT_PANELS, left: { size: 300, open: false } } },
+      mcpServers: [],
+      hiddenSkills: {}
     })
   })
 })

@@ -1,33 +1,60 @@
 import { HOST_MESSAGE } from '../shared/ipc'
-import { onAgentProcesses } from './adapters/agent-process'
-import { endProcesses, HOST_TAG, type ProcessRoot } from './process-tree'
+import { agentLeftovers, onAgentProcesses } from './adapters/agent-process'
+import { HOST_TAG, processTree, startOf, type ProcessRoot } from './process-tree'
 import { createHostRuntime, type HostPort } from './runtime'
-import { SHUTDOWN_CANCEL_MS, SHUTDOWN_END_MS } from './stop-times'
+import { LEFT_REPORT_MS, SHUTDOWN_CANCEL_MS, SHUTDOWN_END_MS } from './stop-times'
 
 const runsDir = process.env.CARBONIDE_AGENT_RUNS_DIR
 const runtime = createHostRuntime(runsDir ? { runsDir } : {})
 const hostTag = process.env[HOST_TAG]
 const self: ProcessRoot = { pid: process.pid, startedAt: Date.now() - process.uptime() * 1000 }
 
-/** The main process ends these if this host crashes or hangs. */
-function reportProcesses(agents: ProcessRoot[]): void {
-  process.parentPort?.postMessage({ type: HOST_MESSAGE.processes, host: self, agents })
+let agents: ProcessRoot[] = []
+/** What this host could not end before its exit. */
+let left: ProcessRoot[] = []
+
+/**
+ * The main process ends these if this host crashes, hangs or cannot end them itself. What an agent left behind is in
+ * every report, because once that agent is gone the main process cannot connect it to anything.
+ */
+function reportProcesses(): void {
+  const isAgent = ({ pid, started }: ProcessRoot): boolean =>
+    agents.some((agent) => agent.pid === pid && agent.started === started)
+  const leftovers = agentLeftovers().filter((root) => !isAgent(root))
+  process.parentPort?.postMessage({
+    type: HOST_MESSAGE.processes,
+    host: self,
+    agents: [...agents, ...leftovers, ...left]
+  })
 }
 
 /** Ends the agents, and then everything else below this process, such as a command that the Cursor SDK started. */
 async function shutDown(): Promise<void> {
   const deadline = Date.now() + SHUTDOWN_CANCEL_MS + SHUTDOWN_END_MS
   await runtime.stop().catch(() => undefined)
-  const left = await endProcesses(
-    { roots: [self], tags: hostTag ? [`${HOST_TAG}=${hostTag}`] : [] },
-    deadline - Date.now()
-  )
+  const leftByAgents = agentLeftovers()
+  const tree = processTree(() => ({
+    roots: [self, ...leftByAgents],
+    tags: hostTag ? [`${HOST_TAG}=${hostTag}`] : []
+  }))
+  // Waiting for a process that refuses SIGKILL would use up the time that the report needs on a busy computer.
+  const result = await tree.end(Math.max(0, deadline - Date.now()), { giveUp: true })
+  if (result !== 'gone') {
+    // Once the parents are gone, the main process cannot find these by itself. One that has ended by now does no harm,
+    // because each is only taken with its start.
+    left = [...leftByAgents, ...tree.left()]
+    reportProcesses()
+    await new Promise((resolve) => setTimeout(resolve, LEFT_REPORT_MS))
+  }
   // A normal exit also lets the Claude SDK end any process it still has. A signal would not.
   // With any code but 0 the main process looks for processes that are left.
-  process.exit(left === 'gone' ? 0 : 1)
+  process.exit(result === 'gone' ? 0 : 1)
 }
 
-onAgentProcesses(reportProcesses)
+onAgentProcesses((roots) => {
+  agents = roots
+  reportProcesses()
+})
 
 process.parentPort?.on('message', (event) => {
   if (event.data?.type === HOST_MESSAGE.shutdown) {
@@ -40,4 +67,8 @@ process.parentPort?.on('message', (event) => {
   }
 })
 
-reportProcesses([])
+reportProcesses()
+void startOf(self.pid).then((started) => {
+  self.started = started
+  reportProcesses()
+})

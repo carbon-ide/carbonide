@@ -1,0 +1,376 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { CarbonideApi } from '../../../shared/ipc'
+import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
+import type { Theme } from '../../../shared/themes'
+import { isInTerminal, mayTakeKeyboard } from './keys'
+import { createScreen, type FindResult, type TerminalScreen } from './screen'
+
+export type TerminalEntry = {
+  id: string
+  /** Counts the terminals that have no name, so each one is called something else. */
+  number: number
+  /** The name that the person gave. */
+  name: string | null
+  /** What runs in the shell now. */
+  program: string | null
+  /** The exit code of a shell that failed. One that ended normally is not in the list any more. */
+  ended: number | null
+  selected: boolean
+  screen: TerminalScreen
+}
+
+export type OpenTerminals = {
+  root: string | null
+  entries: TerminalEntry[]
+  active: TerminalEntry | null
+  starting: boolean
+  /** Why the last terminal did not start. */
+  problem: string | null
+  dismissProblem: () => void
+  /** Starts a shell, in the place of an ended one if that is given. */
+  start: (replaces?: TerminalEntry) => void
+  select: (id: string) => void
+  rename: (id: string, name: string) => void
+  /** Asks first while a program runs. */
+  close: (id: string) => void
+  /** The terminal that is only closed after a yes, with what runs in it. */
+  closing: { id: string; programs: string[] } | null
+  answerClose: (yes: boolean) => void
+  /** Several lines that are only pasted after a yes. */
+  pasting: { id: string; text: string } | null
+  answerPaste: (yes: boolean) => void
+  finding: boolean
+  setFinding: (finding: boolean) => void
+  /** Goes up each time the search should get the keyboard. */
+  findAsked: number
+  found: FindResult | null
+  /** Goes up each time the terminal should get the keyboard. */
+  focusAsked: number
+  /** Goes to the terminal, and starts one if there is none. */
+  show: () => void
+}
+
+export function terminalName({ name, program, number }: Pick<TerminalEntry, 'name' | 'program' | 'number'>): string {
+  return name ?? program ?? (number === 1 ? 'shell' : `shell ${number}`)
+}
+
+function freeNumber(entries: TerminalEntry[]): number {
+  let number = 1
+  while (entries.some((entry) => entry.number === number)) {
+    number += 1
+  }
+  return number
+}
+
+const NOT_STARTED = 'The terminal could not be started.'
+
+/** The terminals of the open project. `notice` gets the reason when one could not be closed. */
+export function useTerminals(
+  api: CarbonideApi | undefined,
+  root: string | null,
+  /** Without a `root`: the project went away by itself, as when the host failed, and nobody closed it. */
+  lost: boolean,
+  theme: Theme,
+  /** The person asked for a terminal that a screen reader can read. */
+  screenReaderAsked: boolean,
+  notice: (text: string) => void
+): OpenTerminals {
+  /** The project that the terminals in the list belong to. */
+  const [lastHome, setLastHome] = useState(root)
+  const home = root ?? (lost ? lastHome : null)
+  if (home !== lastHome) {
+    setLastHome(home)
+  }
+  const [entries, setEntries] = useState<TerminalEntry[]>([])
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [starting, setStarting] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const [closing, setClosing] = useState<OpenTerminals['closing']>(null)
+  const [pasting, setPasting] = useState<OpenTerminals['pasting']>(null)
+  const [finding, showFind] = useState(false)
+  const [findAsked, setFindAsked] = useState(0)
+  const setFinding = useCallback((next: boolean): void => {
+    showFind(next)
+    if (next) {
+      setFindAsked((count) => count + 1)
+    }
+  }, [])
+  const [found, setFound] = useState<FindResult | null>(null)
+  const [focusAsked, setFocusAsked] = useState(0)
+  /** The same as the state, for answers that arrive before the next render. */
+  const current = useRef<TerminalEntry[]>([])
+  const [screenReaderFound, setScreenReaderFound] = useState(false)
+  const screenReader = screenReaderAsked || screenReaderFound
+  const latest = useRef({ home, theme, screenReader })
+  latest.current = { home, theme, screenReader }
+  const isStarting = useRef(false)
+  /** What arrived for a terminal before the answer that names it. */
+  const early = useRef<TerminalEvent[]>([])
+  const size = useRef(DEFAULT_TERMINAL_SIZE)
+  const terminal = api?.terminal
+
+  const change = useCallback((next: (entries: TerminalEntry[]) => TerminalEntry[]): void => {
+    current.current = next(current.current)
+    setEntries(current.current)
+  }, [])
+
+  const update = useCallback(
+    (id: string, fields: Partial<TerminalEntry>): void =>
+      change((all) => all.map((entry) => (entry.id === id ? { ...entry, ...fields } : entry))),
+    [change]
+  )
+
+  const askFocus = useCallback((): void => setFocusAsked((count) => count + 1), [])
+
+  const remove = useCallback(
+    (id: string): void => {
+      const at = current.current.findIndex((entry) => entry.id === id)
+      if (at < 0) {
+        return
+      }
+      const hadKeyboard = isInTerminal(document.activeElement)
+      current.current[at]?.screen.dispose()
+      change((all) => all.filter((entry) => entry.id !== id))
+      const next = current.current[at] ?? current.current.at(-1)
+      setActiveId((active) => (active === id ? (next?.id ?? null) : active))
+      if (hadKeyboard && next) {
+        askFocus()
+      }
+      setClosing((asked) => (asked?.id === id ? null : asked))
+      setPasting((asked) => (asked?.id === id ? null : asked))
+      if (current.current.length === 0) {
+        setFinding(false)
+      }
+    },
+    [askFocus, change]
+  )
+
+  const take = useCallback(
+    (event: TerminalEvent): void => {
+      const entry = current.current.find(({ id }) => id === event.id)
+      if (!entry) {
+        if (isStarting.current) {
+          early.current.push(event)
+        }
+      } else if (event.type === 'output') {
+        const { length } = event.text
+        entry.screen.write(event.text, () => void terminal?.shown(event.id, length))
+      } else if (event.type === 'program') {
+        update(event.id, { program: event.program })
+      } else if (event.code === 0) {
+        remove(event.id)
+      } else {
+        update(event.id, { ended: event.code, program: null })
+      }
+    },
+    [remove, terminal, update]
+  )
+
+  useEffect(() => terminal?.onEvent(take), [take, terminal])
+
+  useEffect(() => {
+    if (!terminal) {
+      return
+    }
+    // A change that arrives before the first answer is newer than it.
+    let answered = false
+    const stop = terminal.onScreenReader((used) => {
+      answered = true
+      setScreenReaderFound(used)
+    })
+    void terminal
+      .screenReader()
+      .then((used) => {
+        if (!answered) {
+          setScreenReaderFound(used)
+        }
+      })
+      .catch(() => undefined)
+    return () => {
+      answered = true
+      stop()
+    }
+  }, [terminal])
+
+  // Another project has terminals of its own. The main process asked and ended these when it opened or this one closed.
+  // A lost project keeps its terminals, because nobody was asked.
+  useEffect(
+    () => () => {
+      current.current.forEach(({ id, screen }) => {
+        // No shell may go on without a place in the list, also when the main process did not end it.
+        void terminal?.close(id, true).catch(() => undefined)
+        screen.dispose()
+      })
+      change(() => [])
+      setActiveId(null)
+      setProblem(null)
+      setClosing(null)
+      setPasting(null)
+      setFinding(false)
+    },
+    [change, home, terminal]
+  )
+
+  useEffect(() => current.current.forEach(({ screen }) => screen.setTheme(theme)), [theme])
+  useEffect(() => current.current.forEach(({ screen }) => screen.setScreenReader(screenReader)), [screenReader])
+
+  const start = useCallback(
+    (replaces?: TerminalEntry): void => {
+      if (!api || root === null || isStarting.current) {
+        return
+      }
+      isStarting.current = true
+      setStarting(true)
+      setProblem(null)
+      const add = (started: TerminalStart): void => {
+        if (latest.current.home !== root) {
+          if (started.ok) {
+            void api.terminal.close(started.id, true)
+          }
+          return
+        }
+        if (!started.ok) {
+          setProblem(started.error)
+          return
+        }
+        const { id } = started
+        const screen = createScreen({
+          platform: api.platform,
+          theme: latest.current.theme,
+          size: size.current,
+          screenReader: latest.current.screenReader,
+          events: {
+            onInput: (text) => void api.terminal.write(id, text),
+            onBinary: (bytes) => void api.terminal.writeBinary(id, bytes),
+            onSize: (next) => {
+              size.current = next
+              void api.terminal.resize(id, next)
+            },
+            onLink: (url) => void api.terminal.openLink(url),
+            onAskPaste: (text) => setPasting({ id, text }),
+            onSelection: (selected) => update(id, { selected }),
+            onFind: () => setFinding(true),
+            onFound: setFound,
+            requestPaste: () => void api.frame.edit('paste')
+          }
+        })
+        const fresh = { id, program: null, ended: null, selected: false, screen }
+        if (replaces && current.current.some((entry) => entry.id === replaces.id)) {
+          replaces.screen.dispose()
+          change((all) => all.map((entry) => (entry.id === replaces.id ? { ...entry, ...fresh } : entry)))
+        } else {
+          change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
+        }
+        setActiveId(id)
+        askFocus()
+        early.current.filter((event) => event.id === id).forEach(take)
+      }
+      api.terminal
+        .open(root, size.current)
+        .catch((error: unknown): TerminalStart => ({
+          ok: false,
+          error: error instanceof Error ? error.message : NOT_STARTED
+        }))
+        .then(add)
+        .finally(() => {
+          isStarting.current = false
+          early.current = []
+          setStarting(false)
+        })
+    },
+    [api, askFocus, change, root, take, update]
+  )
+
+  const end = useCallback(
+    (id: string, force: boolean): void => {
+      const removeAndFocus = (): void => {
+        // Programs can take seconds to end, and the person can be typing somewhere else by then.
+        const mayFocus = mayTakeKeyboard(document.activeElement)
+        remove(id)
+        if (mayFocus) {
+          askFocus()
+        }
+      }
+      if (current.current.find((entry) => entry.id === id)?.ended != null) {
+        removeAndFocus()
+        return
+      }
+      terminal
+        ?.close(id, force)
+        .then((result) => {
+          if (result.closed) {
+            // The main process says which programs could not be stopped, for every way that a terminal closes.
+            removeAndFocus()
+          } else if (result.programs.length > 0) {
+            setClosing({ id, programs: result.programs })
+          }
+        })
+        .catch(() => notice('The terminal could not be closed.'))
+    },
+    [askFocus, notice, remove, terminal]
+  )
+
+  const active = entries.find(({ id }) => id === activeId) ?? null
+
+  return useMemo(
+    () => ({
+      root,
+      entries,
+      active,
+      starting,
+      problem,
+      dismissProblem: () => setProblem(null),
+      start,
+      select: (id) => {
+        setActiveId(id)
+        setProblem(null)
+        askFocus()
+      },
+      rename: (id, name) => update(id, { name: name.trim() || null }),
+      close: (id) => end(id, false),
+      closing,
+      answerClose: (yes) => {
+        setClosing(null)
+        if (yes && closing) {
+          end(closing.id, true)
+        }
+      },
+      pasting,
+      answerPaste: (yes) => {
+        setPasting(null)
+        if (yes && pasting) {
+          current.current.find(({ id }) => id === pasting.id)?.screen.paste(pasting.text)
+        }
+      },
+      finding,
+      setFinding,
+      findAsked,
+      found,
+      focusAsked,
+      show: () => {
+        askFocus()
+        if (current.current.length === 0) {
+          start()
+        }
+      }
+    }),
+    [
+      active,
+      askFocus,
+      closing,
+      end,
+      entries,
+      findAsked,
+      finding,
+      focusAsked,
+      found,
+      pasting,
+      problem,
+      root,
+      setFinding,
+      start,
+      starting,
+      update
+    ]
+  )
+}

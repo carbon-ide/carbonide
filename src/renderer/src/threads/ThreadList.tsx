@@ -1,26 +1,19 @@
 import { useState, type DragEvent, type ReactElement } from 'react'
+import type { AgentRunSnapshot } from '../../../shared/ipc'
 import { isDraft, type Thread } from '../../../shared/threads'
+import { REGION } from '../ChatKeys'
 import { Button, Checkbox, Field, IconButton, SearchField } from '../ui'
-import { CaretDownIcon, CaretRightIcon, PlusIcon } from '../ui/icons/Icon'
+import { CaretDownIcon, CaretRightIcon, CheckIcon, ClockIcon, CloseIcon, PlusIcon } from '../ui/icons/Icon'
 import {
   hasBusyChild,
   hasBusySide,
-  listStatusOf,
+  listedSides,
   threadSections,
-  urgentSideOf,
   type ThreadManager,
   type ThreadsState
 } from './manager'
-import {
-  STATUS_LABELS,
-  canResumeAtReset,
-  matchThread,
-  sideName,
-  snoozePresets,
-  threadAgent,
-  threadTitle,
-  type ThreadSection
-} from './model'
+import { canResumeAtReset, matchThread, snoozePresets, threadAgent, threadTitle, type ThreadSection } from './model'
+import { stateLine, type ThreadMark } from './stateLine'
 
 const THREAD_DRAG = 'application/x-carbonide-thread'
 
@@ -127,11 +120,11 @@ function ThreadActions({
       {place >= 0 && place < pinnedOrder.length - 1
         ? action('Move down', () => manager.movePinned(id, pinnedOrder[place + 2] ?? null))
         : null}
-      {section === 'Settled' || section === 'Snoozed' || section === 'Archived'
+      {thread.settledAt !== null || section === 'Snoozed' || section === 'Archived'
         ? action('Reopen', () => manager.reopen(id))
         : null}
       {/* A turn that still runs would bring the thread right back. */}
-      {section === 'Settled' || section === 'Archived'
+      {thread.settledAt !== null || section === 'Archived'
         ? null
         : action('Settle', () => manager.settle(id), thread.running || childBusy)}
       {section === 'Archived' ? null : (
@@ -177,17 +170,34 @@ function ThreadActions({
   )
 }
 
+/** The line below the title says the same, so this is only for the eye. */
+function ThreadSign({ mark }: { mark: ThreadMark | null }): ReactElement {
+  const Icon = mark && { accepted: CheckIcon, discarded: CloseIcon, snoozed: ClockIcon, 'needs-you': null, working: null, new: null }[mark]
+  return (
+    <span className="thread-list__sign">
+      {Icon ? <Icon size={12} /> : mark ? <span className={`thread-dot thread-dot--${mark}`} /> : null}
+    </span>
+  )
+}
+
 export function ThreadList({
   manager,
   state,
-  width,
+  runs,
   pathOf,
+  onOpen,
+  onAttach,
   onCopy
 }: {
   manager: ThreadManager
   state: ThreadsState
-  width: number
+  /** The runs of the agents, for what waits for a review. */
+  runs: AgentRunSnapshot[]
   pathOf: (file: File) => string | null
+  /** A thread was chosen or started. */
+  onOpen?: () => void
+  /** Files or folders were dropped on a thread. */
+  onAttach: (id: string, paths: string[]) => void
   onCopy: (text: string) => void
 }): ReactElement {
   const [query, setQuery] = useState('')
@@ -196,6 +206,7 @@ export function ThreadList({
   const [dropId, setDropId] = useState<string | null>(null)
   const searching = query.trim().length > 0
   const sections = threadSections(state)
+  const titles = sections.flatMap(({ threads }) => threads.map(threadTitle))
   const pinnedOrder = sections.find(({ section }) => section === 'Pinned')?.threads.map((thread) => thread.id) ?? []
   const found = sections
     .map(({ section, threads }) => ({
@@ -212,7 +223,7 @@ export function ThreadList({
     setDropId(null)
     const files = droppedFiles(event, pathOf)
     if (files.length > 0) {
-      manager.attach(thread.id, files)
+      onAttach(thread.id, files)
       return
     }
     const moved = event.dataTransfer.getData(THREAD_DRAG)
@@ -221,10 +232,38 @@ export function ThreadList({
     }
   }
 
+  const openButton = (thread: Thread, isOpen: boolean, excerpt: string | null = null): ReactElement => {
+    const { text, mark } = stateLine(state, thread, runs, Date.now())
+    const agent = thread.branch ? `${threadAgent(thread)}\nBranch ${thread.branch}` : threadAgent(thread)
+    // A message that went to several models makes a thread for each, and only the model tells those apart.
+    const isTwin = titles.indexOf(threadTitle(thread)) !== titles.lastIndexOf(threadTitle(thread))
+    return (
+      <button
+        type="button"
+        className="thread-list__open"
+        aria-current={isOpen ? 'true' : undefined}
+        title={`${threadTitle(thread)}\n${agent}`}
+        onClick={() => {
+          manager.open(thread.id)
+          onOpen?.()
+        }}
+      >
+        <ThreadSign mark={mark} />
+        <span className="thread-list__text">
+          <span className="thread-list__title">{threadTitle(thread)}</span>
+          <span className="thread-list__state">
+            {thread.parentId !== null && !thread.delegated ? `Side chat: ${text}` : text}
+            {isTwin ? ` · ${threadAgent(thread)}` : null}
+          </span>
+          {excerpt ? <span className="thread-list__excerpt">{excerpt}</span> : null}
+        </span>
+      </button>
+    )
+  }
+
   const row = (thread: Thread, section: ThreadSection, excerpt: string | null): ReactElement => {
     const title = threadTitle(thread)
-    const status = listStatusOf(state, thread)
-    const urgent = urgentSideOf(state, thread)
+    const sides = listedSides(state, thread)
     const showsActions = actionsFor === thread.id
     return (
       <li
@@ -242,27 +281,7 @@ export function ThreadList({
         onDrop={(event) => onDrop(event, thread)}
       >
         <div className="thread-list__line">
-          <button
-            type="button"
-            className="thread-list__open"
-            aria-current={thread.id === state.openId ? 'true' : undefined}
-            onClick={() => manager.open(thread.id)}
-          >
-            <span className="thread-list__title">{title}</span>
-            <span className="thread-list__meta">
-              <span className={`thread-list__status thread-list__status--${status}`}>
-                {isDraft(thread) ? 'Draft' : STATUS_LABELS[status]}
-              </span>
-              {urgent ? (
-                <span className={`thread-list__status thread-list__status--${urgent.status}`}>
-                  {`${sideName(urgent.side)}: ${STATUS_LABELS[urgent.status]}`}
-                </span>
-              ) : null}
-              <span>{threadAgent(thread)}</span>
-              {thread.snoozedUntil !== null ? <span>Until {formatTime(thread.snoozedUntil)}</span> : null}
-            </span>
-            {excerpt ? <span className="thread-list__excerpt">{excerpt}</span> : null}
-          </button>
+          {openButton(thread, thread.id === state.openId, excerpt)}
           <IconButton
             label={`Actions for ${title}`}
             aria-expanded={showsActions}
@@ -283,12 +302,38 @@ export function ThreadList({
             onDone={() => setActionsFor(null)}
           />
         ) : null}
+        {sides.length > 0 ? (
+          <ul className="thread-list__sides" aria-label={`Threads of ${title}`}>
+            {sides.map((side) => (
+              <li
+                key={side.id}
+                className={dropId === side.id ? 'thread-list__side--drop' : undefined}
+                onDragOver={(event) => {
+                  if (dragsFiles(event)) {
+                    event.preventDefault()
+                    // The row around it is the parent, which would take the files.
+                    event.stopPropagation()
+                    setDropId(side.id)
+                  }
+                }}
+                onDrop={(event) => {
+                  if (dragsFiles(event)) {
+                    event.stopPropagation()
+                    onDrop(event, side)
+                  }
+                }}
+              >
+                {openButton(side, side.id === state.sideId)}
+              </li>
+            ))}
+          </ul>
+        ) : null}
       </li>
     )
   }
 
   return (
-    <nav className="thread-list" aria-label="Threads" style={{ width }}>
+    <nav className="thread-list" aria-label="Threads" {...{ [REGION]: 'threads' }}>
       <div className="thread-list__top">
         <SearchField
           label="Search threads"
@@ -296,7 +341,13 @@ export function ThreadList({
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
-        <IconButton label="New thread" onClick={() => manager.newThread()}>
+        <IconButton
+          label="New thread"
+          onClick={() => {
+            manager.newThread()
+            onOpen?.()
+          }}
+        >
           <PlusIcon size={16} />
         </IconButton>
       </div>
@@ -316,8 +367,8 @@ export function ThreadList({
                   )
                 }
               >
-                {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
                 {section}
+                {open ? <CaretDownIcon size={12} /> : <CaretRightIcon size={12} />}
               </button>
               {open ? <ul>{rows.map(({ thread, excerpt }) => row(thread, section, excerpt))}</ul> : null}
             </section>

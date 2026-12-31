@@ -6,6 +6,7 @@ import {
   isEmptyDraft,
   isThread,
   isThreadsIndex,
+  withPages,
   type Thread,
   type ThreadsChange,
   type ThreadsLoad
@@ -25,6 +26,45 @@ export function threadsIndexPath(folder: string): string {
 
 export function threadFilePath(folder: string, id: string): string {
   return join(folder, `thread-${id}.json`)
+}
+
+/** The HTML of a long page, as JSON. It never changes, and several calls and threads can refer to it. */
+export function pageFilePath(folder: string, id: string): string {
+  return join(folder, `page-${id}.json`)
+}
+
+function pagesOf(threads: Thread[]): Set<string> {
+  const ids = new Set<string>()
+  for (const item of threads.flatMap(({ items }) => items)) {
+    withPages(item, (page) => {
+      if (page.pageId !== undefined) {
+        ids.add(page.pageId)
+      }
+      return page
+    })
+  }
+  return ids
+}
+
+/**
+ * Removes the pages that no file of the folder names. The window can bring back a thread that it removed, so this runs
+ * only before it gets the threads.
+ */
+function removeUnusedPages(folder: string, used: Set<string>): void {
+  try {
+    const names = readdirSync(folder)
+    const unused = names.flatMap((name) => /^page-([\w-]+)\.json$/.exec(name)?.[1] ?? []).filter((id) => !used.has(id))
+    if (unused.length === 0) {
+      return
+    }
+    // A thread that was set aside is not loaded, but it still needs its pages.
+    const texts = names.filter((name) => !name.startsWith('page-')).map((name) => readFileSync(join(folder, name), 'utf8'))
+    for (const id of unused.filter((entry) => !texts.some((text) => text.includes(entry)))) {
+      rmSync(pageFilePath(folder, id), { force: true })
+    }
+  } catch {
+    // A page that stays only takes space.
+  }
 }
 
 /** `projectFolder` is the resolved path of the project. It is not resolved again. */
@@ -89,18 +129,45 @@ export function readProjectThreads(userDataDir: string, projectFolder: string): 
     }
     return isEmptyDraft(thread) ? [] : [{ ...thread, parentId: null }]
   })
+  const pages: Record<string, string> = {}
+  const used = pagesOf(threads)
+  for (const id of used) {
+    const path = pageFilePath(folder, id)
+    const html = pathExists(path) ? readJson(path) : undefined
+    if (typeof html === 'string') {
+      pages[id] = html
+    } else {
+      report(`A page in a thread could not be read. The file at ${path} is missing or damaged.`)
+    }
+  }
+  if (index && writable) {
+    removeUnusedPages(folder, used)
+  }
   return {
     key,
-    store: { version: THREADS_VERSION, openThreadId: index?.openThreadId ?? null, threads: reachable },
+    store: {
+      version: THREADS_VERSION,
+      openThreadId: index?.openThreadId ?? null,
+      ...(index?.tabs ? { tabs: index.tabs } : {}),
+      threads: reachable
+    },
+    ...(used.size > 0 ? { pages } : {}),
     notices,
     writable
   }
 }
 
-/** Writes the changed threads before the index, so the index never names a thread that is not saved. */
-export function writeProjectThreads(userDataDir: string, key: string, { index, changed }: ThreadsChange): void {
+/** Writes the pages, then the changed threads, and then the index, so none of them names a file that is not saved. */
+export function writeProjectThreads(
+  userDataDir: string,
+  key: string,
+  { index, changed, pages = {} }: ThreadsChange
+): void {
   const folder = threadsFolder(userDataDir, key)
   const indexPath = threadsIndexPath(folder)
+  for (const [id, html] of Object.entries(pages)) {
+    writeJsonFile(pageFilePath(folder, id), JSON.stringify(html))
+  }
   for (const thread of changed) {
     writeJsonFile(threadFilePath(folder, thread.id), JSON.stringify(thread))
   }
@@ -125,6 +192,37 @@ function savedIds(folder: string): string[] {
   return pathExists(folder)
     ? readdirSync(folder).flatMap((name) => /^thread-([\w-]+)\.json$/.exec(name)?.[1] ?? [])
     : []
+}
+
+/**
+ * The text of every saved thread of every project, also of the ones that were set aside. Throws when one is missing or
+ * damaged, because nobody can tell what it said.
+ */
+export function savedThreadTexts(userDataDir: string): string[] {
+  const root = join(userDataDir, 'threads')
+  // The system can leave hidden files of its own in any folder.
+  const namesIn = (folder: string): string[] => readdirSync(folder).filter((name) => !name.startsWith('.'))
+  if (!pathExists(root)) {
+    return []
+  }
+  return namesIn(root).flatMap((key) => {
+    const folder = threadsFolder(userDataDir, key)
+    const indexPath = threadsIndexPath(folder)
+    const index = pathExists(indexPath) ? readJson(indexPath) : null
+    const lost = isThreadsIndex(index) ? index.threads.find((id) => !pathExists(threadFilePath(folder, id))) : undefined
+    if (lost !== undefined) {
+      throw new Error(`The file at ${threadFilePath(folder, lost)} is missing.`)
+    }
+    // A write that was cut off leaves a `.tmp` file next to the one that it was meant to replace.
+    const names = namesIn(folder).filter((name) => !name.endsWith('.tmp'))
+    return names.map((name) => {
+      const path = join(folder, name)
+      if (readJson(path) === undefined) {
+        throw new Error(`The file at ${path} could not be read.`)
+      }
+      return readFileSync(path, 'utf8')
+    })
+  })
 }
 
 /** Undefined when the file is not a plain file with JSON in it. */

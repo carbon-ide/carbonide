@@ -47,6 +47,16 @@ describe('createBriefMarks', () => {
     expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
   })
 
+  it.each([-3_600_000, 3_600_000])('waits as long when the clock of the computer is moved by %i ms', (shift) => {
+    marked([place('a.ts', 'current')])
+    marks.filesChanged(['a.ts'])
+    marked([place('a.ts', 'stale')])
+    vi.setSystemTime(Date.now() + shift)
+    expect(marks.update([place('a.ts', 'stale')], GIT)).toEqual({ marked: new Set(), wait: QUIET })
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
+  })
+
   it('leaves briefs alone that were missing all along, until something happens to them', () => {
     const missing = ['edited.ts', 'untouched.ts'].map((path) => place(path, 'missing'))
     expect(marks.update(missing, GIT).wait).toBeNull()
@@ -143,6 +153,35 @@ describe('createBriefMarks', () => {
     wait(QUIET)
     expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
     expect(marked([place('a.ts', 'stale')], { ...GIT, settled: false })).toEqual(['a.ts'])
+  })
+
+  it('drops a mark whose code changed during a git update, also when the next look comes late', () => {
+    const places = [place('a.ts', 'stale')]
+    const busy = { ...GIT, settled: false }
+    marked(places)
+    wait(QUIET)
+    expect(marked(places)).toEqual(['a.ts'])
+    marks.filesChanged(['a.ts'])
+    wait(QUIET * 2)
+    expect(marks.update(places, busy)).toEqual({ marked: new Set(), wait: QUIET })
+    expect(marked(places)).toEqual([])
+    wait(QUIET)
+    expect(marked(places)).toEqual(['a.ts'])
+  })
+
+  it('drops the mark of code that changed during a git update, also when the next look comes late', () => {
+    marked([place('a.ts', 'stale')])
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
+    const busy = { ...GIT, settled: false }
+    marks.filesChanged(['a.ts'])
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')], busy)).toEqual([])
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')], busy)).toEqual([])
+    expect(marked([place('a.ts', 'stale')])).toEqual([])
+    wait(QUIET)
+    expect(marked([place('a.ts', 'stale')])).toEqual(['a.ts'])
   })
 
   it('does not take a short index lock for a finished update', () => {

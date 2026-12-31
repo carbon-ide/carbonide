@@ -8,13 +8,15 @@ import {
 import {
   EMPTY_DRAFT,
   isDraft,
+  type ReviewComment,
   type Thread,
   type ThreadDraft,
   type ThreadItem,
   type ThreadLink,
   type ThreadText
 } from '../../../shared/threads'
-import { quoted } from '../chat'
+import { visualMessage } from '../../../shared/visual'
+import { draftOf, filesOf, isEmptyDraft as isEmptyMessage, quoted } from '../draft'
 
 export type ThreadStatus = 'working' | 'approval' | 'input' | 'idle' | 'limited' | 'unread'
 
@@ -27,7 +29,8 @@ export const STATUS_LABELS: Record<ThreadStatus, string> = {
   unread: 'Unread result'
 }
 
-export const SECTIONS = ['Pinned', 'Active', 'Working', 'Snoozed', 'Settled', 'Archived'] as const
+/** The archive is not one of the groups that the user works with, so it is the last one. */
+export const SECTIONS = ['Pinned', 'Working', 'Done', 'Snoozed', 'Archived'] as const
 
 export type ThreadSection = (typeof SECTIONS)[number]
 
@@ -76,17 +79,32 @@ export function choiceOf({ provider, model, effort, serviceTier }: Thread): Mode
     : null
 }
 
-export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
+export function choiceFields(
+  choice: ModelChoice | null
+): Pick<Thread, 'provider' | 'model' | 'effort' | 'serviceTier'> {
   const { provider = null, model = null, effort, serviceTier } = choice ?? {}
-  return { ...thread, provider, model, effort, serviceTier }
+  return { provider, model, effort, serviceTier }
+}
+
+export function withChoice(thread: Thread, choice: ModelChoice | null): Thread {
+  return { ...thread, ...choiceFields(choice) }
 }
 
 /**
- * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. One that was
- * a side chat does not keep the conversation of its parent.
+ * An unused draft as a new thread, so the preferences decide about its model and its permission mode again. The notes of
+ * commands and what is left of a side chat go away too. One that went back to before its first message does not keep the
+ * run, which can still have the edits of that conversation.
  */
 export function renewDraft(thread: Thread): Thread {
-  return { ...withChoice(thread, null), mode: undefined, context: [] }
+  return {
+    ...withChoice(thread, null),
+    mode: undefined,
+    context: [],
+    items: [],
+    forkOf: undefined,
+    runId: null,
+    branch: null
+  }
 }
 
 /** A message that started a turn. */
@@ -99,7 +117,7 @@ export function isReply(item: ThreadItem): item is ThreadText {
   return (item.kind === 'agent' || item.kind === 'plan') && !item.asked
 }
 
-const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'tool', 'subagent']
+const WORK: ThreadItem['kind'][] = ['agent', 'reasoning', 'plan', 'media', 'visual', 'tool', 'subagent']
 
 /** The agent did something in these items, so it got the prompt before them. */
 export function hasWork(items: ThreadItem[]): boolean {
@@ -133,9 +151,19 @@ export function settleRest(thread: Thread, began: boolean): Thread {
   return { ...settled, leftOut: [...sentRest, ...others] }
 }
 
+/**
+ * Nothing says if the agent got the message of the last turn, so only the Send again of that message sends it once more.
+ * A message with a `messageId` joined a running turn, and the thread can go on with that turn.
+ */
+export function awaitsResend({ items }: Thread): boolean {
+  const last = items.filter(isPrompt).findLast((item) => !(item.messageId && item.delivery === 'unknown'))
+  return last?.delivery === 'unknown'
+}
+
 /** The next message goes to the provider whose limit was reached, so its reset is what the thread waits for. */
-export function canResumeAtReset({ limit, provider }: Thread): boolean {
-  return limit !== null && (limit.provider ?? null) === provider
+export function canResumeAtReset(thread: Thread): boolean {
+  const { limit, provider } = thread
+  return limit !== null && (limit.provider ?? null) === provider && !awaitsResend(thread)
 }
 
 function shorten(text: string, length: number): string {
@@ -186,8 +214,8 @@ export function threadStatus(thread: Thread, ask?: 'permission' | 'question'): T
   return thread.unread ? 'unread' : 'idle'
 }
 
-/** A thread that waits for the user is not at work, so it is listed with the active ones. */
-export function threadSection(thread: Thread, status: ThreadStatus): ThreadSection {
+/** `unfinished` is a thread whose work goes on, also when that waits for the user or for the reset of a limit. */
+export function threadSection(thread: Thread, unfinished: boolean): ThreadSection {
   if (thread.archivedAt !== null) {
     return 'Archived'
   }
@@ -195,12 +223,12 @@ export function threadSection(thread: Thread, status: ThreadStatus): ThreadSecti
     return 'Snoozed'
   }
   if (thread.settledAt !== null) {
-    return 'Settled'
+    return 'Done'
   }
   if (thread.pinned !== null) {
     return 'Pinned'
   }
-  return status === 'working' ? 'Working' : 'Active'
+  return unfinished ? 'Working' : 'Done'
 }
 
 /** The order inside a section: pinned threads as the user arranged them, the others with the newest first. */
@@ -211,7 +239,7 @@ export function compareThreads(left: Thread, right: Thread): number {
   return right.activeAt - left.activeAt
 }
 
-function itemMatch(item: ThreadText, needle: string): string | null {
+function itemMatch(item: { text: string }, needle: string): string | null {
   const at = item.text.toLowerCase().indexOf(needle)
   if (at < 0) {
     return null
@@ -232,7 +260,11 @@ export function matchThread(thread: Thread, query: string): { excerpt: string | 
   }
   for (const item of thread.items) {
     const excerpt =
-      item.kind === 'user' || item.kind === 'agent' || item.kind === 'plan' || item.kind === 'side'
+      item.kind === 'user' ||
+      item.kind === 'agent' ||
+      item.kind === 'plan' ||
+      item.kind === 'side' ||
+      item.kind === 'visual'
         ? itemMatch(item, needle)
         : null
     if (excerpt) {
@@ -277,36 +309,97 @@ export function sweepThread(thread: Thread, busy: boolean, now: number): Thread 
   return settles ? { ...thread, settledAt: now } : thread
 }
 
-/** The prompt of a draft. The passage it asks about comes first, then the plans that it cites. */
-export function draftPrompt(draft: ThreadDraft): string {
-  const text = quoted(draft.citations ?? [], draft.text.trim())
+/** Where a comment belongs, for example `page.tsx:12`. */
+export function commentPlace({ path, line, side }: ReviewComment): string {
+  return line === null ? fileName(path) : `${fileName(path)}:${line}${side === 'old' ? ' (removed)' : ''}`
+}
+
+function commentText({ path, line, side, code, text }: ReviewComment): string {
+  const place =
+    line === null ? 'whole file' : side === 'old' ? `removed line, line ${line} before the change` : `line ${line}`
+  return [`\`${path}\`, ${place}:`, ...(line === null ? [] : [`> ${code}`]), text].join('\n')
+}
+
+/** There is something to send. A passage or a plan alone says nothing yet. */
+export function canSendDraft(draft: ThreadDraft): boolean {
+  return !isEmptyMessage(draftOf(draft)) || (draft.comments ?? []).length > 0
+}
+
+/** A text with the review comments after it. */
+export function withComments(text: string, comments: ReviewComment[] = []): string {
+  return comments.length > 0
+    ? [text.trimEnd(), 'Review comments:', ...comments.map(commentText)].filter(Boolean).join('\n\n')
+    : text
+}
+
+/**
+ * The text of a draft. The passage it asks about comes first, then the plans that it cites. The review comments follow
+ * what the user typed.
+ */
+export function draftPrompt(draft: Pick<ThreadDraft, 'text' | 'quote' | 'citations' | 'comments'>): string {
+  const text = withComments(quoted(draft.citations ?? [], draft.text), draft.comments)
   return draft.quote === null ? text : `${PASSAGE_INTRO}\n${quoted([draft.quote], text)}`
+}
+
+const MESSAGES: ThreadItem['kind'][] = ['user', 'agent', 'plan', 'side']
+
+/**
+ * Names the messages of a thread that was saved before they had ids. The names are the same each time that the file is
+ * read, so they also fit a fork that was saved since then.
+ */
+export function withMessageIds(thread: Thread): Thread {
+  const isUnnamed = (item: ThreadItem): boolean => MESSAGES.includes(item.kind) && !('id' in item)
+  return thread.items.some(isUnnamed)
+    ? {
+        ...thread,
+        items: thread.items.map((item, index) => (isUnnamed(item) ? { ...item, id: `${thread.id}:${index}` } : item))
+      }
+    : thread
 }
 
 /** The messages of a transcript, for an agent that was not there. The rest of the items are for the user only. */
 export function messagesOf(items: ThreadItem[]): ChatMessage[] {
   return items.flatMap((item): ChatMessage[] => {
+    const named = 'id' in item && item.id !== undefined ? { id: item.id } : {}
     if (item.kind === 'user') {
-      const files = (item.files ?? []).map((path) => `\nAttached file: ${path}`).join('')
+      const files = filesOf(item.files, item.attached)
+        .map(({ kind, path }) => `\nAttached ${kind === 'folder' ? 'folder' : 'file'}: ${path}`)
+        .join('')
       const threads = (item.threads ?? []).map(({ title }) => `\nReferred to the thread "${title}"`).join('')
-      return [{ from: 'user', text: item.text + files + threads }]
+      const context = (item.chips ?? []).map(({ text }) => (text ? `\n\n${text}` : '')).join('')
+      return [{ from: 'user', text: item.text + files + threads + context, ...named }]
     }
     if (item.kind === 'agent' || item.kind === 'plan') {
-      return [{ from: 'agent', text: item.text }]
+      return [{ from: 'agent', text: item.text, ...named }]
     }
-    return item.kind === 'side' ? [sideResult(item.text, item.delegated)] : []
+    if (item.kind === 'visual') {
+      return [{ from: 'agent', text: visualMessage(item.text) }]
+    }
+    return item.kind === 'side' ? [{ ...sideResult(item.text, item.delegated), ...named }] : []
   })
 }
 
-/** The messages of a thread for its own next session, which also has to know the threads that the user referred to. */
-export function historyOf(thread: Thread): ChatMessage[] {
+/** Everything that was said in a thread, with the threads that the user referred to. */
+function allMessages({ context, items }: Pick<Thread, 'context' | 'items'>): ChatMessage[] {
   return [
-    ...thread.context,
-    ...thread.items.flatMap((item) => [
+    ...context,
+    ...items.flatMap((item) => [
       ...messagesOf([item]),
       ...('linked' in item ? (item.linked ?? []) : []).map((message): ChatMessage => ({ ...message, linked: true }))
     ])
   ]
+}
+
+/**
+ * The messages of a thread for its own next session, which also has to know the threads that the user referred to. A
+ * message that started a turn is left out when the agent may not have got it, because only the user can send it again.
+ * One that joined a running turn stays, because the agent may have followed it in what it wrote next. One that was sent
+ * again is in the transcript a second time.
+ */
+export function historyOf({ context, items }: Thread): ChatMessage[] {
+  const isLeftOut = (item: ThreadItem): boolean =>
+    item.kind === 'user' && (item.delivery === 'resent' || (item.delivery === 'unknown' && !item.messageId))
+  return allMessages({ context, items: items.filter((item) => !isLeftOut(item)) })
 }
 
 export function sideResult(text: string, delegated?: true): ChatMessage {
@@ -319,15 +412,43 @@ export function sideName({ delegated }: Pick<Thread, 'delegated'>): string {
   return delegated ? 'Child thread' : 'Side chat'
 }
 
+/** The thread is a side chat or a fork of the one with this id, or of a thread that goes on from that one. */
+export function goesOnFrom(
+  { parentId, forkOf }: Thread,
+  id: string,
+  find: (id: string) => Thread | undefined,
+  seen: string[] = []
+): boolean {
+  // The links come from saved files, so they could form a circle.
+  return [parentId, forkOf?.id].some((from) => {
+    if (!from || seen.includes(from)) {
+      return false
+    }
+    const source = find(from)
+    return from === id || (source !== undefined && goesOnFrom(source, id, find, [...seen, from]))
+  })
+}
+
 /**
  * Another thread that the user refers to. Each of its messages stays separate, so none can pass as another one or as a
- * message of this conversation.
+ * message of this conversation. The conversation that it goes on from comes along, except the messages that `reader` has.
+ * The threads that it refers to do not.
  */
-export function linkedThread(thread: Thread): ChatMessage[] {
+export function linkedThread(thread: Thread, reader: Thread | null = null): ChatMessage[] {
   const speakers = { ...LINKED_SPEAKERS, context: '' }
+  // What the history of the reader leaves out counts too, so it cannot come back through a copy in `thread`.
+  const read = reader ? allMessages(reader) : []
+  const known = new Set(read.flatMap(({ id }) => id ?? []))
+  // A context that was saved before messages had ids can only be compared by its text. It can also come from a thread
+  // in between, which the reader does not have.
+  const context = thread.context.filter(
+    ({ id, from, text }) => id !== undefined || !read.some((message) => message.from === from && message.text === text)
+  )
   return [
     { from: 'context', text: linkedThreadIntro(threadTitle(thread)), sourceId: thread.id },
-    ...messagesOf(thread.items).map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
+    ...historyOf({ ...thread, context })
+      .filter(({ id, linked }) => !linked && (id === undefined || !known.has(id)))
+      .map(({ from, text }): ChatMessage => ({ from: 'context', text: speakers[from] + text }))
   ]
 }
 
@@ -341,15 +462,19 @@ export function takeReferences(
   find: (id: string) => Thread | undefined
 ): { text: string; threads: ThreadLink[] } {
   const threads: ThreadLink[] = []
-  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)/g, (reference, id: string) => {
+  // The spaces after a reference go with it. Those before it can be the indentation of the line, or keep two words apart.
+  const rest = text.replace(/\[[^[\]\n]*\]\(carbonide:\/\/thread\/([\w-]+)\)[^\S\r\n]*/g, (reference, id: string) => {
     const thread = find(id)
     if (!thread) {
       return reference
     }
-    threads.push({ id, title: threadTitle(thread) })
+    if (!threads.some((link) => link.id === id)) {
+      threads.push({ id, title: threadTitle(thread) })
+    }
     return ''
   })
-  return { text: threads.length > 0 ? rest.trim() : text, threads }
+  // Spaces at the start of a line can be Markdown or code, so only empty lines go there.
+  return { text: threads.length > 0 ? rest.replace(/^(?:[^\S\n]*\n)+/, '').trimEnd() : text, threads }
 }
 
 /** The question of a `/side` or `/btw` message, which can be empty. Null for every other message. */
@@ -359,8 +484,4 @@ export function sideCommand(text: string): string | null {
 
 export function fileName(path: string): string {
   return path.split(/[\\/]/).at(-1) || path
-}
-
-export function attachmentOf(path: string): { kind: 'image' | 'file'; path: string } {
-  return { kind: /\.(png|jpe?g|gif|webp)$/i.test(path) ? 'image' : 'file', path }
 }

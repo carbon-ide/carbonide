@@ -6,8 +6,9 @@ import type {
   AdapterLoginStatus,
   AdapterMcpServers,
   AdapterProvider,
-  AdapterRewindResult,
+  AdapterUsagePause,
   AdapterUsageWindow,
+  HiddenSkill,
   InstructionFile,
   PermissionDecision,
   PermissionMode
@@ -26,11 +27,16 @@ export type AdapterSessionContext = {
   attachments?: AdapterAttachment[]
   plan?: boolean
   goal?: string
+  /** Set on a resumed turn after skills, plugins, or MCP servers changed. */
+  reloaded?: boolean
   mcpServers?: AdapterMcpServers
+  hiddenSkills?: HiddenSkill[]
   trustProject?: boolean
   /** Aborts when the session is cancelled, including while it is still starting. */
   signal?: AbortSignal
   emit: (event: AdapterEvent) => void
+  /** Keeps the folder in use after the session has ended, until what worked in it is gone. */
+  hold?: (gone: Promise<void>) => void
 }
 
 export type AdapterControlContext = {
@@ -42,7 +48,18 @@ export type AdapterControlContext = {
   hold: (gone: Promise<void>) => void
 }
 
-export type SteerResult = { ok: true } | { ok: false; error: string }
+/** Fails the start of a turn because a usage limit was hit, so the end of the turn can say when it resets. */
+export class UsageLimitError extends Error {
+  readonly usagePause: AdapterUsagePause
+
+  constructor(message: string, usagePause: AdapterUsagePause) {
+    super(message)
+    this.usagePause = usagePause
+  }
+}
+
+/** The agent took the message or refused it. `unknown` means that the message went out but no answer came. */
+export type SteerResult = { ok: true } | { ok: false; error: string; unknown?: true }
 
 export type AdapterSessionHandle = {
   sessionId: string
@@ -50,15 +67,13 @@ export type AdapterSessionHandle = {
   /** `feedback` is what the user wrote with a denial. It goes to the agent that asked. */
   answerPermission: (requestId: string, decision: PermissionDecision, feedback?: string) => void
   answerQuestion: (requestId: string, answer: string) => void
-  steer?: (text: string, attachments: AdapterAttachment[]) => Promise<SteerResult>
-  setGoal?: (objective: string | null) => Promise<void>
+  /**
+   * An adapter that answers before the agent took the message sends a warning with `unknown` and `messageId` when the
+   * session ends without a sign that it did.
+   */
+  steer?: (text: string, attachments: AdapterAttachment[], messageId?: string) => Promise<SteerResult>
+  setGoal?: (objective: string | null, paused?: boolean) => Promise<void>
   cancel: () => void
-}
-
-export type AdapterRewindRequest = {
-  sessionId: string
-  cwd: string
-  checkpointId: string
 }
 
 export type AdapterProbe = {
@@ -69,6 +84,8 @@ export type AdapterProbe = {
 
 export type AgentAdapter = {
   provider: AdapterProvider
+  /** The agent works inside this process, so when a session does not end, only the end of this process is sure to. */
+  runsInHost?: boolean
   /** What the adapter supports without asking the vendor. */
   capabilities: () => AdapterCapabilities
   /**
@@ -89,8 +106,8 @@ export type AgentAdapter = {
   resume: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
   /** Compacts with a turn of its own, which ends with `session.ended`. */
   compact?: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
-  /** Restores the files of a checkpoint and drops the turns after it. */
-  rewind?: (request: AdapterRewindRequest) => Promise<AdapterRewindResult>
+  /** Drops the turns from a checkpoint on. It must not change files. */
+  rewind?: (sessionId: string, checkpointId: string) => void
   /** Asks for the account's limits that apply to a model, without a turn. Empty when none apply. */
   usageLimits?: (model: string | null) => Promise<AdapterUsageWindow[]>
   /** The context window of a model that has not run yet, when the adapter can tell. */

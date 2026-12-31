@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -21,13 +20,15 @@ import {
   NO_COMMITS_WARNING,
   NON_GIT_WARNING,
   RUN_NOT_AVAILABLE,
+  SAME_FOLDER_WARNING,
   ignoredFilesWarning,
   isAgentRunIsolation,
   isAgentRunStatus,
   type AgentRunChange,
   type AgentRunIsolation,
   type AgentRunSnapshot,
-  type AgentRunStatus
+  type AgentRunStatus,
+  type ChangedLines
 } from '../shared/agent-runs'
 import {
   ACCEPT_PROGRESS_NAME,
@@ -45,6 +46,15 @@ import {
   type AcceptState
 } from './accept'
 import {
+  createCheckpoints,
+  removeCheckpointRefs,
+  unfinishedRestore,
+  type Checkpoints,
+  type SameTurns
+} from './checkpoints'
+import { readContainedFile } from './contained-file'
+import { canMergeLines, countChangedLines } from './merge'
+import {
   canonicalPath,
   caseInsensitiveMatch,
   copyFile,
@@ -52,6 +62,7 @@ import {
   exactEntry,
   flushFolder,
   folderIdentity,
+  hashContent,
   hashFile,
   isFolderIdentity,
   isInside,
@@ -65,6 +76,8 @@ import {
   writeJson,
   type FolderIdentity
 } from './run-files'
+import { git, localGitFilters } from './run-git'
+import { saveStartDifferences } from './start-differences'
 
 /** Tools can write thousands of files here, so warnings name only the folder. */
 const GENERATED_DIRS = new Set(['node_modules', '.git', '.next'])
@@ -79,18 +92,58 @@ export type AgentRunAcceptResult =
   | { ok: true; run: AgentRunSnapshot | null; changed: string[] }
   | AgentRunFailure
 
+/** What the checkpoints, the diffs and the file pane need to know about a run. */
+export type RunWorkspace = {
+  id: string
+  /** The private folder of the run. It is deleted with the run. */
+  runDir: string
+  /** The whole isolated copy, with the rest of a monorepo. */
+  folder: string
+  /** The opened folder inside the copy, and its path there. */
+  cwd: string
+  prefix: string
+  isolation: AgentRunIsolation
+  /** Why the files cannot be changed any more, or null when they can. */
+  locked: string | null
+  /** The files that a review of the run reads, from the whole copy. Throws when one of them cannot be read. */
+  readTree: () => TreeWalk
+}
+
 export type AgentRunHost = {
-  /** `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. */
+  /**
+   * `canonicalRoot` is the folder that was opened. Without it, the path is resolved again. Only `renew` names an
+   * `earlier` run, whose id and working folder the new one gets.
+   */
   start: (
     projectRoot: string,
-    canonicalRoot?: string
+    canonicalRoot?: string,
+    earlier?: { id: string; cwd: string }
   ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
   /** With the open folder, a run whose project was moved there can still read its git data. */
   stop: (runId: string, openRoot?: string | null) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string }
-  /** Sets a reviewed run back to running, so an agent can go on in the same folder. A `finished` run never can. */
-  resume: (runId: string) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string; finished: boolean }
-  /** True only when a reviewed run certainly holds nothing new, also outside the opened folder and in ignored files. */
-  unchanged: (runId: string) => boolean
+  /**
+   * Sets a reviewed run back to running, so an agent can go on in the same folder. A `finished` run never can. One with
+   * an unfinished restore cannot until that is over, and `keepMessage` then keeps the message for later.
+   */
+  resume: (
+    runId: string
+  ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string; finished: boolean; keepMessage?: true }
+  /**
+   * Removes a reviewed run that certainly holds nothing new, also outside the opened folder and in ignored files. False
+   * when the run stays, and its warning then says why. While `isBusy`, an agent can still write in the copy.
+   */
+  clear: (runId: string, isBusy?: boolean) => boolean
+  /**
+   * Makes the copy of a cleared run again, at the same path, because a session can go on only in the folder that it
+   * started in. Null when this host did not clear the run, or when it belongs to another project.
+   */
+  renew: (
+    runId: string,
+    projectRoot: string,
+    canonicalRoot?: string
+  ) => { ok: true; run: AgentRunSnapshot } | { ok: false; error: string } | null
+  /** The run changed nothing, so this host removed it. With a checkpoint, also that `renew` brings that one back. */
+  isCleared: (runId: string, checkpointId?: string) => boolean
   list: () => AgentRunSnapshot[]
   /** Runs from before this launch that could not be read, so they are not listed. Null when none could be read. */
   unreadable: () => string[] | null
@@ -99,6 +152,15 @@ export type AgentRunHost = {
   folder: (runId: string) => string | null
   /** The folders of all runs that belong to a project. */
   foldersOf: (projectRoot: string) => string[]
+  /**
+   * Null when the run is not listed or its copy is gone. With the open folder, git also works after a move, as in `stop`.
+   * The opened subfolder can be missing in the copy, because an agent can rename or delete it. A restore puts it back.
+   */
+  workspace: (runId: string, openRoot?: string | null) => RunWorkspace | null
+  /** Why the run waits until going back to a message with its files works, or null. */
+  unfinishedRestore: (runId: string) => string | null
+  /** Reads the edits again after the user put back the files of a run that is ready for review. */
+  refreshReview: (runId: string) => void
   /** Why no agent can work in a folder, because its run is finished or its Accept was interrupted. Null when one can. */
   blocksAgents: (folder: string) => string | null
   /** Returns the run when it stays listed, so its backups can be shown. */
@@ -110,7 +172,9 @@ export type AgentRunHost = {
   discard: (
     runId: string,
     copyQuestionShown?: boolean,
-    discardToken?: string
+    discardToken?: string,
+    /** The open folder, so a run whose project was moved there also leaves nothing in its repository. */
+    openRoot?: string | null
   ) => { ok: true; run: null } | (AgentRunFailure & { asksAboutCopy?: boolean })
 }
 
@@ -135,6 +199,8 @@ type RunRecord = {
   ignoredFiles: string[] | null
   /** Files in tool folders, which are never reviewed or accepted: at the start, and the new ones at the review. */
   startSkippedFiles: string[]
+  /** The same at the start for the whole worktree. Null without an opened subfolder, and for a run of an older version. */
+  worktreeStartSkippedFiles: string[] | null
   skippedFiles: string[] | null
   ownerPid: number | null
   startedAt: number | null
@@ -142,6 +208,10 @@ type RunRecord = {
   settled: 'accepted' | 'discarded' | null
   /** Why the isolated copy of an accepted run is kept. Only the user removes it then. */
   keptCopy: keyof typeof KEPT_COPY | null
+  /** The name of the checkpoint refs that stayed in the user's repository. The run is listed until the user read that. */
+  keptRefs: string | null
+  /** Set when the user read that. The run is not listed any more, but each start tries to delete the refs again. */
+  dismissed: boolean
   trackedIgnoredAtStart: string[]
   keptDeletedPaths: string[] | null
   /** Set by an older version while its Accept wrote to the project. This version keeps a separate record for that. */
@@ -149,6 +219,8 @@ type RunRecord = {
   accept: AcceptState | null
   /** Why the saved Accept cannot be used. `accept` then has only the backups that were found on the disk. */
   acceptUnreadable: keyof typeof ACCEPT_UNREADABLE | null
+  /** Why a run without listed edits stays, when nothing else in its warning says so. It is not saved. */
+  keptReason: string | null
 }
 
 type TreeWalk = {
@@ -173,22 +245,9 @@ const RUNS_DIR_MODE = 0o700
 const OUTSIDE_WARNING_PREFIX = 'This run also edited files outside the opened folder:'
 const SKIPPED_PATHS_PREFIX = 'These paths were left out of the isolated copy:'
 const TRACKED_SKIPPED_PREFIX = 'Git tracks files in tool folders that runs do not carry over:'
-const GIT_SAFE_ARGS = [
-  '-c',
-  'core.fsmonitor=false',
-  '-c',
-  'core.hooksPath=/dev/null',
-  // git-lfs runs commands named in the project's own .git/config.
-  '-c',
-  'filter.lfs.process=',
-  '-c',
-  'filter.lfs.clean=',
-  '-c',
-  'filter.lfs.smudge=',
-  '-c',
-  'filter.lfs.required=false'
-]
 const GIT_STATUS_TIMEOUT_MS = 60_000
+const STILL_WORKING = 'An agent still works in the isolated copy, so the copy stays until that ends.'
+const OTHER_INSTANCE = 'Another running app instance started this run, so its isolated copy stays.'
 
 function processIsAlive(pid: number): boolean {
   try {
@@ -375,26 +434,8 @@ function pathIsIgnored(relativePath: string, ignored: string[]): boolean {
   })
 }
 
-function localGitFilters(gitRoot: string): string[] {
-  const listed = git(gitRoot, ['config', '--show-scope', '--name-only', '--get-regexp', '^(filter|hook|includeif)\\.'])
-  // git config exits 1 when no key matches. Any other failure must not be treated as a clean repo.
-  if (listed.status === 1) {
-    return []
-  }
-  if (!listed.ok) {
-    throw new Error(listed.stderr || 'The repository git config could not be checked for filters, hooks, or includes.')
-  }
-  return listed.stdout
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith('local\t') || line.startsWith('worktree\t'))
-    // GIT_SAFE_ARGS turns these four off, and `git lfs install --local` writes them.
-    // The match stays case-sensitive: filter.LFS is a different driver.
-    // A driver name can contain whitespace, so only these four exact keys are exempt.
-    .filter((line) => !/^\w+\tfilter\.lfs\.(clean|smudge|process|required)$/.test(line))
-}
-
-function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
+/** Runs use a plain copy of such a folder. */
+export function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
   const relativePath = relative(gitRoot, projectRoot).split(sep).join('/')
   if (!relativePath || relativePath.startsWith('..')) {
     return false
@@ -406,42 +447,6 @@ function folderIgnoredByGit(gitRoot: string, projectRoot: string): boolean {
     return false
   }
   return git(gitRoot, ['check-ignore', '-q', '--', `${relativePath}/package.json`]).ok
-}
-
-
-function git(
-  repoCwd: string,
-  args: string[],
-  timeout = 20_000,
-  input?: string
-): { ok: boolean; stdout: string; stderr: string; missing: boolean; status: number | null } {
-  const result = spawnSync('git', ['-C', repoCwd, ...GIT_SAFE_ARGS, ...args], {
-    cwd: tmpdir(),
-    env: { ...process.env, LC_ALL: 'C', GIT_ALLOW_PROTOCOL: 'none' },
-    encoding: 'utf8',
-    timeout,
-    input,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true
-  })
-  const stdout = result.stdout ?? ''
-  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code
-  return {
-    ok: result.status === 0,
-    status: result.status,
-    // Porcelain -z records can start with a space. Trimming would drop that status byte.
-    stdout: args.includes('-z') ? stdout : stdout.trim(),
-    stderr:
-      errorCode === 'ETIMEDOUT'
-        ? `Git took longer than ${timeout / 1000} seconds.`
-        : (result.stderr || result.error?.message || '').trim(),
-    missing: errorCode === 'ENOENT' || (result.status !== 0 && gitIsMacosStub(result.stderr ?? ''))
-  }
-}
-
-// macOS ships a /usr/bin/git that only reports that the Command Line Tools are not installed.
-function gitIsMacosStub(stderr: string): boolean {
-  return /^xcode-select: .*no developer tools were found|^xcrun: error: invalid active developer path/im.test(stderr)
 }
 
 function gitFailureIsMissingRepo(stderr: string): boolean {
@@ -596,12 +601,24 @@ function rebaseLinkTarget(sourceRoot: string, destRoot: string, relativePath: st
   return relative(fromDir, destTarget) || '.'
 }
 
+/** Some Node versions leave a link to nothing in place when `rmSync` should remove it. */
+function removeEntry(path: string): void {
+  if (!entryExists(path)) {
+    return
+  }
+  if (lstatSync(path).isSymbolicLink()) {
+    removeFileOrLink(path)
+  } else {
+    rmSync(path, { recursive: true, force: true })
+  }
+}
+
 function copyLink(fromRoot: string, toRoot: string, relativePath: string): void {
   removeSymlinkAncestors(toRoot, relativePath)
   const to = join(toRoot, relativePath)
   ensureParent(to)
   try {
-    rmSync(to, { recursive: true, force: true })
+    removeEntry(to)
   } catch {
     // Replace any existing path with the isolated link.
   }
@@ -611,7 +628,7 @@ function copyLink(fromRoot: string, toRoot: string, relativePath: string): void 
 
 
 function removeDestinationPath(root: string, relativePath: string): void {
-  rmSync(join(root, relativePath), { recursive: true, force: true })
+  removeEntry(join(root, relativePath))
   removeEmptyParents(root, relativePath)
 }
 
@@ -682,8 +699,14 @@ function syncTree(from: string, to: string, lenient = false): string[] {
   return skipped
 }
 
-function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): string[] {
+/** `dirty` has every path that `git status` lists, by the name in git and by the one on the disk. */
+function overlayWorkingTree(
+  gitRoot: string,
+  destRoot: string,
+  prefix: string
+): { skipped: string[]; dirty: Set<string> } {
   const skipped: string[] = []
+  const dirty = new Set<string>()
   const listings = new Map<string, string[]>()
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
   if (prefix) {
@@ -705,12 +728,13 @@ function overlayWorkingTree(gitRoot: string, destRoot: string, prefix: string): 
       continue
     }
     const diskPath = onDiskRelativePath(gitRoot, relativePath, listings)
+    dirty.add(relativePath).add(diskPath)
     matchDiskSpelling(gitRoot, destRoot, diskPath, listings)
     overlayExistingPath(gitRoot, destRoot, diskPath, skipped)
   }
   copyCheckedOutSubmodules(gitRoot, destRoot, skipped)
   rebaseEscapedLinks(gitRoot, destRoot, skipped)
-  return skipped
+  return { skipped, dirty }
 }
 
 function overlayExistingPath(gitRoot: string, destRoot: string, relativePath: string, skipped: string[]): void {
@@ -1394,6 +1418,47 @@ function newSkippedFiles(record: RunRecord): string[] {
   return filesInSkippedFolders(record.cwd).filter((path) => !started.has(path))
 }
 
+/**
+ * The new files in tool folders of a monorepo outside the opened folder. A run that an older version started has no list
+ * of the earlier ones, so all of them count, because an edit of the agent can be among them.
+ */
+function newSkippedOutside(record: RunRecord): string[] {
+  const prefix = worktreePrefix(record)
+  if (!record.worktreeRoot || !prefix) {
+    return []
+  }
+  const started = new Set(record.worktreeStartSkippedFiles)
+  return filesInSkippedFolders(record.worktreeRoot).filter(
+    (path) => !insideOpenedFolder(prefix, path) && !started.has(path)
+  )
+}
+
+/**
+ * The uncommitted edits of files in tool folders that git tracks, in the whole copy. They were there at the start in their
+ * committed version, and no snapshot has them.
+ */
+function editedToolFiles(record: RunRecord): string[] {
+  if (!record.worktreeRoot) {
+    return []
+  }
+  // A filter can be added after the start, and `git status` would run its command in the host.
+  if (localGitFilters(record.worktreeRoot).length > 0) {
+    throw new Error("The project's own git config now defines a git filter, hook, or conditional include.")
+  }
+  const status = git(
+    record.worktreeRoot,
+    ['status', '--porcelain', '-z', '-uno', '--no-renames', '--ignore-submodules=dirty'],
+    GIT_STATUS_TIMEOUT_MS
+  )
+  if (!status.ok) {
+    throw new Error(status.stderr || 'The files in tool folders could not be compared.')
+  }
+  return status.stdout
+    .split('\0')
+    .map((entry) => entry.slice(3))
+    .filter((path) => path && pathSkipped(path))
+}
+
 function skippedFilesWarning(record: RunRecord): string | null {
   const folders = new Map<string, string[]>()
   for (const path of record.skippedFiles ?? newSkippedFiles(record)) {
@@ -1408,6 +1473,75 @@ function skippedFilesWarning(record: RunRecord): string | null {
   return names.length === 0
     ? null
     : `The run created these in tool folders. Accept leaves them out, and they are deleted with the isolated copy: ${names.sort().join(', ')}.`
+}
+
+/** The commits that only the isolated copy has are lost with it, also when its files are the same as at the start. */
+function hasOwnCommits(record: RunRecord): boolean {
+  if (!record.worktreeRoot || !record.gitRoot) {
+    return false
+  }
+  const base = git(record.gitRoot, ['rev-parse', '--verify', 'HEAD'])
+  const own = git(record.worktreeRoot, [
+    'rev-list',
+    '--max-count=1',
+    'HEAD',
+    '--not',
+    '--branches',
+    '--tags',
+    '--remotes',
+    ...(base.ok ? [base.stdout] : [])
+  ])
+  if (!own.ok) {
+    throw new Error(own.stderr || 'The commits of the isolated copy could not be read.')
+  }
+  return own.stdout !== ''
+}
+
+function unreadText(error: unknown): string {
+  const reason = error instanceof Error && error.message ? `: ${error.message}` : '.'
+  return `The changes of this run could not be read, so its isolated copy stays${reason}`
+}
+
+/** Whether a reviewed run holds anything new. The reason is null when its files or its warning already say it. */
+function findNew(record: RunRecord): { found: boolean; reason: string | null } {
+  const { reviewSnapshot } = record
+  if (!reviewSnapshot || !existsSync(record.cwd)) {
+    return { found: true, reason: null }
+  }
+  try {
+    const changed = changedPathsFromSnapshots(record.snapshot, reviewSnapshot)
+    if (changed.length > 0) {
+      const isListed = visibleChanges(record, changed, 'cwd').length > 0
+      return { found: true, reason: isListed ? null : `This run changed files that git ignores: ${shortPathList(changed)}.` }
+    }
+    const links = linkChanges(record.cwd, record.startLinks)
+    if (links.length > 0) {
+      return { found: true, reason: `This run changed symbolic links: ${shortPathList(links)}.` }
+    }
+    if (extraWorktreeChanges(record).length > 0 || newSkippedFiles(record).length > 0) {
+      return { found: true, reason: null }
+    }
+    const outside = newSkippedOutside(record)
+    if (outside.length > 0) {
+      const reason = `The isolated copy has files in tool folders outside the opened folder: ${shortPathList(outside)}. Accept leaves them out, and they are deleted with the copy.`
+      return { found: true, reason }
+    }
+    const edited = editedToolFiles(record)
+    if (edited.length > 0) {
+      const reason = `This run changed committed files in tool folders: ${shortPathList(edited)}. Accept leaves them out, and they are deleted with the isolated copy.`
+      return { found: true, reason }
+    }
+    const ignored = ignoredEntriesFor(record, 'worktree')
+    if (ignored.length > 0) {
+      const isListed = ignoredFilesInCopy(record).some((path) => !pathSkipped(path))
+      return { found: true, reason: isListed ? null : `The isolated copy has files that git ignores: ${shortPathList(ignored)}.` }
+    }
+    return hasOwnCommits(record)
+      ? { found: true, reason: 'This run made commits that are on no branch. They are deleted with the isolated copy.' }
+      : { found: false, reason: null }
+  } catch (error) {
+    return { found: true, reason: unreadText(error) }
+  }
 }
 
 function pathHasEntry(paths: string[], folder: string): boolean {
@@ -1486,12 +1620,18 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
       starting: raw.starting === true,
       settled: raw.settled === 'accepted' || raw.settled === 'discarded' ? raw.settled : null,
       keptCopy: raw.keptCopy === 'newer' || raw.keptCopy === 'unchecked' ? raw.keptCopy : null,
+      keptRefs: typeof raw.keptRefs === 'string' ? raw.keptRefs : null,
+      dismissed: raw.dismissed === true,
       trackedIgnoredAtStart: Array.isArray(raw.trackedIgnoredAtStart) && raw.trackedIgnoredAtStart.every((path) => typeof path === 'string')
         ? raw.trackedIgnoredAtStart
         : [],
       startSkippedFiles: Array.isArray(raw.startSkippedFiles) && raw.startSkippedFiles.every((path) => typeof path === 'string')
         ? raw.startSkippedFiles
         : [],
+      worktreeStartSkippedFiles:
+        Array.isArray(raw.worktreeStartSkippedFiles) && raw.worktreeStartSkippedFiles.every((path) => typeof path === 'string')
+          ? raw.worktreeStartSkippedFiles
+          : null,
       skippedFiles: Array.isArray(raw.skippedFiles) && raw.skippedFiles.every((path) => typeof path === 'string')
         ? raw.skippedFiles
         : null,
@@ -1500,7 +1640,8 @@ function readMeta(runsDir: string, folderName: string): RunRecord | null {
         : null,
       applying: raw.applying === true,
       accept: null,
-      acceptUnreadable: null
+      acceptUnreadable: null,
+      keptReason: null
     }
   } catch {
     return null
@@ -1539,7 +1680,12 @@ function removeLeftover(runsDir: string, name: string): void {
     const entry = worktreeEntry(tree)
     if (entry !== null && entryBelongsTo(entry, tree)) {
       // The entry is in the `worktrees` folder of the repository's own git folder.
-      removeRegisteredWorktree(dirname(dirname(entry)), tree)
+      const repository = dirname(dirname(entry))
+      if (removeCheckpointRefs(repository, name) !== null) {
+        // Only the copy still knows the repository, so it stays for the next launch.
+        return
+      }
+      removeRegisteredWorktree(repository, tree)
     }
     rmSync(runDir, { recursive: true, force: true })
   } catch {
@@ -1547,7 +1693,10 @@ function removeLeftover(runsDir: string, name: string): void {
   }
 }
 
-/** Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. */
+/**
+ * Removes the isolated copy and everything else of the run. `keepRecord` leaves what is needed to list it. The checkpoint
+ * refs must be gone before.
+ */
 function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false): void {
   const runDir = runDirFor(runsDir, record)
   if (!isInside(runsDir, runDir)) {
@@ -1560,7 +1709,9 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
     return
   }
   for (const name of readdirSync(runDir)) {
-    if (name === META_NAME || (keepRecord && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name))) {
+    // A discarded run has no backups any more, so its Accept has nothing left to say.
+    const isAcceptState = record.settled !== 'discarded' && [ACCEPT_STATE_NAME, ACCEPT_PROGRESS_NAME].includes(name)
+    if (name === META_NAME || (keepRecord && isAcceptState)) {
       continue
     }
     rmSync(join(runDir, name), { recursive: true, force: true })
@@ -1572,7 +1723,86 @@ function removeWorktree(runsDir: string, record: RunRecord, keepRecord = false):
   rmSync(runDir, { recursive: true, force: true })
 }
 
-function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
+/** Larger files are listed without their line counts. */
+const MAX_COUNT_BYTES = 1024 * 1024
+/** Comparing files takes time, and the list is sent often, so a change is counted once and only so many in a list are. */
+const MAX_COUNTED_CHANGES = 1000
+const countedLines = new WeakMap<RunRecord, Map<string, ChangedLines | null>>()
+
+/**
+ * The version of a file that has this hash, or an empty one without a hash. Null when it is too large to count.
+ * Undefined when the file is another version by now, or when its path leads out of `root`.
+ */
+function readVersion(root: string, path: string, hash: string | undefined): Buffer | null | undefined {
+  if (hash === undefined) {
+    return Buffer.alloc(0)
+  }
+  const file = join(root, path)
+  const read = readContainedFile(root, file, { maxBytes: MAX_COUNT_BYTES, refuseLink: true, encoding: 'latin1' })
+  if (read.status !== 'ok') {
+    return read.status === 'too-large' ? null : undefined
+  }
+  const content = Buffer.from(read.text, 'latin1')
+  const mode = lstatSync(file, { throwIfNoEntry: false })?.mode
+  return mode !== undefined && hashContent(content, mode) === hash ? content : undefined
+}
+
+function countLines(start: Buffer, agent: Buffer): ChangedLines | null {
+  if (!canMergeLines(start) || !canMergeLines(agent)) {
+    return null
+  }
+  const count = countChangedLines(start, agent)
+  return count && { added: count.added, removed: count.total - count.added }
+}
+
+/**
+ * The changes with their line counts, for as far as they can be counted. The copy can change after the review was saved,
+ * so only the reviewed version of a file is counted.
+ */
+function withLines(
+  record: RunRecord,
+  runDir: string,
+  reviewed: Record<string, string>,
+  changes: AgentRunChange[]
+): AgentRunChange[] {
+  const counted = countedLines.get(record) ?? new Map<string, ChangedLines | null>()
+  countedLines.set(record, counted)
+  const keyOf = (path: string): string => JSON.stringify([path, record.snapshot[path], reviewed[path]])
+  // The versions of earlier turns must not use up the limit.
+  const listed = new Set(changes.map(({ path }) => keyOf(path)))
+  for (const key of counted.keys()) {
+    if (!listed.has(key)) {
+      counted.delete(key)
+    }
+  }
+  return changes.map((change) => {
+    const { path } = change
+    const key = keyOf(path)
+    if (!counted.has(key) && counted.size < MAX_COUNTED_CHANGES) {
+      // A run saved by an older version has no starting files.
+      const start = readVersion(startCopyRoot(runDir), path, record.snapshot[path])
+      const agent = start && readVersion(record.cwd, path, reviewed[path])
+      if (start === null || agent === null) {
+        counted.set(key, null)
+      } else if (start && agent) {
+        counted.set(key, countLines(start, agent))
+      }
+    }
+    const lines = counted.get(key)
+    return lines ? { ...change, lines } : change
+  })
+}
+
+/** Each review makes a new object, so an id for the object tells the reviews apart. */
+const reviewIds = new WeakMap<Record<string, string>, string>()
+
+function reviewIdOf(reviewed: Record<string, string>): string {
+  const id = reviewIds.get(reviewed) ?? randomUUID()
+  reviewIds.set(reviewed, id)
+  return id
+}
+
+function toSnapshot(record: RunRecord, runDir: string, backupRoot: string, copyLeft: boolean): AgentRunSnapshot {
   let changes: AgentRunChange[] = []
   let ignored: string[] = []
   let warning = record.settled ? null : record.warning
@@ -1582,25 +1812,36 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
       const reviewed = record.reviewSnapshot ?? snapshotRecordTree(record, record.cwd, 'cwd', true)
       const raw = changedPathsFromSnapshots(record.snapshot, reviewed)
       const ignoredSet = new Set(ignoredChanges(record, raw, 'cwd'))
-      changes = raw
-        .filter((path) => !ignoredSet.has(path))
-        .map((path) => ({
-          path,
-          kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
-        }))
+      changes = withLines(
+        record,
+        runDir,
+        reviewed,
+        raw
+          .filter((path) => !ignoredSet.has(path))
+          .map((path) => ({
+            path,
+            kind: !record.snapshot[path] ? 'added' : !reviewed[path] ? 'deleted' : 'edited'
+          }))
+      )
       ignored = ignoredFilesInCopy(record).filter((path) => !pathSkipped(path))
     } catch {
       changes = []
       warning = mergeWarning(warning, 'The changed files could not be listed.')
     }
   }
+  if (!record.settled) {
+    warning = mergeWarning(warning, record.keptReason)
+  }
   const backups = record.accept?.backups ?? []
   const keptCopy = keptCopyText(record)
   const copyText = keptCopy ? ` ${keptCopy}` : copyLeft ? ' The isolated copy still needs to be removed.' : ''
+  const refsText = record.keptRefs
+    ? ` Git could not remove the hidden references of this run, ${record.keptRefs}, from the repository ${record.gitRoot}. Carbonide tries again when it starts, and when you dismiss this message.`
+    : ''
   if (record.settled === 'accepted') {
-    warning = `The edits were applied.${copyText}`
+    warning = `The edits were applied.${copyText}${refsText}`
   } else if (record.settled === 'discarded') {
-    warning = `This run was discarded.${copyText}`
+    warning = `This run was discarded.${copyText}${refsText}`
   } else if (record.acceptUnreadable) {
     warning = mergeWarning(warning, ACCEPT_UNREADABLE[record.acceptUnreadable])
   } else if (isAccepting(record)) {
@@ -1638,9 +1879,11 @@ function toSnapshot(record: RunRecord, backupRoot: string, copyLeft: boolean): A
     status: record.status,
     changed: changes.map((change) => change.path),
     changes,
+    ...(record.reviewSnapshot && !record.settled ? { reviewId: reviewIdOf(record.reviewSnapshot) } : {}),
     settled: record.settled,
     copyLeft: copyLeft || keptCopy !== null,
     ...(keptCopy ? { copyKept: true } : {}),
+    ...(record.keptRefs ? { refsKept: true } : {}),
     backups: [...new Set(backups.map((backup) => backup.path))].sort(),
     projectMissing,
     ...(record.acceptUnreadable && !record.settled ? { acceptUnreadable: true } : {}),
@@ -1652,7 +1895,9 @@ export function defaultAgentRunsDir(): string {
   return join(tmpdir(), 'carbonide-agent-runs')
 }
 
-export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRunHost {
+/** With the `checkpoints` of the chat, the first one does not store the files again that the start of a run stored. */
+export function createAgentRunHost(options: { runsDir?: string; checkpoints?: Checkpoints } = {}): AgentRunHost {
+  const { checkpoints = createCheckpoints() } = options
   let runsDir = options.runsDir ?? defaultAgentRunsDir()
   try {
     mkdirSync(runsDir, { recursive: true, mode: RUNS_DIR_MODE })
@@ -1668,6 +1913,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
   const askedFolders = new Map<string, FolderIdentity & { path: string }>()
   /** Finished runs whose isolated copy could not be removed completely. */
   const copiesLeft = new Set<string>()
+  /** The runs that `clear` removed, with the turns that started and ended with the files that the copy had then. */
+  const cleared = new Map<string, { record: RunRecord; turns: SameTurns }>()
 
   let unreadable: string[] | null = []
 
@@ -1740,6 +1987,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         }
         continue
       }
+      if (record.status === 'running' && ownerStillRunning(record)) {
+        record.keptReason = OTHER_INSTANCE
+      }
       let rewritten = false
       // This host has not started a run yet. A saved pid can also be reused, or Windows Fast Startup can keep the old uptime.
       if (record.status === 'running') {
@@ -1750,8 +2000,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         try {
           takeReview(record)
           rewritten = true
-        } catch {
+        } catch (error) {
           record.reviewSnapshot = null
+          record.keptReason = unreadText(error)
         }
       }
       if (rewritten) {
@@ -1791,7 +2042,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   function persist(record: RunRecord): void {
     // The Accept has its own small record, which changes much more often.
-    const { accept: _accept, acceptUnreadable: _unreadable, ...saved } = record
+    const { accept: _accept, acceptUnreadable: _unreadable, keptReason: _reason, ...saved } = record
     writeJson(join(runDirFor(runsDir, record), META_NAME), saved)
   }
 
@@ -1835,8 +2086,36 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     }
   }
 
+  function workspaceOf(record: RunRecord): RunWorkspace {
+    const prefix = worktreePrefix(record)
+    const folder = copyFolder(record)
+    return {
+      id: record.id,
+      runDir: runDirFor(runsDir, record),
+      folder,
+      cwd: record.cwd,
+      prefix: prefix === '.' ? '' : prefix,
+      isolation: record.isolation,
+      locked: record.settled
+        ? `This run was already ${record.settled}, so its files can no longer be changed.`
+        : record.acceptUnreadable || isAccepting(record)
+          ? 'The Accept of this run is not finished, so its files cannot be changed. Finish the Accept or discard the run first.'
+          : null,
+      readTree: () => {
+        const ignored = ignoredEntriesFor(record, 'worktree')
+        return walkTree(folder, folder, { files: [], links: {} }, true, (path) => pathIsIgnored(path, ignored))
+      }
+    }
+  }
+
   function snapshotOf(record: RunRecord): AgentRunSnapshot {
-    return toSnapshot(record, backupRootFor(record), copiesLeft.has(record.id))
+    const snapshot = toSnapshot(record, runDirFor(runsDir, record), backupRootFor(record), copiesLeft.has(record.id))
+    return waitsForRestore(record) === null ? snapshot : { ...snapshot, restoreUnfinished: true }
+  }
+
+  /** A settled run, or one whose copy is gone, takes no messages anyway, so nothing waits for its files. */
+  function waitsForRestore(record: RunRecord): string | null {
+    return record.settled || !existsSync(record.cwd) ? null : unfinishedRestore(runDirFor(runsDir, record))
   }
 
   /**
@@ -1871,7 +2150,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
 
   /**
    * Removes the isolated copy, unless it holds edits that were not accepted. An accepted run with such a copy, or with
-   * backups, stays listed until the user dismisses it.
+   * backups, stays listed until the user dismisses it. So does every run whose checkpoint refs could not be removed.
    */
   function removeSettled(record: RunRecord, dismissed = false): void {
     if (!dismissed && keptCopyText(record) !== null) {
@@ -1891,10 +2170,25 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         rmSync(backups, { recursive: true, force: true })
       }
     }
-    const keep = record.settled === 'accepted' && !dismissed && Boolean(record.accept?.backups.length)
+    if (record.isolation === 'worktree' && record.gitRoot) {
+      // Only a dismissal after the run said that refs stay takes it out of the list.
+      const isRead = dismissed && record.keptRefs !== null
+      record.keptRefs = removeCheckpointRefs(record.gitRoot, record.id)
+      if (record.keptRefs !== null) {
+        record.dismissed ||= isRead
+        // Without this record, nothing would know the repository once the copy is gone, so a failure here keeps the copy.
+        persist(record)
+      }
+    }
+    const hasBackups =
+      record.settled === 'accepted' && !dismissed && !record.dismissed && Boolean(record.accept?.backups.length)
+    const keep = hasBackups || record.keptRefs !== null
     removeWorktree(runsDir, record, keep)
     copiesLeft.delete(record.id)
-    if (!keep) {
+    if (record.settled === 'discarded') {
+      record.accept = null
+    }
+    if (!keep || record.dismissed) {
       runs.delete(record.id)
     }
   }
@@ -1908,6 +2202,32 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       return 'moved'
     }
     return existsSync(record.canonicalRoot) ? 'other' : 'missing'
+  }
+
+  /**
+   * Repairs the link of the isolated copy when the project was moved, or is back at its first path after the link was
+   * repaired for the other one. The look at the link runs no git. Accept still asks before it writes to a new path.
+   * When no project is open, the project can still be at the path that the run knows.
+   */
+  function repairLink(record: RunRecord, openRoot: string | null | undefined): void {
+    const root = openRoot || (existsSync(record.canonicalRoot) ? record.canonicalRoot : null)
+    if (!root) {
+      return
+    }
+    const relation = relationTo(record, root)
+    const isBroken = relation === 'own' && record.worktreeRoot !== null && !gitKnowsWorktree(record.worktreeRoot)
+    if (relation === 'moved' || isBroken) {
+      const before = record.gitRoot
+      repairWorktree(record, canonicalPath(root))
+      if (record.gitRoot !== before) {
+        try {
+          // The link is right after a restart, so nothing would correct an old path in the saved record.
+          persist(record)
+        } catch {
+          // This host still uses the right path.
+        }
+      }
+    }
   }
 
   /** Returns what keeps this Accept from writing to the open folder. A new folder needs a second Accept to confirm it. */
@@ -1948,7 +2268,6 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     record.projectRoot = openRoot
     record.canonicalRoot = path
     record.rootIdentity = identity
-    repairWorktree(record, path)
     persist(record)
     return null
   }
@@ -2016,9 +2335,67 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
     }
   }
 
-  return {
-    start: (projectRoot, canonicalRoot = projectRoot) => {
-      const id = randomUUID()
+  /** Removes a run that holds nothing new. False when it stays. */
+  function clearRun(record: RunRecord): boolean {
+    if (record.settled || record.status !== 'review' || record.accept || record.acceptUnreadable) {
+      return false
+    }
+    // This host lists the run of another instance as reviewed, but an agent can still work in its copy there.
+    if (ownerStillRunning(record)) {
+      record.keptReason = OTHER_INSTANCE
+      return false
+    }
+    const unfinished = waitsForRestore(record)
+    const { found, reason } = unfinished === null ? findNew(record) : { found: true, reason: unfinished }
+    record.keptReason = reason
+    if (found) {
+      return false
+    }
+    let turns: SameTurns = { ids: [], files: '' }
+    try {
+      turns = checkpoints.sameAsNow(workspaceOf(record))
+    } catch {
+      // The earlier turns then say that their checkpoint is gone.
+    }
+    // When the copy cannot be removed, the run stays listed as discarded, and says what is left.
+    if (!host.discard(record.id).ok || runs.has(record.id)) {
+      return false
+    }
+    cleared.set(record.id, { record, turns })
+    return true
+  }
+
+  /** Clears a run from an earlier start of the app. Something can have written in its copy after the review was saved. */
+  function clearEarlier(record: RunRecord): void {
+    const { reviewSnapshot } = record
+    if (
+      record.settled ||
+      isAccepting(record) ||
+      record.keptReason !== null ||
+      !reviewSnapshot ||
+      !sameSnapshot(record.snapshot, reviewSnapshot) ||
+      !existsSync(record.cwd)
+    ) {
+      return
+    }
+    // An earlier start of this app can have saved the run of another instance as reviewed.
+    if (ownerStillRunning(record)) {
+      record.keptReason = OTHER_INSTANCE
+      return
+    }
+    const before = { ...record }
+    try {
+      takeReview(record)
+    } catch (error) {
+      Object.assign(record, before, { keptReason: unreadText(error) })
+      return
+    }
+    clearRun(record)
+  }
+
+  const host: AgentRunHost = {
+    start: (projectRoot, canonicalRoot = projectRoot, earlier) => {
+      const id = earlier?.id ?? randomUUID()
       const runDir = join(runsDir, id)
       const canonicalProject = canonicalPath(canonicalRoot)
       const probed = gitRootFor(canonicalProject)
@@ -2028,7 +2405,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         projectRoot,
         canonicalRoot: canonicalProject,
         rootIdentity: folderIdentity(canonicalProject),
-        cwd: join(runDir, 'workspace'),
+        cwd: earlier?.cwd ?? join(runDir, 'workspace'),
         isolation: 'copy',
         warning: probed && 'missing' in probed ? GIT_MISSING_WARNING : NON_GIT_WARNING,
         status: 'running',
@@ -2042,17 +2419,21 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         outsideChanges: null,
         ignoredFiles: null,
         startSkippedFiles: [],
+        worktreeStartSkippedFiles: null,
         skippedFiles: null,
         ownerPid: process.pid,
         startedAt: Date.now(),
         starting: true,
         settled: null,
         keptCopy: null,
+        keptRefs: null,
+        dismissed: false,
         trackedIgnoredAtStart: [],
         keptDeletedPaths: null,
         applying: false,
         accept: null,
-        acceptUnreadable: null
+        acceptUnreadable: null,
+        keptReason: null
       }
 
       try {
@@ -2063,14 +2444,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // Keep going if the platform ignores POSIX modes.
         }
         let skipped: string[] = []
+        let dirty = new Set<string>()
         const ignoredFolder = Boolean(gitInfo?.hasHead && folderIgnoredByGit(gitInfo.root, canonicalProject))
-        if (gitInfo?.hasHead && !ignoredFolder) {
-          const tree = join(runDir, 'tree')
+        const tree = join(runDir, 'tree')
+        const treeCwd = gitInfo?.prefix ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean)) : tree
+        // The project can have become a git repository, or part of another one, since the earlier run. A worktree would
+        // then have the working folder at another path, but a plain copy can be anywhere.
+        const isMoved = earlier !== undefined && earlier.cwd !== treeCwd
+        if (gitInfo?.hasHead && !ignoredFolder && !isMoved) {
           record.isolation = 'worktree'
           record.warning = null
           record.gitRoot = gitInfo.root
           record.worktreeRoot = tree
-          record.cwd = gitInfo.prefix ? join(tree, ...gitInfo.prefix.split('/').filter(Boolean)) : tree
+          record.cwd = treeCwd
           persist(record)
           if (localGitFilters(gitInfo.root).length > 0) {
             throw new Error(
@@ -2089,13 +2475,17 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
             throw new Error('The agent worktree path is not inside the isolated copy.')
           }
           mkdirSync(record.cwd, { recursive: true })
-          skipped = overlayWorkingTree(gitInfo.root, tree, gitInfo.prefix)
+          const overlay = overlayWorkingTree(gitInfo.root, tree, gitInfo.prefix)
+          skipped = overlay.skipped
+          dirty = overlay.dirty
           record.trackedIgnoredAtStart = trackedIgnoredPaths(gitInfo.root)
         } else {
           if (ignoredFolder) {
             record.warning = IGNORED_FOLDER_WARNING
           } else if (gitInfo && !gitInfo.hasHead) {
             record.warning = NO_COMMITS_WARNING
+          } else if (gitInfo) {
+            record.warning = SAME_FOLDER_WARNING
           }
           persist(record)
           mkdirSync(record.cwd, { recursive: true })
@@ -2110,10 +2500,19 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
         if (record.worktreeRoot && gitInfo?.prefix && gitInfo.prefix !== '.') {
           record.worktreeStartLinks = walkTree(record.worktreeRoot, record.worktreeRoot, { files: [], links: {} }, true).links
           record.worktreeSnapshot = snapshotRecordTree(record, record.worktreeRoot, 'worktree', true)
+          record.worktreeStartSkippedFiles = filesInSkippedFolders(record.worktreeRoot)
         }
         // Accept compares against these copies. They also hold the edits that were not committed when the run started.
         for (const path of Object.keys(record.snapshot)) {
           copyFile(join(record.cwd, path), join(startCopyRoot(runDir), path))
+        }
+        if (record.isolation === 'worktree') {
+          try {
+            const run = workspaceOf(record)
+            saveStartDifferences(run, checkpoints.tree(run), dirty)
+          } catch {
+            // The run works without it. Its comparisons with a commit can then list files that nobody changed.
+          }
         }
         record.starting = false
         persist(record)
@@ -2146,13 +2545,12 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (record.settled || isAccepting(record)) {
         return { ok: true, run: snapshotOf(record) }
       }
-      if (openRoot && relationTo(record, openRoot) === 'moved') {
-        // Accept still asks before it writes to the new path.
-        repairWorktree(record, canonicalPath(openRoot))
-      }
+      repairLink(record, openRoot)
+      record.keptReason = null
       try {
         takeReview(record)
       } catch (error) {
+        record.keptReason = unreadText(error)
         return {
           ok: false,
           error: error instanceof Error ? error.message : 'The isolated copy could not be read.'
@@ -2174,12 +2572,18 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           finished: false
         }
       }
+      // A checkpoint of an incomplete copy would lack the same files, and going back to it would look like a repair.
+      const unfinished = unfinishedRestore(runDirFor(runsDir, record))
+      if (unfinished !== null) {
+        return { ok: false, error: unfinished, finished: false, keepMessage: true }
+      }
       if (record.status === 'running') {
         return { ok: true, run: snapshotOf(record) }
       }
       const { ownerPid, startedAt, reviewSnapshot } = record
       // Without the old review, the next launch reads the folder again if this host does not get to it.
       Object.assign(record, { status: 'running', ownerPid: process.pid, startedAt: Date.now(), reviewSnapshot: null })
+      record.keptReason = null
       try {
         persist(record)
       } catch (error) {
@@ -2192,22 +2596,34 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return { ok: true, run: snapshotOf(record) }
     },
-    unchanged: (runId) => {
+    clear: (runId, isBusy = false) => {
       const record = runs.get(runId)
-      if (!record?.reviewSnapshot || record.status !== 'review') {
-        return false
+      if (record && isBusy) {
+        record.keptReason = STILL_WORKING
       }
-      try {
-        return (
-          sameSnapshot(record.snapshot, record.reviewSnapshot) &&
-          linkChanges(record.cwd, record.startLinks).length === 0 &&
-          extraWorktreeChanges(record).length === 0 &&
-          ignoredEntriesFor(record, 'worktree').length === 0 &&
-          newSkippedFiles(record).length === 0
-        )
-      } catch {
-        return false
+      return record !== undefined && !isBusy && clearRun(record)
+    },
+    renew: (runId, projectRoot, canonicalRoot = projectRoot) => {
+      const earlier = cleared.get(runId)
+      if (!earlier || relationTo(earlier.record, canonicalRoot) !== 'own') {
+        return null
       }
+      const started = host.start(projectRoot, canonicalRoot, earlier.record)
+      const record = runs.get(runId)
+      if (started.ok && record) {
+        cleared.delete(runId)
+        try {
+          checkpoints.repeat(workspaceOf(record), earlier.turns)
+        } catch {
+          // The earlier turns then say that their checkpoint is gone. That is also so when the project changed since the
+          // cleanup, because this copy then does not have their files.
+        }
+      }
+      return started
+    },
+    isCleared: (runId, checkpointId) => {
+      const earlier = cleared.get(runId)
+      return earlier !== undefined && (checkpointId === undefined || earlier.turns.ids.includes(checkpointId))
     },
     list: () => [...runs.values()].map(snapshotOf),
     unreadable: () => unreadable,
@@ -2223,6 +2639,26 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       [...runs.values()]
         .filter((record) => ['own', 'moved'].includes(relationTo(record, projectRoot)))
         .map((record) => record.worktreeRoot ?? record.cwd),
+    workspace: (runId, openRoot = null) => {
+      const record = runs.get(runId)
+      if (!record || !existsSync(copyFolder(record))) {
+        return null
+      }
+      repairLink(record, openRoot)
+      return workspaceOf(record)
+    },
+    unfinishedRestore: (runId) => {
+      const record = runs.get(runId)
+      return record ? waitsForRestore(record) : null
+    },
+    refreshReview: (runId) => {
+      const record = runs.get(runId)
+      if (record && record.status === 'review' && !record.settled && !isAccepting(record)) {
+        record.keptReason = null
+        takeReview(record)
+        persist(record)
+      }
+    },
     blocksAgents: (folder) => {
       const record = [...runs.values()].find((run) => isInside(runDirFor(runsDir, run), folder))
       if (!record) {
@@ -2244,6 +2680,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       if (!record) {
         return { ok: false, error: missingRunText(runId) }
       }
+      repairLink(record, openRoot)
       if (record.settled === 'accepted') {
         try {
           removeSettled(record)
@@ -2280,6 +2717,11 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       let changed: string[]
       try {
+        // A file that a restore took away looks like one that the agent deleted, and an older one looks like an edit.
+        const unfinished = unfinishedRestore(runDirFor(runsDir, record))
+        if (unfinished !== null) {
+          return { ok: false, error: unfinished }
+        }
         const isolatedLinks = isolatedLinkChanges(record)
         if (isolatedLinks.length > 0) {
           return {
@@ -2320,7 +2762,7 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
       return completeAccept(record, record.accept)
     },
-    discard: (runId, copyQuestionShown = false, discardToken) => {
+    discard: (runId, copyQuestionShown = false, discardToken, openRoot = null) => {
       const record = runs.get(runId)
       if (!record) {
         return { ok: false, error: missingRunText(runId) }
@@ -2369,6 +2811,8 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
           // When the copy cannot be removed now either, the next launch keeps it and asks again.
         }
       }
+      // The checkpoints and the entry of the worktree are in the repository at the open path.
+      repairLink(record, openRoot)
       try {
         removeSettled(record, true)
         return { ok: true, run: null }
@@ -2384,4 +2828,9 @@ export function createAgentRunHost(options: { runsDir?: string } = {}): AgentRun
       }
     }
   }
+
+  for (const record of [...runs.values()]) {
+    clearEarlier(record)
+  }
+  return host
 }

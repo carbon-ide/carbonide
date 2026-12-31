@@ -18,6 +18,9 @@ export const NO_COMMITS_WARNING =
 export const IGNORED_FOLDER_WARNING =
   'This folder is ignored by the enclosing git repository, so Carbonide could not create a worktree. Carbonide copied the files the agent may edit.'
 
+export const SAME_FOLDER_WARNING =
+  'The git repository of this folder changed since this conversation started. So that the conversation can go on in its folder, Carbonide copied the files the agent may edit instead of creating a worktree.'
+
 /** The answer to an action on a run that the host does not have. It can have finished an Accept of it by itself. */
 export const RUN_NOT_AVAILABLE =
   'This agent run is no longer available. Its edits may already have been applied, so check the project.'
@@ -38,6 +41,15 @@ export type AgentRunChangeKind = 'added' | 'edited' | 'deleted'
 export type AgentRunChange = {
   path: string
   kind: AgentRunChangeKind
+  /** How many lines the run added and removed. Absent for a file that cannot be counted, such as an image. */
+  lines?: ChangedLines
+}
+
+export type ChangedLines = { added: number; removed: number }
+
+function isChangedLines(value: unknown): value is ChangedLines {
+  const { added, removed } = (value && typeof value === 'object' ? value : {}) as Partial<ChangedLines>
+  return [added, removed].every((count) => typeof count === 'number' && Number.isInteger(count) && count >= 0)
 }
 
 export type AgentRunSnapshot = {
@@ -49,12 +61,16 @@ export type AgentRunSnapshot = {
   status: AgentRunStatus
   changed: string[]
   changes: AgentRunChange[]
+  /** Another one for each review of the edits, also when the list of changes stays the same. */
+  reviewId?: string
   canonicalRoot: string
   settled: 'accepted' | 'discarded' | null
   /** The run is finished, but its isolated copy is still there. */
   copyLeft: boolean
   /** The copy stays because it holds edits that were not accepted. Otherwise it could not be removed completely. */
   copyKept?: boolean
+  /** Checkpoint refs of the finished run stay in the user's repository. The warning names them. */
+  refsKept?: boolean
   /** Files in which the agent's version replaced someone else's change. The warning says where the backups are. */
   backups: string[]
   /** The project folder is gone, so the run can only be discarded until it is back. */
@@ -63,6 +79,10 @@ export type AgentRunSnapshot = {
   acceptUnreadable?: boolean
   /** An Accept was started, finished or not. A host that starts again can finish it, so the edits can get applied. */
   acceptStarted?: boolean
+  /** Going back to a message with its files did not finish, so the run waits until that works. */
+  restoreUnfinished?: boolean
+  /** An action on the run was refused with the offer of a restart, and the agent has not ended since then. */
+  needsRestart?: boolean
 }
 
 export type AgentRunList = {
@@ -77,9 +97,11 @@ export type AgentRunActionResult =
   | { ok: true; run: AgentRunSnapshot | null }
   /**
    * `asksAboutCopy` marks the question that Remove copy asks before it deletes edits that were not accepted.
+   * `restartToken` is set when only a restart of the background process is sure to end the agent of the run. It names
+   * that background process, and the window sends it back with the restart.
    * `discardToken` is set when the error warns about what Discard does. The window sends it back with Discard.
    */
-  | { ok: false; error: string; asksAboutCopy?: boolean; discardToken?: string }
+  | { ok: false; error: string; asksAboutCopy?: boolean; restartToken?: string; discardToken?: string }
 
 export function isAgentRunIsolation(value: unknown): value is AgentRunIsolation {
   return typeof value === 'string' && (AGENT_RUN_ISOLATIONS as readonly string[]).includes(value)
@@ -111,18 +133,23 @@ export function isAgentRunSnapshot(value: unknown): value is AgentRunSnapshot {
       (change) =>
         change &&
         typeof change.path === 'string' &&
-        (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted')
+        (change.kind === 'added' || change.kind === 'edited' || change.kind === 'deleted') &&
+        (change.lines === undefined || isChangedLines(change.lines))
     ) &&
+    (run.reviewId === undefined || typeof run.reviewId === 'string') &&
     typeof run.canonicalRoot === 'string' &&
     run.canonicalRoot.length > 0 &&
     (run.settled === null || run.settled === 'accepted' || run.settled === 'discarded') &&
     typeof run.copyLeft === 'boolean' &&
     (run.copyKept === undefined || typeof run.copyKept === 'boolean') &&
+    (run.refsKept === undefined || typeof run.refsKept === 'boolean') &&
     Array.isArray(run.backups) &&
     run.backups.every((path) => typeof path === 'string') &&
     typeof run.projectMissing === 'boolean' &&
     (run.acceptUnreadable === undefined || typeof run.acceptUnreadable === 'boolean') &&
-    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean')
+    (run.acceptStarted === undefined || typeof run.acceptStarted === 'boolean') &&
+    (run.restoreUnfinished === undefined || typeof run.restoreUnfinished === 'boolean') &&
+    (run.needsRestart === undefined || typeof run.needsRestart === 'boolean')
   )
 }
 

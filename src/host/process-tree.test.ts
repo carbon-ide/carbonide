@@ -1,20 +1,27 @@
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { isRunning, startStubborn } from './stubborn.fixtures'
 import {
   AGENT_TAG,
-  endProcesses,
   parsePs,
   parseWindowsList,
+  processTree,
   selectProcesses,
+  type EndResult,
   type ProcessEntry,
-  type ProcessRoot
+  type ProcessRoot,
+  type ProcessTarget
 } from './process-tree'
 
 const SELF = 1000
 
+function endProcesses(target: ProcessTarget, timeoutMs: number): Promise<EndResult> {
+  return processTree(() => target).end(timeoutMs)
+}
+
 function entry(pid: number, parent: number, fields: Partial<ProcessEntry> = {}): ProcessEntry {
-  return { pid, parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
+  return { pid, name: 'node', parent, group: 1, started: `start-${pid}`, startedAt: null, tagged: false, ...fields }
 }
 
 function select(entries: ProcessEntry[], roots: ProcessRoot[], known?: Map<number, string>): number[] {
@@ -71,6 +78,27 @@ describe('selectProcesses', () => {
     expect(select(entries, [{ ...root, held }])).toEqual(selected)
   })
 
+  it.each([{}, { ended: true }])('never takes a process with another start than the reported one: %o', (fields) => {
+    const reported = { ...root, started: 'start-10', ...fields }
+    expect(select([entry(10, 1, { started: 'later' }), entry(11, 10)], [reported])).toEqual([])
+    // The root itself. Once it has ended, only what it started is left to signal.
+    expect(select([entry(10, 1), entry(11, 10)], [reported])).toEqual('ended' in fields ? [11] : [10, 11])
+  })
+
+  it.each([
+    ['still runs', false, [10, 11]],
+    ['is gone', true, [11]]
+  ])('compares starts of the Windows list without slack when the parent %s', (_name, ended, selected) => {
+    const windows = (pid: number, startedAt: number): ProcessEntry =>
+      entry(pid, pid === 10 ? 1 : 10, { group: null, started: String(startedAt), startedAt })
+    const children = [windows(11, 5000), windows(12, 4999)]
+    const listed = ended ? children : [windows(10, 5000), ...children]
+    // The clock of Node differs a little from the one of the list.
+    const reported = { pid: 10, startedAt: 5400, ended }
+    expect(select(listed, [{ ...reported, started: '5000' }])).toEqual(selected)
+    expect(select(children, [reported])).toEqual([11, 12])
+  })
+
   it.each([
     ['whose end nobody reported', {}, undefined],
     ['that has ended', { ended: true, held: true }, undefined],
@@ -103,21 +131,47 @@ describe('reading the process list', () => {
       '  503     1   503 S    Fri Dec 26 10:00:03 2026     node CARBONIDE_AGENT_TAG=one-more'
     ].join('\n')
     expect(parsePs(output, [`${AGENT_TAG}=one`])).toEqual([
-      { pid: 1, parent: 0, group: 1, started: 'Fri Dec 26 10:00:00 2026', startedAt: null, tagged: false },
-      { pid: 501, parent: 1, group: 500, started: 'Sat Dec  6 09:01:02 2026', startedAt: null, tagged: true },
-      { pid: 503, parent: 1, group: 503, started: 'Fri Dec 26 10:00:03 2026', startedAt: null, tagged: false }
+      {
+        pid: 1,
+        name: 'launchd',
+        parent: 0,
+        group: 1,
+        started: 'Fri Dec 26 10:00:00 2026',
+        startedAt: null,
+        tagged: false
+      },
+      {
+        pid: 501,
+        name: 'node',
+        parent: 1,
+        group: 500,
+        started: 'Sat Dec  6 09:01:02 2026',
+        startedAt: null,
+        tagged: true
+      },
+      {
+        pid: 503,
+        name: 'node',
+        parent: 1,
+        group: 503,
+        started: 'Fri Dec 26 10:00:03 2026',
+        startedAt: null,
+        tagged: false
+      }
     ])
   })
 
   it('reads the list of Windows', () => {
-    expect(parseWindowsList('4 0 1766743200000\r\n812 4 1766743201500\r\nGet-CimInstance : failed\r\n')).toEqual([
-      { pid: 4, parent: 0, group: null, started: '1766743200000', startedAt: 1766743200000, tagged: false },
-      { pid: 812, parent: 4, group: null, started: '1766743201500', startedAt: 1766743201500, tagged: false }
+    const list = '4 0 1766743200000 \r\n812 4 1766743201500 My Agent.exe\r\nGet-CimInstance : failed\r\n'
+    const fields = { group: null, tagged: false }
+    expect(parseWindowsList(list)).toEqual([
+      { ...fields, pid: 4, name: '', parent: 0, started: '1766743200000', startedAt: 1766743200000 },
+      { ...fields, pid: 812, name: 'My Agent.exe', parent: 4, started: '1766743201500', startedAt: 1766743201500 }
     ])
   })
 })
 
-describe('endProcesses', () => {
+describe('ending processes', () => {
   const cleanUp: Array<() => void> = []
 
   afterEach(() => {
@@ -152,6 +206,63 @@ describe('endProcesses', () => {
     await expect(endProcesses({ roots, tags: [] }, 10_000)).resolves.toBe('gone')
     await closed
     expect(output).toBe('ready\ncleaned\n')
+  })
+
+  it.runIf(process.platform === 'linux')('counts a killed process that nobody has reaped yet as gone', async () => {
+    // The shell becomes a sleep, which never reads the exit code of what the shell started.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 30 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    cleanUp.push(() => parent.kill('SIGKILL'))
+    let output = ''
+    parent.stdout.on('data', (chunk) => (output += chunk))
+    await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: 10_000 })
+    const comm = `/proc/${parent.pid}/comm`
+    await vi.waitFor(() => expect(readFileSync(comm, 'utf8')).toBe('sleep\n'), { timeout: 10_000 })
+    const pid = Number(output)
+    expect(isRunning(pid)).toBe(true)
+    await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
+    // It still has its number.
+    expect(() => process.kill(pid, 0)).not.toThrow()
+    expect(isRunning(pid)).toBe(false)
+  })
+
+  it.runIf(process.platform === 'linux')('takes a zombie as gone, although signals still reach it', async () => {
+    // sleep takes the place of the shell and never reads the exit code of the process that the shell started.
+    const parent = spawn('/bin/sh', ['-c', 'sleep 30 & echo $!; exec sleep 30'], { stdio: ['ignore', 'pipe', 'ignore'] })
+    cleanUp.push(() => parent.kill('SIGKILL'))
+    let output = ''
+    parent.stdout.on('data', (chunk) => (output += chunk))
+    await vi.waitFor(() => expect(output).toMatch(/^\d+\n$/), { timeout: 10_000 })
+    // The shell itself would read the exit code, so the process may only end once sleep has taken its place.
+    const comm = `/proc/${parent.pid}/comm`
+    await vi.waitFor(() => expect(readFileSync(comm, 'utf8')).toBe('sleep\n'), { timeout: 10_000 })
+    const pid = Number(output)
+    process.kill(pid, 'SIGKILL')
+    await vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: 10_000 })
+    expect(process.kill(pid, 0)).toBe(true)
+    expect(isRunning(parent.pid ?? 0)).toBe(true)
+    await expect(endProcesses({ roots: [{ pid, startedAt: Date.now() }], tags: [] }, 10_000)).resolves.toBe('gone')
+  })
+
+  it('gives up early on a process that refuses SIGKILL, but only once the others are gone', async () => {
+    const { pids, cleanUp: endBoth } = await startStubborn()
+    const [pid = 0, server = 0] = pids
+    const kill = process.kill.bind(process)
+    const blocked = vi.spyOn(process, 'kill').mockImplementation((target, name) => {
+      if (target === server && name !== 0) {
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' })
+      }
+      return kill(target, name)
+    })
+    cleanUp.push(() => {
+      blocked.mockRestore()
+      endBoth()
+    })
+    const tree = processTree(() => ({ roots: [{ pid, startedAt: Date.now() }], tags: [] }))
+    const begun = Date.now()
+    await expect(tree.end(15_000, { giveUp: true })).resolves.toBe('running')
+    expect(Date.now() - begun).toBeLessThan(10_000)
+    expect(pids.filter(isRunning)).toEqual([server])
+    expect(tree.left().map((left) => left.pid)).toEqual([server])
   })
 
   it('answers at once when nothing is left', async () => {

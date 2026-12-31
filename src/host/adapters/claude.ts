@@ -1,7 +1,8 @@
-import { randomUUID } from 'node:crypto'
+import { randomUUID, type UUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import type {
   CanUseTool,
+  HookCallback,
   Options,
   PermissionMode as ClaudePermissionMode,
   PermissionResult,
@@ -23,8 +24,10 @@ import {
   type AdapterUsagePause,
   type AdapterUsageWindow,
   type PermissionMode,
+  type PermissionSubject,
   type SubagentStatus
 } from '../../shared/adapters'
+import { isRecord, type McpCall } from '../../shared/mcp-apps'
 import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
@@ -34,7 +37,6 @@ import { projectRestrictions } from './claude-rules'
 import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
 import { gapBefore, type LastWritten } from './text-gap'
 import type {
-  AdapterRewindRequest,
   AdapterSessionContext,
   AdapterSessionHandle,
   AgentAdapter,
@@ -132,11 +134,18 @@ function windowByName(name: string): number {
   return isLarge ? LARGE_WINDOW : SMALL_WINDOW
 }
 
+/** What the user is told about a server that Claude could not use, by the status that Claude reports. */
+const SERVER_PROBLEMS: Record<string, string | undefined> = {
+  'needs-auth': 'asks you to sign in. Open Settings and choose Sign in, then send your next message.',
+  failed: 'did not start, so the agent works without it. Check it in Settings.'
+}
+
 const INSTALL_HINT = 'Install Claude and sign in with the vendor tool, then try again.'
 const PROBE_TIMEOUT_MS = 20000
 const VERSION_TIMEOUT_MS = 4000
 /** The first Claude Code that reads MCP servers from stdin. An older one exits at startup when a session has any. */
 const MCP_SERVERS_SINCE = [2, 1, 326] as const
+const SUGGESTION_WAIT_MS = 2500
 const MAX_DETAIL = 100_000
 const MAX_TARGET = 4096
 
@@ -166,6 +175,16 @@ function toolTarget(input: unknown): string | null {
     }
   }
   return null
+}
+
+/** A server name can have `__` in it too, so the longest known name that fits is the right one. */
+function mcpCall(name: string, input: unknown, servers: AdapterMcpServers = {}): { mcp?: McpCall } {
+  const [server] = Object.keys(servers)
+    .filter((known) => name.startsWith(`mcp__${known}__`))
+    .sort((left, right) => right.length - left.length)
+  return server === undefined
+    ? {}
+    : { mcp: { server, tool: name.slice(`mcp__${server}__`.length), input: isRecord(input) ? input : {} } }
 }
 
 /** The whole input, because the user approves all of it. A lone field that names the target is shown as it is. */
@@ -210,16 +229,47 @@ function cutFields(input: Record<string, unknown>): string[] {
   return names
 }
 
-function permissionDetail(input: Record<string, unknown>, options: Parameters<CanUseTool>[2]): string {
+function permissionDetail(input: string, options: Parameters<CanUseTool>[2], cwd?: string): string {
   const lines = [
     options.title,
     options.description,
-    inputDetail(input),
+    input,
+    cwd && `in ${cwd}`,
     options.blockedPath,
     options.decisionReason,
     options.autoModeUnchecked ? 'The automatic safety check did not run for this call.' : undefined
   ]
   return [...new Set(lines.filter((line): line is string => !!line))].join('\n')
+}
+
+/** The field of a tool that says what it works on. */
+const SUBJECTS: Record<string, { kind: PermissionSubject['kind']; field: string } | undefined> = {
+  Bash: { kind: 'command', field: 'command' },
+  Edit: { kind: 'edit', field: 'file_path' },
+  MultiEdit: { kind: 'edit', field: 'file_path' },
+  Write: { kind: 'edit', field: 'file_path' },
+  NotebookEdit: { kind: 'edit', field: 'notebook_path' },
+  Read: { kind: 'read', field: 'file_path' }
+}
+
+function permissionSubject(
+  tool: string,
+  input: Record<string, unknown>,
+  options: Parameters<CanUseTool>[2],
+  cwd?: string
+): PermissionSubject | null {
+  const { kind, field } = (Object.hasOwn(SUBJECTS, tool) && SUBJECTS[tool]) || {}
+  const text = field === undefined ? undefined : input[field]
+  if (!kind || typeof text !== 'string' || !text.trim() || JSON.stringify(input, null, 2).length > MAX_DETAIL) {
+    return null
+  }
+  const others = Object.entries(input)
+    .filter(([name]) => name !== field)
+    // A text with more than one line stays in quotes, so it cannot look like a field of its own.
+    .map(([name, value]) => `${name}: ${typeof value === 'string' && !/[\r\n]/.test(value) ? value : JSON.stringify(value)}`)
+  const rest = permissionDetail(others.join('\n'), options, cwd)
+  // The same command can do something else in another folder, so without the folder it cannot be always allowed.
+  return { kind, text, rest, ...(kind !== 'command' ? {} : cwd ? { folder: cwd } : { cut: true }) }
 }
 
 type ClaudeQuestion = { question: string; options: AdapterQuestionOption[]; multiSelect: boolean }
@@ -262,6 +312,8 @@ export function createClaudeAdapter(
     loadSdk?: () => Promise<ClaudeSdk>
     resolveBinary?: (env: NodeJS.ProcessEnv) => ClaudeBinary | null
     cancelGraceMs?: number
+    /** How long a finished turn stays open for a suggested next prompt. Zero asks for none. */
+    suggestionWaitMs?: number
     killAfterMs?: number
   } = {}
 ): AgentAdapter {
@@ -269,6 +321,7 @@ export function createClaudeAdapter(
   const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
   const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
+  const suggestionWaitMs = options.suggestionWaitMs ?? SUGGESTION_WAIT_MS
   const conversations = new Map<string, Conversation>()
   let capabilities = EMPTY_CAPABILITIES
   let probing: Promise<void> | null = null
@@ -442,7 +495,7 @@ export function createClaudeAdapter(
       effort: models.some((model) => model.efforts),
       steer: streams,
       attachments: streams,
-      rewind: typeof query.rewindFiles === 'function',
+      rewind: true,
       questions: sdk.BUILTIN_TOOL_NAMES.includes('AskUserQuestion'),
       resume: true,
       compact: declared.commands.some((command) => command.name === 'compact'),
@@ -528,16 +581,24 @@ export function createClaudeAdapter(
       // While planning, Claude would otherwise let its own classifier approve shell commands instead of the user.
       ...(context.permissionMode === 'auto' ? {} : { useAutoModeDuringPlan: false }),
       ...(context.serviceTier ? { fastMode: context.serviceTier === 'fast' } : {}),
-      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {})
+      ...(Object.keys(rules).length > 0 ? { permissions: rules } : {}),
+      ...(context.hiddenSkills
+        ? { skillOverrides: Object.fromEntries(context.hiddenSkills.map(({ name }) => [name, 'off' as const])) }
+        : {})
     }
     const input = createPromptInput()
     const unanswered = new Set<string>()
+    /** The messages to a running turn that Claude has neither replayed nor answered, by id. */
+    const unconfirmed = new Set<string>()
     const subagents = new Map<string, string>()
     /** The names of the tool calls that still run, by call id. */
     const runningTools = new Map<string, string>()
     const trusted = trustedServers(context.mcpServers)
     const opensConversation = conversation.claudeSessionId === null
-    const keep = conversation.resumeAt ?? conversation.lastEntry
+    let keep = conversation.resumeAt ?? conversation.lastEntry
+    // Claude suggests nothing after the first turn or while it plans, so those turns end without a wait.
+    const suggests = suggestionWaitMs > 0 && !opensConversation && !compacting && !context.plan
+    let suggestionTimer: ReturnType<typeof setTimeout> | undefined
     let pending: Ask | null = null
     let asking: Promise<unknown> = Promise.resolve()
     let cancelled = false
@@ -545,6 +606,8 @@ export function createClaudeAdapter(
     let cancelTimer: ReturnType<typeof setTimeout> | undefined
     let initialized = false
     let modeChecked = false
+    /** The MCP servers that the user was told about. */
+    const troubled = new Set<string>()
     let checkpointed = false
     let streamedText = false
     let streamedReasoning = false
@@ -615,6 +678,15 @@ export function createClaudeAdapter(
       return { behavior: 'allow', updatedInput: { ...toolInput, answers } }
     }
 
+    /** Where each command runs, by call id. Claude's shell keeps its folder between calls, and only a hook gets it. */
+    const commandFolders = new Map<string, string>()
+    const noteFolder: HookCallback = async (hook) => {
+      if (hook.hook_event_name === 'PreToolUse') {
+        commandFolders.set(hook.tool_use_id, hook.cwd)
+      }
+      return {}
+    }
+
     const canUseTool: CanUseTool = async (tool, toolInput, request) => {
       if (tool === 'AskUserQuestion') {
         return askQuestions(toolInput, request.signal)
@@ -623,6 +695,8 @@ export function createClaudeAdapter(
         return { behavior: 'allow', updatedInput: toolInput }
       }
       const plan = tool === 'ExitPlanMode' && typeof toolInput.plan === 'string' ? toolInput.plan : null
+      const folder = commandFolders.get(request.toolUseID)
+      const subject = permissionSubject(tool, toolInput, request, folder)
       const decision = await ask(request.signal, (requestId) => {
         if (plan !== null) {
           emit({ type: 'plan', sessionId, explanation: plan, steps: [] })
@@ -632,7 +706,8 @@ export function createClaudeAdapter(
           sessionId,
           requestId,
           tool,
-          detail: plan ?? permissionDetail(toolInput, request),
+          detail: plan ?? permissionDetail(inputDetail(toolInput), request, folder),
+          ...(subject ? { subject } : {}),
           ...(request.agentID ? { subagent: subagents.get(request.agentID) ?? 'Subagent' } : {})
         })
       })
@@ -670,10 +745,11 @@ export function createClaudeAdapter(
         ...(Object.keys(settings).length > 0 ? { settings } : {}),
         ...(targetMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
         canUseTool,
+        hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [noteFolder] }] },
         askWhenAutoModeCannotCheck: true,
         includePartialMessages: true,
         forwardSubagentText: true,
-        enableFileCheckpointing: true,
+        ...(suggests ? { promptSuggestions: true } : {}),
         extraArgs: { 'replay-user-messages': null },
         ...(model ? { model } : {}),
         ...(isAdapterEffort(context.effort) ? { effort: context.effort } : {}),
@@ -691,6 +767,8 @@ export function createClaudeAdapter(
       if (message.uuid) {
         unanswered.add(message.uuid)
       }
+      // A message that arrives during the wait for a suggestion gets its own turn.
+      clearTimeout(suggestionTimer)
       input.push(message)
     }
 
@@ -700,6 +778,7 @@ export function createClaudeAdapter(
       }
       ended = true
       clearTimeout(cancelTimer)
+      clearTimeout(suggestionTimer)
       dropPending()
       const close = (): void => {
         input.end()
@@ -707,6 +786,15 @@ export function createClaudeAdapter(
       }
       for (const [subagentId, description] of subagents) {
         emit({ type: 'subagent', sessionId, subagentId, status: 'stopped', description })
+      }
+      for (const messageId of unconfirmed) {
+        emit({
+          type: 'warning',
+          sessionId,
+          message: 'It is not known if Claude got your last message.',
+          messageId,
+          unknown: true
+        })
       }
       // Claude can still write files until its process is gone.
       void claude.closeAndWait(close).then(() => {
@@ -737,6 +825,14 @@ export function createClaudeAdapter(
       }
     }
 
+    /** Drops every entry seen so far, because Claude can no longer return to any of them. */
+    function forgetEntries(): void {
+      conversation.checkpoints = []
+      conversation.lastEntry = null
+      conversation.resumeAt = null
+      keep = null
+    }
+
     function onSystemMessage(message: Extract<SDKMessage, { type: 'system' }>): void {
       if (message.subtype === 'init') {
         // Claude can fall back to another mode, for example when a policy or the model rules this one out.
@@ -744,10 +840,17 @@ export function createClaudeAdapter(
           finish('Claude did not accept that permission mode, so the session was stopped.')
         }
         modeChecked = true
+        for (const { name, status } of message.mcp_servers ?? []) {
+          const problem = SERVER_PROBLEMS[status]
+          // The settings of Carbonide can repair only the servers that it gave the session.
+          if (problem && context.mcpServers?.[name] && !trusted.includes(name) && !troubled.has(name)) {
+            troubled.add(name)
+            emit({ type: 'warning', sessionId, message: `The MCP server "${name}" ${problem}` })
+          }
+        }
       } else if (message.subtype === 'compact_boundary') {
         // Claude cannot return to a point before the summary.
-        conversation.checkpoints = []
-        conversation.lastEntry = null
+        forgetEntries()
         answered = null
         emit({ type: 'compacted', sessionId, trigger: message.compact_metadata.trigger })
       } else if (message.subtype === 'status' && message.compact_result === 'failed') {
@@ -829,7 +932,8 @@ export function createClaudeAdapter(
             ...(block.id ? { callId: block.id } : {}),
             name: block.name,
             target: toolTarget(block.input),
-            ...(message.agent_id ? { subagentId: message.agent_id } : {})
+            ...(message.agent_id ? { subagentId: message.agent_id } : {}),
+            ...mcpCall(block.name, block.input, context.mcpServers)
           })
         }
       }
@@ -860,9 +964,14 @@ export function createClaudeAdapter(
 
     function onResult(message: Extract<SDKMessage, { type: 'result' }>): void {
       reportContext(message.modelUsage)
-      for (const uuid of message.user_message_uuids ??
-        (message.user_message_uuid ? [message.user_message_uuid] : [...unanswered])) {
+      const named = message.user_message_uuids ?? (message.user_message_uuid ? [message.user_message_uuid] : null)
+      // Without names, a turn that failed or was cut short does not show which messages Claude got.
+      const confirms = named !== null || (message.subtype === 'success' && !message.is_error && !cancelled)
+      for (const uuid of named ?? [...unanswered]) {
         unanswered.delete(uuid)
+        if (confirms) {
+          unconfirmed.delete(uuid)
+        }
       }
       if (cancelled) {
         finish(null)
@@ -879,7 +988,11 @@ export function createClaudeAdapter(
       }
       // A message sent while this turn was ending still gets its own turn.
       if (unanswered.size === 0 && !message.queued_turn_count) {
-        finish(null)
+        if (suggests) {
+          suggestionTimer = setTimeout(() => finish(null), suggestionWaitMs)
+        } else {
+          finish(null)
+        }
       }
     }
 
@@ -889,7 +1002,14 @@ export function createClaudeAdapter(
       }
       // A Claude that fails to start still reports an id, but it saves no conversation under it.
       if (initialized && typeof message.session_id === 'string' && message.session_id) {
+        if (conversation.claudeSessionId !== message.session_id) {
+          // Entries belong to the session that made them. `/clear`, for example, starts another one.
+          forgetEntries()
+        }
         conversation.claudeSessionId = message.session_id
+      }
+      if (message.type === 'conversation_reset') {
+        forgetEntries()
       }
       if (
         (message.type === 'assistant' || message.type === 'user') &&
@@ -928,6 +1048,9 @@ export function createClaudeAdapter(
       } else if (message.type === 'assistant') {
         onAssistantMessage(message)
       } else if (message.type === 'user') {
+        if (message.uuid) {
+          unconfirmed.delete(message.uuid)
+        }
         onUserMessage(message)
         if (!checkpointed && !compacting && message.uuid === checkpointId && (opensConversation || keep)) {
           checkpointed = true
@@ -936,6 +1059,12 @@ export function createClaudeAdapter(
         }
       } else if (message.type === 'result') {
         onResult(message)
+      } else if (message.type === 'prompt_suggestion' && !cancelled && unanswered.size === 0) {
+        const text = message.suggestion.trim()
+        if (text) {
+          emit({ type: 'suggestion', sessionId, text })
+        }
+        finish(null)
       }
     }
 
@@ -970,12 +1099,15 @@ export function createClaudeAdapter(
           pending.settle(answer)
         }
       },
-      steer: async (text, attachments) => {
-        const message = await userMessage(text, attachments, randomUUID(), 'next')
+      steer: async (text, attachments, given) => {
+        const messageId = (given ?? randomUUID()) as UUID
+        const message = await userMessage(text, attachments, messageId, 'next')
         // The session can end while an attached image is being read.
         if (cancelled || ended) {
           return { ok: false, error: 'The session ended before it took the message. Send it as a new message.' }
         }
+        // Claude says only later that it got the message, so the end of the session reports one without a sign.
+        unconfirmed.add(messageId)
         send(message)
         return { ok: true }
       },
@@ -1000,66 +1132,19 @@ export function createClaudeAdapter(
     return conversation
   }
 
-  /** Restores files with the vendor's checkpoints, then drops the same turns from the conversation. */
-  async function rewind({
-    sessionId,
-    cwd,
-    checkpointId
-  }: AdapterRewindRequest): ReturnType<NonNullable<AgentAdapter['rewind']>> {
+  /** Drops the turns from a checkpoint on. The files stay as they are, because Carbonide has its own checkpoints. */
+  function rewind(sessionId: string, checkpointId: string): void {
     const conversation = savedConversation(sessionId)
     const index = conversation.checkpoints.findIndex((entry) => entry.id === checkpointId)
     const checkpoint = conversation.checkpoints[index]
     if (!checkpoint || !conversation.claudeSessionId) {
       throw new Error('That checkpoint is no longer available.')
     }
-    const sdk = await loadSdk()
-    const input = createPromptInput()
-    const claude = claudeProcess(options.killAfterMs)
-    const query = sdk.query({
-      prompt: input,
-      options: {
-        ...processOptions(),
-        ...QUIET_OPTIONS,
-        ...claude.options,
-        cwd,
-        permissionMode: 'default',
-        enableFileCheckpointing: true,
-        resume: conversation.claudeSessionId,
-        canUseTool: async () => ({ behavior: 'deny', message: 'This session only restores files.' })
-      }
-    })
-    try {
-      const explain = (error: unknown): never => {
-        throw new Error(withErrorOutput(error, claude))
-      }
-      const restore = async (): Promise<{ changed: string[]; skipped: number }> => {
-        const preview = await query.rewindFiles(checkpointId, { dryRun: true }).catch(explain)
-        const result = preview.canRewind ? await query.rewindFiles(checkpointId).catch(explain) : preview
-        if (!result.canRewind) {
-          throw new Error(result.error ?? 'Claude could not restore the files.')
-        }
-        return {
-          changed: result.filesChanged ?? preview.filesChanged ?? [],
-          skipped: result.skippedLinks ?? 0
-        }
-      }
-      const restored = await withTimeout(
-        restore(),
-        PROBE_TIMEOUT_MS,
-        'Claude did not restore the files in time.'
-      )
-      conversation.checkpoints.splice(index)
-      conversation.resumeAt = checkpoint.keep
-      conversation.lastEntry = checkpoint.keep
-      if (checkpoint.keep === null) {
-        conversation.claudeSessionId = null
-      }
-      return restored
-    } finally {
-      await claude.closeAndWait(() => {
-        input.end()
-        query.close()
-      })
+    conversation.checkpoints.splice(index)
+    conversation.resumeAt = checkpoint.keep
+    conversation.lastEntry = checkpoint.keep
+    if (checkpoint.keep === null) {
+      conversation.claudeSessionId = null
     }
   }
 

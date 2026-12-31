@@ -17,6 +17,8 @@ type Turn = {
   send: (message: Record<string, unknown>) => void
   result: (fields?: Record<string, unknown>) => void
   ask: (tool: string, input: Record<string, unknown>, signal?: AbortSignal) => ReturnType<NonNullable<Options['canUseTool']>>
+  /** Asks for a command in a folder, which Claude gives only to the hooks that it runs before it asks. */
+  askIn: (cwd: string, command: string) => ReturnType<NonNullable<Options['canUseTool']>>
 }
 
 type FakeSdkOptions = {
@@ -24,12 +26,20 @@ type FakeSdkOptions = {
   tools?: string[]
   commands?: string[]
   agents?: string[]
-  methods?: { streamInput?: boolean; rewindFiles?: boolean; setMcpServers?: boolean }
+  methods?: { streamInput?: boolean; setMcpServers?: boolean }
   initMode?: string
+  /** The MCP servers that Claude reports at the start. */
+  servers?: Array<{ name: string; status: string }>
   /** The turns in which Claude exits with a startup error before it reports `init`. */
   failedStarts?: number[]
-  /** Code of a real process that stands in for Claude, or one for each start. The adapter starts it, as it does for the real SDK. */
-  process?: string | string[]
+  /** The session id that Claude reports in each turn. Without one, all turns belong to the same session. */
+  sessions?: string[]
+  /** The turns in which Claude resets the conversation before it replays the prompt. */
+  resetStarts?: number[]
+  /** The turns in which Claude does not replay the prompt. */
+  silentStarts?: number[]
+  /** Code of a real process that stands in for Claude. The adapter starts it, as it does for the real SDK. */
+  process?: string
   /** What the settings files hold. Without it they cannot be read. */
   configured?: Awaited<ReturnType<ClaudeSdk['resolveSettings']>>['effective']
   script?: (turn: Turn, index: number) => Promise<void> | void
@@ -60,20 +70,15 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
   const turns: Turn[] = []
   const children: SpawnedProcess[] = []
   const interrupt = vi.fn(async () => undefined)
-  const rewindFiles = vi.fn(async (_id: string, _options?: { dryRun?: boolean }) => ({
-    canRewind: true,
-    filesChanged: ['app/page.tsx']
-  }))
 
   const query = ({ prompt, options = {} }: { prompt: AsyncIterable<SDKUserMessage>; options?: Options }): Query => {
     calls.push(options)
-    const code = Array.isArray(settings.process) ? settings.process[children.length] : settings.process
     const child =
-      code === undefined
+      settings.process === undefined
         ? undefined
         : options.spawnClaudeCodeProcess?.({
             command: process.execPath,
-            args: ['-e', code],
+            args: ['-e', settings.process],
             env: { PATH: process.env.PATH },
             signal: new AbortController().signal
           })
@@ -86,22 +91,19 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       wake?.()
       wake = null
     }
-    // Like the SDK, an exit with an error ends the messages and every request that is still open.
-    const failedExit = new Promise<never>((_, reject) => {
-      if (child) {
-        children.push(child)
-        ;(child as ChildProcess).once('close', (exitCode) => {
-          if (exitCode) {
-            exitError = new Error(`Claude Code process exited with code ${exitCode}`)
-            reject(exitError)
-            notify()
-          }
-        })
-      }
-    })
-    failedExit.catch(() => undefined)
+    if (child) {
+      children.push(child)
+      // Like the SDK, an exit with an error ends the messages.
+      ;(child as ChildProcess).once('close', (exitCode) => {
+        if (exitCode) {
+          exitError = new Error(`Claude Code process exited with code ${exitCode}`)
+          notify()
+        }
+      })
+    }
+    let session = 'claude-session'
     const send = (message: Record<string, unknown>): void => {
-      outbox.push({ session_id: 'claude-session', parent_tool_use_id: null, ...message } as unknown as SDKMessage)
+      outbox.push({ session_id: session, parent_tool_use_id: null, ...message } as unknown as SDKMessage)
       notify()
     }
     const until = async <T>(read: () => T | undefined): Promise<T> => {
@@ -126,14 +128,29 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       result: (fields = {}) =>
         send({ type: 'result', subtype: 'success', is_error: false, result: '', ...fields }),
       ask: (tool, input, signal = new AbortController().signal) =>
-        options.canUseTool!(tool, input, { signal, toolUseID: 't', requestId: 'r' })
+        options.canUseTool!(tool, input, { signal, toolUseID: 't', requestId: 'r' }),
+      askIn: async (cwd, command) => {
+        const { signal } = new AbortController()
+        const toolUseID = `in ${cwd}`
+        const call = { tool_name: 'Bash', tool_input: { command }, tool_use_id: toolUseID }
+        const session = { session_id: 'claude-session', transcript_path: '', cwd }
+        for (const { matcher, hooks } of options.hooks?.PreToolUse ?? []) {
+          expect(matcher).toBe('Bash')
+          for (const hook of hooks) {
+            expect(await hook({ hook_event_name: 'PreToolUse', ...session, ...call }, toolUseID, { signal })).toEqual({})
+          }
+        }
+        return options.canUseTool!('Bash', { command }, { signal, toolUseID, requestId: 'r' })
+      }
     }
     void (async () => {
       for await (const message of prompt) {
         prompts.push(message)
         if (prompts.length === 1) {
           turns.push(turn)
-          if (settings.failedStarts?.includes(turns.length - 1)) {
+          const index = turns.length - 1
+          session = settings.sessions?.[index] ?? session
+          if (settings.failedStarts?.includes(index)) {
             send({
               type: 'result',
               subtype: 'error_during_execution',
@@ -144,9 +161,19 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
             })
             continue
           }
-          send({ type: 'system', subtype: 'init', permissionMode: settings.initMode ?? options.permissionMode })
-          send({ ...message, isReplay: true })
-          void settings.script?.(turn, turns.length - 1)
+          send({
+            type: 'system',
+            subtype: 'init',
+            permissionMode: settings.initMode ?? options.permissionMode,
+            ...(settings.servers ? { mcp_servers: settings.servers } : {})
+          })
+          if (settings.resetStarts?.includes(index)) {
+            send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+          }
+          if (!settings.silentStarts?.includes(index)) {
+            send({ ...message, isReplay: true })
+          }
+          void settings.script?.(turn, index)
         }
       }
     })()
@@ -166,7 +193,7 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
       }
     }
 
-    const methods = { streamInput: true, rewindFiles: true, setMcpServers: true, ...settings.methods }
+    const methods = { streamInput: true, setMcpServers: true, ...settings.methods }
     return Object.assign(messages(), {
       initializationResult: async () => ({
         models: MODELS,
@@ -199,9 +226,6 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
         notify()
       },
       ...(methods.streamInput ? { streamInput: async () => undefined } : {}),
-      ...(methods.rewindFiles
-        ? { rewindFiles: (...args: Parameters<typeof rewindFiles>) => Promise.race([rewindFiles(...args), failedExit]) }
-        : {}),
       ...(methods.setMcpServers ? { setMcpServers: async () => undefined } : {})
     }) as unknown as Query
   }
@@ -217,7 +241,7 @@ function fakeSdk(settings: FakeSdkOptions = {}) {
     resolveSettings,
     BUILTIN_TOOL_NAMES: settings.tools ?? ['AskUserQuestion', 'ExitPlanMode', 'Write']
   }
-  return { sdk, calls, turns, children, interrupt, rewindFiles, resolveSettings }
+  return { sdk, calls, turns, children, interrupt, resolveSettings }
 }
 
 const signedIn: CommandRunner = async () => ({
@@ -239,6 +263,7 @@ function setup(
     loadSdk: async () => fake.sdk,
     resolveBinary: () => ({ path: '/sdk/claude', source: 'sdk' }),
     cancelGraceMs: 20,
+    suggestionWaitMs: 0,
     ...adapterOptions
   })
   const host = createSessionHost({ adapters: [adapter], env: {}, run: signedIn })
@@ -338,6 +363,108 @@ describe('createClaudeAdapter', () => {
     ])
     expect(events.flatMap((event) => (event.type === 'text' ? [event.text] : []))).toEqual(['Work', 'ing'])
     expect(events).toContainEqual({ type: 'tool', sessionId, name: 'Write', target: 'a.ts' })
+  })
+
+  it('asks for a suggested next prompt from the second turn on, and ends without one after a wait', async () => {
+    const { host, calls, events, waitFor, start } = setup(
+      {
+        script: (turn, index) => {
+          turn.result()
+          if (index === 1) {
+            turn.send({ type: 'prompt_suggestion', suggestion: 'Run the tests' })
+          }
+        }
+      },
+      { suggestionWaitMs: 40 }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 2)).resolves.toMatchObject({ reason: 'completed' })
+    expect(events.filter((event) => event.type === 'suggestion')).toEqual([
+      { type: 'suggestion', sessionId, text: 'Run the tests' }
+    ])
+    await host.resume({ sessionId, prompt: 'More' })
+    await expect(waitFor('session.ended', 3)).resolves.toMatchObject({ reason: 'completed' })
+    const turns = calls.filter((options) => options.forwardSubagentText)
+    expect(turns.map((options) => options.promptSuggestions)).toEqual([undefined, true, true])
+  })
+
+  it('answers a message that arrives while it waits for a suggestion, also when that takes longer than the wait', async () => {
+    const WAIT_MS = 60_000
+    let answer: () => void = () => undefined
+    const { host, events, waitFor, start } = setup(
+      {
+        script: (turn, index) => {
+          turn.result()
+          answer = () => {
+            turn.send(delta(`Second answer in turn ${index + 1}`))
+            turn.result()
+          }
+        }
+      },
+      { suggestionWaitMs: WAIT_MS }
+    )
+    const sessionId = await start()
+    await waitFor('session.ended')
+    const ended = () => events.filter((event) => event.type === 'session.ended').length
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const timers = vi.spyOn(globalThis, 'setTimeout')
+      /** Lets the messages of Claude arrive, which takes no time on the clock. */
+      const until = async (count: number, read: () => number): Promise<void> => {
+        for (let tries = 0; tries < 1000 && read() !== count; tries += 1) {
+          await new Promise((resolve) => setImmediate(resolve))
+        }
+        expect(read()).toBe(count)
+      }
+      const untilWait = (count: number): Promise<void> =>
+        until(count, () => timers.mock.calls.filter(([, ms]) => ms === WAIT_MS).length)
+      await host.resume({ sessionId, prompt: 'More' })
+      await untilWait(1)
+      vi.advanceTimersByTime(WAIT_MS / 2)
+      await expect(host.steer(sessionId, 'And this')).resolves.toEqual({ ok: true })
+      // The first wait would be over by now.
+      vi.advanceTimersByTime(WAIT_MS)
+      expect(ended()).toBe(1)
+      answer()
+      await untilWait(2)
+      expect(events).toContainEqual({ type: 'text', sessionId, text: 'Second answer in turn 2' })
+      expect(ended()).toBe(1)
+      vi.advanceTimersByTime(WAIT_MS)
+      await until(2, ended)
+      expect(events.at(-1)).toMatchObject({ type: 'session.ended', reason: 'completed' })
+    } finally {
+      vi.restoreAllMocks()
+      vi.useRealTimers()
+    }
+  })
+
+  it('says which server a tool belongs to, and what it answered', async () => {
+    const structuredContent = { items: 1 }
+    const { events, waitFor, start } = setup({
+      script: (turn) => {
+        turn.send(assistant([{ type: 'tool_use', id: 'm1', name: 'mcp__my__shop__cart', input: { id: 1 } }]))
+        turn.send({
+          type: 'user',
+          message: { content: [{ type: 'tool_result', tool_use_id: 'm1', content: 'one' }] },
+          tool_use_result: { structuredContent }
+        })
+        turn.send(assistant([{ type: 'tool_use', id: 'm2', name: 'mcp__own__cart', input: {} }]))
+        turn.result()
+      }
+    })
+    const server = { type: 'stdio' as const, command: 'x' }
+    await start({ mcpServers: { my: server, my__shop: server } })
+    await waitFor('session.ended')
+    const [first, second] = events.filter((event) => event.type === 'tool')
+    expect(first).toMatchObject({ callId: 'm1', mcp: { server: 'my__shop', tool: 'cart', input: { id: 1 } } })
+    // The servers of the user's own setup are not known here.
+    expect(second).not.toHaveProperty('mcp')
+    expect(events.find((event) => event.type === 'tool.ended')).toMatchObject({
+      result: { content: [{ type: 'text', text: 'one' }], structuredContent }
+    })
   })
 
   it('streams reasoning and reports the result, exit code, and diff of each tool call', async () => {
@@ -540,6 +667,59 @@ describe('createClaudeAdapter', () => {
     expect(answer).toMatchObject({ behavior: 'deny' })
   })
 
+  it('gives the exact command or path on its own, with every other field next to it', async () => {
+    const command = 'echo "a"\nrm -rf build'
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('Bash', { command, description: 'Clean\nrun_in_background: false', run_in_background: true })
+        await turn.ask('Edit', { file_path: '/runs/1/a.ts', old_string: 'one', new_string: 'two' })
+        await turn.ask('Write', { file_path: '/runs/1/b.ts', content: 'x'.repeat(200_000) })
+        await turn.ask('mcp__shell__run', { command: 'ls' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const subjects = []
+    for (const index of [1, 2, 3, 4]) {
+      const { requestId, subject } = await waitFor('permission', index)
+      subjects.push(subject)
+      host.answerPermission(sessionId, requestId, 'deny')
+    }
+    expect(subjects).toEqual([
+      // A field cannot pretend to be another one with a line break.
+      {
+        kind: 'command',
+        text: command,
+        rest: 'description: "Clean\\nrun_in_background: false"\nrun_in_background: true',
+        // Claude did not say in which folder it runs.
+        cut: true
+      },
+      { kind: 'edit', text: '/runs/1/a.ts', rest: 'old_string: one\nnew_string: two' },
+      // The detail is cut, and says so.
+      undefined,
+      undefined
+    ])
+    await waitFor('session.ended')
+  })
+
+  it('tells the same command in another folder apart', async () => {
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.askIn('/w/a', 'rm -rf dist')
+        await turn.askIn('/w/b', 'rm -rf dist')
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    for (const [index, folder] of ['/w/a', '/w/b'].entries()) {
+      const { requestId, detail, subject } = await waitFor('permission', index + 1)
+      expect(detail).toBe(`rm -rf dist\nin ${folder}`)
+      expect(subject).toEqual({ kind: 'command', text: 'rm -rf dist', rest: `in ${folder}`, folder })
+      host.answerPermission(sessionId, requestId, 'allow')
+    }
+    await waitFor('session.ended')
+  })
+
   it('shows the whole input of a permission request, and says when it is cut', async () => {
     const { host, waitFor, start } = setup({
       script: async (turn) => {
@@ -706,34 +886,22 @@ describe('createClaudeAdapter', () => {
     expect(ends).toEqual([{ exited: true, signalCode: stand.signalCode }])
   })
 
-  it('ends a finished turn and a rewind only after Claude has exited', async () => {
-    const { host, children, waitFor, start } = setup({ process: EXITS_SLOWLY, script: (turn) => turn.result() })
-    const sessionId = await start()
+  it('ends a finished turn only after Claude has exited', async () => {
+    const { children, waitFor, start } = setup({ process: EXITS_SLOWLY, script: (turn) => turn.result() })
+    await start()
     expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
     expect(children[0]?.exitCode).toBe(0)
-    const { checkpointId } = await waitFor('checkpoint')
-    expect(await host.rewind(sessionId, checkpointId)).toMatchObject({ ok: true })
-    expect(children).toHaveLength(2)
-    expect(children[1]?.exitCode).toBe(0)
   })
 
-  it('says why Claude stopped when a turn and a rewind fail', async () => {
-    const fails = `console.error('No saved conversation was found.'); process.exitCode = 1`
-    const error = 'Claude Code process exited with code 1\nNo saved conversation was found.'
-    const turn = setup({ process: fails })
-    await turn.start()
-    expect(await turn.waitFor('session.ended')).toMatchObject({ reason: 'error', error })
-
-    const { host, rewindFiles, waitFor, start } = setup({
-      process: [EXITS_SLOWLY, fails],
-      script: (current) => current.result()
+  it('says why Claude stopped when a turn fails', async () => {
+    const { waitFor, start } = setup({
+      process: `console.error('No saved conversation was found.'); process.exitCode = 1`
     })
-    const sessionId = await start()
-    expect(await waitFor('session.ended')).toMatchObject({ reason: 'completed' })
-    const { checkpointId } = await waitFor('checkpoint')
-    // Claude never answers this request, because it exits first.
-    rewindFiles.mockImplementationOnce(() => new Promise(() => undefined))
-    expect(await host.rewind(sessionId, checkpointId)).toEqual({ ok: false, error })
+    await start()
+    expect(await waitFor('session.ended')).toMatchObject({
+      reason: 'error',
+      error: 'Claude Code process exited with code 1\nNo saved conversation was found.'
+    })
   })
 
   it('refuses a late answer to a question that a cancel dropped', async () => {
@@ -777,6 +945,28 @@ describe('createClaudeAdapter', () => {
     expect(JSON.stringify(options?.systemPrompt)).not.toContain('Claude reads this itself.')
     expect(options).not.toHaveProperty('allowDangerouslySkipPermissions')
     expect(options?.env).not.toHaveProperty('OPENAI_API_KEY')
+  })
+
+  it('turns hidden skills off, and says which server needs a login', async () => {
+    const { events, turns, waitFor, start } = setup({
+      servers: [
+        { name: 'web', status: 'needs-auth' },
+        { name: 'docs', status: 'connected' },
+        { name: 'own', status: 'failed' }
+      ],
+      script: (turn) => turn.result()
+    })
+    const url = 'https://example.com/mcp'
+    await start({
+      mcpServers: { web: { type: 'http', url }, docs: { type: 'http', url } },
+      hiddenSkills: [{ name: 'deploy', path: '/home/me/.claude/skills/deploy/SKILL.md' }]
+    })
+    await waitFor('session.ended')
+    expect(turns[0]?.options.settings).toMatchObject({ skillOverrides: { deploy: 'off' } })
+    // The server `own` comes from the setup of the user, which Carbonide does not manage.
+    expect(events.flatMap((event) => (event.type === 'warning' ? [event.message] : []))).toEqual([
+      expect.stringContaining('"web" asks you to sign in')
+    ])
   })
 
   it('does not ask before a tool of Carbonide itself, which asks the user where it matters', async () => {
@@ -967,14 +1157,13 @@ describe('createClaudeAdapter', () => {
       tools: [],
       commands: [],
       agents: [],
-      methods: { streamInput: false, rewindFiles: false, setMcpServers: false }
+      methods: { streamInput: false, setMcpServers: false }
     })
     await limited.adapter.prepare?.({ refresh: false })
     expect(limited.adapter.capabilities()).toMatchObject({
       permissionModes: ['supervised', 'accept-edits'],
       steer: false,
       attachments: false,
-      rewind: false,
       questions: false,
       compact: false,
       plans: false,
@@ -1027,7 +1216,7 @@ describe('createClaudeAdapter', () => {
     const ended = await waitFor('session.ended')
     expect(ended).toMatchObject({ sessionId, reason: 'completed' })
     const checkpoint = await waitFor('checkpoint', 2)
-    expect(await host.rewind(sessionId, checkpoint.checkpointId)).toMatchObject({ ok: true })
+    expect(host.rewind(sessionId, checkpoint.checkpointId)).toEqual({ ok: true })
   })
 
   it('stops when Claude falls back to a mode the user did not choose', async () => {
@@ -1171,6 +1360,33 @@ describe('createClaudeAdapter', () => {
     expect(turns[0]?.prompts[1]).toMatchObject({ priority: 'next', message: { content: 'Use tabs' } })
   })
 
+  it.each([
+    { replayed: true, named: true },
+    { replayed: false, named: true },
+    { replayed: false, named: false }
+  ])('says at the end if nothing shows that Claude got a message (%o)', async ({ replayed, named }) => {
+    const messageId = '7d2f3c8a-91be-4c55-a0de-5f1f6f0b1c11'
+    const { host, turns, events, waitFor, start } = setup({
+      script: async (turn) => {
+        const first = await turn.nextPrompt()
+        const steered = await turn.nextPrompt()
+        if (replayed) {
+          turn.send({ ...steered, isReplay: true })
+        }
+        // Older versions of Claude do not name the messages that a result answers.
+        turn.result({ ...(named ? { user_message_uuids: [first.uuid] } : {}), is_error: true, result: 'Overloaded' })
+      }
+    })
+    const sessionId = await start()
+    expect(await host.steer(sessionId, 'Use tabs', [], messageId)).toEqual({ ok: true })
+    expect(await waitFor('session.ended')).toMatchObject({ reason: 'error', error: 'Overloaded' })
+    expect(turns[0]?.prompts[1]?.uuid).toBe(messageId)
+    expect(events.filter((event) => event.type === 'warning')).toEqual(
+      replayed ? [] : [{ type: 'warning', sessionId, message: expect.any(String), messageId, unknown: true }]
+    )
+    expect(events.at(-1)?.type).toBe('session.ended')
+  })
+
   it('reads an attached image by its path and names an attached file for Claude to open', async () => {
     const { turns, waitFor, start } = setup({ script: (turn) => turn.result() })
     const cwd = worktree()
@@ -1274,7 +1490,7 @@ describe('createClaudeAdapter', () => {
     expect(turns[2]?.prompts[0]?.message.content).toBe('/compact')
     expect(await waitFor('compacted')).toMatchObject({ trigger: 'manual' })
     const checkpoint = await waitFor('checkpoint')
-    expect(await host.rewind(sessionId, checkpoint.checkpointId)).toEqual({
+    expect(host.rewind(sessionId, checkpoint.checkpointId)).toEqual({
       ok: false,
       error: 'That checkpoint is no longer available.'
     })
@@ -1344,8 +1560,8 @@ describe('createClaudeAdapter', () => {
     expect(await waitFor('session.ended', 2)).toMatchObject({ reason: 'error', error: 'Too short.' })
   })
 
-  it('rewinds files and drops the same turns from the conversation', async () => {
-    const { host, calls, rewindFiles, waitFor, start } = setup({
+  it('drops the turns from a checkpoint on without starting Claude', async () => {
+    const { host, calls, waitFor, start } = setup({
       script: (turn, index) => {
         turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
         turn.result()
@@ -1358,32 +1574,50 @@ describe('createClaudeAdapter', () => {
     const first = await waitFor('checkpoint')
     const second = await waitFor('checkpoint', 2)
 
-    expect(await host.rewind(sessionId, second.checkpointId)).toEqual({
-      ok: true,
-      changed: ['app/page.tsx'],
-      skipped: 0
-    })
-    expect(rewindFiles).toHaveBeenLastCalledWith(second.checkpointId)
-    expect(calls.at(-1)).toMatchObject({
-      settingSources: ['user'],
-      settings: { disableAllHooks: true },
-      strictMcpConfig: true
-    })
+    const started = calls.length
+    expect(host.rewind(sessionId, second.checkpointId)).toEqual({ ok: true })
+    expect(calls).toHaveLength(started)
     await host.resume({ sessionId, prompt: 'Second again' })
-    expect(calls.at(-1)).toMatchObject({
-      resume: 'claude-session',
-      resumeSessionAt: 'reply-0',
-      settingSources: ['user', 'project', 'local']
-    })
+    expect(calls.at(-1)).toMatchObject({ resume: 'claude-session', resumeSessionAt: 'reply-0' })
+    expect(calls.at(-1)).not.toHaveProperty('enableFileCheckpointing')
     await waitFor('session.ended', 3)
 
-    expect(await host.rewind(sessionId, first.checkpointId)).toMatchObject({ ok: true })
+    expect(host.rewind(sessionId, first.checkpointId)).toEqual({ ok: true })
     await host.resume({ sessionId, prompt: 'Start over' })
     expect(calls.at(-1)).not.toHaveProperty('resume')
   })
 
-  it('keeps the conversation whole when Claude refuses a rewind', async () => {
-    const { host, calls, rewindFiles, waitFor, start } = setup({
+  it('drops the checkpoints when Claude resets the conversation', async () => {
+    const { host, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        if (index === 1) {
+          turn.send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+        }
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    await waitFor('session.ended')
+    await host.resume({ sessionId, prompt: '/clear' })
+    await waitFor('session.ended', 2)
+    for (const nth of [1, 2]) {
+      const { checkpointId } = await waitFor('checkpoint', nth)
+      expect(host.rewind(sessionId, checkpointId)).toEqual({
+        ok: false,
+        error: 'That checkpoint is no longer available.'
+      })
+    }
+  })
+
+  const UNAVAILABLE = { ok: false, error: 'That checkpoint is no longer available.' }
+
+  it.each([
+    ['starts another session', { sessions: ['claude-session', 'next'] }],
+    ['resets the conversation', { resetStarts: [1] }]
+  ])('saves no point for a prompt when Claude %s before it replays that prompt', async (_name, change) => {
+    const { host, turns, events, waitFor, start } = setup({
+      ...change,
       script: (turn, index) => {
         turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
         turn.result()
@@ -1393,57 +1627,81 @@ describe('createClaudeAdapter', () => {
     await waitFor('session.ended')
     await host.resume({ sessionId, prompt: 'Second' })
     await waitFor('session.ended', 2)
-    const second = await waitFor('checkpoint', 2)
-
-    rewindFiles.mockResolvedValueOnce({ canRewind: false, error: 'The files changed.' } as never)
-    expect(await host.rewind(sessionId, second.checkpointId)).toEqual({ ok: false, error: 'The files changed.' })
-    expect(rewindFiles).toHaveBeenCalledTimes(1)
-    await host.resume({ sessionId, prompt: 'Third' })
-    expect(calls.at(-1)?.resume).toBe('claude-session')
-    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
-    await waitFor('session.ended', 3)
-    expect(await host.rewind(sessionId, second.checkpointId)).toMatchObject({ ok: true })
+    // Its point would name an entry of the session before.
+    expect(events.filter((event) => event.type === 'checkpoint')).toHaveLength(1)
+    expect(host.rewind(sessionId, turns[1]?.prompts[0]?.uuid ?? '')).toEqual(UNAVAILABLE)
   })
 
-  it('never runs a turn and a rewind of the same session at once', async () => {
-    const { host, rewindFiles, turns, waitFor, start } = setup({
-      script: async (turn, index) => {
-        if (index === 1) {
-          await turn.ask('Write', { file_path: 'a.ts' })
+  it('does not go on from an entry of the session before after it went back to a message', async () => {
+    const { host, calls, waitFor, start } = setup({
+      sessions: ['claude-session', 'claude-session', 'next', 'next'],
+      silentStarts: [2],
+      script: (turn, index) => {
+        if (index !== 2) {
+          turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
         }
         turn.result()
       }
     })
     const sessionId = await start()
     await waitFor('session.ended')
-    const { checkpointId } = await waitFor('checkpoint')
+    await host.resume({ sessionId, prompt: 'Second' })
+    await waitFor('session.ended', 2)
+    const { checkpointId } = await waitFor('checkpoint', 2)
+    expect(host.rewind(sessionId, checkpointId)).toEqual({ ok: true })
 
-    let release: () => void = () => undefined
-    rewindFiles.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ canRewind: false, filesChanged: [] })
-        })
-    )
-    const rewinding = host.rewind(sessionId, checkpointId)
-    await vi.waitFor(() => expect(rewindFiles).toHaveBeenCalledTimes(1))
-    expect(await host.resume({ sessionId, prompt: 'Too soon' })).toEqual({
-      ok: false,
-      error: 'That session is being rewound.'
+    // This turn has no message of the user or the agent that would name a newer entry.
+    await host.resume({ sessionId, prompt: 'Third' })
+    expect(calls.at(-1)).toMatchObject({ resume: 'claude-session', resumeSessionAt: 'reply-0' })
+    await waitFor('session.ended', 3)
+    await host.resume({ sessionId, prompt: 'Fourth' })
+    expect(calls.at(-1)).toMatchObject({ resume: 'next' })
+    expect(calls.at(-1)).not.toHaveProperty('resumeSessionAt')
+    await waitFor('session.ended', 4)
+  })
+
+  it('cannot go back to the first message after a reset, because no entry comes before it', async () => {
+    const { host, turns, events, waitFor, start } = setup({
+      script: (turn, index) => {
+        turn.send(assistant([{ type: 'text', text: 'Done' }], { uuid: `reply-${index}` }))
+        if (index === 1) {
+          turn.send({ type: 'conversation_reset', new_conversation_id: 'next', trigger: 'clear' })
+        }
+        turn.result()
+      }
     })
-    expect(turns).toHaveLength(1)
-    release()
-    await rewinding
+    const sessionId = await start()
+    await waitFor('session.ended')
+    for (const [index, prompt] of ['Reset', 'First after it', 'Second after it'].entries()) {
+      await host.resume({ sessionId, prompt })
+      await waitFor('session.ended', index + 2)
+    }
+    const prompts = turns.map((turn) => turn.prompts[0]?.uuid ?? '')
+    expect(events.flatMap((event) => (event.type === 'checkpoint' ? [event.checkpointId] : []))).toEqual([
+      prompts[0],
+      prompts[1],
+      prompts[3]
+    ])
+    expect(host.rewind(sessionId, prompts[2] ?? '')).toEqual(UNAVAILABLE)
+    expect(host.rewind(sessionId, prompts[3] ?? '')).toEqual({ ok: true })
+  })
 
-    await host.resume({ sessionId, prompt: 'Now' })
+  it('refuses to rewind a session while its turn runs', async () => {
+    const { host, waitFor, start } = setup({
+      script: async (turn) => {
+        await turn.ask('Write', { file_path: 'a.ts' })
+        turn.result()
+      }
+    })
+    const sessionId = await start()
+    const { checkpointId } = await waitFor('checkpoint')
     const permission = await waitFor('permission')
-    expect(await host.rewind(sessionId, checkpointId)).toEqual({
+    expect(host.rewind(sessionId, checkpointId)).toEqual({
       ok: false,
       error: 'Wait for the session to finish before rewinding it.'
     })
-    expect(rewindFiles).toHaveBeenCalledTimes(1)
     host.answerPermission(sessionId, permission.requestId, 'allow')
-    await waitFor('session.ended', 2)
+    await waitFor('session.ended')
   })
 
   it('does not send the prompt of a session cancelled during the login check', async () => {
