@@ -15,6 +15,10 @@ export async function restart(bikeId: string) {
 }
 
 export async function renameBike(formData: FormData) {
+  const user = await getUser()
+  if (!user) {
+    return
+  }
   const bikeId = String(formData.get('bikeId') ?? '')
   const name = String(formData.get('name') ?? '')
   await sql`update bikes set name = ${name} where id = ${bikeId}`

@@ -88,13 +88,13 @@
     { "fromPage": "/bikes", "toPage": "/bikes", "query": "state=broken", "kind": "link", "label": "Only broken bikes", "file": "app/(depot)/bikes/page.tsx", "line": 13, "code": "/bikes?state=broken" },
     { "fromPage": "/bikes", "toPage": "/bikes/new", "kind": "link", "label": "Add bike", "file": "app/(depot)/bikes/page.tsx", "line": 14, "code": "/bikes/new" },
     { "fromPage": "/bikes", "toPage": "/bikes/[bikeId]", "kind": "link", "label": null, "file": "app/(depot)/bikes/page.tsx", "line": 18, "code": "/bikes/${bike.id}", "note": "The text is loaded: bike.name." },
-    { "fromPage": "/bikes/new", "toPage": "/bikes/[bikeId]", "kind": "redirect", "label": null, "file": "app/(depot)/bikes/new/actions.ts", "line": 12, "code": "/bikes/${bike.id}", "note": "No label of its own. Runs in the server action createBike, after saving." },
+    { "fromPage": "/bikes/new", "toPage": "/bikes/[bikeId]", "kind": "redirect", "label": null, "file": "app/(depot)/bikes/new/actions.ts", "line": 17, "code": "/bikes/${bike.id}", "note": "No label of its own. Runs in the server action createBike, after saving." },
 
     { "fromPage": "/bikes/[bikeId]", "toPage": "/bikes", "kind": "link", "label": "All bikes", "file": "components/bike/BikeHeader.tsx", "line": 9, "code": "/bikes", "note": "Only an icon. The label is its accessible name." },
     { "fromPage": "/bikes/[bikeId]", "toPage": "/stations/[stationId]", "kind": "link", "label": "Home station", "file": "components/bike/BikeHeader.tsx", "line": 14, "code": "/stations/${bike.stationId}" },
     { "fromPage": "/bikes/[bikeId]", "toPage": "/bikes/[bikeId]/rides", "kind": "link", "label": "Rides", "file": "components/BikeTabs.tsx", "line": 6, "code": "/bikes/${bikeId}/rides" },
     { "fromPage": "/bikes/[bikeId]", "toPage": "/repairs", "query": "bike=${bikeId}", "kind": "link", "label": "Repairs of this bike", "file": "components/BikeTabs.tsx", "line": 7, "code": "/repairs?bike=${bikeId}" },
-    { "fromPage": "/bikes/[bikeId]", "toPage": "/repairs/[repairId]", "kind": "redirect", "label": null, "file": "components/FlagForRepair.tsx", "line": 12, "code": "/repairs/${repair.id}", "note": "No label of its own. Runs in the server action startRepair, after saving." },
+    { "fromPage": "/bikes/[bikeId]", "toPage": "/repairs/[repairId]", "kind": "redirect", "label": null, "file": "components/FlagForRepair.tsx", "line": 17, "code": "/repairs/${repair.id}", "note": "No label of its own. Runs in the server action startRepair, after saving." },
     { "fromPage": "/bikes/[bikeId]/rides", "toPage": "/bikes/[bikeId]", "kind": "link", "label": "Back to the bike", "file": "app/(depot)/bikes/[bikeId]/rides/page.tsx", "line": 13, "code": "/bikes/${bikeId}" },
     { "fromPage": "/bikes/[bikeId]/rides", "toPage": "/riders/[riderId]", "kind": "link", "label": null, "file": "app/(depot)/bikes/[bikeId]/rides/page.tsx", "line": 18, "code": "/riders/${ride.riderId}", "note": "The text is loaded: ride.riderName." },
 
@@ -140,10 +140,10 @@
         { "name": "PositionCard", "group": "shows", "file": "components/PositionCard.tsx", "line": 5, "code": "const PositionCard = memo(" },
         { "name": "RideChart", "group": "shows", "file": "components/RideChart.tsx", "line": 2, "code": "function RideChart(", "alsoOnPages": ["/reports"] },
         { "name": "BikeActions", "group": "shows", "file": "components/BikeActions.tsx", "line": 8, "code": "function BikeActions(" },
-        { "name": "FlagForRepair", "group": "shows", "file": "components/FlagForRepair.tsx", "line": 5, "code": "function FlagForRepair(" },
+        { "name": "FlagForRepair", "group": "shows", "file": "components/FlagForRepair.tsx", "line": 6, "code": "function FlagForRepair(" },
         { "name": "restart", "group": "does", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 8, "code": "function restart(", "stopsEarly": { "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 10, "code": "if (!user)", "note": "When there is no user." } },
-        { "name": "renameBike", "group": "does", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 17, "code": "function renameBike(", "loadsAgain": { "page": "/bikes/[bikeId]", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 21, "code": "revalidatePath(`/bikes/${bikeId}`)" } },
-        { "name": "startRepair", "group": "does", "file": "components/FlagForRepair.tsx", "line": 6, "code": "function startRepair(", "note": "A server action inside the component." },
+        { "name": "renameBike", "group": "does", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 17, "code": "function renameBike(", "stopsEarly": { "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 19, "code": "if (!user)", "note": "When there is no user." }, "loadsAgain": { "page": "/bikes/[bikeId]", "file": "app/(depot)/bikes/[bikeId]/actions.ts", "line": 25, "code": "revalidatePath(`/bikes/${bikeId}`)" } },
+        { "name": "startRepair", "group": "does", "file": "components/FlagForRepair.tsx", "line": 7, "code": "function startRepair(", "stopsEarly": { "file": "components/FlagForRepair.tsx", "line": 10, "code": "if (!user)", "note": "When there is no user." }, "note": "A server action inside the component." },
         { "name": "loading.tsx", "group": "shown instead", "file": "app/(depot)/bikes/[bikeId]/loading.tsx", "line": 1, "code": "function BikeLoading(" },
         { "name": "not-found.tsx", "group": "shown instead", "file": "app/(depot)/bikes/[bikeId]/not-found.tsx", "line": 2, "code": "function BikeNotFound(" }
       ],
@@ -155,12 +155,12 @@
         { "from": "getBike", "to": "BikeActions", "file": "app/(depot)/bikes/[bikeId]/page.tsx", "line": 29, "code": "<BikeActions bike={bike}" },
         { "from": "BikeActions", "to": "restart", "label": "Restart computer", "labelLine": 24, "file": "components/BikeActions.tsx", "line": 14, "code": "await restart(bike.id)" },
         { "from": "BikeActions", "to": "renameBike", "label": "Rename", "labelLine": 29, "file": "components/BikeActions.tsx", "line": 26, "code": "action={renameBike}" },
-        { "from": "FlagForRepair", "to": "startRepair", "label": "Send to repair", "labelLine": 18, "file": "components/FlagForRepair.tsx", "line": 16, "code": "action={startRepair}" },
+        { "from": "FlagForRepair", "to": "startRepair", "label": "Send to repair", "labelLine": 23, "file": "components/FlagForRepair.tsx", "line": 21, "code": "action={startRepair}" },
         { "from": "BikeHeader", "toPage": "/bikes", "label": "All bikes", "file": "components/bike/BikeHeader.tsx", "line": 9, "code": "/bikes" },
         { "from": "BikeHeader", "toPage": "/stations/[stationId]", "label": "Home station", "file": "components/bike/BikeHeader.tsx", "line": 14, "code": "/stations/${bike.stationId}" },
         { "from": "BikeTabs", "toPage": "/bikes/[bikeId]/rides", "label": "Rides", "file": "components/BikeTabs.tsx", "line": 6, "code": "/bikes/${bikeId}/rides" },
         { "from": "BikeTabs", "toPage": "/repairs", "label": "Repairs of this bike", "file": "components/BikeTabs.tsx", "line": 7, "code": "/repairs?bike=${bikeId}" },
-        { "from": "startRepair", "toPage": "/repairs/[repairId]", "label": null, "file": "components/FlagForRepair.tsx", "line": 12, "code": "/repairs/${repair.id}", "note": "Runs without a click, after saving." }
+        { "from": "startRepair", "toPage": "/repairs/[repairId]", "label": null, "file": "components/FlagForRepair.tsx", "line": 17, "code": "/repairs/${repair.id}", "note": "Runs without a click, after saving." }
       ],
       "notConnections": [
         { "from": "BikeActions", "to": "restart", "file": "components/BikeActions.tsx", "line": 16, "code": "countdown.restart()", "note": "A method of useCountdown with the same name as the imported restart." }
