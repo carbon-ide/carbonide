@@ -16,7 +16,7 @@ describe('host entry', () => {
   it('uses the private runs folder from the environment', () => {
     const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'index.ts'), 'utf8')
     expect(source).toContain('process.env.CARBONIDE_AGENT_RUNS_DIR')
-    expect(source).toContain('runsDir ? { runsDir } : {}')
+    expect(source).toContain('runsDir ? { runsDir, log } : { log }')
   })
 
   it('stops the runtime on a shutdown message, and exits only after that', async () => {

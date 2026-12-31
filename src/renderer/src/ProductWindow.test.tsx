@@ -210,7 +210,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     graph: {
       get: vi.fn().mockResolvedValue(SAMPLE_GRAPH),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
-      onFailed: vi.fn().mockReturnValue(() => undefined)
+      onFailed: vi.fn().mockReturnValue(() => undefined),
+      drawn: vi.fn()
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),

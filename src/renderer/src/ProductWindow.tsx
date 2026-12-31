@@ -333,6 +333,17 @@ export function ProductWindow(): ReactElement {
     setAgentRuns(runs)
   }, [])
 
+  useEffect(() => {
+    if (!api || !graph) {
+      return undefined
+    }
+    // The browser paints after the first frame, so the second one comes when the map is on the screen.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => api.graph.drawn())
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [api, graph])
+
   const loadGraph = useCallback(
     async (quiet = false) => {
       if (!api) {

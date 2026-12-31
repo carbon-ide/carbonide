@@ -252,6 +252,8 @@ export function createHostRuntime(options: {
   processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
+  /** Gets what each host writes, from its start on. */
+  onOutput?: (output: NodeJS.ReadableStream | null | undefined) => void
 }): HostRuntime {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
@@ -628,6 +630,7 @@ export function createHostRuntime(options: {
     started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
+    options.onOutput?.(nextChild.stdout)
     let fatal: FatalError | null = null
     // Comes before the exit. Without a listener it would be an uncaught error in this process.
     nextChild.on('error', (_type, location, report) => {

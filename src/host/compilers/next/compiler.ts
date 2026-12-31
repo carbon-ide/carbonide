@@ -7,7 +7,7 @@ export const nextCompiler: GraphCompiler = {
   async detect(root) {
     return inspectNextProject(root)
   },
-  async load(root) {
-    return loadProject(root)
+  async load(root, report) {
+    return loadProject(root, report)
   }
 }

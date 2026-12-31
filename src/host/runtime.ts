@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
@@ -64,6 +65,7 @@ import {
   checkSkills,
   removeSkills
 } from './skills'
+import { createLoadLog, type LoadReport } from './load-log'
 import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 import { createWorkspaceHost } from './workspace'
@@ -76,7 +78,9 @@ export type HostPort = {
 
 export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
-  load?: (root: string) => Promise<LoadResult>
+  load?: (root: string, report?: LoadReport) => Promise<LoadResult>
+  /** Gets a line for each step of loading the map. */
+  log?: (line: string) => void
   detect?: (root: string) => ReturnType<typeof detectProject>
   watch?: (
     root: string,
@@ -126,8 +130,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const compilers = options.compilers
   const load =
     options.load ??
-    ((root: string) =>
-      compilers ? loadCompiledProject(root, compilers) : loadCompiledProject(root))
+    ((root: string, report?: LoadReport) => loadCompiledProject(root, compilers, report))
   const detect =
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
@@ -435,12 +438,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const seq = ++loadSeq
     const owner = watchSeq
     briefIndex?.graphLoading()
+    const log = createLoadLog(options.log ?? (() => undefined), {
+      name: basename(root),
+      isReload: graphSnapshot?.root === root
+    })
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
     try {
       loaded = await Promise.race([
-        load(root).catch((error: unknown) => ({
+        load(root, log.report).catch((error: unknown) => ({
           ok: false as const,
           error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
         })),
@@ -463,6 +470,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         clearTimeout(timer)
       }
     }
+    log.end(
+      loaded.ok
+        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length }
+        : { error: loaded.error }
+    )
     if (owner !== watchSeq || currentRoot !== root) {
       return false
     }

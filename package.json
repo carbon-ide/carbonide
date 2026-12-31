@@ -17,7 +17,8 @@
     "build:skills": "node scripts/build-skills.mjs",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json --composite false && tsc --noEmit -p tsconfig.web.json --composite false",
-    "test": "vitest run"
+    "test": "vitest run",
+    "perf": "node scripts/perf.mjs"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.358",

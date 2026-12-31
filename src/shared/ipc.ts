@@ -141,6 +141,7 @@ export const IPC_CHANNELS = {
   graphGet: 'carbonide:graph:get',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  graphDrawn: 'carbonide:graph:drawn',
   briefsGet: 'carbonide:briefs:get',
   briefsConfirm: 'carbonide:briefs:confirm',
   briefsUpdated: 'carbonide:briefs:updated',
@@ -431,6 +432,8 @@ export type CarbonideApi = {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
+    /** Says that a new map is on the screen. */
+    drawn: () => void
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
