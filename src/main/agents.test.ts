@@ -19,7 +19,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...real, default: { ...real, writeFile }, writeFile }
 })
 
-const PLATFORM =`${process.platform}-${process.arch}`
+const PLATFORM = `${process.platform}-${process.arch}`
 let registry: Awaited<ReturnType<typeof startRegistry>>
 let dir: string
 
