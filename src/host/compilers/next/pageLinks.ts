@@ -400,7 +400,7 @@ function readOrigin(
   leads: ReadonlySet<ts.Node> | null = null
 ): void {
   const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
-  const { guardsOf, guardsAfter, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
+  const { guardsOf, guardsAfter, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
   /** The conditions around the code that is being read. */
   let guards: readonly Guard[] = []
   let inSidebar = false
@@ -513,7 +513,7 @@ function readOrigin(
       const before = guards
       for (const statement of node.statements) {
         walk(statement, env, context)
-        if (ts.isReturnStatement(statement) || alwaysReturns(statement, env)) {
+        if (ts.isReturnStatement(statement) || (ts.isIfStatement(statement) && endOf(statement, env) !== null)) {
           break
         }
         guards = [...guards, ...guardsAfter(statement, env)]
@@ -629,15 +629,6 @@ function readOrigin(
         }
       }
     }
-  }
-
-  function alwaysReturns(statement: ts.Statement, env: Env): boolean {
-    if (!ts.isIfStatement(statement) || truthOf(reader.evaluate(statement.expression, env)) !== true) {
-      return false
-    }
-    const { thenStatement } = statement
-    const last = ts.isBlock(thenStatement) ? thenStatement.statements.at(-1) : thenStatement
-    return last !== undefined && ts.isReturnStatement(last)
   }
 
   function walkBinary(node: ts.BinaryExpression, env: Env, context: Context): void {
