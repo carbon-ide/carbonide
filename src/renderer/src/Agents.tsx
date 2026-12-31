@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
 import { VENDOR_PROVIDERS, isVendorProvider, type AdapterDescriptor, type VendorProvider } from '../../shared/adapters'
 import { AGENT_NAMES, type AgentOffer, type AgentResult, type AgentState, type AgentsApi } from '../../shared/agents'
+import { signInEnded } from './agentStates'
 import { readyVendors } from './modelChoice'
 import { notReadyText } from './notReady'
 import { Button, Checkbox, Dialog } from './ui'
@@ -252,7 +253,7 @@ export function AgentDialog({
       setSigningIn(true)
       void take(api.signIn(provider)).then(() => {
         setSigningIn(false)
-        refresh()
+        signInEnded()
       })
     }
   }

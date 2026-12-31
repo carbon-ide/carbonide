@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import {
@@ -174,6 +174,45 @@ describe('the settings', () => {
     publish('claude', { state: 'missing', source: null, version: null })
     expect(refreshed).toHaveBeenCalledOnce()
     expect(within(row(0)).getByRole('button', { name: 'Add Claude Code' })).toBeInTheDocument()
+  })
+})
+
+describe('the views that list the agents', () => {
+  it('all ask again after a sign-in in one of them', async () => {
+    const { user, refreshed } = setup('button', { claude: ADDED }, { claude: 'missing' })
+    const other = vi.fn()
+    const { api } = stubAgentsApi()
+    const { unmount } = renderHook(() => useAgentStates(api, other))
+    await user.click(await screen.findByRole('button', { name: 'Sign in to Claude Code' }))
+    expect(other).not.toHaveBeenCalled()
+    await user.click(button('Sign in with the browser'))
+    await waitFor(() => expect(other).toHaveBeenCalledOnce())
+    expect(refreshed).toHaveBeenCalledOnce()
+    unmount()
+    await user.click(await screen.findByRole('button', { name: 'Sign in with the browser' }))
+    await waitFor(() => expect(refreshed).toHaveBeenCalledTimes(2))
+    expect(other).toHaveBeenCalledOnce()
+  })
+
+  it('ask again when an agent was added before the first list arrived', async () => {
+    const { api, publish } = stubAgentsApi({ claude: {} })
+    let answer: (states: AgentState[]) => void = () => undefined
+    api.list.mockImplementation(() => new Promise((resolve) => (answer = resolve)))
+    const changed = vi.fn()
+    const { result } = renderHook(() => useAgentStates(api, changed))
+    publish('claude', ADDED)
+    expect(changed).toHaveBeenCalledOnce()
+    await act(async () => answer([]))
+    expect(result.current?.[0]).toMatchObject(ADDED)
+    expect(changed).toHaveBeenCalledOnce()
+  })
+
+  it('do not ask again for the first list', async () => {
+    const changed = vi.fn()
+    const { api } = stubAgentsApi()
+    const { result } = renderHook(() => useAgentStates(api, changed))
+    await waitFor(() => expect(result.current).toHaveLength(3))
+    expect(changed).not.toHaveBeenCalled()
   })
 })
 
