@@ -221,6 +221,40 @@ describe('names that are declared again', () => {
   })
 })
 
+describe('names that get a new value', () => {
+  const SAVE = 'let save = () => {}'
+  const page = (code: string): string => `export default function Page() { ${code} }`
+
+  it.each([
+    ['in the same function', [page(`${SAVE}; save = other; save()`)]],
+    ['in a function inside', [page(`${SAVE}; const swap = () => { save = other }; save()`)]],
+    ['as a part of a list', [page(`${SAVE}; [save] = others; save()`)]],
+    ['as a part of an object', [page(`${SAVE}; ({ a: [save] } = others); save()`)]],
+    ['as a part of an object by the same name', [page(`${SAVE}; ({ save } = others); save()`)]],
+    ['from a loop', [page(`${SAVE}; for (save of others) save()`)]],
+    ['only when they have none', [page(`${SAVE}; save ??= other; save()`)]],
+    ['in another function of the file', [SAVE, page('save()'), 'function swap() { save = other }']],
+    ['outside of all functions', [SAVE, 'if (other) { save = other }', page('save()')]]
+  ])('are not linked when they get it %s', (_name, lines) => {
+    const { uses } = codeOf(graphOf({ 'app/page.tsx': lines }), PAGE)
+    expect(uses.map(({ kind, text, to }) => [kind, text, to])).toEqual([['calls', 'save', null]])
+  })
+
+  it('are still linked when only another one with the same name gets it', () => {
+    const graph = graphOf({
+      'app/page.tsx': [
+        SAVE,
+        page('save()'),
+        'function swap(save) { save = other }',
+        'setup(() => { let save; save = 1; function inner() {} })'
+      ]
+    })
+    expect(usesOf(graph, PAGE)).toEqual(['calls save:2 -> fn:app/page.tsx::save:0'])
+    const names = graph.nodes.filter(({ code }) => code).map(({ label }) => label)
+    expect(names).toEqual(['save', 'Page', 'swap'])
+  })
+})
+
 describe('imports', () => {
   it('follows renamed, default and whole-file imports', () => {
     const graph = graphOf({

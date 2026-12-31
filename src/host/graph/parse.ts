@@ -161,6 +161,7 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
   }
   const classes: Array<{ name: string; node: ts.ClassDeclaration }> = []
   const entries: Entry[] = []
+  const rest: ts.Statement[] = []
   /** Something without a name of its own is declared as `default`, which no other name can be. */
   const addEntry = (entry: Entry, name = entry.name): void => {
     entries.push(entry)
@@ -200,10 +201,12 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
       if (entry) {
         addEntry(entry, 'default')
       }
+    } else if (ts.isExpressionStatement(statement) || ts.isIfStatement(statement)) {
+      rest.push(statement)
     }
   }
 
-  const all = readUses(entries, fileScope)
+  const all = readUses(entries, rest, fileScope)
   const ordered = [...all.filter(({ isAdded }) => !isAdded), ...all.filter(({ isAdded }) => isAdded)]
   const indexOf = new Map(ordered.map((entry, index) => [entry, index]))
   parsed.exports = collectExports(sourceFile, fileScope, (name) => targetOf(fileScope, name, null, indexOf))

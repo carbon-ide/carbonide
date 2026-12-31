@@ -85,6 +85,16 @@ function lookUp(scope: Scope, name: string): Binding | undefined {
   return undefined
 }
 
+/** Makes the name `other` where it is declared. */
+function hide(scope: Scope, name: string): void {
+  for (let current: Scope | null = scope; current; current = current.parent) {
+    if (current.names?.has(name)) {
+      current.names.set(name, 'other')
+      return
+    }
+  }
+}
+
 /**
  * What a name stands for, or what `expression` reads from it. `indexOf` has the position of each entry.
  */
@@ -228,9 +238,16 @@ export function snippet(sourceFile: ts.SourceFile, node: ts.Node): string {
 /**
  * Collects what the entries of a file use, and adds the entries inside them. Names are only looked up afterwards, in
  * `finishUses`, because a function can be used above the line that declares it.
+ *
+ * `rest` has other code of the file, which is only read for the names that it gives a new value.
  */
-export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
+export function readUses(
+  tops: readonly Entry[],
+  rest: readonly ts.Statement[],
+  fileScope: Scope
+): Entry[] {
   const entries: Entry[] = []
+  const writes: Array<{ name: string; scope: Scope }> = []
   let owner: Entry
   let scope = fileScope
 
@@ -332,6 +349,23 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
     return isCallback && first && isFunctionLiteral(unwrap(first)) ? unwrap(first) : null
   }
 
+  /** Notes the names that `save = …`, `[save] = …` or `({ save } = …)` give a new value. */
+  function readWrite(target: ts.Node): void {
+    if (ts.isIdentifier(target)) {
+      writes.push({ name: target.text, scope })
+    } else if (ts.isShorthandPropertyAssignment(target)) {
+      readWrite(target.name)
+    } else if (ts.isPropertyAssignment(target)) {
+      readWrite(unwrap(target.initializer))
+    } else if (ts.isSpreadElement(target) || ts.isSpreadAssignment(target)) {
+      readWrite(unwrap(target.expression))
+    } else if (ts.isArrayLiteralExpression(target)) {
+      target.elements.forEach((element) => readWrite(unwrap(element)))
+    } else if (ts.isObjectLiteralExpression(target)) {
+      target.properties.forEach(readWrite)
+    }
+  }
+
   function readCall(whole: ts.Expression): void {
     const callee = unwrap(whole)
     if (callee.kind === ts.SyntaxKind.SuperKeyword || callee.kind === ts.SyntaxKind.ImportKeyword) {
@@ -397,6 +431,17 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
         call.arguments.forEach(visit)
         return
       }
+      case ts.SyntaxKind.BinaryExpression: {
+        const { left, operatorToken } = node as ts.BinaryExpression
+        if (
+          operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+          operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        ) {
+          readWrite(unwrap(left))
+        }
+        ts.forEachChild(node, visit)
+        return
+      }
       case ts.SyntaxKind.TaggedTemplateExpression: {
         const tagged = node as ts.TaggedTemplateExpression
         readCall(tagged.tag)
@@ -450,6 +495,11 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
           declare(inner, node.name.text, 'other')
         } else if (ts.isCatchClause(node) && node.variableDeclaration) {
           declareNames(inner, node.variableDeclaration.name)
+        } else if (
+          (ts.isForOfStatement(node) || ts.isForInStatement(node)) &&
+          !ts.isVariableDeclarationList(node.initializer)
+        ) {
+          readWrite(unwrap(node.initializer))
         }
         within(inner, () => ts.forEachChild(node, visit))
         return
@@ -463,6 +513,17 @@ export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
     entries.push(top)
     owner = top
     visit(top.body)
+  }
+  const count = entries.length
+  for (const statement of rest) {
+    owner = newEntry('', statement, statement, null)
+    visit(statement)
+  }
+  // Code outside of the functions has no entries.
+  entries.length = count
+  // The code does not show which value such a name has where it is used.
+  for (const write of writes) {
+    hide(write.scope, write.name)
   }
   return entries
 }
