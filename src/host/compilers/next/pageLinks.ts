@@ -27,7 +27,7 @@ import {
 import { createMatcher, type Destination } from './addresses'
 import { placeOf, readNextConfig, type Place } from './config'
 import { pagesBelow, readFlow, type Check, type MenuLink, type Step } from './flow'
-import { createGuards, eitherWhen, UNCLEAR, whenOf, type Guard, type When } from './guards'
+import { createGuards, eitherWhen, UNCLEAR, unreadPathOf, whenOf, type Guard, type When } from './guards'
 import { readMatcher, requestArguments } from './middleware'
 import { addressesOfPage } from './paths'
 import type { Structural } from './routes'
@@ -58,8 +58,8 @@ type Context = {
 /** What stands around a link in the code. */
 type Around = {
   when: When
-  /** A check of the open address that cannot be read. */
-  unreadPath: ts.Node | null
+  /** Gives a check of the open address that cannot be read. Only right while the link is being found. */
+  unreadPath: () => ts.Node | null
   /** Whether a click or another action of the user started it. */
   isStarted: boolean
   /** Whether it stands in something that the code calls a sidebar. */
@@ -230,12 +230,16 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     }
     const functions = ['default', 'middleware', 'proxy'].flatMap((name) => functionsIn(reader.exported(file, name)))
     /** Reads what it does for one address. Null stands for an address that is not known. */
+    const trail = createTrail()
+    let leads: ReadonlySet<ts.Node> | null = null
     const run = (path: string | null, found: Found): void => {
       const roots = functions.map((fn) => ({ fn, args: requestArguments(fn, path), isData: false }))
-      readOrigin(reader, canAnswer, roots, found)
+      readOrigin(reader, canAnswer, roots, found, trail, leads)
     }
     // Finds every redirect, also the ones for addresses that no page has.
     run(null, (link, address) => addLink({ from: id, ...link }, destinationOf(link.kind, address), 'unclear'))
+    // An unknown address goes through all of the code, so code without a redirect has none for a known one either.
+    leads = trail.leads()
 
     const matcher = readMatcher(file, reader)
     const addUnread = (place: Place): string | null =>
@@ -253,8 +257,9 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
         const sent = new Map<string, { open: OpenLink; to: string; when: When }>()
         run(path, (link, address, { when, unreadPath }) => {
           const target = destinationOf(link.kind, address)
-          if (unreadPath) {
-            addUnread(placeOf(unreadPath))
+          const unread = unreadPath()
+          if (unread) {
+            addUnread(placeOf(unread))
           } else if (target.to === 'page' && target.id !== page) {
             const key = JSON.stringify([target.id, link.file, link.line])
             const before = sent.get(key)
@@ -320,8 +325,50 @@ function filesThatOpen(
   return found
 }
 
-/** Follows one file of the app through everything that it shows and runs. `address` is null when it is not known. */
-function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonly Root[], found: Found): void {
+type Trail = ReturnType<typeof createTrail>
+
+/** Remembers from where code was reached, to tell which code leads to a link. */
+function createTrail() {
+  /** The places that each function, or JSX in a constant, was reached from. */
+  const reachedFrom = new Map<ts.Node, Set<ts.Node>>()
+  const links = new Set<ts.Node>()
+
+  /** All code that leads to a link, with everything around it. */
+  function leads(): Set<ts.Node> {
+    const found = new Set(links)
+    // A set also visits what is added on the way.
+    for (const node of found) {
+      reachedFrom.get(node)?.forEach((from) => found.add(from))
+      if (!ts.isFunctionLike(node) && !ts.isSourceFile(node)) {
+        found.add(node.parent)
+      }
+    }
+    return found
+  }
+
+  return {
+    addLink: (at: ts.Node): unknown => links.add(at),
+    reach(target: ts.Node, from: ts.Node | null): void {
+      if (from) {
+        reachedFrom.set(target, (reachedFrom.get(target) ?? new Set()).add(from))
+      }
+    },
+    leads
+  }
+}
+
+/**
+ * Follows one file of the app through everything that it shows and runs. `address` is null when it is not known. With
+ * `leads`, only that code is read.
+ */
+function readOrigin(
+  reader: Reader,
+  canOpen: ReadonlySet<string>,
+  roots: readonly Root[],
+  found: Found,
+  trail: Trail | null = null,
+  leads: ReadonlySet<ts.Node> | null = null
+): void {
   const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
   const { guardsOf, guardsAfter, isAnswer, targetOfAnswer } = createGuards(reader, dataFunctions)
   /** The conditions around the code that is being read. */
@@ -332,7 +379,9 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
   const visitedAround = new Set<string>()
   const ran = new Set<number>()
   /** Functions that something else gets. They run here only if the code does not show where it runs them. */
-  const later: Array<{ fn: FunctionValue; context: Context; inSidebar: boolean }> = []
+  const later: Array<{ fn: FunctionValue; context: Context; inSidebar: boolean; at: ts.Node | null }> = []
+  /** The code that is being read. */
+  let at: ts.Node | null = null
   /** The functions around the code that is being read. */
   const inside: ts.Node[] = []
   /** Calls that got functions or a `Link`, so they can open a page although nothing in their file does. */
@@ -348,6 +397,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
 
   function enter(fn: FunctionValue, values: readonly Value[] | null, context: Context, isRepeated = false): void {
     ran.add(reader.keyOf(fn))
+    trail?.reach(fn.node, at)
     const args = visited.size < MAX_CALLS ? values : null
     const { body } = fn.node
     const isHanded =
@@ -367,7 +417,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
     const key = [id, isStarted, label.from, label.text, action === fn.node].join('\0')
     const wasInSidebar = inSidebar
     inSidebar = isSidebar(nameOfFunction(fn.node), fn.env.path) ?? inSidebar
-    const keyAround = [key, whenOf(guards).when, inSidebar].join('\0')
+    const keyAround = [key, whenOf(guards), inSidebar].join('\0')
     if (!visitedAround.has(keyAround)) {
       visited.add(key)
       visitedAround.add(keyAround)
@@ -382,7 +432,26 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
     inSidebar = wasInSidebar
   }
 
+  /** Notes which code is read, and leaves out code that leads to no link. */
+  function readAt(node: ts.Node, run: () => void): void {
+    if (leads && !leads.has(node)) {
+      return
+    }
+    const before = at
+    at = node
+    run()
+    at = before
+  }
+
   function walk(node: ts.Node, env: Env, context: Context): void {
+    if (trail) {
+      readAt(node, () => walkNode(node, env, context))
+    } else {
+      walkNode(node, env, context)
+    }
+  }
+
+  function walkNode(node: ts.Node, env: Env, context: Context): void {
     if (node.kind < ts.SyntaxKind.FirstNode && node.kind !== ts.SyntaxKind.Identifier) {
       // A keyword, a sign or a plain value.
       return
@@ -502,6 +571,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
     for (const option of optionsOf(value)) {
       if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside) {
         const key = `jsx ${reader.keyOf(option)}`
+        trail?.reach(option.node, at)
         if (!visited.has(key)) {
           visited.add(key)
           walk(option.node, option.env, context)
@@ -556,7 +626,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
       value = unwrap(value.expression)
     }
     if (ts.isCallExpression(value)) {
-      walkCall(value, env, context, true)
+      readAt(value, () => walkCall(value, env, context, true))
     } else {
       walk(value, env, context)
     }
@@ -564,7 +634,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
 
   function wait(values: readonly Value[], context: Context): void {
     for (const fn of values.flatMap((value) => functionsIn(value))) {
-      later.push({ fn, context, inSidebar })
+      later.push({ fn, context, inSidebar, at })
     }
   }
 
@@ -648,17 +718,20 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
     return true
   }
 
-  function addLink(kind: LinkKind, label: Label, target: Value, at: ts.Node, env: Env, { isStarted }: Context): void {
+  function addLink(kind: LinkKind, label: Label, target: Value, tag: ts.Node, env: Env, { isStarted }: Context): void {
+    if (at) {
+      trail?.addLink(at)
+    }
     const isClicked = kind === 'link' || kind === 'a' || (kind !== 'redirect' && isStarted)
     const link = { label: label.text, kind, automatic: !isClicked, labelFrom: label.from }
-    const around: Around = { ...whenOf(guards), isStarted, inSidebar }
+    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, inSidebar }
     const addresses = addressesOf(target)
     if (!addresses) {
-      found({ ...link, file: env.path, line: placeOf(at).line }, null, around)
+      found({ ...link, file: env.path, line: placeOf(tag).line }, null, around)
       return
     }
     for (const address of addresses) {
-      found({ ...link, ...placeOf(address.at ?? at) }, address.parts, around)
+      found({ ...link, ...placeOf(address.at ?? tag) }, address.parts, around)
     }
   }
 
@@ -700,7 +773,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
       for (const fn of functions) {
         const own = { ...started, action: started.action ? fn.node : null }
         if (isProjectComponent) {
-          later.push({ fn, context: own, inSidebar })
+          later.push({ fn, context: own, inSidebar, at })
         } else {
           enter(fn, null, own)
         }
@@ -744,7 +817,7 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
       }
       for (const fn of functionsIn(reader.evaluate(expression, env))) {
         if (isProjectComponent) {
-          later.push({ fn, context, inSidebar })
+          later.push({ fn, context, inSidebar, at })
         } else {
           enter(fn, null, context)
         }
@@ -931,9 +1004,11 @@ function readOrigin(reader: Reader, canOpen: ReadonlySet<string>, roots: readonl
   roots.forEach(({ fn, args }) => enter(fn, args, SHOWN))
   // Reading one can add others. The code does not show when they run.
   guards = [UNCLEAR]
-  for (const { fn, context, inSidebar: isInside } of later) {
+  for (const { fn, context, inSidebar: isInside, at: from } of later) {
+    trail?.reach(fn.node, from)
     if (!ran.has(reader.keyOf(fn))) {
       inSidebar = isInside
+      at = from
       enter(fn, null, context)
     }
   }

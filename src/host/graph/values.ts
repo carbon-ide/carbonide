@@ -33,7 +33,7 @@ export type ListValue = {
 /** `isInside` stands for the children of the element instead of the element. */
 export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
 /** `holds` has the functions that went into it, such as the callback of an unknown hook. */
-export type UnknownValue = { is: 'unknown'; holds: FunctionValue[] }
+export type UnknownValue = { is: 'unknown'; holds: readonly FunctionValue[] }
 
 /** What an expression is, as far as the code shows. */
 export type Value =
@@ -59,6 +59,10 @@ export type Env = {
   /** Whether the function runs once for each entry of a list. */
   isRepeated: boolean
   known: Map<ts.Node, Value>
+  /** The answers of `evaluate`. */
+  values: Map<ts.Node, Value>
+  /** The functions that the code in it makes. */
+  functions: Map<FunctionNode, FunctionValue>
 }
 
 /** The names of a file that something is written to. */
@@ -79,6 +83,8 @@ export type Reader = ReturnType<typeof createReader>
 type Declaration = { variable: ts.VariableDeclaration } | { node: ts.Node } | { import: string } | 'other'
 
 export const UNKNOWN: UnknownValue = { is: 'unknown', holds: [] }
+/** Stands for an answer that is still being worked out. */
+const PENDING: UnknownValue = { is: 'unknown', holds: [] }
 export const UNDEFINED: Value = { is: 'plain', value: undefined }
 
 const MAX_OPTIONS = 32
@@ -107,7 +113,7 @@ export function either(options: readonly Value[]): Value {
     return UNDEFINED
   }
   if (flat.length > MAX_OPTIONS) {
-    return { is: 'unknown', holds: flat.flatMap((value) => functionsIn(value)) }
+    return unknownWith(flat)
   }
   return flat.length === 1 && flat[0] ? flat[0] : { is: 'either', options: flat }
 }
@@ -116,13 +122,45 @@ export function optionsOf(value: Value): Value[] {
   return value.is === 'either' ? value.options : [value]
 }
 
+const NO_FUNCTIONS: readonly FunctionValue[] = []
+/** The functions in each list and object, because the same ones are asked for on every page. */
+const knownFunctions = new WeakMap<Value, readonly FunctionValue[]>()
+
 /** The functions in a value, also in its lists and objects. */
-export function functionsIn(value: Value, depth = 0): FunctionValue[] {
+export function functionsIn(value: Value): readonly FunctionValue[] {
+  switch (value.is) {
+    case 'function':
+      return [value]
+    case 'unknown':
+      return value.holds
+    case 'object':
+    case 'list':
+    case 'either': {
+      let found = knownFunctions.get(value)
+      if (!found) {
+        found = [...new Set(collectFunctions(value, 0))]
+        knownFunctions.set(value, found)
+      }
+      return found
+    }
+    default:
+      return NO_FUNCTIONS
+  }
+}
+
+/** Something unknown that the functions in some values went into, each of them once. */
+function unknownWith(values: readonly Value[]): UnknownValue {
+  const holds = new Set<FunctionValue>()
+  values.forEach((value) => functionsIn(value).forEach((fn) => holds.add(fn)))
+  return { is: 'unknown', holds: [...holds] }
+}
+
+function collectFunctions(value: Value, depth: number): FunctionValue[] {
   if (depth > 5) {
     return []
   }
   const inAll = (values: Iterable<Value>): FunctionValue[] =>
-    [...values].flatMap((item) => functionsIn(item, depth + 1))
+    [...values].flatMap((item) => collectFunctions(item, depth + 1))
   switch (value.is) {
     case 'function':
       return [value]
@@ -133,7 +171,7 @@ export function functionsIn(value: Value, depth = 0): FunctionValue[] {
     case 'either':
       return inAll(value.options)
     case 'unknown':
-      return value.holds
+      return [...value.holds]
     default:
       return []
   }
@@ -273,14 +311,16 @@ export function createReader(
   const files = new Map<string, Env | null>()
   const calls = new Map<string, Env>()
   const results = new Map<Env, Value>()
-  const declarations = new WeakMap<ts.Node, Map<string, Declaration>>()
-  const writes = new WeakMap<ts.SourceFile, Writes>()
-  const nodeIds = new WeakMap<ts.Node, number>()
-  const valueIds = new WeakMap<Value, number>()
+  const declarations = new Map<ts.Node, Map<string, Declaration>>()
+  const writes = new Map<ts.SourceFile, Writes>()
+  const nodeIds = new Map<ts.Node, number>()
+  const valueIds = new Map<Value, number>()
   const valueKeys = new Map<string, number>()
   /** The functions whose result is being worked out. */
   const running: ts.Node[] = []
   let depth = 0
+  /** How often an answer was cut short, by the depth or by code that leads back to itself. */
+  let cuts = 0
   let nextId = 0
 
   function idOf(node: ts.Node): number {
@@ -332,7 +372,17 @@ export function createReader(
 
   function newEnv(partial: Pick<Env, 'path' | 'node' | 'parent' | 'isRepeated'>): Env {
     nextId += 1
-    return { ...partial, id: nextId, params: new Map(), known: new Map() }
+    return { ...partial, id: nextId, params: new Map(), known: new Map(), values: new Map(), functions: new Map() }
+  }
+
+  /** The same object each time, so lists of functions can leave out the ones that they have. */
+  function functionOf(node: FunctionNode, env: Env): FunctionValue {
+    let fn = env.functions.get(node)
+    if (!fn) {
+      fn = { is: 'function', node, env, bound: [] }
+      env.functions.set(node, fn)
+    }
+    return fn
   }
 
   function fileEnv(path: string): Env | null {
@@ -386,6 +436,9 @@ export function createReader(
     if ((value.is === 'list' || value.is === 'object') && changed.has(name)) {
       return UNKNOWN
     }
+    if (moved.size === 0) {
+      return value
+    }
     return [...moved].reduce((left, [depth, names]) => (names.has(name) ? withoutOrder(left, depth) : left), value)
   }
 
@@ -411,12 +464,12 @@ export function createReader(
         }
         const { parent }: Env = current
         if (ts.isFunctionExpression(node) && node.name?.text === name && parent) {
-          return { is: 'function', node, env: parent, bound: [] }
+          return functionOf(node, parent)
         }
         current = parent
         continue
       }
-      const declaration = declarationsOf(node).get(name)
+      const declaration = declares(node) ? declarationsOf(node).get(name) : undefined
       if (declaration) {
         return { declaration, env: current }
       }
@@ -451,7 +504,7 @@ export function createReader(
     if ('node' in declaration) {
       const { node } = declaration
       if (ts.isFunctionDeclaration(node)) {
-        return { is: 'function', node, env, bound: [] }
+        return functionOf(node, env)
       }
       if (ts.isExportAssignment(node)) {
         return evaluate(node.expression, env)
@@ -462,9 +515,11 @@ export function createReader(
     let value = env.known.get(variable)
     if (!value) {
       // A name that leads back to itself stays unknown.
-      env.known.set(variable, UNKNOWN)
+      env.known.set(variable, PENDING)
       value = variable.initializer ? evaluate(variable.initializer, env) : UNKNOWN
       env.known.set(variable, value)
+    } else if (value === PENDING) {
+      cuts += 1
     }
     if (ts.isIdentifier(variable.name)) {
       return value
@@ -528,7 +583,7 @@ export function createReader(
         part =
           value.is === 'object'
             ? { ...value, props: new Map([...value.props].filter(([key]) => !taken.has(key))) }
-            : { is: 'unknown', holds: functionsIn(value) }
+            : unknownWith([value])
       } else if (ts.isArrayBindingPattern(name)) {
         part = member(value, String(index))
       } else {
@@ -547,7 +602,8 @@ export function createReader(
   /** One call of a function. Without `args`, nothing is known about what it gets. */
   function callOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Env {
     const all = args && [...fn.bound, ...args]
-    const key = JSON.stringify([idOf(fn.node), fn.env.id, isRepeated, all && all.map(keyOf), fn.bound.map(keyOf)])
+    const given = all ? all.map(keyOf).join() : 'any'
+    const key = `${idOf(fn.node)} ${fn.env.id} ${isRepeated} ${given} ${fn.bound.map(keyOf).join()}`
     let env = calls.get(key)
     if (env) {
       return env
@@ -568,14 +624,16 @@ export function createReader(
 
   function resultOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Value {
     if (running.filter((node) => node === fn.node).length >= MAX_SELF) {
+      cuts += 1
       return UNKNOWN
     }
     const env = callOf(fn, args, isRepeated)
     const known = results.get(env)
     if (known) {
+      cuts += known === PENDING ? 1 : 0
       return known
     }
-    results.set(env, UNKNOWN)
+    results.set(env, PENDING)
     running.push(fn.node)
     const { body } = fn.node
     let result: Value = UNKNOWN
@@ -656,14 +714,14 @@ export function createReader(
   function member(value: Value, name: string): Value {
     switch (value.is) {
       case 'object':
-        return value.props.get(name) ?? (value.isOpen ? { is: 'unknown', holds: functionsIn(value) } : UNDEFINED)
+        return value.props.get(name) ?? (value.isOpen ? unknownWith([value]) : UNDEFINED)
       case 'list':
         if (name === 'length') {
           return { is: 'plain', value: value.items.length }
         }
         return /^\d+$/.test(name) && !value.isUnordered
           ? (value.items[Number(name)] ?? UNDEFINED)
-          : { is: 'unknown', holds: functionsIn(value) }
+          : unknownWith([value])
       case 'either':
         return either(value.options.map((item) => member(item, name)))
       case 'plain':
@@ -716,13 +774,26 @@ export function createReader(
     )
   }
 
+  /**
+   * What an expression is. The same code is asked for on every page that shows it, so answers are kept, but not the ones
+   * that were cut short.
+   */
   function evaluate(expression: ts.Node, env: Env): Value {
+    const kept = env.values.get(expression)
+    if (kept) {
+      return kept
+    }
     if (depth >= MAX_DEPTH) {
+      cuts += 1
       return UNKNOWN
     }
+    const before = cuts
     depth += 1
     const value = read(unwrap(expression as ts.Expression), env)
     depth -= 1
+    if (cuts === before || depth === 0) {
+      env.values.set(expression, value)
+    }
     return value
   }
 
@@ -737,7 +808,7 @@ export function createReader(
       return lookUp(node.text, node, env)
     }
     if (isFunctionLiteral(node)) {
-      return { is: 'function', node, env, bound: [] }
+      return functionOf(node, env)
     }
     if (ts.isPropertyAccessExpression(node)) {
       return member(evaluate(node.expression, env), node.name.text)
@@ -746,7 +817,7 @@ export function createReader(
       const value = evaluate(node.expression, env)
       const key = evaluate(node.argumentExpression, env)
       const name = key.is === 'plain' && typeof key.value === 'number' ? String(key.value) : fixedText(key)
-      return name === null ? { is: 'unknown', holds: functionsIn(value) } : member(value, name)
+      return name === null ? unknownWith([value]) : member(value, name)
     }
     if (ts.isTemplateExpression(node)) {
       const pieces: Value[] = [{ is: 'text', parts: [node.head.text] }]
@@ -863,7 +934,7 @@ export function createReader(
       } else if (ts.isShorthandPropertyAssignment(property)) {
         props.set(name, placed(lookUp(name, property, env), property))
       } else {
-        props.set(name, ts.isMethodDeclaration(property) ? { is: 'function', node: property, env, bound: [] } : UNKNOWN)
+        props.set(name, ts.isMethodDeclaration(property) ? functionOf(property, env) : UNKNOWN)
       }
     }
     return { is: 'object', props, isOpen }
@@ -886,7 +957,7 @@ export function createReader(
       return false
     }
     for (const [name, item] of props) {
-      props.set(name, { is: 'unknown', holds: functionsIn(item) })
+      props.set(name, unknownWith([item]))
     }
     if (value.is === 'object') {
       value.props.forEach((item, name) => props.set(name, item))
@@ -909,7 +980,7 @@ export function createReader(
       const value = evaluate(element.expression, env)
       const added = entriesOf(value)
       if (!added) {
-        return { is: 'unknown', holds: [...items, value].flatMap((item) => functionsIn(item)) }
+        return unknownWith([...items, value])
       }
       items.push(...added)
       isUnordered ||= !isOrdered(value)
@@ -969,7 +1040,7 @@ export function createReader(
         return { is: 'package', name: 'router' }
       }
     }
-    return { is: 'unknown', holds: [callee, ...(args ?? [])].flatMap((value) => functionsIn(value)) }
+    return unknownWith([callee, ...(args ?? [])])
   }
 
   /**
@@ -1276,6 +1347,23 @@ function namesIn(name: ts.BindingName): string[] {
   return ts.isIdentifier(name)
     ? [name.text]
     : name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)))
+}
+
+/** Whether `findDeclarations` can find a name in a node. */
+function declares({ kind }: ts.Node): boolean {
+  switch (kind) {
+    case ts.SyntaxKind.SourceFile:
+    case ts.SyntaxKind.Block:
+    case ts.SyntaxKind.ModuleBlock:
+    case ts.SyntaxKind.CaseBlock:
+    case ts.SyntaxKind.CatchClause:
+    case ts.SyntaxKind.ForStatement:
+    case ts.SyntaxKind.ForOfStatement:
+    case ts.SyntaxKind.ForInStatement:
+      return true
+    default:
+      return false
+  }
 }
 
 /** The names that a file, a block or a loop declares itself. */

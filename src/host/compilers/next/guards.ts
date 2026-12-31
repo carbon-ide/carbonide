@@ -9,28 +9,37 @@ export type Guard = {
   reading: Reading
   /** Whether the visitors for whom it is not met are already sent to another page. */
   isSentAway: boolean
-  /** Set when it checks the address that is open in a way that cannot be read. */
-  unreadPath: ts.Node | null
+  /** Gives the condition when it checks the address that is open in a way that cannot be read. */
+  unreadPath: () => ts.Node | null
 }
 
 /** When a redirect runs: for everyone, for some visitors, or when the code does not show clearly for whom. */
 export type When = 'always' | 'unclear' | SignInState
 
 /** A condition that the code does not show. */
-export const UNCLEAR: Guard = { reading: null, isSentAway: false, unreadPath: null }
+export const UNCLEAR: Guard = { reading: null, isSentAway: false, unreadPath: () => null }
 
 /** Calls that end the code around them, so what follows is only for the others. */
 const ENDS = /^next\/navigation#(redirect|permanentRedirect|notFound|unauthorized|forbidden)$/
 
-export function whenOf(guards: readonly Guard[]): { when: When; unreadPath: ts.Node | null } {
-  // After some visitors are sent away, the code is for everyone who is left, unless that says who is signed in.
-  const left = guards.filter(({ reading, isSentAway }) => reading !== 'ready' && !(isSentAway && reading === null))
+// After some visitors are sent away, the code is for everyone who is left, unless that says who is signed in.
+const counts = ({ reading, isSentAway }: Guard): boolean => reading !== 'ready' && !(isSentAway && reading === null)
+
+export function whenOf(guards: readonly Guard[]): When {
+  const left = guards.filter(counts)
   const reading = left[0]?.reading ?? null
   const isClear = reading !== null && reading !== 'ready' && left.every((guard) => guard.reading === reading)
-  return {
-    when: left.length === 0 ? 'always' : isClear ? reading : 'unclear',
-    unreadPath: left.find(({ unreadPath }) => unreadPath)?.unreadPath ?? null
+  return left.length === 0 ? 'always' : isClear ? reading : 'unclear'
+}
+
+export function unreadPathOf(guards: readonly Guard[]): ts.Node | null {
+  for (const guard of guards.filter(counts)) {
+    const node = guard.unreadPath()
+    if (node) {
+      return node
+    }
   }
+  return null
 }
 
 /** When code runs that is reached in two ways. A clear way counts more than one that the code does not show. */
@@ -41,19 +50,46 @@ export function eitherWhen(left: When, right: When): When {
   return left === 'unclear' ? right : 'always'
 }
 
+type Readings = {
+  rule: ReturnType<typeof createSignInRule>
+  /** The guards of each condition. The same code is read again for every page that shows it. */
+  known: WeakMap<Env, Map<ts.Expression, { [key: string]: Guard[] }>>
+}
+
+const readings = new WeakMap<Reader, Readings>()
+
+function readingsOf(reader: Reader): Readings {
+  let found = readings.get(reader)
+  if (!found) {
+    found = { rule: createSignInRule(reader), known: new WeakMap() }
+    readings.set(reader, found)
+  }
+  return found
+}
+
 /**
  * Reads the conditions around code. `dataFunctions` are the ones such as `getServerSideProps`, which send visitors on with
  * what they give back.
  */
 export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>) {
-  const rule = createSignInRule(reader)
+  const { rule, known } = readingsOf(reader)
 
   /** What is known where a condition holds, or where it does not. */
   function guardsOf(condition: ts.Expression, holds: boolean, env: Env, isSentAway = false): Guard[] {
-    return rule.partsOf(condition, holds, env).map((part) => {
+    let byCondition = known.get(env)
+    if (!byCondition) {
+      byCondition = new Map()
+      known.set(env, byCondition)
+    }
+    const kept = byCondition.get(condition) ?? {}
+    byCondition.set(condition, kept)
+    const key = `${holds} ${isSentAway}`
+    return (kept[key] ??= rule.partsOf(condition, holds, env).map((part) => {
       const reading = rule.read(part.node, part.holds, part.env)
-      return { reading, isSentAway, unreadPath: reading === null && checksPath(part.node, part.env) ? part.node : null }
-    })
+      // Only a redirect asks for this, and most conditions have none behind them.
+      const unreadPath = (): ts.Node | null => (reading === null && checksPath(part.node, part.env) ? part.node : null)
+      return { reading, isSentAway, unreadPath }
+    }))
   }
 
   /** Whether a condition is about the address that is open, in `middleware` or `proxy`. */
