@@ -156,9 +156,28 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     const open = { from: `config:${config.file}`, label: '', ...sentOn({ file, line }) }
     const found: Destination = redirect.pattern ? match(redirect.destination, false) : { to: 'unreadable' }
     addLink(open, found, 'always')
-    // The first one that matches counts, so one that opens no page still stands before the others.
-    return redirect.pattern && redirect.isSure ? [{ pattern: redirect.pattern, found }] : []
+    return redirect.pattern ? [{ pattern: redirect.pattern, isSure: redirect.isSure, found }] : []
   })
+  /**
+   * Where the config sends visitors of an address, given as all that it can be. Null when it does not send all of them on.
+   * The first redirect that matches counts, so one that opens no page still stands before the others. One that is only for
+   * some visitors leaves the others to the next one.
+   */
+  const movedTo = (addresses: readonly string[]): Destination | null => {
+    const matching = moved.filter(({ pattern }) => addresses.some((address) => pattern.test(address)))
+    const taken = matching.slice(0, matching.findIndex(({ isSure }) => isSure) + 1)
+    const [first] = taken
+    if (!first) {
+      return null
+    }
+    const isSame = taken.every(
+      ({ pattern, found }) =>
+        addresses.every((address) => pattern.test(address)) &&
+        (found.to === 'page' ? first.found.to === 'page' && found.id === first.found.id : found.to === first.found.to)
+    )
+    // With no page behind any of them, it does not matter which one counts.
+    return isSame || taken.every(({ found }) => found.to === 'no-page') ? first.found : { to: 'unreadable' }
+  }
   const pages = structural.filter(({ kind }) => kind === 'route')
   const addressesByPage = new Map(
     pages.flatMap(({ id, label, file }) =>
@@ -166,9 +185,9 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     )
   )
   for (const [from, addresses] of addressesByPage) {
-    const redirect = moved.find(({ pattern }) => addresses.every((address) => pattern.test(address)))
-    if (redirect?.found.to === 'page') {
-      steps.push({ from, to: redirect.found.id, clicks: 0 })
+    const found = movedTo(addresses)
+    if (found?.to === 'page') {
+      steps.push({ from, to: found.id, clicks: 0 })
     }
   }
 
@@ -178,15 +197,11 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     if (found.to !== 'no-page' || (kind === 'a' && config.basePath !== '')) {
       return found
     }
-    const samples = samplesOf(found.address)
-    const redirect = moved.find(({ pattern }) => samples.some((address) => pattern.test(address)))
-    if (!redirect || redirect.found.to === 'no-page') {
+    const next = movedTo(samplesOf(found.address))
+    if (!next || next.to === 'no-page') {
       return found
     }
-    if (!samples.every((address) => redirect.pattern.test(address))) {
-      return { to: 'unreadable' }
-    }
-    return redirect.found.to === 'page' ? { ...redirect.found, hasQuery: false } : redirect.found
+    return next.to === 'page' ? { ...next, hasQuery: false } : next
   }
 
   const canOpen = filesThatOpen(sources, imports, OPENS)

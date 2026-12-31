@@ -529,6 +529,19 @@ describe('a redirect of the config', () => {
     expect(graph.linkGaps?.noPage.map(({ address }) => address)).toEqual(['/missing'])
   })
 
+  it.each([
+    ['another page', '/riders', ['0 /', '1 / > /old'], 1],
+    ['the same page', '/bikes', ['0 /', '1 / > /bikes', '1 / > /old'], 0]
+  ])('for some visitors to %s counts before one for everyone', (_name, first, distances, gaps) => {
+    const entries = ['/old', '/gone'].flatMap((source) => [
+      `{ source: "${source}", destination: "${first}", has: [{ type: "cookie", key: "a" }] }`,
+      `{ source: "${source}", destination: "/bikes" }`
+    ])
+    const graph = withRedirects(entries, { ...pages('bikes', 'riders', 'old'), 'app/page.tsx': linking('/old', '/gone') })
+    expect(distancesOf(graph)).toEqual(distances)
+    expect(unreadable(graph)).toHaveLength(gaps)
+  })
+
   it('counts before the ones after it, also when it opens no page', () => {
     const graph = withRedirects(
       ['{ source: "/old", destination: "/missing" }', '{ source: "/old", destination: "/bikes" }'],
