@@ -53,9 +53,12 @@ export type ParsedClass = {
 /** One imported name. `source` is its name in the other file, `default`, or `*` for the whole file. */
 export type ParsedImport = { name: string; from: string; source: string }
 
-/** One exported name, or `*` for every name of another file. */
+/**
+ * One exported name, or `*` for every name of another file. `local` is the name that it has in its own file, or
+ * `default` for a default export without one.
+ */
 export type ParsedExport = { name: string } & (
-  | { target: NameTarget | null }
+  | { target: NameTarget | null; local: string }
   | { from: string; source: string }
 )
 
@@ -108,7 +111,7 @@ function parseSource(path: string, source: string): ParsedFile {
   return parsed
 }
 
-function scriptKind(path: string): ts.ScriptKind | undefined {
+export function scriptKind(path: string): ts.ScriptKind | undefined {
   if (path.endsWith('.tsx')) {
     return ts.ScriptKind.TSX
   }
@@ -310,7 +313,7 @@ function collectExports(
   const found: ParsedExport[] = []
   const addNames = (name: ts.BindingName): void => {
     if (ts.isIdentifier(name)) {
-      found.push({ name: name.text, target: targetFor(name.text) })
+      found.push({ name: name.text, target: targetFor(name.text), local: name.text })
       return
     }
     for (const element of name.elements) {
@@ -332,7 +335,8 @@ function collectExports(
         const value = unwrap(statement.expression)
         const inner = ts.isIdentifier(value) ? value : wrappedBy(value, fileScope, true)
         const name = inner && ts.isIdentifier(inner) ? inner.text : 'default'
-        found.push({ name: 'default', target: targetFor(name) })
+        const local = ts.isIdentifier(value) ? value.text : 'default'
+        found.push({ name: 'default', target: targetFor(name), local })
       }
       continue
     }
@@ -351,7 +355,7 @@ function collectExports(
     ) {
       const name = statement.name?.text || 'default'
       const isDefault = modifiers.some(({ kind }) => kind === ts.SyntaxKind.DefaultKeyword)
-      found.push({ name: isDefault ? 'default' : name, target: targetFor(name) })
+      found.push({ name: isDefault ? 'default' : name, target: targetFor(name), local: name })
     }
   }
   return found
@@ -371,7 +375,7 @@ function exportClauseNames(
     .map(({ name, propertyName }) => {
       const source = (propertyName ?? name).text
       return from === null
-        ? { name: name.text, target: targetFor(source) }
+        ? { name: name.text, target: targetFor(source), local: source }
         : { name: name.text, from, source }
     })
 }
