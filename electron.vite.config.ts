@@ -1,4 +1,5 @@
-import { resolve } from 'node:path'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, relative, resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
@@ -28,14 +29,40 @@ function launchTokenPlugin(): Plugin {
   }
 }
 
+/** Lists the packages whose code went into this part of `out/`, for the license notices and the check of the downloads. */
+function bundledPackagesPlugin(part: string): Plugin {
+  return {
+    name: 'carbonide-bundled-packages',
+    apply: 'build',
+    writeBundle() {
+      const folders = new Set<string>()
+      for (const id of this.getModuleIds()) {
+        // With the outer folder for a package inside of another one. What stays outside of the bundle has no path here.
+        const folder = /^\0?(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id)?.[1]
+        if (folder) {
+          folders.add(relative(__dirname, folder).replaceAll('\\', '/'))
+        }
+      }
+      mkdirSync(BUNDLED_FOLDER, { recursive: true })
+      writeFileSync(join(BUNDLED_FOLDER, `${part}.json`), `${JSON.stringify([...folders].sort(), null, 2)}\n`)
+    }
+  }
+}
+
+const BUNDLED_FOLDER = resolve('out/bundled')
+
 export default defineConfig({
   main: {
     build: {
-      // The Cursor SDK finds its platform binaries next to its own files, so it cannot be bundled.
-      externalizeDeps: { include: ['@cursor/sdk'] }
-    }
+      // The downloads leave out the agents, so nothing of them may get into the bundle. The Cursor SDK also finds its
+      // platform binaries next to its own files.
+      externalizeDeps: { include: ['@anthropic-ai/claude-agent-sdk', '@cursor/sdk'] }
+    },
+    plugins: [bundledPackagesPlugin('main')]
   },
-  preload: {},
+  preload: {
+    plugins: [bundledPackagesPlugin('preload')]
+  },
   renderer: {
     build: {
       // The page allows no fonts from data URLs, which the smallest math fonts would become.
@@ -46,6 +73,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), launchTokenPlugin()]
+    plugins: [react(), launchTokenPlugin(), bundledPackagesPlugin('renderer')]
   }
 })
