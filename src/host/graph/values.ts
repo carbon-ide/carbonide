@@ -1,6 +1,7 @@
 import * as ts from 'typescript'
 import type { Linker } from './links'
 import { scriptKind } from './parse'
+import { createPattern, type Pattern } from './patterns'
 import { isFunctionLiteral, unwrap } from './uses'
 
 /** A piece of a text. Null stands for a part that is only known when the app runs. */
@@ -389,6 +390,12 @@ export function createReader(
   }
 
   function find(name: string, from: ts.Node, env: Env): Value {
+    const found = locate(name, from, env)
+    return 'is' in found ? found : declared(name, found.declaration, found.env)
+  }
+
+  /** The declaration of a name, or its value when a call gives it or the code does not show it. */
+  function locate(name: string, from: ts.Node, env: Env): Value | { declaration: Declaration; env: Env } {
     let current: Env | null = env
     for (let node = from.parent; node && current; node = node.parent) {
       if (ts.isFunctionLike(node)) {
@@ -411,10 +418,27 @@ export function createReader(
       }
       const declaration = declarationsOf(node).get(name)
       if (declaration) {
-        return declared(name, declaration, current)
+        return { declaration, env: current }
       }
     }
     return name === 'undefined' ? UNDEFINED : UNKNOWN
+  }
+
+  /**
+   * The code that gives a constant its value. `key` is what is taken out of it, as in `const { data } = …`, and null for
+   * the whole value.
+   */
+  function initializerOf(name: ts.Identifier, env: Env): { node: ts.Expression; env: Env; key: string | null } | null {
+    const found = locate(name.text, name, env)
+    if ('is' in found || typeof found.declaration === 'string' || !('variable' in found.declaration)) {
+      return null
+    }
+    const { variable } = found.declaration
+    if (!variable.initializer) {
+      return null
+    }
+    const key = ts.isIdentifier(variable.name) ? null : keyIn(variable.name, name.text)
+    return { node: variable.initializer, env: found.env, key }
   }
 
   function declared(name: string, declaration: Declaration, env: Env): Value {
@@ -753,6 +777,9 @@ export function createReader(
     if (ts.isAwaitExpression(node)) {
       return evaluate(node.expression, env)
     }
+    if (ts.isNewExpression(node)) {
+      return readUrl(node, env)
+    }
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
       return { is: 'jsx', node, env, isInside: false }
     }
@@ -945,6 +972,74 @@ export function createReader(
     return { is: 'unknown', holds: [callee, ...(args ?? [])].flatMap((value) => functionsIn(value)) }
   }
 
+  /** `new URL('/login', request.url)` in `middleware` or `proxy`. Every other address with a website stays unknown. */
+  function readUrl(node: ts.NewExpression, env: Env): Value {
+    const [first, second] = node.arguments ?? []
+    if (!first || !ts.isIdentifier(node.expression) || node.expression.text !== 'URL') {
+      return UNKNOWN
+    }
+    const address = evaluate(first, env)
+    if (isRequestAddress(address)) {
+      return address
+    }
+    const base = second ? evaluate(second, env) : UNKNOWN
+    return isRequestAddress(base) || isRequestOrigin(base) ? requestAddress(address) : UNKNOWN
+  }
+
+  /** The methods of texts and patterns that a check of an address uses. Null when the result is not known. */
+  function readTextMethod(
+    call: ts.CallExpression,
+    callee: ts.PropertyAccessExpression,
+    target: Value,
+    env: Env
+  ): Value | null {
+    const name = callee.name.text
+    const [first] = call.arguments
+    if (!first) {
+      return null
+    }
+    if (name === 'test') {
+      const text = fixedText(evaluate(first, env))
+      const pattern = text === null ? null : patternOf(callee.expression, env)
+      return pattern && text !== null ? { is: 'plain', value: pattern.test(text) } : null
+    }
+    const text = target.is === 'text' ? fixedText(target) : null
+    if (text === null) {
+      return null
+    }
+    if (name === 'match') {
+      const pattern = patternOf(first, env)
+      return pattern && (pattern.test(text) ? { is: 'object', props: new Map(), isOpen: true } : { is: 'plain', value: null })
+    }
+    const other = call.arguments.length === 1 ? fixedText(evaluate(first, env)) : null
+    if (other === null) {
+      return null
+    }
+    switch (name) {
+      case 'startsWith':
+        return { is: 'plain', value: text.startsWith(other) }
+      case 'endsWith':
+        return { is: 'plain', value: text.endsWith(other) }
+      case 'includes':
+        return { is: 'plain', value: text.includes(other) }
+      default:
+        return null
+    }
+  }
+
+  function patternOf(expression: ts.Expression, env: Env): Pattern | null {
+    let node = unwrap(expression)
+    if (ts.isIdentifier(node)) {
+      const found = initializerOf(node, env)
+      node = found?.key === null ? unwrap(found.node) : node
+    }
+    if (!ts.isRegularExpressionLiteral(node)) {
+      return null
+    }
+    const end = node.text.lastIndexOf('/')
+    return createPattern(node.text.slice(1, end), node.text.slice(end + 1))
+  }
+
   /** The methods of lists and functions that say more than an unknown call. */
   function readMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression, env: Env): Value | null {
     const name = callee.name.text
@@ -968,6 +1063,13 @@ export function createReader(
     if (target.is === 'function' && name === 'bind') {
       const args = argumentsOf(call, env)
       return args ? { ...target, bound: [...target.bound, ...args.slice(1)] } : { ...target, bound: [] }
+    }
+    if (name === 'clone' && isRequestAddress(target)) {
+      return target
+    }
+    const checked = readTextMethod(call, callee, target, env)
+    if (checked) {
+      return checked
     }
     const callback = first && evaluate(first, env)
     if (target.is === 'file' && name === 'then' && callback?.is === 'function') {
@@ -995,6 +1097,13 @@ export function createReader(
             isUnordered: isUnordered || !values.every(isOrdered)
           }
         : null
+    }
+    // Of several lists, only the running app knows which one it is.
+    if (name === 'includes' && callback && call.arguments.length === 1 && target.is === 'list') {
+      return anyOf(entries.map((entry) => isSame(entry, callback)))
+    }
+    if (name === 'some' && callback?.is === 'function' && target.is === 'list') {
+      return anyOf(calls.map((args) => truthOf(resultOf(callback, args))))
     }
     if (name === 'filter' && callback) {
       const truths =
@@ -1027,7 +1136,69 @@ export function createReader(
     return null
   }
 
-  return { idOf, keyOf, fileEnv, exported, evaluate, callOf, resultOf, entryArguments, argumentsOf, spread }
+  return {
+    idOf,
+    keyOf,
+    fileEnv,
+    exported,
+    evaluate,
+    initializerOf,
+    callOf,
+    resultOf,
+    entryArguments,
+    argumentsOf,
+    spread
+  }
+}
+
+const REQUEST_ORIGIN: Value = { is: 'package', name: 'request#origin' }
+
+/** An address on the website of the project, such as the one that a visitor opens. */
+function requestAddress(pathname: Value): ObjectValue {
+  const props = new Map([
+    ['pathname', pathname],
+    ['origin', REQUEST_ORIGIN]
+  ])
+  return { is: 'object', props, isOpen: true }
+}
+
+/** What `middleware` or `proxy` gets when a visitor opens a path. Null stands for a path that is not known. */
+export function requestFor(path: string | null): ObjectValue {
+  const address = requestAddress(path === null ? UNKNOWN : { is: 'text', parts: [path] })
+  const props = new Map<string, Value>([
+    ['nextUrl', address],
+    ['url', address]
+  ])
+  return { is: 'object', props, isOpen: true }
+}
+
+function isRequestOrigin(value: Value | undefined): boolean {
+  return value?.is === 'package' && value.name === 'request#origin'
+}
+
+export function isRequestAddress(value: Value): boolean {
+  return value.is === 'object' && isRequestOrigin(value.props.get('origin'))
+}
+
+/** Whether one of several conditions holds. */
+function anyOf(truths: ReadonlyArray<boolean | null>): Value {
+  const holds = truths.includes(true)
+  return holds || !truths.includes(null) ? { is: 'plain', value: holds } : UNKNOWN
+}
+
+/** The property that a name gets its value from, such as `data` for `session` in `{ data: session }`. */
+function keyIn(pattern: ts.BindingPattern, name: string): string {
+  for (const element of pattern.elements) {
+    if (ts.isOmittedExpression(element) || !namesIn(element.name).includes(name)) {
+      continue
+    }
+    if (!ts.isIdentifier(element.name)) {
+      return keyIn(element.name, name)
+    }
+    const key = element.propertyName ?? element.name
+    return ts.isObjectBindingPattern(pattern) && ts.isIdentifier(key) ? key.text : ''
+  }
+  return ''
 }
 
 /** Puts texts together. A piece with several options gives one text for each. */
@@ -1037,6 +1208,9 @@ function join(pieces: readonly Value[]): Value {
     const options = optionsOf(piece).map((value): TextPart[] => {
       if (value.is === 'text') {
         return value.parts
+      }
+      if (isRequestOrigin(value)) {
+        return ['']
       }
       return [value.is === 'plain' && typeof value.value === 'number' ? String(value.value) : null]
     })

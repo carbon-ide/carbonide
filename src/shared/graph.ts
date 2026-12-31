@@ -108,10 +108,16 @@ export const LABEL_SOURCES = ['code', 'row', 'saving', 'none'] as const
 
 export type LabelSource = (typeof LABEL_SOURCES)[number]
 
+export const SIGN_IN_STATES = ['signed-in', 'signed-out'] as const
+
+export type SignInState = (typeof SIGN_IN_STATES)[number]
+
 export type LinkCode = {
   kind: LinkKind
   /** Whether you are sent there without a click. */
   automatic: boolean
+  /** Who is sent there. Missing when the code has no condition, or one that is not clearly about signing in. */
+  condition?: SignInState
   labelFrom: LabelSource
   /** Where the address stands: in a list, where a component is given it, else at the link itself. */
   file: string
@@ -130,6 +136,38 @@ export type LinkGaps = {
   withoutLink: string[]
 }
 
+/** Pages that a layout above them, or `middleware` or `proxy`, sends visitors away from. */
+export type SignInArea = {
+  /** The route group or folder that the pages share, such as `(depot)`. Null when they share none. */
+  name: string | null
+  /** Whether the check clearly is about signing in. Otherwise it only may send you to the other page. */
+  signInNeeded: boolean
+  /** The page where visitors are sent. */
+  to: string
+  pages: string[]
+  checks: Array<{ file: string; line: number }>
+}
+
+export const MENU_NAMES = ['sidebar', 'menu in the layout'] as const
+
+export type MenuName = (typeof MENU_NAMES)[number]
+
+/** The links of one layout. It is a sidebar only when the code calls it that. */
+export type LayoutMenu = { layout: string; name: MenuName; pages: string[] }
+
+/**
+ * How far a page is from the start. A link of a layout counts as one click, and an automatic redirect as none. `path` goes
+ * from the start to the page, with both of them in it.
+ */
+export type PageDistance = { page: string; clicks: number; path: string[] }
+
+export type PageFlow = {
+  areas: SignInArea[]
+  menus: LayoutMenu[]
+  /** Pages that no path leads to are not in it. */
+  distances: PageDistance[]
+}
+
 /**
  * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
  * the matching capability id. */
@@ -146,6 +184,8 @@ export type Graph = {
   groups: GraphGroup[]
   /** What the links between the pages leave open. Data that was saved before links were read does not have it. */
   linkGaps?: LinkGaps
+  /** Missing in older data too. */
+  pageFlow?: PageFlow
 }
 
 export type GraphSnapshot = {
@@ -258,6 +298,7 @@ function isLinkCode(value: unknown): value is LinkCode {
   return (
     (LINK_KINDS as readonly string[]).includes(link.kind) &&
     typeof link.automatic === 'boolean' &&
+    (link.condition === undefined || (SIGN_IN_STATES as readonly string[]).includes(link.condition)) &&
     (LABEL_SOURCES as readonly string[]).includes(link.labelFrom) &&
     typeof link.file === 'string' &&
     link.file.length > 0 &&
@@ -280,8 +321,46 @@ function isLinkGaps(value: unknown): value is LinkGaps {
     gaps.unreadable.every(isOpenLink) &&
     Array.isArray(gaps.noPage) &&
     gaps.noPage.every((link) => isOpenLink(link) && typeof link.address === 'string') &&
-    Array.isArray(gaps.withoutLink) &&
-    gaps.withoutLink.every((id) => typeof id === 'string')
+    isTexts(gaps.withoutLink)
+  )
+}
+
+function isTexts(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isListOf<T>(value: unknown, test: (item: T) => boolean): boolean {
+  return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null && test(item as T))
+}
+
+function isPageFlow(value: unknown): value is PageFlow {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const flow = value as PageFlow
+  return (
+    isListOf<SignInArea>(
+      flow.areas,
+      (area) =>
+        (area.name === null || typeof area.name === 'string') &&
+        typeof area.signInNeeded === 'boolean' &&
+        typeof area.to === 'string' &&
+        isTexts(area.pages) &&
+        isListOf<SignInArea['checks'][number]>(
+          area.checks,
+          ({ file, line }) => typeof file === 'string' && isLine(line)
+        )
+    ) &&
+    isListOf<LayoutMenu>(
+      flow.menus,
+      ({ layout, name, pages }) =>
+        typeof layout === 'string' && (MENU_NAMES as readonly string[]).includes(name) && isTexts(pages)
+    ) &&
+    isListOf<PageDistance>(
+      flow.distances,
+      ({ page, clicks, path }) =>
+        typeof page === 'string' && Number.isInteger(clicks) && clicks >= 0 && isTexts(path) && path.at(-1) === page
+    )
   )
 }
 
@@ -311,7 +390,8 @@ export function isGraph(value: unknown): value is Graph {
     !graph.edges.every(isGraphEdge) ||
     !Array.isArray(graph.groups) ||
     !graph.groups.every(isGraphGroup) ||
-    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps))
+    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps)) ||
+    (graph.pageFlow !== undefined && !isPageFlow(graph.pageFlow))
   ) {
     return false
   }
