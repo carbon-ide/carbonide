@@ -471,7 +471,7 @@ export function createReader(
   /** One call of a function. Without `args`, nothing is known about what it gets. */
   function callOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Env {
     const all = args && [...fn.bound, ...args]
-    const key = [idOf(fn.node), fn.env.id, isRepeated, all ? all.map(keyOf).join() : '?', fn.bound.map(keyOf).join()].join()
+    const key = JSON.stringify([idOf(fn.node), fn.env.id, isRepeated, all && all.map(keyOf), fn.bound.map(keyOf)])
     let env = calls.get(key)
     if (env) {
       return env

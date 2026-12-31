@@ -149,6 +149,15 @@ describe('the addresses', () => {
     expect(linksOfPage([`<Link href=${href}>Go</Link>`], files, top)).toEqual([`/ -> ${to} "Go"`])
   })
 
+  it('are kept apart for calls with other bound arguments', () => {
+    const top = ['function pick(...all) { return all.length === 5 ? "/bikes" : "/login" }']
+    const jsx = [
+      '<Link href={pick.bind(null, 1)(1, 1, 1, 1)}>Five</Link>',
+      '<Link href={pick.bind(null, 1, 1)(1, 1)}>Four</Link>'
+    ]
+    expect(linksOfPage(jsx, {}, top)).toEqual(['/ -> /bikes "Five"', '/ -> /login "Four"'])
+  })
+
   it('can be two, when a condition chooses', () => {
     expect(linksOfPage(['<Link href={id ? "/bikes" : "/login"}>Go</Link>'])).toEqual([
       '/ -> /bikes "Go"',
