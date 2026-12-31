@@ -242,8 +242,25 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
-| `npm test` | Run unit tests |
+| `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
+| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes |
 | `npm run preview` | Launch the production build |
+
+### Progress of the map
+
+The terminal that started the app shows each step of opening a project with its time, and how far a step is when it takes longer than a second:
+
+```
+[map] Opening shop
+[map] Listed the files: 1,942 files in 0.1 s
+[map] Parsing the code: 900 of 1,549 files (1.0 s)
+[map] Parsed the code: 1,549 files in 1.6 s
+[map] Followed the links: 412 pages and layouts in 1.9 s
+[map] Ready: shop in 4.8 s, 5,120 nodes and 9,102 connections, 640 MB of memory
+[map] Shown in the window 0.4 s later
+```
+
+After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 
 ## Project layout
 

@@ -61,7 +61,8 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     graph: {
       get: async () => ({ root: ROOT, generation: 1, hostId: 'host-a', graph: smallGraph(), unreadable: [] }),
       onUpdated: none,
-      onFailed: none
+      onFailed: none,
+      drawn: () => undefined
     },
     briefs: { get: async () => null, onUpdated: none },
     skills: { check: async () => null, add: vi.fn(), remove: vi.fn(), notNow: vi.fn() },

@@ -65,6 +65,7 @@ import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import type { McpStore } from './mcp-servers'
 import { recentProjects, type NewFolderResult, type NewProjects } from './new-projects'
+import { sendToPage } from './page'
 import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
@@ -303,7 +304,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.startClone, (_event, address: unknown, path: unknown) => {
     const report = (progress: CloneProgress): void =>
-      context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
+      sendToPage(context.getWindow(), IPC_CHANNELS.startCloneProgress, progress)
     return openCreated(async () => {
       const made = await newProjects.clone(address, path, report)
       if (made.ok) {
@@ -982,7 +983,7 @@ export function registerIpc(context: IpcContext): void {
 
 export function broadcastToWindows(channel: string, payload: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(channel, payload)
+    sendToPage(window, channel, payload)
   }
 }
 

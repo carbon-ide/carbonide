@@ -36,7 +36,8 @@ function stubApi(): void {
     graph: {
       get: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
-      onFailed: vi.fn().mockReturnValue(() => undefined)
+      onFailed: vi.fn().mockReturnValue(() => undefined),
+      drawn: vi.fn()
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),

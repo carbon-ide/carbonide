@@ -373,7 +373,8 @@ describe('start screen IPC', () => {
   it('says that a clone is complete before its project opens', async () => {
     const { dir, context, openProject, call } = setup()
     const send = vi.fn()
-    context.getWindow = () => ({ webContents: { send } }) as unknown as ReturnType<IpcContext['getWindow']>
+    const webContents = { send, isDestroyed: () => false, isCrashed: () => false, mainFrame: { isDestroyed: () => false } }
+    context.getWindow = () => ({ isDestroyed: () => false, webContents }) as unknown as ReturnType<IpcContext['getWindow']>
     const path = join(dir, 'projects', 'shop')
     const clone = vi.spyOn(context.newProjects, 'clone').mockResolvedValueOnce({ ok: false, canceled: true })
     expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: false, canceled: true })

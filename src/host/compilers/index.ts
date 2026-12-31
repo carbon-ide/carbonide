@@ -1,4 +1,5 @@
 import { DETECT_CODE, type DetectResult, type GraphCompiler, type LoadResult } from './types'
+import type { LoadReport } from '../load-log'
 import { nextCompiler } from './next/compiler'
 
 export type { DetectResult, GraphCompiler, LoadResult }
@@ -29,7 +30,8 @@ export async function detectProject(
 
 export async function loadCompiledProject(
   root: string,
-  compilers: readonly GraphCompiler[] = COMPILERS
+  compilers: readonly GraphCompiler[] = COMPILERS,
+  report?: LoadReport
 ): Promise<LoadResult> {
   let lastFailure: Extract<DetectResult, { ok: false }> | null = null
   for (const compiler of compilers) {
@@ -38,7 +40,7 @@ export async function loadCompiledProject(
       lastFailure = detected
       continue
     }
-    return compiler.load(root)
+    return compiler.load(root, report)
   }
   const failure =
     lastFailure ??

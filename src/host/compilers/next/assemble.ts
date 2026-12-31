@@ -6,6 +6,7 @@ import { createLinker } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
+import type { LoadReport } from '../../load-log'
 import { applyNextGroups } from './groups'
 import { readPageLinks } from './pageLinks'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
@@ -21,12 +22,19 @@ export function assemble(
   files: string[],
   sources: Array<[string, string]>,
   tsconfig: string,
-  texts: Array<[string, string]> = sources
+  texts: Array<[string, string]> = sources,
+  report: LoadReport = () => undefined
 ): Graph {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
   const textByPath = new Map(texts)
-  const parsed = sources.map(([path, source]) => parseFile(path, source))
+  const parsed = sources.map(([path, source], index) => {
+    if (index > 0) {
+      report('parse', index, sources.length)
+    }
+    return parseFile(path, source)
+  })
+  report('parse', sources.length, sources.length)
   const parsedByPath = new Map(parsed.map((file) => [file.path, file]))
 
   const graph: Graph = { nodes: [], edges: [], groups: [] }
@@ -289,6 +297,7 @@ export function assemble(
     }
   }
   useEdges.forEach(pushEdge)
+  report('connect', functions.length, functions.length)
 
   const { edges: pageLinks, gaps, flow } = readPageLinks({
     structural,
@@ -296,13 +305,16 @@ export function assemble(
     sources: new Map(sources),
     linker,
     resolveFile: (from, spec) => resolveImport(from, spec, aliases, known),
-    imports: resolvedImports
+    imports: resolvedImports,
+    report
   })
   graph.edges.push(...pageLinks)
   graph.linkGaps = gaps
   graph.pageFlow = flow
 
-  return applyNextGroups(graph)
+  const grouped = applyNextGroups(graph)
+  report('finish', grouped.nodes.length, grouped.nodes.length)
+  return grouped
 }
 
 function moduleNode(file: ParsedFile): GraphNode {
