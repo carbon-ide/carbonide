@@ -65,7 +65,7 @@ Signing in happens with the vendor, in your browser. Carbonide does not read the
 | Agent | How to connect it |
 | --- | --- |
 | [Claude](docs/guide.md#claude) | Add it and sign in, or set `ANTHROPIC_API_KEY` |
-| [Codex](docs/guide.md#codex) | Add it and sign in. For now it can only be added on Linux x64. Elsewhere, install Codex yourself and run `codex login` |
+| [Codex](docs/guide.md#codex) | Add it and sign in |
 | [Cursor](docs/guide.md#cursor) | Add it and sign in, or set `CURSOR_API_KEY`. Not available for Windows on Arm |
 
 ## Development

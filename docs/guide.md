@@ -221,7 +221,7 @@ Carbonide downloads no software of Anthropic, OpenAI or Cursor until you ask for
 - **Checks.** Carbonide only downloads the exact versions it was tested with, from the fixed list in `src/host/agent-packages.json`, and compares every file with its hash before it unpacks it. It never runs an install script. A page, a project or an agent cannot name a package or an address. A download that fails, is canceled or does not match is deleted and never used.
 - **Settings.** **Agents** lists each agent with its version, and can repair or remove it. Removing deletes the files, but not your login, which the vendor keeps.
 - **Updates.** The files are in the `agents` folder of Carbonide's app data, so they stay when Carbonide is updated. When a new Carbonide needs other versions, the agent shows **Update**, and cannot be used until you choose it. Nothing is updated in the background.
-- **Systems.** Claude can be added on macOS, Windows and Linux, on x64 and Arm. Cursor can be added on the same systems except Windows on Arm. The list has Codex only for Linux x64 so far. Everywhere else, install Codex yourself, and Carbonide uses the `codex` on your `PATH`.
+- **Systems.** Claude can be added on macOS, Windows and Linux, on x64 and Arm. So can Codex. Cursor can be added on the same systems except Windows on Arm, for which it has no package.
 - **From the code.** `npm run dev` and `npm run launch` use the SDKs in `node_modules`, unless you added the agent in the app.
 
 `src/main/agents.ts` downloads and checks the files, `src/main/untar.ts` unpacks them, `src/host/agent-folder.ts` finds them for the adapters, and `src/renderer/src/Agents.tsx` has the dialog and the settings.
