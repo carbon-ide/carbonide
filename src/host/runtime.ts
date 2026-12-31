@@ -22,6 +22,7 @@ import {
 } from '../shared/skills'
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
 import type { ChatSetup } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
 import { endAgentProcesses } from './adapters/agent-process'
@@ -39,6 +40,7 @@ import {
   type GraphCompiler,
   type LoadResult
 } from './compilers'
+import type { PagePartsSource } from './compilers/types'
 import {
   createBriefIndex,
   type BriefIndex,
@@ -113,6 +115,8 @@ const GIT_FOLDER_RETRY_MS = 10000
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
+/** `read` ends when all pages are read, or when a newer graph or a closed project ended the work. */
+type PublishedParts = { source: PagePartsSource; read: Promise<void> }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -179,6 +183,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let sourceHashes: SourceHashes | null = null
   /** Holds source text of the published graph until its hashes are ready. */
   let pendingHashes: PendingHashes | null = null
+  /** The parts of the pages of the published graph. */
+  let publishedParts: PublishedParts | null = null
   let briefIndex: BriefIndex | null = null
   let generation = 0
   let loadSeq = 0
@@ -362,6 +368,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     graphSnapshot = null
     sourceHashes = null
     pendingHashes = null
+    publishedParts = null
   }
 
   /** Hashes of the published graph. A call before the background work is done finishes it at once. */
@@ -387,6 +394,47 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
       }
     })
+  }
+
+  /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
+  function readPartsInBackground(source: PagePartsSource): Promise<void> {
+    return new Promise((resolve) => {
+      function takeTurn(): void {
+        const turnEnd = performance.now() + HASH_TURN_MS
+        // A newer graph or a closed project ends this work.
+        while (publishedParts?.source === source) {
+          try {
+            if (!source.readNext()) {
+              break
+            }
+          } catch {
+            // The map works without the parts, so the graph stays.
+            publishedParts = null
+            break
+          }
+          if (performance.now() >= turnEnd) {
+            setImmediate(takeTurn)
+            return
+          }
+        }
+        resolve()
+      }
+      setImmediate(takeTurn)
+    })
+  }
+
+  /** Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. */
+  async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
+    let current = publishedParts
+    while (current) {
+      await current.read
+      if (publishedParts === current && graphSnapshot) {
+        const parts = current.source.of(page)
+        return parts && { root: graphSnapshot.root, generation: graphSnapshot.generation, hostId, parts }
+      }
+      current = publishedParts
+    }
+    return null
   }
 
   function openBriefs(root: string): BriefIndex {
@@ -493,6 +541,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     sourceHashes = null
     pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
+    publishedParts = loaded.parts ? { source: loaded.parts, read: readPartsInBackground(loaded.parts) } : null
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
@@ -758,6 +807,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'graph.get') {
       send({ id: request.id, type: 'graph.state', snapshot: graphSnapshot })
+      return
+    }
+
+    if (request.type === 'graph.parts') {
+      send({ id: request.id, type: 'graph.parts', answer: await pagePartsOf(request.page) })
       return
     }
 
@@ -1348,6 +1402,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     if (request.type === 'search.find') {
       return isSearchRequest(request)
+    }
+    if (request.type === 'graph.parts') {
+      return typeof request.page === 'string'
     }
     if (
       request.type === 'agent-run.stop' ||

@@ -344,6 +344,17 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
+  ipcMain.handle(IPC_CHANNELS.graphParts, async (_event, page: unknown) => {
+    if (typeof page !== 'string') {
+      return null
+    }
+    try {
+      return await context.host.getPageParts(page)
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.briefsGet, async () => {
     try {
       return await context.host.getBriefs()

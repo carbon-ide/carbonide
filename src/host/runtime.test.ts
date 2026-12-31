@@ -58,6 +58,22 @@ function writeNextApp(label: string): string {
   return root
 }
 
+/** Two pages that show the same component. */
+function writeAppWithParts(): string {
+  const root = writeNextApp('parts')
+  mkdirSync(join(root, 'app/late'))
+  writeFileSync(join(root, 'app/bike-list.tsx'), 'export function BikeList() { return <ul /> }\n')
+  writeFileSync(
+    join(root, 'app/page.tsx'),
+    `import { BikeList } from './bike-list'\nexport default function Home() { return <BikeList /> }\n`
+  )
+  writeFileSync(
+    join(root, 'app/late/page.tsx'),
+    `import { BikeList } from '../bike-list'\nexport default function Late() { return <BikeList /> }\n`
+  )
+  return root
+}
+
 const LARGE_APP_PARTS = 20
 const LARGE_FILE_PADDING = 500_000
 /** Half of the app's source text. A host that has let go of the text grows by less. */
@@ -961,6 +977,79 @@ describe('host graph loads', () => {
 
     expect(hashed).toEqual([oldFiles, PART_WAY_FILES])
     expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
+  })
+
+  it('sends the parts of one page when they are asked for, and none with the graph', async () => {
+    const root = writeAppWithParts()
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const partsOf = async (page: string): Promise<HostResponse | undefined> => {
+      await host.handleRequest({ id: page, type: 'graph.parts', page })
+      return recorder.responses.at(-1)
+    }
+
+    expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(await partsOf('route:/')).toMatchObject({
+      id: 'route:/',
+      answer: {
+        root,
+        generation: 1,
+        hostId: recorder.snapshots[0]?.hostId,
+        parts: { page: 'route:/', isRead: true, parts: [{ name: 'BikeList', group: 'shows', alsoOn: ['route:/late'] }] }
+      }
+    })
+    expect(await partsOf('route:/nowhere')).toEqual({ id: 'route:/nowhere', type: 'graph.parts', answer: null })
+    const sent = ['generation', 'graph', 'hostId', 'root', 'unreadable']
+    expect(Object.keys(recorder.snapshots[0] ?? {}).sort()).toEqual(sent)
+
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
+  })
+
+  it('answers with the parts of the newer graph when a save comes while the pages are read', async () => {
+    const root = writeAppWithParts()
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        const loaded = await loadCompiledProject(path)
+        // The first load never gets to the end of its pages.
+        return loads === 1 ? { ...loaded, parts: { readNext: () => true, of: () => null } } : loaded
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.responses.at(-1)?.id === 'parts')
+    expect(recorder.responses.at(-1)).toMatchObject({ answer: { generation: 2, parts: { isRead: true } } })
+  })
+
+  it('keeps the graph and answers null when the pages cannot be read', async () => {
+    const root = writeAppWithParts()
+    const readNext = (): boolean => {
+      throw new Error('This page cannot be read.')
+    }
+    const host = createHostRuntime({
+      load: async (path) => ({ ...(await loadCompiledProject(path)), parts: { readNext, of: () => null } }),
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'parts', type: 'graph.parts', answer: null })
+    await host.handleRequest({ id: 'graph', type: 'graph.get' })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'graph', snapshot: { root } })
   })
 
   it('returns every hash when they are requested part-way', async () => {

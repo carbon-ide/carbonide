@@ -1,6 +1,6 @@
 import { APP_NAME } from './shell'
 import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
-import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
+import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions, PagePartsAnswer } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
@@ -139,6 +139,7 @@ export const IPC_CHANNELS = {
   projectGet: 'carbonide:project:get',
   projectChanged: 'carbonide:project:changed',
   graphGet: 'carbonide:graph:get',
+  graphParts: 'carbonide:graph:parts',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
   briefsGet: 'carbonide:briefs:get',
@@ -429,6 +430,8 @@ export type CarbonideApi = {
   start: StartApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
+    /** The parts of one page, by its id in the graph. Null when the open project has no such page. */
+    parts: (page: string) => Promise<PagePartsAnswer | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
   }
@@ -499,6 +502,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'graph.parts'; page: string }
   | { id: string; type: 'briefs.get' }
   | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string; revision: number; hostId: string }
   | ({ id: string } & SkillsHostRequest)
@@ -567,6 +571,7 @@ export type HostResponse =
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'graph.parts'; answer: PagePartsAnswer | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'briefs.confirmed'; result: BriefConfirmResult }
   | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }

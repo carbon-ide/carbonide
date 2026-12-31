@@ -41,6 +41,7 @@ import {
 import { isVendorProvider } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatRewindRequest, ChatRewindResult, FolderListing } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import {
   HOST_TAG,
@@ -122,6 +123,8 @@ export type HostRuntime = {
   onNotice: (listener: (text: string) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
+  /** The parts of one page of the open project. Null when it has no such page. */
+  getPageParts: (page: string) => Promise<PagePartsAnswer | null>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
@@ -732,7 +735,7 @@ export function createHostRuntime(options: {
   }
 
   function timeoutFor(type: HostRequest['type']): number | null {
-    if (type === 'project.open' || type === 'graph.get') {
+    if (type === 'project.open' || type === 'graph.get' || type === 'graph.parts') {
       return GRAPH_TIMEOUT_MS
     }
     if (
@@ -1119,6 +1122,10 @@ export function createHostRuntime(options: {
     getGraph: async () => {
       const response = await request({ id: randomUUID(), type: 'graph.get' })
       return response.type === 'graph.state' ? response.snapshot : null
+    },
+    getPageParts: async (page) => {
+      const response = await request({ id: randomUUID(), type: 'graph.parts', page })
+      return response.type === 'graph.parts' ? response.answer : null
     },
     onGraphUpdated: (listener) => {
       graphUpdatedListeners.add(listener)

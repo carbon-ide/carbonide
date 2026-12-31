@@ -60,6 +60,7 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     start: stubStartApi(),
     graph: {
       get: async () => ({ root: ROOT, generation: 1, hostId: 'host-a', graph: smallGraph(), unreadable: [] }),
+      parts: async () => null,
       onUpdated: none,
       onFailed: none
     },

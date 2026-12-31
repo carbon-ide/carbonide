@@ -73,6 +73,7 @@ export function createCarbonideApi(): CarbonideApi {
     },
     graph: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
+      parts: (page) => ipcRenderer.invoke(IPC_CHANNELS.graphParts, page),
       onUpdated: (listener) => subscribe<GraphSnapshot>(IPC_CHANNELS.graphUpdated, listener),
       onFailed: (listener) => subscribe<GraphFailedEvent>(IPC_CHANNELS.graphFailed, listener)
     },
