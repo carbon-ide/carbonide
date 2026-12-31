@@ -76,7 +76,7 @@ export function createMatcher(
     if (segments.some((segment) => segment.some((part, index) => part === null && segment[index + 1] === null))) {
       return UNREADABLE
     }
-    if (segments.every((segment) => !segment.includes(null)) && publicFiles.has(address)) {
+    if (segments.every((segment) => !segment.includes(null)) && publicFiles.has(`/${segments.flat().join('/')}`)) {
       return ELSEWHERE
     }
     const found = best(targets.filter((target) => fits(segments, target.segments, false)))

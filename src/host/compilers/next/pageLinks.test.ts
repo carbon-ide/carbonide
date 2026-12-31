@@ -307,6 +307,15 @@ describe('the page of an address', () => {
     expect(linksOf(unknown)).toEqual(['/ -> /bikes "Link"', '/ -> /login "Without"'])
   })
 
+  it('is not needed for a public file behind the basePath', () => {
+    const jsx = ['<a href="/depot/files/manual">With</a>', '<Link href="/files/manual">Link</Link>', '<a href="/files/manual">Without</a>']
+    const graph = graphOfPage(jsx, { 'public/files/manual': [], 'next.config.ts': ["export default { basePath: '/depot' }"] })
+    expect(linksOf(graph)).toEqual([])
+    // The last one is not found when the app runs.
+    expect(noPage(graph)).toEqual(['/ /files/manual'])
+    expect(graph.linkGaps?.noPage.map(({ label }) => label)).toEqual(['Without'])
+  })
+
   it('can be in a pages folder', () => {
     const graph = graphOf({
       'pages/index.tsx': [
