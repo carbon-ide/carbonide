@@ -249,6 +249,21 @@ describe('the addresses', () => {
     expect(linksOfPage(jsx, {}, top)).toEqual(['/ -> /login "Go"', '/ -> /bikes "Go"'])
   })
 
+  it.each([
+    ['a list', 'const links = [["/login", "Login"], ["/bikes", "Bikes"]]', 'links.sort()', 'links'],
+    ['a list in an object', 'const nav = { main: [["/login", "Login"], ["/bikes", "Bikes"]] }', 'nav.main.reverse()', 'nav.main']
+  ])('are known in the pairs of %s that gets another order', (_name, list, move, links) => {
+    const jsx = [`{${links}.map(([href, label]) => <Link href={href}>{label}</Link>)}`]
+    expect(linksOfPage(jsx, {}, [list, move])).toEqual(['/ -> /login "Login"', '/ -> /bikes "Bikes"'])
+  })
+
+  it('are unreadable when the pairs of a list get another order', () => {
+    const top = ['const links = [["/login", "/bikes"]]', 'links[0].reverse()']
+    const graph = graphOfPage(['{links.map(([href]) => <Link href={href}>Go</Link>)}'], {}, top)
+    expect(linksOf(graph)).toEqual([])
+    expect(unreadable(graph)).toHaveLength(1)
+  })
+
   it('are kept apart for calls with other bound arguments', () => {
     const top = ['function pick(...all) { return all.length === 5 ? "/bikes" : "/login" }']
     const jsx = [

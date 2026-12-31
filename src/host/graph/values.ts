@@ -66,8 +66,11 @@ type Writes = {
   assigned: Set<string>
   /** Lists and objects that are changed in place. */
   changed: Set<string>
-  /** Lists that get another order in place, and objects with such a list. */
-  moved: Set<string>
+  /**
+   * Names with a list that gets another order in place, by how deep the list is in them: 0 for `links.sort()` and 1 for
+   * `nav.main.sort()`.
+   */
+  moved: Map<number, Set<string>>
 }
 
 export type Reader = ReturnType<typeof createReader>
@@ -180,15 +183,22 @@ export function given(value: Value, node?: ts.Node): Value {
   }
 }
 
-/** The same value when its lists, also the inner ones, can have another order. */
-function withoutOrder(value: Value): Value {
+/**
+ * The same value when its lists at one depth can have another order. Depth 0 is the value itself, and 1 is what stands in
+ * its entries or properties. The lists at other depths keep their order.
+ */
+function withoutOrder(value: Value, depth: number): Value {
   switch (value.is) {
     case 'list':
-      return { is: 'list', items: value.items.map(withoutOrder), isUnordered: value.isUnordered || value.items.length > 1 }
+      return depth === 0
+        ? { ...value, isUnordered: value.isUnordered || value.items.length > 1 }
+        : { ...value, items: value.items.map((item) => withoutOrder(item, depth - 1)) }
     case 'object':
-      return { ...value, props: new Map([...value.props].map(([name, item]) => [name, withoutOrder(item)])) }
+      return depth === 0
+        ? value
+        : { ...value, props: new Map([...value.props].map(([name, item]) => [name, withoutOrder(item, depth - 1)])) }
     case 'either':
-      return { is: 'either', options: value.options.map(withoutOrder) }
+      return { is: 'either', options: value.options.map((item) => withoutOrder(item, depth)) }
     default:
       return value
   }
@@ -375,7 +385,7 @@ export function createReader(
     if ((value.is === 'list' || value.is === 'object') && changed.has(name)) {
       return UNKNOWN
     }
-    return moved.has(name) ? withoutOrder(value) : value
+    return [...moved].reduce((left, [depth, names]) => (names.has(name) ? withoutOrder(left, depth) : left), value)
   }
 
   function find(name: string, from: ts.Node, env: Env): Value {
@@ -1134,13 +1144,13 @@ function findDeclarations(node: ts.Node): Map<string, Declaration> {
 function findWrites(source: ts.SourceFile): Writes {
   const assigned = new Set<string>()
   const changed = new Set<string>()
-  const moved = new Set<string>()
+  const moved: Writes['moved'] = new Map()
   const write = (target: ts.Node): void => {
     const inner = unwrap(target as ts.Expression)
     if (ts.isIdentifier(inner)) {
       assigned.add(inner.text)
     } else if (ts.isPropertyAccessExpression(inner) || ts.isElementAccessExpression(inner)) {
-      change(inner.expression, changed)
+      change(inner.expression)
     } else if (ts.isArrayLiteralExpression(inner)) {
       inner.elements.forEach((element) => write(ts.isSpreadElement(element) ? element.expression : element))
     } else if (ts.isObjectLiteralExpression(inner)) {
@@ -1157,13 +1167,26 @@ function findWrites(source: ts.SourceFile): Writes {
       write(inner.left)
     }
   }
-  const change = (target: ts.Expression, names: Set<string>): void => {
+  /** The name that an expression such as `nav.main` starts with, and how many steps follow it. */
+  const rootOf = (target: ts.Expression): { name: string | null; depth: number } => {
     let root = unwrap(target)
+    let depth = 0
     while (ts.isPropertyAccessExpression(root) || ts.isElementAccessExpression(root)) {
       root = unwrap(root.expression)
+      depth += 1
     }
-    if (ts.isIdentifier(root)) {
-      names.add(root.text)
+    return { name: ts.isIdentifier(root) ? root.text : null, depth }
+  }
+  const change = (target: ts.Expression): void => {
+    const { name } = rootOf(target)
+    if (name !== null) {
+      changed.add(name)
+    }
+  }
+  const move = (target: ts.Expression): void => {
+    const { name, depth } = rootOf(target)
+    if (name !== null) {
+      moved.set(depth, (moved.get(depth) ?? new Set()).add(name))
     }
   }
   /** Names that stand for the same list or object as another name, as in `const alias = target`. */
@@ -1193,11 +1216,11 @@ function findWrites(source: ts.SourceFile): Writes {
       const { expression, name } = node.expression
       const [first] = node.arguments
       if (CHANGES_LIST.has(name.text)) {
-        change(expression, changed)
+        change(expression)
       } else if (MOVES_ENTRIES.has(name.text)) {
-        change(expression, moved)
+        move(expression)
       } else if (name.text === 'assign' && ts.isIdentifier(expression) && expression.text === 'Object' && first) {
-        change(first, changed)
+        change(first)
       }
     }
     ts.forEachChild(node, (child) => {
@@ -1205,7 +1228,7 @@ function findWrites(source: ts.SourceFile): Writes {
     })
   }
   // What is written through an alias also changes its target, which can be an alias itself.
-  for (const names of [changed, moved]) {
+  for (const names of [changed, ...moved.values()]) {
     let size: number
     do {
       size = names.size
