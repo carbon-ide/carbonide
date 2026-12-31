@@ -243,7 +243,7 @@ export function snippet(sourceFile: ts.SourceFile, node: ts.Node): string {
  */
 export function readUses(
   tops: readonly Entry[],
-  rest: readonly ts.Statement[],
+  rest: readonly ts.Node[],
   fileScope: Scope
 ): Entry[] {
   const entries: Entry[] = []
@@ -432,14 +432,22 @@ export function readUses(
         return
       }
       case ts.SyntaxKind.BinaryExpression: {
-        const { left, operatorToken } = node as ts.BinaryExpression
-        if (
-          operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-          operatorToken.kind <= ts.SyntaxKind.LastAssignment
-        ) {
-          readWrite(unwrap(left))
+        // A long chain such as `a + b + …` is nested on its left side, too deep to visit one inside the other.
+        const rights: ts.Expression[] = []
+        let current = node
+        while (ts.isBinaryExpression(current)) {
+          const { left, operatorToken, right } = current
+          if (
+            operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+            operatorToken.kind <= ts.SyntaxKind.LastAssignment
+          ) {
+            readWrite(unwrap(left))
+          }
+          rights.push(right)
+          current = left
         }
-        ts.forEachChild(node, visit)
+        visit(current)
+        rights.reverse().forEach(visit)
         return
       }
       case ts.SyntaxKind.TaggedTemplateExpression: {
@@ -486,11 +494,14 @@ export function readUses(
       case ts.SyntaxKind.ClassExpression:
       case ts.SyntaxKind.CatchClause:
       case ts.SyntaxKind.Block:
+      case ts.SyntaxKind.ModuleBlock:
       case ts.SyntaxKind.CaseBlock:
       case ts.SyntaxKind.ForStatement:
       case ts.SyntaxKind.ForInStatement:
       case ts.SyntaxKind.ForOfStatement: {
-        const inner = newScope(scope, false)
+        // A `var` stays inside a namespace and inside the static block of a class.
+        const isFunction = ts.isModuleBlock(node) || ts.isClassStaticBlockDeclaration(node.parent)
+        const inner = newScope(scope, isFunction)
         if (ts.isClassExpression(node) && node.name) {
           declare(inner, node.name.text, 'other')
         } else if (ts.isCatchClause(node) && node.variableDeclaration) {
@@ -515,9 +526,9 @@ export function readUses(
     visit(top.body)
   }
   const count = entries.length
-  for (const statement of rest) {
-    owner = newEntry('', statement, statement, null)
-    visit(statement)
+  for (const node of rest) {
+    owner = newEntry('', node, node, null)
+    visit(node)
   }
   // Code outside of the functions has no entries.
   entries.length = count

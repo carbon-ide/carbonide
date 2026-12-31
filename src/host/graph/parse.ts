@@ -161,7 +161,8 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
   }
   const classes: Array<{ name: string; node: ts.ClassDeclaration }> = []
   const entries: Entry[] = []
-  const rest: ts.Statement[] = []
+  /** The code outside of the entries. */
+  const rest: ts.Node[] = []
   /** Something without a name of its own is declared as `default`, which no other name can be. */
   const addEntry = (entry: Entry, name = entry.name): void => {
     entries.push(entry)
@@ -187,6 +188,7 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
           addEntry(entry)
         } else {
           declareNames(fileScope, declaration.name)
+          rest.push(declaration)
         }
       }
     } else if (ts.isClassDeclaration(statement) && statement.name?.text) {
@@ -194,14 +196,21 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
       classes.push({ name, node: statement })
       declare(fileScope, name, { class: name })
       entries.push(...methodEntries(sourceFile, statement, name))
+      ts.forEachChild(statement, (child) => {
+        if (!ts.isMethodDeclaration(child)) {
+          rest.push(child)
+        }
+      })
     } else if (ts.isEnumDeclaration(statement)) {
       declare(fileScope, statement.name.text, 'other')
     } else if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
       const entry = defaultEntry(statement, fileScope)
       if (entry) {
         addEntry(entry, 'default')
+      } else {
+        rest.push(statement)
       }
-    } else if (ts.isExpressionStatement(statement) || ts.isIfStatement(statement)) {
+    } else {
       rest.push(statement)
     }
   }

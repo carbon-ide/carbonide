@@ -103,6 +103,12 @@ describe('what a function uses', () => {
     ])
   })
 
+  it('has the calls of a very long sum in the order of the code', () => {
+    const sum = ['first()', ...Array<string>(20000).fill('1'), 'last()'].join(' + ')
+    const graph = graphOf({ 'lib/a.ts': [`export function run() { return ${sum} }`, `const total = ${sum}`] })
+    expect(usesOf(graph, 'fn:lib/a.ts::run:0')).toEqual(['calls first:1 -> null', 'calls last:1 -> null'])
+  })
+
   it('makes no link by name alone', () => {
     const graph = graphOf({
       'app/page.tsx': [
@@ -234,7 +240,18 @@ describe('names that get a new value', () => {
     ['from a loop', [page(`${SAVE}; for (save of others) save()`)]],
     ['only when they have none', [page(`${SAVE}; save ??= other; save()`)]],
     ['in another function of the file', [SAVE, page('save()'), 'function swap() { save = other }']],
-    ['outside of all functions', [SAVE, 'if (other) { save = other }', page('save()')]]
+    ['outside of all functions', [SAVE, 'if (other) { save = other }', page('save()')]],
+    ['in a method of an object', [SAVE, 'export const bus = { on(fn) { save = fn } }', page('save()')]],
+    ['in a default value of a pattern', [SAVE, 'const { on = () => { save = other } } = bus', page('save()')]],
+    ['in a constructor', [SAVE, 'class Bus { constructor(fn) { save = fn } }', page('save()')]],
+    ['in a setter', [SAVE, 'class Bus { set on(fn) { save = fn } }', page('save()')]],
+    ['in a property of a class', [SAVE, 'class Bus { on = (fn) => { save = fn } }', page('save()')]],
+    ['in the static block of a class', [SAVE, 'class Bus { static { save = other } }', page('save()')]],
+    ['in what a class extends', [SAVE, 'class Bus extends mix(() => { save = other }) {}', page('save()')]],
+    ['in a try block', [SAVE, 'try { save = other } catch {}', page('save()')]],
+    ['in a loop outside of all functions', [SAVE, 'for (const fn of others) { save = fn }', page('save()')]],
+    ['in a switch', [SAVE, 'switch (other) { case 1: save = other }', page('save()')]],
+    ['in a namespace', [SAVE, 'namespace Bus { save = other }', page('save()')]]
   ])('are not linked when they get it %s', (_name, lines) => {
     const { uses } = codeOf(graphOf({ 'app/page.tsx': lines }), PAGE)
     expect(uses.map(({ kind, text, to }) => [kind, text, to])).toEqual([['calls', 'save', null]])
@@ -252,6 +269,31 @@ describe('names that get a new value', () => {
     expect(usesOf(graph, PAGE)).toEqual(['calls save:2 -> fn:app/page.tsx::save:0'])
     const names = graph.nodes.filter(({ code }) => code).map(({ label }) => label)
     expect(names).toEqual(['save', 'Page', 'swap'])
+  })
+
+  it('are still linked when a class or namespace declares the same name for itself', () => {
+    const graph = graphOf({
+      'app/page.tsx': [
+        SAVE,
+        page('save(); return <Bus />'),
+        'export class Bus { static { var save = 1; save = 2 } on = (save) => { save = other } }',
+        'namespace Other { var save = 1; save = 2; function inner() {} }',
+        'const bus = { on() { const inner = () => {} } }'
+      ]
+    })
+    expect(usesOf(graph, PAGE)).toEqual([
+      'calls save:2 -> fn:app/page.tsx::save:0',
+      'shows Bus:2 -> class:app/page.tsx:Bus:0'
+    ])
+    const names = graph.nodes.filter(({ code }) => code).map(({ label }) => label)
+    expect(names).toEqual(['Bus', 'save', 'Page'])
+  })
+
+  it('are not linked when a default export that is an object gives it to them', () => {
+    const graph = graphOf({
+      'lib/bus.ts': [SAVE, 'export default { on(fn) { save = fn } }', 'export function run() { save() }']
+    })
+    expect(usesOf(graph, 'fn:lib/bus.ts::run:0')).toEqual(['calls save:3 -> null'])
   })
 })
 
