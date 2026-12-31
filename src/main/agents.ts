@@ -313,6 +313,8 @@ export function createAgents(options: AgentsOptions): Agents {
       throw stalled.signal.aborted ? stalled.signal.reason : error
     } finally {
       clearTimeout(timer)
+      // Ends the request also when nothing has read its answer, such as when the file could not be made.
+      stalled.abort()
     }
   }
 
@@ -362,6 +364,7 @@ export function createAgents(options: AgentsOptions): Agents {
       // Only this step puts the files to use, and it happens at once or not at all.
       const draft = join(root, 'record.json')
       await writeFile(draft, JSON.stringify(record))
+      signal.throwIfAborted()
       await rename(draft, recordPath(dir, provider))
     } catch (error) {
       await rm(root, { recursive: true, force: true, maxRetries: 3 }).catch(() => undefined)

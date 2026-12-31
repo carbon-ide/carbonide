@@ -8,7 +8,18 @@ import type { AgentState } from '../shared/agents'
 import { createAgents, findOwnProgram, type AgentsOptions } from './agents'
 import { packageOf, startRegistry, tarball } from './agents.fixtures'
 
-const PLATFORM = `${process.platform}-${process.arch}`
+/** Runs while the record of an agent is written. */
+const { onWrite } = vi.hoisted(() => ({ onWrite: vi.fn() }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const real = await importOriginal<typeof import('node:fs/promises')>()
+  const writeFile = async (...args: Parameters<typeof real.writeFile>): Promise<void> => {
+    onWrite()
+    await real.writeFile(...args)
+  }
+  return { ...real, default: { ...real, writeFile }, writeFile }
+})
+
+const PLATFORM =`${process.platform}-${process.arch}`
 let registry: Awaited<ReturnType<typeof startRegistry>>
 let dir: string
 
@@ -42,6 +53,7 @@ function start(packages: AgentPackageList, options: Partial<AgentsOptions> = {})
 const folders = (): string[] => readdirSync(dir).filter((name) => !name.endsWith('.json'))
 
 beforeEach(async () => {
+  onWrite.mockReset()
   registry = await startRegistry()
   dir = mkdtempSync(join(tmpdir(), 'carbonide-agents-'))
 })
@@ -112,6 +124,39 @@ describe('adding an agent', () => {
 
     registry.answers.clear()
     expect(await agents.add('claude', false)).toEqual({ ok: true })
+  })
+
+  it('adds nothing when the user cancels in the last step', async () => {
+    const { list } = release('1.0.0')
+    const { agents, state } = start(list)
+    let canceled: Promise<void> | undefined
+    onWrite.mockImplementationOnce(() => {
+      canceled = agents.cancel('claude')
+    })
+    expect(await agents.add('claude', false)).toMatchObject({ ok: false, canceled: true })
+    await canceled
+    expect(onWrite).toHaveBeenCalledOnce()
+    expect(state()).toMatchObject({ state: 'missing', work: null, error: null })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('ends the request when the file cannot be made', async () => {
+    const { list, paths } = release('1.0.0')
+    let ended = false
+    registry.answers.set(paths[0]!, (_request, response) => {
+      response.on('close', () => (ended = true))
+      response.writeHead(200, { 'content-length': 5000 })
+      response.write('some of it')
+    })
+    const { agents } = start(list, {
+      fetch: async (...request) => {
+        const response = await fetch(...request)
+        folders().forEach((name) => rmSync(join(dir, name), { recursive: true }))
+        return response
+      }
+    })
+    expect(await agents.add('claude', false)).toMatchObject({ ok: false, error: expect.stringContaining('ENOENT') })
+    await vi.waitFor(() => expect(ended).toBe(true))
   })
 
   it('cancels every download when the app closes', async () => {
