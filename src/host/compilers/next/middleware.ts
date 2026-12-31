@@ -10,8 +10,8 @@ export type PathMatcher =
 const ALL: PathMatcher = { isKnown: true, covers: () => true }
 
 /**
- * What the function of `middleware` or `proxy` gets when a visitor opens a path. `auth((request) => …)` and others give the
- * request at another place, so its name says which one it is.
+ * What the function of `middleware`, `proxy` or a route handler gets when a visitor opens a path. `auth((request) => …)` and
+ * others give the request at another place, so its name says which one it is.
  */
 export function requestArguments(fn: FunctionValue, path: string | null): Value[] {
   const { parameters } = fn.node

@@ -85,7 +85,7 @@ const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'
 const DATA_FUNCTIONS = ['getServerSideProps', 'getStaticProps']
 /** What a file has that opens a page, or that can lead to such a file without an import at its top. */
 const OPENS = /next\/(link|navigation|router)|\bhref\b|<a\b|\.(push|replace)\s*\(|\bimport\s*\(|\bdestination\b/
-/** `middleware` and `proxy` send visitors on with an answer. */
+/** `middleware`, `proxy` and route handlers send visitors on with an answer. */
 const ANSWERS = /\.redirect\s*\(/
 const SIDEBAR = /side[\s_-]?bar/i
 /** Parts of a sidebar kit that stand around the page or open the sidebar, but are not the sidebar. */
@@ -183,20 +183,28 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   }
 
   const canOpen = filesThatOpen(sources, imports, OPENS)
+  const canAnswer = filesThatOpen(sources, imports, ANSWERS)
+  const canOpenOrAnswer = new Set([...canOpen, ...canAnswer])
   const read = new Set<string>()
   for (const item of structural) {
     const { id, kind, file } = item
-    if (kind === 'middleware' || !isCode(file) || read.has(id) || !canOpen.has(file)) {
+    const isInPages = /^(src\/)?pages\//.test(file)
+    const isRouteHandler = kind === 'endpoint' && !isInPages
+    const followed = isRouteHandler ? canOpenOrAnswer : canOpen
+    if (kind === 'middleware' || !isCode(file) || read.has(id) || !followed.has(file)) {
       continue
     }
     read.add(id)
     const from = kind === 'route' ? [id] : kind === 'layout' ? pagesBelow(item, structural) : []
-    const isInPages = /^(src\/)?pages\//.test(file)
     const names = kind === 'endpoint' ? HTTP_METHODS : ['default', ...(isInPages ? DATA_FUNCTIONS : [])]
     const roots = names.flatMap((name) =>
-      functionsIn(reader.exported(file, name)).map((fn) => ({ fn, args: null, isData: DATA_FUNCTIONS.includes(name) }))
+      functionsIn(reader.exported(file, name)).map((fn) => ({
+        fn,
+        args: isRouteHandler ? requestArguments(fn, null) : null,
+        isData: DATA_FUNCTIONS.includes(name)
+      }))
     )
-    readOrigin(reader, canOpen, roots, (link, address, { when, isStarted, inSidebar }) => {
+    readOrigin(reader, followed, roots, (link, address, { when, isStarted, inSidebar }) => {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
       const found: Destination =
@@ -216,7 +224,6 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
     })
   }
 
-  const canAnswer = filesThatOpen(sources, imports, ANSWERS)
   for (const { id, file } of structural.filter(({ kind }) => kind === 'middleware')) {
     if (!isCode(file) || !canAnswer.has(file)) {
       continue

@@ -972,7 +972,10 @@ export function createReader(
     return { is: 'unknown', holds: [callee, ...(args ?? [])].flatMap((value) => functionsIn(value)) }
   }
 
-  /** `new URL('/login', request.url)` in `middleware` or `proxy`. Every other address with a website stays unknown. */
+  /**
+   * `new URL('/login', request.url)` in `middleware`, `proxy` or a route handler. Every other address with a website stays
+   * unknown.
+   */
   function readUrl(node: ts.NewExpression, env: Env): Value {
     const [first, second] = node.arguments ?? []
     if (!first || !ts.isIdentifier(node.expression) || node.expression.text !== 'URL') {
@@ -983,7 +986,7 @@ export function createReader(
       return address
     }
     const base = second ? evaluate(second, env) : UNKNOWN
-    return isRequestAddress(base) || isRequestOrigin(base) ? requestAddress(address) : UNKNOWN
+    return isRequestAddress(base) || isRequestOrigin(base) ? requestAddress(address, staysOnWebsite(address)) : UNKNOWN
   }
 
   /** The methods of texts and patterns that a check of an address uses. Null when the result is not known. */
@@ -1153,16 +1156,27 @@ export function createReader(
 
 const REQUEST_ORIGIN: Value = { is: 'package', name: 'request#origin' }
 
-/** An address on the website of the project, such as the one that a visitor opens. */
-function requestAddress(pathname: Value): ObjectValue {
-  const props = new Map([
-    ['pathname', pathname],
-    ['origin', REQUEST_ORIGIN]
-  ])
+/**
+ * An address on the website of the project, such as the one that a visitor opens. `isOwn` is false when it can also be on
+ * another website, so nothing is known about addresses that start from it.
+ */
+function requestAddress(pathname: Value, isOwn = true): ObjectValue {
+  const props = new Map([['pathname', pathname]])
+  if (isOwn) {
+    props.set('origin', REQUEST_ORIGIN)
+  }
   return { is: 'object', props, isOpen: true }
 }
 
-/** What `middleware` or `proxy` gets when a visitor opens a path. Null stands for a path that is not known. */
+/** Whether an address clearly names no website of its own, as `https://example.com` and `//example.com` do. */
+function staysOnWebsite(address: Value): boolean {
+  return optionsOf(address).every((option) => {
+    const start = option.is === 'text' ? option.parts[0] : null
+    return typeof start === 'string' && !/^([a-z][a-z\d+.-]*:|[/\\]{2})/i.test(start)
+  })
+}
+
+/** The request that `middleware`, `proxy` or a route handler gets. Null stands for a path that is not known. */
 export function requestFor(path: string | null): ObjectValue {
   const address = requestAddress(path === null ? UNKNOWN : { is: 'text', parts: [path] })
   const props = new Map<string, Value>([

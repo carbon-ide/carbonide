@@ -157,6 +157,10 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
     if (!first) {
       return UNKNOWN
     }
+    const from = ts.isIdentifier(first) ? reader.initializerOf(first, env) : null
+    const start = from?.key === null ? unwrap(from.node) : null
+    // A new path on another website, as in `const url = new URL(process.env.LOGIN_URL)`, opens no page.
+    const isElsewhere = !!from && !!start && ts.isNewExpression(start) && !isRequestAddress(reader.evaluate(start, from.env))
     const path = `${first.getText()}.pathname`
     for (let node: ts.Node = call; node !== env.node && !ts.isSourceFile(node); node = node.parent) {
       const { parent } = node
@@ -171,12 +175,11 @@ export function createGuards(reader: Reader, dataFunctions: ReadonlySet<ts.Node>
           change.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
           change.left.getText() === path
         if (isChange) {
-          return reader.evaluate(change.right, env)
+          return isElsewhere ? UNKNOWN : reader.evaluate(change.right, env)
         }
       }
     }
     // A changed query, as in `url.search = ''`, leaves the path as it is.
-    const from = ts.isIdentifier(first) ? reader.initializerOf(first, env) : null
     return from?.key === null ? reader.evaluate(from.node, from.env) : reader.evaluate(first, env)
   }
 
