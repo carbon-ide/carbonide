@@ -171,6 +171,15 @@ function flowEdges(board: Board): LinkFlowEdge[] {
   })
 }
 
+/** One function for all renders, because the overview draws every card again for a new one. */
+function overviewClass(node: MapNode): string {
+  if (node.type === 'label') {
+    return 'map-overview__label'
+  }
+  const isChanged = node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0
+  return isChanged ? 'map-overview__card map-overview__card--changed' : 'map-overview__card'
+}
+
 /** On its own, because the zoom changes all the time while the map moves. */
 function ZoomButton({ onFit }: { onFit: () => void }): ReactElement {
   const percent = `${Math.round(useViewport().zoom * 100)}%`
@@ -765,13 +774,7 @@ function GraphCanvasInner({
                 zoomable
                 style={OVERVIEW}
                 nodeBorderRadius={10}
-                nodeClassName={(node) =>
-                  node.type === 'label'
-                    ? 'map-overview__label'
-                    : (node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0)
-                      ? 'map-overview__card map-overview__card--changed'
-                      : 'map-overview__card'
-                }
+                nodeClassName={overviewClass}
               />
             ) : null}
           </ReactFlow>
