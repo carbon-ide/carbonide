@@ -390,11 +390,16 @@ describe('functions in calls', () => {
         'export const getUser = cache(async () => sql`select 1`)',
         'export const sql = postgres("")',
         'const timer = setInterval(() => getUser(), 5)',
-        'const names = list.map((item) => item.name)'
-      ]
+        'const names = list.map((item) => item.name)',
+        "import * as mobx from 'mobx-react-lite'",
+        "import { items } from './items'",
+        'export const titles = items.map((item) => item.title)',
+        'export const watch = mobx.observer(() => null)'
+      ],
+      'lib/items.ts': ['export const items = []']
     })
     const functions = graph.nodes.filter(({ kind }) => kind === 'function').map(({ label }) => label)
-    expect(functions).toEqual(['getUser'])
+    expect(functions).toEqual(['getUser', 'watch'])
     expect(usesOf(graph, 'fn:lib/a.ts::getUser:0')).toEqual(['calls cache:3 -> null', 'calls sql:3 -> null'])
   })
 })

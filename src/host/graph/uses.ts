@@ -42,7 +42,10 @@ export type Entry = {
 type PendingUse = { kind: UseKind; node: ts.Node; at: ts.Node; scope: Scope }
 
 /** `other` is a parameter, a variable or anything else that hides what has the same name further out. */
-export type Binding = Entry | { class: string } | { import: string } | 'other'
+export type Binding = Entry | { class: string } | ImportBinding | 'other'
+
+/** `isFile` is set for `import * as`. */
+type ImportBinding = { import: string; isFile: boolean }
 
 export type Scope = { names: Map<string, Binding> | null; parent: Scope | null; isFunction: boolean }
 
@@ -163,8 +166,9 @@ export function wrappedBy(
     return null
   }
   const declared = lookUp(scope, callee.root)
-  const isImport = typeof declared === 'object' && 'import' in declared
-  if (!REACT_WRAPPERS.has(callee.root) && (callee.isRead ? !isImport : !declared)) {
+  // What is read from a whole file is an export, like an imported name. Any other object can be a list with a `map`.
+  const isFile = typeof declared === 'object' && 'import' in declared && declared.isFile
+  if (!REACT_WRAPPERS.has(callee.root) && (callee.isRead ? !isFile : !declared)) {
     return null
   }
   // A component can come after options. Anything else that is wrapped comes first.

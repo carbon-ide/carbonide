@@ -156,8 +156,8 @@ function collectImports(statement: ts.Statement, parsed: ParsedFile): void {
 /** Reads the functions and classes of the file, what they use, and what other files can import. */
 function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
   const fileScope = newScope(null, true)
-  for (const { name } of parsed.importedNames) {
-    declare(fileScope, name, { import: name })
+  for (const { name, source } of parsed.importedNames) {
+    declare(fileScope, name, { import: name, isFile: source === '*' })
   }
   const classes: Array<{ name: string; node: ts.ClassDeclaration }> = []
   const entries: Entry[] = []
