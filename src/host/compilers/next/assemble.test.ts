@@ -351,6 +351,17 @@ describe('functions in calls', () => {
     })
   })
 
+  it('has an entry for a component that a function further down wraps', () => {
+    const graph = graphOf({
+      'app/page.tsx': [
+        'export const Card = wrap(() => null)',
+        'function wrap(component) { return component }',
+        'export default function Page() { return <Card /> }'
+      ]
+    })
+    expect(usesOf(graph, PAGE)).toEqual(['shows Card:3 -> fn:app/page.tsx::Card:0'])
+  })
+
   it('follows a default export with a call around it', () => {
     const graph = graphOf({
       'app/page.tsx': [

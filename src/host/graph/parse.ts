@@ -166,11 +166,19 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
     entries.push(entry)
     declare(fileScope, name, entry)
   }
+  // A function can be used above its line, so all of them are declared before the calls that wrap something are read.
+  const hoisted = new Map<ts.Statement, Entry>()
   for (const statement of sourceFile.statements) {
-    if (ts.isFunctionDeclaration(statement)) {
-      if (statement.body) {
-        addEntry(newEntry(statement.name?.text || 'default', statement, statement, statement))
-      }
+    if (ts.isFunctionDeclaration(statement) && statement.body) {
+      const entry = newEntry(statement.name?.text || 'default', statement, statement, statement)
+      hoisted.set(statement, entry)
+      declare(fileScope, entry.name, entry)
+    }
+  }
+  for (const statement of sourceFile.statements) {
+    const declared = hoisted.get(statement)
+    if (declared) {
+      entries.push(declared)
     } else if (ts.isVariableStatement(statement)) {
       for (const declaration of statement.declarationList.declarations) {
         const entry = variableEntry(declaration, fileScope)
