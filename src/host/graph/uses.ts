@@ -38,7 +38,8 @@ export type Entry = {
   uses: PendingUse[]
 }
 
-type PendingUse = { kind: UseKind; text: string; line: number; root: string | null; path: string[]; scope: Scope }
+/** `node` is what the code names, and `at` is where its line is. */
+type PendingUse = { kind: UseKind; node: ts.Node; at: ts.Node; scope: Scope }
 
 /** `other` is a parameter, a variable or anything else that hides what has the same name further out. */
 export type Binding = Entry | { class: string } | { import: string } | 'other'
@@ -81,11 +82,13 @@ function lookUp(scope: Scope, name: string): Binding | undefined {
   return undefined
 }
 
-/** What a name, or something read from it, stands for. `indexOf` has the position of each entry. */
+/**
+ * What a name stands for, or what `expression` reads from it. `indexOf` has the position of each entry.
+ */
 export function targetOf(
   scope: Scope,
   root: string,
-  path: string[],
+  expression: ts.Node | null,
   indexOf: ReadonlyMap<Entry, number>
 ): NameTarget | null {
   const binding = lookUp(scope, root)
@@ -93,9 +96,9 @@ export function targetOf(
     return null
   }
   if ('import' in binding) {
-    return { import: binding.import, path }
+    return { import: binding.import, path: expression ? pathOf(expression) : [] }
   }
-  if (path.length > 0) {
+  if (expression && ts.isPropertyAccessExpression(expression)) {
     return null
   }
   if ('class' in binding) {
@@ -219,12 +222,12 @@ export function snippet(sourceFile: ts.SourceFile, node: ts.Node): string {
 }
 
 /**
- * Collects what an entry uses, and the entries inside it, which come after it in the result. Names are only looked up
- * after everything is read, because a function can be used above the line that declares it.
+ * Collects what the entries of a file use, and adds the entries inside them. Names are only looked up afterwards, in
+ * `finishUses`, because a function can be used above the line that declares it.
  */
-export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope): Entry[] {
-  const entries = [top]
-  let owner = top
+export function readUses(tops: readonly Entry[], fileScope: Scope): Entry[] {
+  const entries: Entry[] = []
+  let owner: Entry
   let scope = fileScope
 
   function within(inner: Scope, run: () => void): void {
@@ -234,15 +237,8 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
     scope = outer
   }
 
-  function addUse(kind: UseKind, node: ts.Node, at: ts.Node, chain: string[] | null): void {
-    owner.uses.push({
-      kind,
-      text: ts.isIdentifier(node) ? node.text : snippet(sourceFile, node),
-      line: lineOf(sourceFile, at.getStart(sourceFile)),
-      root: chain?.[0] ?? null,
-      path: chain?.slice(1) ?? [],
-      scope
-    })
+  function addUse(kind: UseKind, node: ts.Node, at = node): void {
+    owner.uses.push({ kind, node, at, scope })
   }
 
   function newEntry(name: string, node: ts.Node, body: ts.Node, literal: ts.Node | null): Entry {
@@ -322,9 +318,13 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
     if (isComponentName(name)) {
       return wrappedBy(value, scope, true)
     }
-    const callback = ts.isCallExpression(value) ? chainOf(value.expression)?.at(-1) : undefined
-    const [first] = ts.isCallExpression(value) ? value.arguments : []
-    return callback === 'useCallback' && first && isFunctionLiteral(unwrap(first)) ? unwrap(first) : null
+    if (!ts.isCallExpression(value)) {
+      return null
+    }
+    const callee = ts.isPropertyAccessExpression(value.expression) ? value.expression.name : value.expression
+    const [first] = value.arguments
+    const isCallback = ts.isIdentifier(callee) && callee.text === 'useCallback'
+    return isCallback && first && isFunctionLiteral(unwrap(first)) ? unwrap(first) : null
   }
 
   function readCall(whole: ts.Expression): void {
@@ -337,7 +337,7 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
       return
     }
     const isRead = ts.isPropertyAccessExpression(callee)
-    addUse('calls', callee, isRead ? callee.name : callee, chainOf(callee))
+    addUse('calls', callee, isRead ? callee.name : callee)
     if (isRead) {
       // `save.bind(…)` also hands over `save`.
       visit(callee.expression)
@@ -350,16 +350,21 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
     const tag = element.tagName
     const isHtml = ts.isJsxNamespacedName(tag) || (ts.isIdentifier(tag) && /^[a-z]/.test(tag.text))
     if (!isHtml) {
-      addUse('shows', tag, element, chainOf(tag))
+      addUse('shows', tag, element)
     }
     visit(element.attributes)
   }
 
   function visit(node: ts.Node): void {
-    if (node.kind >= ts.SyntaxKind.FirstTypeNode && node.kind <= ts.SyntaxKind.LastTypeNode) {
+    const { kind } = node
+    // Types use no function, and what comes before the first node is a keyword, a sign or a plain value.
+    if (
+      (kind < ts.SyntaxKind.FirstNode && kind !== ts.SyntaxKind.Identifier) ||
+      (kind >= ts.SyntaxKind.FirstTypeNode && kind <= ts.SyntaxKind.LastTypeNode)
+    ) {
       return
     }
-    switch (node.kind) {
+    switch (kind) {
       case ts.SyntaxKind.InterfaceDeclaration:
       case ts.SyntaxKind.TypeAliasDeclaration:
       case ts.SyntaxKind.JsxClosingElement:
@@ -367,18 +372,16 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
       case ts.SyntaxKind.Identifier: {
         const name = node as ts.Identifier
         if (isRead(name)) {
-          const wrapped = name === owner.literal
-          addUse(wrapped ? 'shows' : 'passes', name, name, [name.text])
+          // `memo(Card)` shows what it wraps.
+          addUse(name === owner.literal ? 'shows' : 'passes', name)
         }
         return
       }
       case ts.SyntaxKind.PropertyAccessExpression: {
-        const access = node as ts.PropertyAccessExpression
-        const chain = chainOf(access)
-        if (chain) {
-          addUse('passes', access, access, chain)
+        if (rootOf(node)) {
+          addUse('passes', node)
         } else {
-          visit(access.expression)
+          visit((node as ts.PropertyAccessExpression).expression)
         }
         return
       }
@@ -450,30 +453,49 @@ export function readUses(sourceFile: ts.SourceFile, top: Entry, fileScope: Scope
     }
   }
 
-  visit(top.body)
+  for (const top of tops) {
+    entries.push(top)
+    owner = top
+    visit(top.body)
+  }
   return entries
 }
 
 /** The uses of an entry with what their names stand for. `indexOf` has the position of each entry of the file. */
-export function finishUses(entry: Entry, indexOf: ReadonlyMap<Entry, number>): ParsedUse[] {
-  return entry.uses.flatMap(({ kind, text, line, root, path, scope }) => {
-    const target = root === null ? null : targetOf(scope, root, path, indexOf)
+export function finishUses(
+  sourceFile: ts.SourceFile,
+  entry: Entry,
+  indexOf: ReadonlyMap<Entry, number>
+): ParsedUse[] {
+  const uses: ParsedUse[] = []
+  for (const { kind, node, at, scope } of entry.uses) {
+    const root = rootOf(node)
+    const target = root === null ? null : targetOf(scope, root, node, indexOf)
     // A name that is only mentioned is mostly a value. It counts when it can be a function.
-    return kind === 'passes' && target === null ? [] : [{ kind, text, line, target }]
-  })
+    if (kind !== 'passes' || target !== null) {
+      const text = ts.isIdentifier(node) ? node.text : snippet(sourceFile, node)
+      uses.push({ kind, text, line: lineOf(sourceFile, at.getStart(sourceFile)), target })
+    }
+  }
+  return uses
 }
 
-/** `['client', 'restart']` for `client.restart`. Null when the code does not start with a name. */
-function chainOf(expression: ts.Node): string[] | null {
-  if (ts.isIdentifier(expression)) {
-    return [expression.text]
+/** `client` for `client.restart`. Null when the code does not start with a name. */
+function rootOf(expression: ts.Node): string | null {
+  let current = expression
+  while (ts.isPropertyAccessExpression(current)) {
+    current = current.expression
   }
-  if (!ts.isPropertyAccessExpression(expression)) {
-    return null
+  return ts.isIdentifier(current) ? current.text : null
+}
+
+/** The names that are read from the first one, such as `['restart']` for `client.restart`. */
+function pathOf(expression: ts.Node): string[] {
+  const path: string[] = []
+  for (let current = expression; ts.isPropertyAccessExpression(current); current = current.expression) {
+    path.unshift(current.name.text)
   }
-  const chain = chainOf(expression.expression)
-  chain?.push(expression.name.text)
-  return chain
+  return path
 }
 
 /** Whether the name reads a value. The names of properties, parameters and declarations do not. */

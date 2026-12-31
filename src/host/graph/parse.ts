@@ -195,10 +195,10 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
     }
   }
 
-  const all = entries.flatMap((entry) => readUses(sourceFile, entry, fileScope))
+  const all = readUses(entries, fileScope)
   const ordered = [...all.filter(({ isAdded }) => !isAdded), ...all.filter(({ isAdded }) => isAdded)]
   const indexOf = new Map(ordered.map((entry, index) => [entry, index]))
-  parsed.exports = collectExports(sourceFile, fileScope, (name) => targetOf(fileScope, name, [], indexOf))
+  parsed.exports = collectExports(sourceFile, fileScope, (name) => targetOf(fileScope, name, null, indexOf))
 
   const exportedFns = new Set<number>()
   const exportedClasses = new Set<string>()
@@ -219,7 +219,7 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
       className,
       isMethod,
       signature: snippet(sourceFile, node),
-      uses: finishUses(entry, indexOf),
+      uses: finishUses(sourceFile, entry, indexOf),
       doc: entryDoc(sourceFile, node),
       ...linesOf(sourceFile, node),
       exported,
