@@ -759,3 +759,83 @@ describe('the label of a link', () => {
     ])
   })
 })
+
+describe('the redirects of a route handler', () => {
+  /** A route handler with this code. */
+  const withHandler = (body: string[], request = 'request'): Graph =>
+    graphOf({
+      ...pages('pricing', 'dashboard'),
+      'app/api/checkout/route.ts': [
+        "import { NextResponse } from 'next/server'",
+        `export async function GET(${request}) {`,
+        ...body,
+        '}'
+      ]
+    })
+
+  it('are read with the address of the request', () => {
+    const graph = withHandler([
+      '  if (!request.nextUrl.searchParams.get("id")) return NextResponse.redirect(new URL("/pricing", request.url))',
+      '  try {',
+      '    return NextResponse.redirect(new URL("/dashboard", request.url))',
+      '  } catch {',
+      '    return NextResponse.redirect(new URL("/error", request.url))',
+      '  }'
+    ])
+    expect(linksOf(graph)).toEqual([
+      'endpoint:/api/checkout ..> /pricing ""',
+      'endpoint:/api/checkout ..> /dashboard ""'
+    ])
+    expect(noPage(graph)).toEqual(['endpoint:/api/checkout /error'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it.each([
+    ['nextUrl as the base', 'return NextResponse.redirect(new URL("/pricing", request.nextUrl))'],
+    ['the origin of nextUrl', 'return NextResponse.redirect(new URL("/pricing", request.nextUrl.origin))'],
+    ['a copy of nextUrl', 'const url = request.nextUrl.clone(); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a changed URL', 'const url = new URL(request.url); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a copy that can change', 'let url = request.nextUrl.clone(); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a change before that ends the code', 'const url = new URL("/pricing", request.url); if (id) { url.pathname = "/x"; return } return NextResponse.redirect(url)'],
+    ['another variable with the same name', 'const url = new URL("/pricing", request.url); { const url = new URL("/dashboard", request.url); url.pathname = "/x" } return NextResponse.redirect(url)'],
+    ['the same name in a loop', 'const url = new URL("/pricing", request.url); for (const id of ids) { const url = new URL(id); url.pathname = id } return NextResponse.redirect(url)'],
+    ['the same name around it', 'const url = new URL("/dashboard", request.url); { const url = new URL("/pricing", request.url); return NextResponse.redirect(url) }'],
+    ['Response', 'return Response.redirect(new URL("/pricing", request.url))']
+  ])('are read with %s', (_name, body) => {
+    const graph = withHandler([body])
+    expect(linksOf(graph)).toEqual(['endpoint:/api/checkout ..> /pricing ""'])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it('lead to both pages when a condition changes the address', () => {
+    const graph = withHandler([
+      'const url = new URL("/dashboard", request.url); if (!user) url.pathname = "/pricing"; return NextResponse.redirect(url)'
+    ])
+    expect(linksOf(graph).sort()).toEqual([
+      'endpoint:/api/checkout ..> /dashboard ""',
+      'endpoint:/api/checkout ..> /pricing ""'
+    ])
+    expect(unreadable(graph)).toEqual([])
+  })
+
+  it.each(['incoming, { params }', 'incoming, request'])('are read with another name for the request in (%s)', (names) => {
+    const graph = withHandler(['return NextResponse.redirect(new URL("/pricing", incoming.url))'], names)
+    expect(linksOf(graph)).toEqual(['endpoint:/api/checkout ..> /pricing ""'])
+  })
+
+  it.each([
+    ['a fixed base', 'return NextResponse.redirect(new URL("/pricing", "https://example.com"))'],
+    ['a base from outside', 'return NextResponse.redirect(new URL("/pricing", process.env.SHOP_URL))'],
+    ['a base that leaves the website', 'return NextResponse.redirect(new URL("/pricing", new URL("https://example.com", request.url)))'],
+    ['a base that can leave it', 'return NextResponse.redirect(new URL("/pricing", new URL(process.env.SHOP_URL, request.url)))'],
+    ['a new path', 'const url = new URL("https://example.com"); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a new path on a changing URL', 'let url = new URL(process.env.SHOP_URL); url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a new host', 'const url = new URL(request.url); url.hostname = "example.com"; url.pathname = "/pricing"; return NextResponse.redirect(url)'],
+    ['a change in a loop', 'const url = new URL("/pricing", request.url); for (const id of ids) { url.pathname = id } return NextResponse.redirect(url)']
+  ])('stay unknown for another website with %s', (_name, body) => {
+    const graph = withHandler([body])
+    expect(linksOf(graph)).toEqual([])
+    expect(noPage(graph)).toEqual([])
+    expect(unreadable(graph)).toEqual(['endpoint:/api/checkout app/api/checkout/route.ts:3'])
+  })
+})
