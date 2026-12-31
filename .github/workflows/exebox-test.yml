@@ -1,0 +1,24 @@
+name: exebox test
+on:
+  push:
+    branches: [ci/exebox-test]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
+    runs-on: [exebox, x64]
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm test -- --maxWorkers=$(nproc)
+      - run: npm run typecheck
+      - run: npm run build
