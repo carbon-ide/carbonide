@@ -8,8 +8,8 @@
 </p>
 
 <p align="center">
-  Carbonide is a desktop app that draws your Next.js project as a map.<br>
-  See what your coding agents change and what it touches, before it reaches your files.
+  Carbonide is a visual development environment for working with coding agents.<br>
+  It draws your project as a map, so you see what they change before it reaches your files.
 </p>
 
 <p align="center">
@@ -30,7 +30,7 @@
 </p>
 
 > [!NOTE]
-> Carbonide is in early development and opens Next.js projects only.
+> Carbonide is in early development. It opens Next.js projects today, and support for other kinds of projects is planned.
 
 ## Quick start
 
