@@ -14,7 +14,7 @@ import { readProgress, runGit } from './git'
 import { readSettings, updateSettings } from './persist'
 
 /** The name of the copy of the sample project. */
-const SAMPLE_NAME = 'mini-next'
+const SAMPLE_NAME = 'bike-depot'
 const MAX_TRIES = 1000
 /** Each wait is longer than the last one, about 5 seconds in all. */
 const RENAME_TRIES = 10
