@@ -108,6 +108,8 @@ function start(program, { env, data }) {
   return {
     output: () => output,
     exited,
+    /** The program itself. The start script of an AppImage can add `--no-sandbox`, which Node does not know. */
+    program: () => (process.platform === 'linux' ? realpathSync(`/proc/${child.pid}/exe`) : program),
     window: async () => {
       const address = until('the app to start', () => /DevTools listening on (ws:\S+)/.exec(output)?.[1], 60_000)
       const closed = exited.then(() => {
@@ -148,9 +150,7 @@ async function checkNode(program, env) {
     encoding: 'utf8',
     timeout: 20_000
   })
-  // The archive of an AppImage is only there while it is open, so for that one the start as Node has to do.
-  const expected = program.endsWith('.AppImage') ? 'node ' : 'node true'
-  if (!ran.stdout?.startsWith(expected)) {
+  if (ran.stdout !== 'node true') {
     throw new Error(`The app does not start as Node: ${ran.stdout}${ran.stderr}`)
   }
 }
@@ -276,10 +276,11 @@ async function checkApp(program) {
       throw new Error('The settings changed after a restart.')
     }
     done('the project and the settings are still there after a restart')
-    await app.quit(window)
 
-    await checkNode(program, user.env)
+    // While the app is open, because the files of an AppImage are gone afterwards.
+    await checkNode(app.program(), user.env)
     done('the app starts as Node for agent processes')
+    await app.quit(window)
   } catch (error) {
     const page = await window?.run(() => document.body.innerText).catch(() => '')
     console.error(`\nThe app printed:\n${app.output().slice(-4000)}\n\nThe window showed:\n${(page ?? '').slice(0, 2000)}\n`)
