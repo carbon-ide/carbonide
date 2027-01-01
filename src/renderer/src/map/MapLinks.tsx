@@ -131,14 +131,16 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     })
     .sort((a, b) => a.top - b.top)
 
-  // Many lines share a card or a column. A large map has too many cards to go through all of them again for each line.
+  // Many lines share a card, a row or a column. A large map has too many cards to go through all of them again for each
+  // line.
+  const atHeight = once((y: number): Area[] => areas.filter((area) => y > area.top && y < area.bottom))
   const roomOn = (card: Card, sign: number): number => {
     const x = card.position.x + (sign > 0 ? card.size.width : 0)
     const y = card.position.y + card.size.height / 2
     let room = Infinity
-    for (const area of areas) {
+    for (const area of atHeight(y)) {
       const isAhead = sign > 0 ? area.right > x : area.left < x
-      if (area.card !== card && isAhead && y > area.top && y < area.bottom) {
+      if (area.card !== card && isAhead) {
         room = Math.min(room, sign > 0 ? area.left - x : x - area.right)
       }
     }
@@ -196,8 +198,16 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     const [left, right] = [Math.min(first, last), Math.max(first, last)]
     // Cards that the user moved can also stand where the line goes up or down.
     const [atFirst, atLast] = [across(first), across(last)]
-    const covering = (beside: Area[], from: number, to: number): number =>
-      beside.filter(({ top, bottom }) => top < Math.max(from, to) && bottom > Math.min(from, to)).length
+    const covering = (beside: Area[], from: number, to: number): number => {
+      const [start, end] = [Math.min(from, to), Math.max(from, to)]
+      let count = 0
+      for (const { top, bottom } of beside) {
+        // The cards are in order from top to bottom.
+        if (top >= end) break
+        if (bottom > start) count += 1
+      }
+      return count
+    }
     let best: { lane: number; covered: number; length: number; up: number } | null = null
     for (const lane of lanesBetween(left)(right)) {
       const covered = covering(atFirst, sourceY, lane) + covering(atLast, lane, targetY)

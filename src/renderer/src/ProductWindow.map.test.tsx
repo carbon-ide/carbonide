@@ -75,7 +75,8 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
         graphListeners.add(listener)
         return () => graphListeners.delete(listener)
       },
-      onFailed: none
+      onFailed: none,
+      drawn: () => undefined
     },
     briefs: { get: async () => null, onUpdated: none },
     skills: { check: async () => null, add: vi.fn(), remove: vi.fn(), notNow: vi.fn() },

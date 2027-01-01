@@ -35,7 +35,7 @@ const { handlers } = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/downloads' },
+  app: { getPath: () => '/downloads', getVersion: () => '1.2.3' },
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
@@ -324,7 +324,29 @@ describe('host IPC', () => {
   })
 })
 
+describe('about IPC', () => {
+  it('shows the version of the app', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-about-'))
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    await handlers.get(IPC_CHANNELS.appAbout)?.({})
+    expect(dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ detail: expect.stringContaining('Version 1.2.3') }))
+  })
+})
+
 describe('project IPC', () => {
+  it('tells a host that did not send the map apart from a project without one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-graph-ipc-'))
+    const context = contextFor(dir, vi.fn())
+    handlers.clear()
+    registerIpc(context)
+    const graphGet = handlers.get(IPC_CHANNELS.graphGet)
+    await expect(graphGet?.({})).resolves.toBeNull()
+    context.host.getGraph = async () => {
+      throw new Error('Host request timed out')
+    }
+    await expect(graphGet?.({})).rejects.toThrow('Host request timed out')
+  })
+
   it('tells a host that did not answer apart from one with no open project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-project-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
@@ -375,7 +397,8 @@ describe('start screen IPC', () => {
   it('says that a clone is complete before its project opens', async () => {
     const { dir, context, openProject, call } = setup()
     const send = vi.fn()
-    context.getWindow = () => ({ webContents: { send } }) as unknown as ReturnType<IpcContext['getWindow']>
+    const webContents = { send, isDestroyed: () => false, isCrashed: () => false, mainFrame: { isDestroyed: () => false } }
+    context.getWindow = () => ({ isDestroyed: () => false, webContents }) as unknown as ReturnType<IpcContext['getWindow']>
     const path = join(dir, 'projects', 'shop')
     const clone = vi.spyOn(context.newProjects, 'clone').mockResolvedValueOnce({ ok: false, canceled: true })
     expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: false, canceled: true })

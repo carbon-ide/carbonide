@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
@@ -85,6 +86,27 @@ describe('createHostRuntime', () => {
     expect(children).toHaveLength(1)
     children[0]?.emit('exit', 1)
     expect(children).toHaveLength(2)
+  })
+
+  it('passes on the output of each host, also after a restart', () => {
+    const children: Array<FakeChild & { stdout: PassThrough }> = []
+    const onOutput = vi.fn()
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = Object.assign(new FakeChild(), { stdout: new PassThrough() })
+        children.push(child)
+        return child
+      },
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never }),
+      onOutput
+    })
+
+    runtime.start()
+    children[0]?.emit('exit', 1)
+    expect(children).toHaveLength(2)
+    expect(onOutput).toHaveBeenCalledTimes(2)
+    expect(onOutput.mock.calls[0]?.[0]).toBe(children[0]?.stdout)
+    expect(onOutput.mock.calls[1]?.[0]).toBe(children[1]?.stdout)
   })
 
   it('sends a chat turn, passes its events on, and ends the turn when the host exits', async () => {

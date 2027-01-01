@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
@@ -25,6 +26,7 @@ import type { AgentResult } from '../shared/agents'
 import type { ChatSetup } from '../shared/chat'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
+import { whenAdded } from './adapters/added'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -65,6 +67,7 @@ import {
   checkSkills,
   removeSkills
 } from './skills'
+import { createLoadLog, type LoadReport } from './load-log'
 import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 import { createWorkspaceHost } from './workspace'
@@ -77,7 +80,9 @@ export type HostPort = {
 
 export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
-  load?: (root: string) => Promise<LoadResult>
+  load?: (root: string, report?: LoadReport) => Promise<LoadResult>
+  /** Gets a line for each step of loading the map. */
+  log?: (line: string) => void
   detect?: (root: string) => ReturnType<typeof detectProject>
   watch?: (
     root: string,
@@ -127,8 +132,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const compilers = options.compilers
   const load =
     options.load ??
-    ((root: string) =>
-      compilers ? loadCompiledProject(root, compilers) : loadCompiledProject(root))
+    ((root: string, report?: LoadReport) => loadCompiledProject(root, compilers, report))
   const detect =
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
@@ -206,9 +210,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           modulePath: harnessChildPath
         })
       : createFakeAdapter(),
-    createClaudeAdapter(),
+    whenAdded(createClaudeAdapter(), 'claude'),
     createCodexAdapter(),
-    createCursorAdapter()
+    whenAdded(createCursorAdapter(), 'cursor')
   ]
   const sessions = createSessionHost({ blocked: (cwd) => agentRuns.blocksAgents(cwd), adapters })
   /** The sign-ins that wait for the user in the browser. */
@@ -315,7 +319,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   heartbeatTimer.unref?.()
 
   function nowHeartbeat(): HeartbeatPayload {
-    return { at: Date.now(), count }
+    const graph = graphSnapshot && {
+      root: graphSnapshot.root,
+      generation: graphSnapshot.generation,
+      hostId: graphSnapshot.hostId
+    }
+    return { at: Date.now(), count, graph }
   }
 
   function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
@@ -459,12 +468,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const seq = ++loadSeq
     const owner = watchSeq
     briefIndex?.graphLoading()
+    const log = createLoadLog(options.log ?? (() => undefined), {
+      name: basename(root),
+      isReload: graphSnapshot?.root === root
+    })
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
     try {
       loaded = await Promise.race([
-        load(root).catch((error: unknown) => ({
+        load(root, log.report).catch((error: unknown) => ({
           ok: false as const,
           error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
         })),
@@ -487,6 +500,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         clearTimeout(timer)
       }
     }
+    log.end(
+      loaded.ok
+        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length }
+        : { error: loaded.error }
+    )
     if (owner !== watchSeq || currentRoot !== root) {
       return false
     }
@@ -1230,8 +1248,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function startWatch(path: string): Promise<ProjectWatcher> {
     const nextWatcher = watch(
       path,
-      (paths) => {
-        notifyChanged(path, paths, nextWatcher)
+      (paths, forMap) => {
+        notifyChanged(path, paths, nextWatcher, forMap)
       },
       undefined,
       () => {
@@ -1265,29 +1283,33 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function notifyChanged(
     path: string,
     paths: string[],
-    expectedWatcher: ProjectWatcher | null = watcher
+    expectedWatcher: ProjectWatcher | null = watcher,
+    forMap: string[] = paths
   ): void {
     const live = watcher === expectedWatcher && currentRoot === path
     const retiring = closingWatcher === expectedWatcher && closingRoot === path
     if (!live && !retiring) {
       return
     }
-    const sources = paths.filter((changed) => !isBriefsWatchPath(path, changed))
-    if (sources.length === 0) {
-      if (live) {
-        reloadBriefs()
-      }
+    const isSource = (changed: string): boolean => !isBriefsWatchPath(path, changed)
+    const sources = paths.filter(isSource)
+    if (sources.length > 0) {
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: path, paths: sources } }
+      })
+    }
+    if (!live) {
       return
     }
-    send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'project.changed', payload: { root: path, paths: sources } }
-    })
-    if (live) {
-      briefIndex?.sourcesChanged(sources.flatMap((source) => projectRelativePath(path, source) ?? []))
+    const mapSources = forMap.filter(isSource)
+    if (mapSources.length > 0) {
+      briefIndex?.sourcesChanged(mapSources.flatMap((source) => projectRelativePath(path, source) ?? []))
       // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
-      sessions.noteProjectChanged(sources)
+      sessions.noteProjectChanged(mapSources)
+    } else if (sources.length < paths.length) {
+      reloadBriefs()
     }
   }
 

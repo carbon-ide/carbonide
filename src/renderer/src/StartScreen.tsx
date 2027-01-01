@@ -227,6 +227,11 @@ function Agents({ api, agents }: { api: AgentsApi | undefined; agents: AgentList
           const state = states?.find((entry) => entry.provider === provider)
           const adapter = adapters?.find((entry) => entry.provider === provider)
           const hasFiles = state === undefined || state.state === 'ready'
+          // Until the agents have answered, the files decide.
+          const isNotAdded =
+            !state?.work &&
+            (state === undefined || state.state === 'missing') &&
+            (adapter === undefined || adapter.login?.state === 'not-added')
           return (
             <li key={provider} className="start-agent">
               <span>{AGENT_NAMES[provider]}</span>
@@ -235,14 +240,17 @@ function Agents({ api, agents }: { api: AgentsApi | undefined; agents: AgentList
               ) : state?.state === 'missing' && !state.offered ? (
                 <span className="start-state">Not for this system</span>
               ) : (
-                <AgentButton
-                  {...{ api, provider, state, adapter, loading, refresh }}
-                  instead={
-                    hasFiles && !state?.work && ready.some((entry) => entry === adapter) ? (
-                      <span className="start-state start-state--connected">Connected</span>
-                    ) : undefined
-                  }
-                />
+                <>
+                  {isNotAdded ? <span className="start-state start-state--beside">Not added</span> : null}
+                  <AgentButton
+                    {...{ api, provider, state, adapter, loading, refresh }}
+                    instead={
+                      hasFiles && !state?.work && ready.some((entry) => entry === adapter) ? (
+                        <span className="start-state start-state--connected">Connected</span>
+                      ) : undefined
+                    }
+                  />
+                </>
               )}
             </li>
           )

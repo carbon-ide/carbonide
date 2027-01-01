@@ -86,7 +86,8 @@ export function createCarbonideApi(): CarbonideApi {
     graph: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
       onUpdated: (listener) => subscribe<GraphSnapshot>(IPC_CHANNELS.graphUpdated, listener),
-      onFailed: (listener) => subscribe<GraphFailedEvent>(IPC_CHANNELS.graphFailed, listener)
+      onFailed: (listener) => subscribe<GraphFailedEvent>(IPC_CHANNELS.graphFailed, listener),
+      drawn: (root) => ipcRenderer.send(IPC_CHANNELS.graphDrawn, root)
     },
     briefs: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.briefsGet),

@@ -2513,6 +2513,11 @@ body,
   font-size: 11px;
 }
 
+/* Stands next to the button of its row. */
+.start-state--beside {
+  margin-left: auto;
+}
+
 .start-state--review,
 .start-state--working {
   color: var(--color-text);

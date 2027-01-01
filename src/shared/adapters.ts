@@ -113,7 +113,10 @@ export type AdapterMcpServers = Record<string, AdapterMcpServer>
 /** A skill that the user hid, with the absolute path of its `SKILL.md`. */
 export type HiddenSkill = { name: string; path: string }
 
-export type AdapterLoginState = 'ready' | 'missing' | 'unavailable'
+/** `not-added`: the software of the agent is not there, so there is nothing to sign in to yet. */
+export type AdapterLoginState = 'ready' | 'missing' | 'unavailable' | 'not-added'
+
+export const NOT_ADDED_HINT = 'Not added to Carbonide yet.'
 
 export type AdapterLoginStatus = {
   provider: VendorProvider
@@ -580,7 +583,7 @@ export function isAdapterLoginStatus(value: unknown): value is AdapterLoginStatu
   const status = value as AdapterLoginStatus
   return (
     isVendorProvider(status.provider) &&
-    (status.state === 'ready' || status.state === 'missing' || status.state === 'unavailable') &&
+    ['ready', 'missing', 'unavailable', 'not-added'].includes(status.state) &&
     (status.hint === null || typeof status.hint === 'string')
   )
 }

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -17,12 +17,15 @@ import { FRAME_SCHEME } from '../shared/visual'
 import { AGENTS_DIR } from '../host/agent-folder'
 import { agentsFolder, createAgents } from './agents'
 import { registerAgentsIpc } from './agents-ipc'
+import { leaveAppImage, takeShellPath } from './app-environment'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createMapLog } from './map-log'
 import { createNewProjects } from './new-projects'
+import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
 import { askInTurn, createQuit } from './quit'
 import { createRunningPrograms } from './running-programs'
@@ -41,6 +44,13 @@ const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 }
+
+/** The file of the AppImage that this app runs from. Its folder goes away when the app closes. */
+const appImage = app.isPackaged ? leaveAppImage(process.env) : null
+// From the code, Carbonide has the environment of the terminal that it was started in.
+const shellPath = app.isPackaged && singleInstance ? takeShellPath(process.env) : Promise.resolve()
+/** The host and the terminals start with the PATH, so nothing opens before it is known. */
+const ready = app.whenReady().then(() => shellPath)
 
 // Electron takes these only before it is ready.
 for (const [name, value] of networkSwitches(getDevRendererUrl() !== undefined)) {
@@ -113,19 +123,22 @@ function reopenWindow(): void {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
         relaunching = true
-        app.relaunch()
+        app.relaunch(appImage ? { execPath: appImage } : undefined)
       }
     }
   })
 }
 
 app.on('second-instance', () => {
-  void app.whenReady().then(reopenWindow)
+  void ready.then(reopenWindow)
 })
+
+const mapLog = createMapLog((line) => console.log(line))
 
 const host = createHostRuntime({
   processTree,
   logsDir: join(app.getPath('userData'), 'logs'),
+  onOutput: mapLog.follow,
   fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
@@ -236,11 +249,11 @@ function createWindow(): void {
     mainWindow?.show()
   })
 
-  const { webContents } = mainWindow
-  mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
-  mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
-
   const window = mainWindow
+  const { webContents } = window
+  window.on('maximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, true))
+  window.on('unmaximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, false))
+
   mainWindow.on('close', (event) => {
     runningPrograms.onClose(event, window)
     if (mainWindow && !event.defaultPrevented) {
@@ -249,8 +262,18 @@ function createWindow(): void {
   })
 
   // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
-  webContents.on('did-navigate', pageGone)
-  webContents.on('render-process-gone', pageGone)
+  let isLoaded = false
+  webContents.on('did-navigate', () => {
+    if (isLoaded) {
+      console.log('[window] The page of the window was loaded again.')
+    }
+    isLoaded = true
+    pageGone()
+  })
+  webContents.on('render-process-gone', (_event, details) => {
+    console.error(pageEndLine(details))
+    pageGone()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
     pageGone()
@@ -287,7 +310,7 @@ function createWindow(): void {
   })
 }
 
-app.whenReady().then(() => {
+void ready.then(() => {
   if (!singleInstance) {
     return
   }
@@ -312,8 +335,10 @@ app.whenReady().then(() => {
     tests.filesChanged(event.root, event.paths)
   })
   host.onGraphUpdated((snapshot) => {
+    mapLog.sent(snapshot.root)
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
   })
+  ipcMain.on(IPC_CHANNELS.graphDrawn, (_event, root: unknown) => mapLog.drawn(root))
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })
