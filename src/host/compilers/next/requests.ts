@@ -77,10 +77,21 @@ function objectOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression 
   return ts.isObjectLiteralExpression(node) ? node : value ? objectOf(value, names, depth + 1) : null
 }
 
+/** `POST` for `axios.post(…)`. */
+function axiosMethod({ expression }: ts.CallExpression): string | null {
+  const isAxios = ts.isPropertyAccessExpression(expression) && nameOf(expression.expression) === 'axios'
+  const method = isAxios ? expression.name.text.toUpperCase() : ''
+  return METHODS.includes(method) ? method : null
+}
+
 /** The methods that a request can have. Without one it is a `GET`, but only when all of its options are clear. */
 function methodsOf(call: ts.CallExpression, names: ReadonlyMap<string, ts.Expression | null>, text: string): string[] {
   const name = calledName(call.expression) ?? ''
   const others = call.arguments.slice(1)
+  const verb = axiosMethod(call)
+  if (verb) {
+    return [verb]
+  }
   if (/^useSWR/.test(name)) {
     // It gets a function that asks for the address. The one of a mutation can use any method.
     return /^useSWR(Immutable)?$/.test(name) ? ['GET'] : []
@@ -169,7 +180,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
     const source = sourceOf(file)
     const names = constants(source)
     visit(source, (node) => {
-      if (!ts.isCallExpression(node) || !FETCHES.test(calledName(node.expression) ?? '')) {
+      if (!ts.isCallExpression(node) || !(FETCHES.test(calledName(node.expression) ?? '') || axiosMethod(node))) {
         return
       }
       const address = node.arguments[0]

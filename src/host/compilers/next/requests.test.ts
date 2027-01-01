@@ -62,6 +62,13 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('follows the methods of axios', () => {
+    expect(calling("await axios.get('/api/bikes', query)", "await axios.post('/api/bikes', query)", "cache.get('/api/bikes')")).toEqual([
+      'call requests GET /api/bikes -> app/api/bikes/route.ts GET',
+      'call requests POST /api/bikes -> app/api/bikes/route.ts POST'
+    ])
+  })
+
   it('takes no request with unclear options for a GET', () => {
     expect(
       calling(
