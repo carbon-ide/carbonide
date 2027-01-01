@@ -10,7 +10,8 @@ import {
   type ReactElement,
   type ReactNode
 } from 'react'
-import { VENDOR_LOGIN_HINTS, isVendorProvider, type AdapterDescriptor, type VendorProvider } from '../../shared/adapters'
+import { VENDOR_PROVIDERS, isVendorProvider, type AdapterDescriptor } from '../../shared/adapters'
+import { AGENT_NAMES, type AgentsApi } from '../../shared/agents'
 import { MESSAGE_LIMIT, type ChatApi, type ModelChoice } from '../../shared/chat'
 import type { AgentRunSnapshot, CarbonideApi, ProjectOpenResult } from '../../shared/ipc'
 import { isPressed } from '../../shared/keys'
@@ -24,13 +25,12 @@ import {
 } from '../../shared/start'
 import type { ChatPreferences } from '../../shared/threads'
 import { fitChoice, modelsOf, providerLabel, readyVendors, usableChoice } from './modelChoice'
-import { notReadyText, ownSettingLabel } from './ModelPicker'
+import { AgentButton } from './Agents'
+import { useAgentStates } from './agentStates'
+import { ownSettingLabel } from './ModelPicker'
 import { changesToReview, folderName } from './shell/fileTree'
 import { Button, Dialog, Field, Select, type SelectOption } from './ui'
 import { ArrowUpIcon, FolderIcon } from './ui/icons/Icon'
-
-const AGENTS: Record<VendorProvider, string> = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }
-const VENDORS = Object.keys(AGENTS) as VendorProvider[]
 
 /** The first message of a new project, with the model that gets it. */
 export type FirstMessage = {
@@ -88,7 +88,7 @@ export function useAgentList(api: ChatApi | undefined, wanted: boolean): AgentLi
 /** The name of the agent that a new project would use. */
 export function connectedAgent({ adapters }: AgentList, preferences: ChatPreferences): string | null {
   const provider = usableChoice(adapters ?? [], preferences.lastChoice ?? null, false)?.provider
-  return isVendorProvider(provider) ? AGENTS[provider] : null
+  return isVendorProvider(provider) ? AGENT_NAMES[provider] : null
 }
 
 const DAY = 24 * 60 * 60 * 1000
@@ -216,36 +216,45 @@ function RecentProjects({
   )
 }
 
-function Agents({ agents }: { agents: AgentList }): ReactElement {
+function Agents({ api, agents }: { api: AgentsApi | undefined; agents: AgentList }): ReactElement {
   const { adapters, loading, failed, refresh } = agents
-  const [shown, setShown] = useState<VendorProvider | null>(null)
+  const states = useAgentStates(api, refresh)
   const ready = readyVendors(adapters ?? [])
-  const adapterOf = (vendor: VendorProvider): AdapterDescriptor | undefined =>
-    adapters?.find(({ provider }) => provider === vendor)
-  const needsSignIn = (vendor: VendorProvider): boolean => adapterOf(vendor)?.login?.state === 'missing'
-  const shownAdapter = shown ? adapterOf(shown) : undefined
   return (
     <>
       <ul className="start-screen__agents" aria-label="Agents on this computer">
-        {VENDORS.map((vendor) => (
-          <li key={vendor} className="start-agent">
-            <span>{AGENTS[vendor]}</span>
-            {ready.some(({ provider }) => provider === vendor) ? (
-              <span className="start-state start-state--connected">Connected</span>
-            ) : adapters === null ? (
-              <span className="start-state">{failed && !loading ? 'Not known' : 'Checking'}</span>
-            ) : (
-              <Button
-                kind="secondary"
-                className="start-screen__button"
-                aria-label={needsSignIn(vendor) ? `Sign in to ${AGENTS[vendor]}` : `Set up ${AGENTS[vendor]}`}
-                onClick={() => setShown(vendor)}
-              >
-                {needsSignIn(vendor) ? 'Sign in' : 'Set up'}
-              </Button>
-            )}
-          </li>
-        ))}
+        {VENDOR_PROVIDERS.map((provider) => {
+          const state = states?.find((entry) => entry.provider === provider)
+          const adapter = adapters?.find((entry) => entry.provider === provider)
+          const hasFiles = state === undefined || state.state === 'ready'
+          // Until the agents have answered, the files decide.
+          const isNotAdded =
+            !state?.work &&
+            (state === undefined || state.state === 'missing') &&
+            (adapter === undefined || adapter.login?.state === 'not-added')
+          return (
+            <li key={provider} className="start-agent">
+              <span>{AGENT_NAMES[provider]}</span>
+              {hasFiles && adapters === null ? (
+                <span className="start-state">{failed && !loading ? 'Not known' : 'Checking'}</span>
+              ) : state?.state === 'missing' && !state.offered ? (
+                <span className="start-state">Not for this system</span>
+              ) : (
+                <>
+                  {isNotAdded ? <span className="start-state start-state--beside">Not added</span> : null}
+                  <AgentButton
+                    {...{ api, provider, state, adapter, loading, refresh }}
+                    instead={
+                      hasFiles && !state?.work && ready.some((entry) => entry === adapter) ? (
+                        <span className="start-state start-state--connected">Connected</span>
+                      ) : undefined
+                    }
+                  />
+                </>
+              )}
+            </li>
+          )
+        })}
       </ul>
       {failed ? (
         <div className="start-screen__note" role="status">
@@ -259,19 +268,6 @@ function Agents({ agents }: { agents: AgentList }): ReactElement {
           {loading && adapters ? 'Checking the agents.' : null}
         </p>
       )}
-      <Dialog
-        open={shown !== null}
-        kind="form"
-        title={shown ? `${needsSignIn(shown) ? 'Sign in to' : 'Set up'} ${AGENTS[shown]}` : ''}
-        confirmLabel="Check again"
-        cancelLabel="Close"
-        onConfirm={refresh}
-        onOpenChange={() => setShown(null)}
-      >
-        <p className="start-screen__steps">
-          {shownAdapter ? notReadyText(shownAdapter) : shown ? VENDOR_LOGIN_HINTS[shown] : null}
-        </p>
-      </Dialog>
     </>
   )
 }
@@ -646,7 +642,7 @@ export function StartScreen({
                   A message can have {MESSAGE_LIMIT.toLocaleString('en-US')} characters.
                 </span>
               ) : agents.adapters && !choice ? (
-                'Sign in to an agent below to start a project.'
+                'Add an agent below and sign in to start a project.'
               ) : (
                 <PlannedFolder plan={plan} />
               )}
@@ -803,7 +799,7 @@ export function StartScreen({
           </section>
           <section>
             <h2 className="start-screen__heading">Agents on this computer</h2>
-            <Agents agents={agents} />
+            <Agents api={api?.agents} agents={agents} />
           </section>
         </div>
         {children}

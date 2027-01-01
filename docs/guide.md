@@ -31,7 +31,7 @@ npm run launch
 
 On WSL the launcher asks whether to start WSL Linux or native Windows. Pass `--linux` or `--windows` to skip the prompt. `./scripts/run-wsl.sh` runs the same launcher.
 
-The app opens a Carbonide window in the light or dark mode of the computer. Without a project it shows the start screen, see below. Use **Open a folder** and choose a Next.js folder such as `fixtures/mini-next`, or choose **Try the sample project**. The map in the center shows the files as cards, see [Map and files](#map-and-files). Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
+The app opens a Carbonide window in the light or dark mode of the computer. Without a project it shows the start screen, see below. Use **Open a folder** and choose a Next.js folder such as `fixtures/bike-depot`, or choose **Try the sample project**. The map in the center shows the pages of the app, or its files as cards, see [Map and files](#map-and-files). Saving a file in that folder writes `project.changed` to the console and rebuilds the map. Default card positions come from the graph. Cards you drag are stored in Carbonide's app data, one file per project.
 
 An agent run edits a git worktree, or a copied folder when the project is not a git repository or the opened folder is ignored by the enclosing repository. When you open a subfolder of a repository, the worktree holds the whole repository, and the agent can read files outside the subfolder, because its working directory does not limit what it can read. The open project, map, and briefs stay unchanged until you accept or discard. Accept combines the agent's edits with whatever changed in the open project since the run started, line by line, with or without git. Where both changed the same block of neighbouring lines, the agent's version of the whole block wins. Where a file such as an image cannot be combined by line, the agent's version of the file wins. Carbonide then keeps a backup of the replaced file next to its run data, and names the file and the backup folder in the run list. An interrupted Accept is finished the next time Carbonide starts. If that is not possible, the run stays listed and you can accept again or discard it. The next start and another Accept both finish exactly the edits you reviewed. Until then, no agent can start, resume, or continue in that run. When the isolated copy was edited after the review, the run is accepted without those newer edits and its copy is kept. The run list says so, shows where the copy is, and offers **Remove copy**, which asks once before it deletes them. No agent can work in a finished run, even while its copy is kept. Discard does not undo edits that an unfinished Accept already applied, so Carbonide names those files before it deletes their originals. If the saved state of the Accept cannot be read, the run list says so, and you can only discard the run. When the file itself may be fine, the message says to restart Carbonide first. When a file changed after its edits were applied and Carbonide cannot tell whether they are still there, it names the file, and the next Accept keeps that file as it is. Ignored files created by the run are not applied. Discard removes the isolated copy. Stop, Accept, and Discard first end any agent that still works in the run's folder, and change nothing when it does not end in time. An agent counts as ended only once its process and the processes it started are gone, so anything it left running in the background is ended with it. Such a process is first asked to stop, and killed about a second later. There are two exceptions. A background process that a Cursor agent left can keep running and writing in the run's folder until you close Carbonide, because the Cursor SDK does not say which run started it. On Windows, a background process is not found once the shell that started it has exited, so it can even outlive Carbonide. End such a process yourself before you accept or discard. Leaving the project cancels its agents too, but waits only a short time for them. Closing Carbonide takes about 5 seconds at most. In that time it ends all agents that it can, also those that are left from a crash, and kills those that do not react. After a crash of the host they are ended before the next host starts. If Carbonide cannot confirm that, the next host still starts, and Carbonide looks for them a few more times in the background. Until they are gone, Accept, Discard, and a chat message that goes on in a run from before the crash look for them again for up to about 4 seconds, and do nothing while one can still be writing. Runs that started after the crash are not held back. When the process list shows what is left, the message names at most three of these programs with their process numbers, and then only says how many more there are. These later looks only end a process that is surely part of an agent, because another program can have its process number by then. So a process that Carbonide cannot be sure about, or cannot end, such as one that was started with sudo, holds back these actions until you end it yourself. Restarting Carbonide releases the hold, because Carbonide does not remember such a process after a relaunch. If it still runs then, it can still write in the run's folder, so end it before you accept or discard. Carbonide does not commit.
 
@@ -44,10 +44,10 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 - **New project.** Describe what you want to build, and choose where the folder goes, the model and the effort. New folders go in `~/projects` until you choose another place. The exact folder is shown before you send. Sending creates it with `git init`, opens it, and starts a thread with your message in the normal default mode, Supervised. If the agent does not have that mode, the message waits in the composer until you choose one. Carbonide only opens Next.js apps, so while the project has no code, the agent is told to build one with its `package.json` in the root of the project. A folder that already has files is never used. A number is added to the name instead.
 - **Open a folder.** The folder must be a Next.js app, or a new Git repository without any code yet. A repository without a `package.json` counts as new while its root holds only entries that start with a dot, `.md`, `.mdx` and `.txt` files, and files such as `LICENSE`, `NOTICE` and `README`. You can also drop a folder on the window.
 - **Clone from GitHub.** Paste an `https` or `ssh` address, also in the form `git@github.com:owner/name.git`. Git on this computer clones it with the sign-in that it already has. Carbonide never asks for a token, and refuses an address that has one. Canceling, closing the window, or a failure removes only what the clone created. Once the clone is complete and its project opens, it stays on disk and there is nothing left to cancel. A clone that is not a Next.js app stays on disk, and the message says where.
-- **Try the sample project.** Opens a copy of `fixtures/mini-next`, so the original stays as it is.
+- **Try the sample project.** Opens a copy of `fixtures/bike-depot`, so the original stays as it is.
 - **Recent.** Up to 8 projects with their changes to review, whether an agent works in them, or when they were last opened. A missing folder can be removed from the list. The arrow keys move between the rows.
 - **Agent runs.** Every run that is still kept, from any project, with its isolated copy. You can stop or discard it here also when its project does not open any more. To accept it, open its project first.
-- **Agents on this computer.** Which of Claude Code, Codex and Cursor can be used, and the steps to sign in or set up the others.
+- **Agents on this computer.** Which of Claude Code, Codex and Cursor can be used, and a button to add, update or sign in to the others. See [Adding an agent](#adding-an-agent).
 
 `src/renderer/src/StartScreen.tsx` is the screen, `src/main/new-projects.ts` makes the folders, `src/main/git.ts` runs Git, and `src/shared/start.ts` checks names and addresses.
 
@@ -57,7 +57,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 - **Center.** The map, and tabs for files, for the settings and for each theme that you edit. The button on a tab or the Delete key closes it. Drag a tab to move it, or press Ctrl+Shift with the left or right arrow key.
 - **Settings.** Every change counts at once and is remembered. The search looks through all sections. **Appearance** also has the code font, the text size, which changes the whole window, and a button that gives the panels of the open project their first sizes. The list of fonts has only the ones that this computer has.
 - **Sidebar.** **Files** shows the project tree. Files that wait for a review are marked with their added and removed lines. A file that several runs changed has a row for each run. A click opens a file in a tab, in the version of that run. In a project with more than 10,000 files and folders, the rest is read when you open a folder or choose **Show more files**. **Changes** lists the files that wait for a review by the thread that they come from, and a dot on its icon shows that there are some. A click opens the file on the map with its changes. **Accept** and **Discard** are the same as in the chat and count for the whole run. **Threads** lists the threads of the project. **Search** finds text in the files of the project, with match case and whole word, and a click opens the file at that line. It leaves out what Git ignores, binary files, files over 2 MB and links, and shows up to 1,000 lines. `src/host/search.ts` does the search.
-- **Bottom panel.** Your terminals, the tests of the project, the console and the problems.
+- **Bottom panel.** What the pages flow says about the app, while the map shows it, your terminals, the tests of the project, the console and the problems.
 - **Status bar.** The checked-out branch, the threads that need your answer or else the changes to review, and which agent is connected. The heartbeat of the host is in the tooltip of the agent.
 - **Sizes.** Drag the edge between two panels. A double-click on it, or Enter, brings back the default size. Arrow keys move it, and Home and End go to the limits. A panel that you drag far below its smallest size closes, and its button brings it back at its last size. Carbonide remembers this for each project. In a small window the panels give way before the center does, without changing the saved sizes.
 
@@ -76,6 +76,19 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 
 ### Map and files
 
+The map has two views, **Flow** and **Files**, and the switch is above it. A project with pages opens on Flow. One without pages, or with more than 60, opens on Files. Carbonide remembers your last choice for each project.
+
+**Flow** shows the pages:
+
+- **Cards.** Each page is a card with its address, its brief, and the other files of Next.js in its folder. Cards cannot be moved, because their column has a meaning: further right means more clicks.
+- **Select a page.** One click or Space selects a page. The shortest way from the start to it lights up, the pages that it has links with stay readable, and the rest dims. A double click, Enter or **Open** on the card opens its file. A click on the empty map or Escape clears the selection. While the keyboard is on the map or in the page tab, Escape does not stop a running agent.
+- **Lines.** The label says what you click. A dashed line sends you on without a click. Links between two features show only while one of their pages is selected, except from the pages of the start.
+- **Sign-in and menus.** An area holds the pages that need sign-in, and says where you go without it. A vertical bar stands for the links of a layout.
+- **No link found.** Pages without a known way from the start stand apart. Those with a link from somewhere else are under **No way from the start found**, and error pages are under **Needs no link**. Something that Carbonide cannot read can still lead to the others.
+- **Page tab.** For a selected page, the bottom panel says step by step how you get there, which other links lead to it, and where its own links lead. Choose a page to select it on the map, or the button next to a link to open its line in the code. Without a selected page, the panel lists the pages without a link or without a way from the start, and the links that could not be read or that lead to no page. Choose one to open the file at that line.
+
+**Files** shows every file:
+
 - **Cards.** Each file is a card with its route, method or function, its file name and its brief. The lines have only right angles and show which files use each other. A line to a changed file has an arrow and another color.
 - **Changes.** A file that waits for a review opens on the map with its changes. **Accept** and **Discard** are the same as in the chat and count for the whole run, so they say how many files that is. **This change** hides every file that the change does not touch, that uses none of the changed files, and that none of them uses.
 - **Large projects.** With more than 60 files, folders become cards. The number on a line says how many links it stands for. Open a folder to see what is inside. The path above the map leads back.
@@ -83,7 +96,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 - **Files in tabs.** A file opens read-only, with what it does, what it uses, and what wraps or uses it at the side. A changed file shows the version of its run, and you can switch to the one in the project. The open files come back with the project.
 - **Ask about lines.** Click a line, drag over more, or use the arrow keys with Shift. **Ask about line 13**, or Enter, attaches the lines to your message in chat.
 
-`src/renderer/src/map` has the cards and their places, and `src/renderer/src/files` the open files. `src/renderer/src/runRules.ts` decides what can be done with a run, for the map and for the chat.
+`src/renderer/src/map` has the cards and their places, `src/renderer/src/map/flow` the pages flow, and `src/renderer/src/files` the open files. `src/renderer/src/runRules.ts` decides what can be done with a run, for the map and for the chat.
 
 ### Themes
 
@@ -130,7 +143,7 @@ A terminal runs your own shell in the project folder. The list at the right of t
 - **Secrets.** API keys that Carbonide uses for agents or thread titles are not in the environment of the shell.
 - **Limits.** A terminal keeps the last 10,000 lines. The output is not saved to disk.
 
-The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so a package of the app must have it in `node_modules`, outside of an asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
+The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so the downloads have it in `node_modules`, unpacked next to the asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
 
 ### Tests
 
@@ -150,7 +163,7 @@ The shells run in the main process (`src/main/terminals.ts`) through the native 
 
 Write in the panel on the right to start a turn, for example to ask for a change or for an explanation of a node. **Stop turn** cancels it. A turn starts only when you send a message, never because of a git update or another project change.
 
-- **Agent.** Pick the model, its effort, and the permission mode under the message. **More options**, the plus next to **Send**, has the provider, the speed when the model has one, attaching, drafts, and other ways to send. Only vendors with a working login that allow Supervised or Auto-accept edits are listed. If none is signed in, you cannot send, and the chat says how to sign in. Carbonide does not read, store or pass on credentials. A new thread uses the project's default model if you set one, otherwise your last choice, otherwise the first vendor that is ready, in the order Claude, Codex, Cursor. Until you pick a model, Carbonide sends none, so the model and effort from the vendor's own configuration apply. The picker shows this as "Set in Claude" or "Set in Codex". For Cursor it shows "Automatic", and the first model that Cursor lists applies.
+- **Agent.** Pick the model, its effort, and the permission mode under the message. **More options**, the plus next to **Send**, has the provider, the speed when the model has one, attaching, drafts, and other ways to send. Only vendors with a working login that allow Supervised or Auto-accept edits are listed. If none is ready, you cannot send, and the chat offers to add one or sign in. Carbonide does not read, store or pass on credentials. A new thread uses the project's default model if you set one, otherwise your last choice, otherwise the first vendor that is ready, in the order Claude, Codex, Cursor. Until you pick a model, Carbonide sends none, so the model and effort from the vendor's own configuration apply. The picker shows this as "Set in Claude" or "Set in Codex". For Cursor it shows "Automatic", and the first model that Cursor lists applies.
 - **Changing the model.** The transcript stays when you change the model or provider. Another model of the same provider goes on in the same session. Another provider, or a model whose context window may be too small, starts a new session in the same isolated copy. So does going back from a chosen model to "Set in Claude" or "Set in Codex", because the earlier session could keep the chosen model. The new session gets your first request and the latest messages as text, with the agent's questions, your answers and what you wrote with a denial, but without tool output, reasoning, attached files and secret answers. Your new message is never shortened. When messages are left out, the full conversation is in a private file in the temporary folder that the agent can read, though it may ask you first. The file is removed when the project closes.
 - **More model options.** Add a Claude or Codex model that is not listed, by its ID and a display name. Tick other models to send the next message to each of them too, in a new thread of its own. The current thread gets the message as usual. Each new thread starts in the default permission mode of the project.
 - **Usage.** The line under the message shows how full the context window is, and the usage limit of the model that is closest to its end, when the vendor reports them. **More options** lists every limit. Reading the limits starts no turn. Cursor reports neither. **Usage** in the thread tools shows the same numbers for it and what was last reported in the other threads of the project, also after a restart. Carbonide only shows usage, and never redeems reset credits.
@@ -169,7 +182,7 @@ Write in the panel on the right to start a turn, for example to ask for a change
 - **MCP apps.** When Claude or Codex calls a tool that has an interactive page, the page shows below the call. This works for the MCP servers that you set up in **Settings**, and Carbonide opens its own connection to such a server while the turn runs, so a server that is a command runs twice. The page is in the same sandbox as a visual and has no network, so one that loads scripts from the web does not work. Carbonide asks you before the page uses a tool that the server does not mark as read-only, sends a message to the agent, or saves a file, in every permission mode. After the turn, you can still view the page, but it can do nothing until the session runs again.
 - **Subagents.** A subagent that Claude, Codex or Cursor starts shows in the turn. Open it to see what it wrote and which tools it used, as far as the vendor reports that. **Open subagent** shows it beside the thread, and **Open in main view** shows it in place of the thread. Side chats have the same choice. A subagent takes no messages, so write to the thread. When a subagent needs an approval, the thread asks and names it.
 - **Questions and plans.** An answer can include files when the agent asks through a question that takes them. Each question keeps its own files, up to 100 across the questions asked together, and the agent gets their paths. **Cite** quotes the selected part of a plan, or all of it, in your next message.
-- **Stopping and going on.** Escape stops the turn too, unless a dialog is open or a text field has the focus. After an error, **Retry** sends the message again, or asks the agent to continue when it had already begun. When the agent cannot resume its session, for example after an Accept or Discard, it gets the original request again too. If the project folder is missing, put it back and choose **Retry**. At a usage limit, **Resume** appears when the agent can resume its conversation.
+- **Stopping and going on.** Escape stops the turn too, unless a dialog is open, the chat is closed, or a text field, the map or its page tab has the focus. Another shortcut that you set for it also works in text fields and on the map, but not while a dialog is open or the chat is closed. After an error, **Retry** sends the message again, or asks the agent to continue when it had already begun. When the agent cannot resume its session, for example after an Accept or Discard, it gets the original request again too. If the project folder is missing, put it back and choose **Retry**. At a usage limit, **Resume** appears when the agent can resume its conversation.
 - **Accessibility.** A screen reader hears when a turn starts, needs approval, asks something, and ends. **Settings** can add agent messages and the current step, and show the chat status in the window title. From a thread that is not on screen, only its start, its requests and its end are read.
 - **Instructions.** Besides the project's instruction files, the session is told where `.carbon/skills/initialize` and `.carbon/skills/update` are, if the project has them. It is told not to use one that you turned off.
 - **Leaving the project.** Opening another project stops the running turns. So does closing or reloading the window. Quitting stops them too, and the window stays open meanwhile, so it still saves their last output. The threads and their runs are there again when you open the project, and so is the message that you were writing in each thread. Messages that waited in the queue are then a part of that message.
@@ -209,22 +222,39 @@ Threads are stored in Carbonide's app data, not in the project. Each project has
 
 `src/host/chat.ts` runs the turns, `src/host/handoff.ts` writes the text for a new session, `src/host/delegation.ts` starts and stops child threads, `src/host/delegate-server.ts` offers the tools for that, for visuals and for the theme format to the agents on this machine, and `src/shared/chat.ts` holds the messages between the host and the window. In `src/renderer/src`, `threads/manager.ts` holds the threads with their drafts and queues, `chat.ts` the rules for where a message goes, `modelChoice.ts` the model that it goes to, and `Composer.tsx` the message field. `src/host/checkpoints.ts` saves and restores the files of a run, `src/host/run-diffs.ts` compares them, `src/host/workspace.ts` reads single files, and `src/renderer/src/review` shows all of it.
 
+### Adding an agent
+
+Carbonide downloads no software of Anthropic, OpenAI or Cursor until you ask for it. One agent is enough to start, and you can add the others later.
+
+1. Choose **Add** next to the agent, on the start screen, in the notices of the model picker, or under **Agents** in **Settings**.
+2. Carbonide shows the packages, their size, the site they come from, which is `registry.npmjs.org`, and a link to the vendor's terms. Nothing is downloaded before you choose **Download**. If `claude` or `codex` is already installed, you can use that program, and only the missing parts are downloaded.
+3. The same dialog shows the progress. You can cancel, or hide it while the download goes on.
+4. Choose **Sign in with the browser**. The dialog says when the agent is ready. You do not have to restart Carbonide.
+
+- **Checks.** Carbonide only downloads the exact versions it was tested with, from the fixed list in `src/host/agent-packages.json`, and compares every file with its hash before it unpacks it. It never runs an install script. A page, a project or an agent cannot name a package or an address. A download that fails, is canceled or does not match is deleted and never used.
+- **Settings.** **Agents** lists each agent with its version, and can repair or remove it. Removing deletes the files, but not your login, which the vendor keeps.
+- **Updates.** The files are in the `agents` folder of Carbonide's app data, so they stay when Carbonide is updated. When a new Carbonide needs other versions, the agent shows **Update**, and cannot be used until you choose it. Nothing is updated in the background.
+- **Systems.** Claude can be added on macOS, Windows and Linux, on x64 and Arm. So can Codex. Cursor can be added on the same systems except Windows on Arm, for which it has no package.
+- **From the code.** `npm run dev` and `npm run launch` use the SDKs in `node_modules`, unless you added the agent in the app.
+
+`src/main/agents.ts` downloads and checks the files, `src/main/untar.ts` unpacks them, `src/host/agent-folder.ts` finds them for the adapters, and `src/renderer/src/Agents.tsx` has the dialog and the settings.
+
 ### Claude
 
 The host drives Claude through `@anthropic-ai/claude-agent-sdk`.
 
-- **Binary.** The SDK runs the binary from its own platform package. If that package is missing, Carbonide passes the `claude` on your `PATH` to the SDK as `pathToClaudeCodeExecutable`. On Windows that must be `claude.exe`, because the SDK cannot start an npm `.cmd` shim. A `claude` older than 2.1.326 runs chats, but cannot start child threads.
-- **Login.** Carbonide has no Claude sign-in. Set `ANTHROPIC_API_KEY`, or sign in with the vendor tool. Carbonide asks `claude auth status` and never reads a credential file.
+- **Binary.** If you chose your own `claude` when you added the agent, Carbonide uses it. Otherwise the SDK runs the binary from its own platform package. If that package is missing, Carbonide passes the `claude` on your `PATH` to the SDK as `pathToClaudeCodeExecutable`. On Windows that must be `claude.exe`, because the SDK cannot start an npm `.cmd` shim. A `claude` older than 2.1.326 runs chats, but cannot start child threads.
+- **Login.** Set `ANTHROPIC_API_KEY`, or sign in from the app, which runs `claude auth login`. Claude keeps the login itself. Carbonide asks `claude auth status` and never reads a credential file.
 - **Project settings.** A session loads the project and local settings only when the request sets `trustProject`, because a project's hooks and `.mcp.json` servers run commands without asking. The caller must ask the user first. In a trusted project, `CLAUDE.md`, skills, hooks, and permission rules apply. Otherwise only the user settings load, and `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`, and `.claude/rules` are added to the system prompt as text. Files above the worktree are not read. The project's `deny` and `ask` rules still apply then, because they can only restrict. As in Claude Code, that includes `.claude/settings.local.json` at the root of the main checkout, except on Windows, when that root is your home folder, or when the root or its `.git` or `.claude` belongs to another user. If one of those settings files exists but cannot be used in full, the session sends a `warning` event that names it. Other instruction files, such as `AGENTS.md`, are always added there.
 - **Rewind.** **Edit from here** drops the later turns from Claude's conversation. It cannot go back past a compaction. Carbonide does not use Claude's own file rewind, because that can also change files outside the isolated copy. Only Carbonide's checkpoints put files back.
 
 ### Codex
 
-The host can run Codex through `codex app-server` over stdio. Install Codex and run `codex login` first. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config.
+The host can run Codex through `codex app-server` over stdio. It uses the Codex that you added in the app, and otherwise the `codex` on your `PATH`. Sign in from the app, which runs `codex login`, or run that yourself. Carbonide asks Codex whether you are signed in, does not read Codex's credential files, and does not change its config.
 
 ### Cursor
 
-The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in with the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package that `npm install` adds, and must ship next to the app outside the JS bundle. On WSL, `npm install` adds only the Linux package, so choose the WSL Linux launch target to use Cursor. It does not start in the native Windows target.
+The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in from the app, which calls the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package, which comes with the agent that you add in the app, or from `npm install` when you run the code. The downloads contain neither the SDK nor these binaries. On WSL, `npm install` adds only the Linux package, so in the native Windows target, add Cursor in the app, or choose the WSL Linux target.
 
 The SDK works inside the background process. If it does not finish closing a session, **Stop**, **Accept** and **Discard** on that run wait a while and then ask if Carbonide may restart the background process. That ends every agent that is working, and keeps the edits in their runs. The new process starts only once all processes of the old one are gone. If the computer cannot list its running processes, Carbonide waits only for the old background process itself, and a line in the console says that an agent can still be working. **Accept**, **Discard** and messages to existing runs are then held back for as long as the process number of such an agent is in use. That number can also belong to another program by then. Restarting Carbonide releases the hold.
 
@@ -242,8 +272,84 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build` | Compile main, host, preload, and renderer to `out/` |
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
-| `npm test` | Run unit tests |
+| `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
+| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map |
+| `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
+| `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
+| `npm run dist` | Make the downloads for this computer in `release/` |
+| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works |
+
+## Downloads and releases
+
+`npm run dist` builds the code and packs it with electron-builder: a `.dmg` on macOS, an installer on Windows, and an `.AppImage` and a `.deb` on Linux. It works only for the computer it runs on, because npm installs the native part of the terminal for that one. The scripts are in `scripts/dist`.
+
+- **What goes in.** Of `node_modules`, only the `dependencies` in `package.json` are packed. A package that Vite bundles into the interface belongs in `devDependencies`. `contents.mjs` stops the build when a download holds software from Anthropic, OpenAI or Cursor, a package for another system, a test file, or a terminal that could not start. The one exception is `@modelcontextprotocol/sdk`. Anthropic wrote it, but it is the open protocol for MCP servers and no agent.
+- **Licenses.** The build writes `THIRD-PARTY-NOTICES.txt` into the resources of the app. It stops at a package whose license does not clearly allow handing it out, or that has no license text.
+- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
+- **App data.** A download keeps its data in a folder called `Carbonide`, and the code in one called `carbonide-app`, so neither changes the settings of the other. Never change the name in `scripts/dist/config.mjs`, or people lose their settings with an update.
+- **PATH.** An app opened from the Finder or a menu gets a short `PATH`. On macOS and Linux, a download therefore asks your shell for its `PATH` at the start. It takes no other variable from there, so an API key that is set only in a shell file is not found.
+
+### Make a release
+
+1. Set the version with `npm version 0.2.0 --no-git-tag-version`, and merge that change. Before the very first release, also start the workflow by hand on `main`, as described below, and go on only when it passes.
+2. Tag the merged commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
+3. The **Release** workflow stops if the tag is not the version in `package.json`. Otherwise it runs the tests, builds on each system, opens each app, and puts the downloads and their checksums into a draft release. If one system fails, there is no release.
+4. Open the draft on GitHub, try the downloads, and publish it.
+
+To try the workflow without a release, start it by hand under **Actions > Release > Run workflow**. The downloads are then with the run, under **Artifacts**. To make a release again from the same tag, delete its draft first. Then open the run that the tag started under **Actions > Release** and choose **Re-run all jobs**. **Run workflow** would not make a release.
+
+### Signing
+
+Without these repository secrets, the downloads are unsigned and the notes of the release say so. Set all of a system, or none. With only a part of them the build stops.
+
+| System | Secret | Value |
+| --- | --- | --- |
+| macOS | `CSC_LINK` | The "Developer ID Application" certificate with its key, a `.p12` file as Base64 |
+| macOS | `CSC_KEY_PASSWORD` | The password of that file |
+| macOS | `APPLE_ID` | The email of the Apple Developer account |
+| macOS | `APPLE_APP_SPECIFIC_PASSWORD` | An app-specific password of that account, for notarizing |
+| macOS | `APPLE_TEAM_ID` | The ID of the team |
+| Windows | `WIN_CSC_LINK` | The code signing certificate with its key, a `.pfx` file as Base64 |
+| Windows | `WIN_CSC_KEY_PASSWORD` | The password of that file |
+
+Only the build step of the matching system gets them. The workflow starts from a pushed tag or by hand, never from a pull request.
+
+### Progress of the map
+
+The terminal that started the app shows each step of opening a project with its time, and how far a step is when it takes longer than a second:
+
+```
+[map] Opening shop
+[map] Listed the files: 1,942 files in 0.1 s
+[map] Parsing the code: 900 of 1,549 files (1.0 s)
+[map] Parsed the code: 1,549 files in 1.6 s
+[map] Followed the links: 412 pages and layouts in 1.9 s
+[map] Ready: shop in 4.8 s, 5,120 nodes and 9,102 connections, 640 MB of memory
+[map] Shown in the window 0.4 s later
+```
+
+The map leaves out the folders that git ignores, such as the output of a build. Without git, only the folders of common tools are left out (`SKIP_DIRS` in `src/host/project.ts`).
+
+### The saved map
+
+After each full read, Carbonide saves the finished map, so the project opens at once the next time. The terminal says which of these happened:
+
+- **No file changed.** The saved map is used, and the code is not parsed again.
+- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready. Until then the map has no briefs, and no agent can be asked for one.
+
+Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
+
+- **Where it is.** In the `maps` folder of Carbonide's app data, with one SQLite file for each project, which only you can read. Nothing is written to the project or to git. You can delete the folder at any time. The next open then reads the project in full.
+- **When it is not used.** When another version of Carbonide made it, when it is damaged, or when it cannot be read. A build with other code counts as another version, even when its number is the same. The project is then read in full, as on the first open.
+- **What is removed.** A map that was not used for 30 days, and all but the 20 that were used last.
+- **When it cannot be saved.** The terminal says so once, and everything else works as before.
+
+`src/host/map-store.ts` has all of the database code. What the map is made from is read by `readFiles` in `src/host/compilers/next/load.ts`. Anything new that is read there must also count as a change.
+
+### After a change
+
+After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 
 ## Project layout
 
@@ -253,7 +359,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 - `src/shared` — channel names, payloads, graph types, adapter types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
 - `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
-- `fixtures/bike-depot` — larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand
+- `fixtures/bike-depot` — the sample project of the start screen, a larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand
 - `fixtures/not-next` — folder used to check the non-Next reject path
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.

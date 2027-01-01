@@ -3,22 +3,30 @@ import { join } from 'node:path'
 import { CARBON_DIR } from '../briefs/format'
 import { isMissingError } from '../contained-file'
 import { SKIP_DIRS } from '../project'
+import { ignoredFolders } from './ignored'
 
 export type Inventory = {
   files: string[]
   unreadable: string[]
 }
 
+/** The files of the project, without the folders of tools and the ones that git ignores. */
 export function inventory(root: string): Inventory {
   const files: string[] = []
   const unreadable: string[] = []
-  walk(root, root, files, unreadable)
+  walk(root, root, ignoredFolders(root), files, unreadable)
   files.sort()
   unreadable.sort()
   return { files, unreadable }
 }
 
-function walk(root: string, dir: string, files: string[], unreadable: string[]): void {
+function walk(
+  root: string,
+  dir: string,
+  ignored: ReadonlySet<string>,
+  files: string[],
+  unreadable: string[]
+): void {
   let entries
   try {
     entries = readdirSync(dir, { withFileTypes: true })
@@ -33,10 +41,10 @@ function walk(root: string, dir: string, files: string[], unreadable: string[]):
   for (const entry of entries) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (shouldSkipDirectory(entry.name, dir === root)) {
+      if (shouldSkipDirectory(entry.name, dir === root) || ignored.has(relativeInventoryPath(root, full))) {
         continue
       }
-      walk(root, full, files, unreadable)
+      walk(root, full, ignored, files, unreadable)
       continue
     }
     if (!entry.isFile()) {

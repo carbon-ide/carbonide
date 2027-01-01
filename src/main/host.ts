@@ -38,7 +38,8 @@ import {
   type ProjectChangedEvent,
   type ProjectSnapshot
 } from '../shared/ipc'
-import { isVendorProvider } from '../shared/adapters'
+import { isVendorProvider, type VendorProvider } from '../shared/adapters'
+import type { AgentResult } from '../shared/agents'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatRewindRequest, ChatRewindResult, FolderListing } from '../shared/chat'
 import type { PagePartsAnswer } from '../shared/graph'
@@ -115,7 +116,8 @@ export type HostRuntime = {
   ) => Promise<HostOpenResult>
   /** Ends the agents of the open project and closes it. A host that restarts later does not open it again. */
   closeProject: () => Promise<void>
-  getProject: () => Promise<ProjectSnapshot>
+  /** Waits for the answer for `timeoutMs`, or else for 5 seconds. */
+  getProject: (timeoutMs?: number) => Promise<ProjectSnapshot>
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
   openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
@@ -154,6 +156,9 @@ export type HostRuntime = {
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
+  /** Runs the sign-in of the vendor. Never rejects. */
+  signIn: (provider: VendorProvider) => Promise<AgentResult>
+  cancelSignIn: (provider: VendorProvider) => Promise<void>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   /** `setup` adds to the request what takes a while to find out. The chat can be stopped during that time too. */
   sendChat: (request: ChatSendRequest, setup?: () => Promise<Partial<ChatSendRequest>>) => Promise<ChatSendResult>
@@ -184,7 +189,8 @@ type Pending = {
 }
 
 const REQUEST_TIMEOUT_MS = 5000
-const GRAPH_TIMEOUT_MS = 30000
+/** Long enough for a full read of a project, which keeps the host busy. */
+export const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
@@ -255,6 +261,8 @@ export function createHostRuntime(options: {
   processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
+  /** Gets what each host writes, from its start on. */
+  onOutput?: (output: NodeJS.ReadableStream | null | undefined) => void
 }): HostRuntime {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
@@ -631,6 +639,7 @@ export function createHostRuntime(options: {
     started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
+    options.onOutput?.(nextChild.stdout)
     let fatal: FatalError | null = null
     // Comes before the exit. Without a listener it would be an uncaught error in this process.
     nextChild.on('error', (_type, location, report) => {
@@ -755,15 +764,14 @@ export function createHostRuntime(options: {
     return type === 'adapter.list' ? GRAPH_TIMEOUT_MS : REQUEST_TIMEOUT_MS
   }
 
-  function request(payload: HostRequest): Promise<HostResponse> {
+  function request(payload: HostRequest, timeoutMs = timeoutFor(payload.type)): Promise<HostResponse> {
     if (!port) {
       return restarting
-        ? restarting.then(() => request(payload))
+        ? restarting.then(() => request(payload, timeoutMs))
         : Promise.reject(new Error('Host process is not running'))
     }
 
     return new Promise((resolve, reject) => {
-      const timeoutMs = timeoutFor(payload.type)
       const timer =
         timeoutMs === null
           ? undefined
@@ -787,8 +795,8 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function readProject(): Promise<ProjectSnapshot> {
-    const response = await request({ id: randomUUID(), type: 'project.get' })
+  async function readProject(timeoutMs?: number): Promise<ProjectSnapshot> {
+    const response = await request({ id: randomUUID(), type: 'project.get' }, timeoutMs)
     return response.type === 'project.state'
       ? { root: response.root, folder: response.folder, branch: response.branch }
       : { root: null }
@@ -1194,6 +1202,15 @@ export function createHostRuntime(options: {
       const adapters = response.type === 'chat.options' ? response.adapters.filter(isAdapterDescriptor) : []
       // The test agent is not a vendor, so nobody can choose it.
       return adapters.filter(({ provider }) => isVendorProvider(provider))
+    },
+    signIn: async (provider) => {
+      const unanswered: AgentResult = { ok: false, error: 'The background process stopped during the sign-in. Try again.' }
+      const response = await request({ id: randomUUID(), type: 'chat.sign-in', provider }).catch(() => null)
+      return response?.type === 'chat.signed-in' ? response.result : unanswered
+    },
+    cancelSignIn: async (provider) => {
+      // A host that is gone has no sign-in left.
+      await request({ id: randomUUID(), type: 'chat.cancel-sign-in', provider }).catch(() => undefined)
     },
     chatLimits: async ({ provider, model }) => {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })

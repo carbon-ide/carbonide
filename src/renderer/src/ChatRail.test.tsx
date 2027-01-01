@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { PERMISSION_MODES, PERMISSION_MODE_LABELS } from '../../shared/adapters'
 import { TOO_MANY_FILES, type ChatAgent, type ChatResult } from '../../shared/chat'
 import { EMPTY_THREAD_STORE } from '../../shared/threads'
+import { useStopKey } from './ChatRail'
 import { lines, log, setupRail, type RailOptions, type Unsent } from './threads/rail.fixture'
 import { Dialog } from './ui'
+import { OWN_ESCAPE } from './ui/overlay'
 
 const FAKE_AGENT: ChatAgent = {
   provider: 'claude',
@@ -953,6 +955,19 @@ describe('Escape', () => {
     await user.click(document.body)
     await user.keyboard('{Escape}')
     expect(api.stop).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['Escape', 0],
+    ['Ctrl+Shift+S', 1]
+  ])('lets %s stop the turn on the map %i times', async (shortcut, times) => {
+    const stop = vi.fn()
+    render(<button {...OWN_ESCAPE}>Card</button>)
+    renderHook(() => useStopKey(stop, shortcut))
+    act(() => screen.getByRole('button', { name: 'Card' }).focus())
+    const keys = shortcut === 'Escape' ? { key: 'Escape' } : { key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true }
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Card' }), keys)
+    expect(stop).toHaveBeenCalledTimes(times)
   })
 
   it('does not stop the turn while a dialog is open or when nothing runs', async () => {

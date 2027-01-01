@@ -80,6 +80,26 @@ describe('the tests tab', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('That project is not open.')
   })
 
+  it('says that the tests start while they wait, and asks for them once', async () => {
+    const { user } = await show()
+    let answer: (start: { ok: true }) => void = () => undefined
+    stub.api.run.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    const button = screen.getByRole('button', { name: 'Run tests' })
+    await user.click(button)
+    expect(screen.getByRole('status')).toHaveTextContent('Starting the tests')
+    await user.click(button)
+    expect(stub.api.run).toHaveBeenCalledOnce()
+    expect(button).toHaveFocus()
+
+    stub.emit(ROOT, testRun())
+    expect(screen.getByRole('status')).toHaveTextContent('Running the tests')
+    await act(async () => answer({ ok: true }))
+    stub.emit(ROOT, testRun({ status: 'passed' }))
+    expect(screen.getByRole('status')).toHaveTextContent('The tests passed')
+    await user.click(button)
+    expect(stub.api.run).toHaveBeenCalledTimes(2)
+  })
+
   it('lists the results by file, opens a failure and attaches it only when asked', async () => {
     const { user } = await show()
     stub.emit(ROOT, testRun({ status: 'failed', runner: 'jest', report: REPORT, output: 'the output' }))

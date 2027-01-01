@@ -8,7 +8,7 @@ export type ConsoleLine = {
   tone?: 'command' | 'output'
 }
 
-export type ConsoleTab = 'terminal' | 'tests' | 'console' | 'problems'
+export type ConsoleTab = 'page' | 'terminal' | 'tests' | 'console' | 'problems'
 
 export type ConsoleProps = {
   lines?: ConsoleLine[]
@@ -26,6 +26,8 @@ export type ConsoleProps = {
   className?: string
   label?: string
   showPlay?: boolean
+  /** Adds the tab about the pages, before all others. */
+  page?: ReactNode
   /** Adds the tab of the terminal, with its own buttons. What is in it stays while another tab is shown. */
   terminal?: { panel: ReactNode; actions: ReactNode }
   /** Adds the tab of the tests. Its name shows how many there are, and `alert` stands next to it. */
@@ -56,6 +58,7 @@ export function Console({
   className,
   label = 'Console',
   showPlay = true,
+  page,
   terminal,
   tests
 }: ConsoleProps): ReactElement {
@@ -63,9 +66,11 @@ export function Console({
   const currentTab = tab ?? uncontrolledTab
   const showingTerminal = terminal !== undefined && currentTab === 'terminal'
   const showingTests = tests !== undefined && currentTab === 'tests'
-  const showingLines = !showingTerminal && !showingTests
+  const showingPage = page !== undefined && currentTab === 'page'
+  const showingLines = !showingTerminal && !showingTests && !showingPage
   const showingProblems = currentTab === 'problems'
   const tabs: TabItem[] = [
+    ...(page === undefined ? [] : [{ id: 'page', label: 'Page' }]),
     ...(terminal ? [{ id: 'terminal', label: 'Terminal' }] : []),
     ...(tests
       ? [{ id: 'tests', label: tests.count === null ? 'Tests' : `Tests ${tests.count}`, alert: tests.alert ?? undefined }]
@@ -80,7 +85,8 @@ export function Console({
     .join(' ')
 
   function setTab(next: string): void {
-    const resolved: ConsoleTab = next === 'problems' || next === 'terminal' || next === 'tests' ? next : 'console'
+    const resolved: ConsoleTab =
+      next === 'page' || next === 'problems' || next === 'terminal' || next === 'tests' ? next : 'console'
     if (tab === undefined) {
       setUncontrolledTab(resolved)
     }
@@ -155,6 +161,11 @@ export function Console({
         </div>
       </div>
       <div className="ui-console__sash" role="separator" />
+      {showingPage ? (
+        <div className="ui-console__page" role="tabpanel" aria-label="Page">
+          {page}
+        </div>
+      ) : null}
       {terminal ? (
         <div className="ui-console__terminal" role="tabpanel" aria-label="Terminal" hidden={!showingTerminal}>
           {terminal.panel}

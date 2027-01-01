@@ -65,6 +65,7 @@ import type { HostRuntime } from './host'
 import { readProjectLayout, writeProjectLayoutCanvas } from './layout'
 import type { McpStore } from './mcp-servers'
 import { recentProjects, type NewFolderResult, type NewProjects } from './new-projects'
+import { sendToPage } from './page'
 import { forgetLastProject, forgetRecentProject, readSettings, rememberOpenedProject, updateSettings } from './persist'
 import { readPreview } from './preview'
 import { declinedSkills, declineSkills, shouldAsk } from './skills'
@@ -90,14 +91,15 @@ export type IpcContext = {
 }
 
 export async function layoutRootAllowed(context: IpcContext, root: string): Promise<boolean> {
-  try {
-    if ((await context.host.getProject()).root === root) {
-      return true
-    }
-  } catch {
-    // A host that cannot say what is open still leaves recent projects readable.
+  // The host comes second, because a full read of the project can keep it busy for seconds.
+  if (readSettings(context.userDataDir).recentProjects.includes(root)) {
+    return true
   }
-  return readSettings(context.userDataDir).recentProjects.includes(root)
+  try {
+    return (await context.host.getProject()).root === root
+  } catch {
+    return false
+  }
 }
 
 function fail(error: string): ProjectOpenResult {
@@ -303,7 +305,7 @@ export function registerIpc(context: IpcContext): void {
 
   ipcMain.handle(IPC_CHANNELS.startClone, (_event, address: unknown, path: unknown) => {
     const report = (progress: CloneProgress): void =>
-      context.getWindow()?.webContents.send(IPC_CHANNELS.startCloneProgress, progress)
+      sendToPage(context.getWindow(), IPC_CHANNELS.startCloneProgress, progress)
     return openCreated(async () => {
       const made = await newProjects.clone(address, path, report)
       if (made.ok) {
@@ -336,13 +338,8 @@ export function registerIpc(context: IpcContext): void {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.graphGet, async () => {
-    try {
-      return await context.host.getGraph()
-    } catch {
-      return null
-    }
-  })
+  // A host that does not answer is not a project without a map, so the window gets to know.
+  ipcMain.handle(IPC_CHANNELS.graphGet, () => context.host.getGraph())
 
   ipcMain.handle(IPC_CHANNELS.graphParts, async (_event, page: unknown) => {
     if (typeof page !== 'string') {
@@ -981,7 +978,7 @@ export function registerIpc(context: IpcContext): void {
       type: 'info' as const,
       title: `About ${APP_NAME}`,
       message: APP_NAME,
-      detail: 'Carbonide is a node-and-flow IDE for Next.js apps.\nVersion 0.1.0'
+      detail: `Carbonide is a node-and-flow IDE for Next.js apps.\nVersion ${app.getVersion()}`
     }
     if (window) {
       await dialog.showMessageBox(window, options)
@@ -993,7 +990,7 @@ export function registerIpc(context: IpcContext): void {
 
 export function broadcastToWindows(channel: string, payload: unknown): void {
   for (const window of BrowserWindow.getAllWindows()) {
-    window.webContents.send(channel, payload)
+    sendToPage(window, channel, payload)
   }
 }
 

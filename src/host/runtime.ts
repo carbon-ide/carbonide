@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { basename } from 'node:path'
 import {
   HOST_MESSAGE,
   isAdapterHostRequest,
@@ -20,11 +21,13 @@ import {
   type SkillsResult,
   type SkillsState
 } from '../shared/skills'
-import { FAKE_CAPABILITIES, VENDOR_PROVIDERS } from '../shared/adapters'
+import { FAKE_CAPABILITIES, VENDOR_PROVIDERS, type VendorProvider } from '../shared/adapters'
+import type { AgentResult } from '../shared/agents'
 import type { ChatSetup } from '../shared/chat'
 import type { PagePartsAnswer } from '../shared/graph'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
+import { whenAdded } from './adapters/added'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -38,7 +41,8 @@ import {
   detectProject,
   loadCompiledProject,
   type GraphCompiler,
-  type LoadResult
+  type LoadResult,
+  type ReuseMap
 } from './compilers'
 import type { PagePartsSource } from './compilers/types'
 import {
@@ -53,6 +57,7 @@ import { createChatHost } from './chat'
 import { readChatCatalog, readProjectFolder } from './chat-catalog'
 import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import type { MapStore } from './map-store'
 import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -66,6 +71,7 @@ import {
   checkSkills,
   removeSkills
 } from './skills'
+import { createLoadLog, type LoadReport } from './load-log'
 import { SESSION_END_TIMEOUT_MS, SHUTDOWN_END_MS } from './stop-times'
 import { watchProject, type ProjectChangeListener, type ProjectWatcher } from './watch'
 import { createWorkspaceHost } from './workspace'
@@ -78,7 +84,13 @@ export type HostPort = {
 
 export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
-  load?: (root: string) => Promise<LoadResult>
+  load?: (root: string, report?: LoadReport, reuse?: ReuseMap) => Promise<LoadResult>
+  /** Keeps the maps, so a project opens at once the next time. */
+  maps?: MapStore
+  /** How long a full read waits for the window to ask for the outdated map. */
+  refreshWaitMs?: number
+  /** Gets a line for each step of loading the map. */
+  log?: (line: string) => void
   detect?: (root: string) => ReturnType<typeof detectProject>
   watch?: (
     root: string,
@@ -112,11 +124,19 @@ const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const GIT_FOLDER_RETRY_MS = 10000
+/** A window that did not ask for the outdated map by then got it with the event. */
+const REFRESH_WAIT_MS = 1000
+/** The window asks for more right after the map, such as the briefs and the skills, and a read holds all of that up. */
+const REFRESH_DELAY_MS = 150
+const MAP_OUTDATED = 'The map is still being updated. Try again in a moment.'
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
-/** `read` ends when all pages are read, or when a newer graph or a closed project ended the work. */
-type PublishedParts = { source: PagePartsSource; read: Promise<void> }
+/**
+ * `read` ends when all pages are read, or when a newer graph or a closed project ended the work. It is null until the work
+ * starts.
+ */
+type PublishedParts = { source: PagePartsSource; read: Promise<void> | null }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -130,8 +150,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const compilers = options.compilers
   const load =
     options.load ??
-    ((root: string) =>
-      compilers ? loadCompiledProject(root, compilers) : loadCompiledProject(root))
+    ((root: string, report?: LoadReport, reuse?: ReuseMap) => loadCompiledProject(root, compilers, report, reuse))
+  const maps = options.maps
   const detect =
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
@@ -185,7 +205,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let pendingHashes: PendingHashes | null = null
   /** The parts of the pages of the published graph. */
   let publishedParts: PublishedParts | null = null
+  /** What waits until a full read replaces an outdated map. */
+  const graphWaiters = new Set<() => void>()
   let briefIndex: BriefIndex | null = null
+  /** Starts the full read that replaces an outdated map. */
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let generation = 0
   let loadSeq = 0
   let settledSeq = 0
@@ -203,21 +227,44 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /** What waits for the settings, by the id of its question to the main process. */
   const wantedSetups = new Map<string, (setup: ChatSetup | null) => void>()
   const harnessChildPath = process.env.CARBONIDE_HARNESS_CHILD
-  const sessions = createSessionHost({
-    blocked: (cwd) => agentRuns.blocksAgents(cwd),
-    adapters: options.adapters ?? [
-      harnessChildPath
-        ? createChildAdapter({
-            provider: 'fake',
-            capabilities: FAKE_CAPABILITIES,
-            modulePath: harnessChildPath
-          })
-        : createFakeAdapter(),
-      createClaudeAdapter(),
-      createCodexAdapter(),
-      createCursorAdapter()
-    ]
-  })
+  const adapters = options.adapters ?? [
+    harnessChildPath
+      ? createChildAdapter({
+          provider: 'fake',
+          capabilities: FAKE_CAPABILITIES,
+          modulePath: harnessChildPath
+        })
+      : createFakeAdapter(),
+    whenAdded(createClaudeAdapter(), 'claude'),
+    createCodexAdapter(),
+    whenAdded(createCursorAdapter(), 'cursor')
+  ]
+  const sessions = createSessionHost({ blocked: (cwd) => agentRuns.blocksAgents(cwd), adapters })
+  /** The sign-ins that wait for the user in the browser. */
+  const signIns = new Map<VendorProvider, AbortController>()
+
+  async function signIn(provider: VendorProvider): Promise<AgentResult> {
+    const adapter = adapters.find((entry) => entry.provider === provider)
+    if (!adapter?.signIn) {
+      return { ok: false, error: 'This agent has no sign-in here.' }
+    }
+    // A second try takes the place of the first, whose page in the browser can be closed.
+    signIns.get(provider)?.abort()
+    const controller = new AbortController()
+    signIns.set(provider, controller)
+    try {
+      await adapter.signIn(controller.signal)
+      return { ok: true }
+    } catch (error) {
+      return controller.signal.aborted
+        ? { ok: false, error: 'The sign-in was canceled.', canceled: true }
+        : { ok: false, error: error instanceof Error ? error.message : 'The sign-in did not work. Try again.' }
+    } finally {
+      if (signIns.get(provider) === controller) {
+        signIns.delete(provider)
+      }
+    }
+  }
   const workspace = createWorkspaceHost({
     agentRuns,
     checkpoints,
@@ -297,7 +344,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   heartbeatTimer.unref?.()
 
   function nowHeartbeat(): HeartbeatPayload {
-    return { at: Date.now(), count }
+    const graph = graphSnapshot && {
+      root: graphSnapshot.root,
+      generation: graphSnapshot.generation,
+      hostId: graphSnapshot.hostId
+    }
+    return { at: Date.now(), count, graph }
   }
 
   function send(message: HostResponse | { type: typeof HOST_MESSAGE.event; event: HostEvent }): void {
@@ -369,6 +421,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     sourceHashes = null
     pendingHashes = null
     publishedParts = null
+    noteGraphSettled()
   }
 
   /** Hashes of the published graph. A call before the background work is done finishes it at once. */
@@ -423,18 +476,42 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     })
   }
 
-  /** Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. */
+  /**
+   * Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. An outdated map has
+   * no parts, so the answer waits for the full read that replaces it.
+   */
   async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
-    let current = publishedParts
-    while (current) {
-      await current.read
-      if (publishedParts === current && graphSnapshot) {
-        const parts = current.source.of(page)
-        return parts && { root: graphSnapshot.root, generation: graphSnapshot.generation, hostId, parts }
+    while (graphSnapshot) {
+      const snapshot: GraphSnapshot = graphSnapshot
+      if (snapshot.outdated) {
+        const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
+        refreshOutdated(REFRESH_DELAY_MS)
+        await settled
+        if (graphSnapshot === snapshot) {
+          // The full read failed.
+          return null
+        }
+        continue
       }
-      current = publishedParts
+      const current: PublishedParts | null = publishedParts
+      if (!current) {
+        return null
+      }
+      current.read ??= readPartsInBackground(current.source)
+      await current.read
+      if (publishedParts === current) {
+        const parts = current.source.of(page)
+        return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
+      }
     }
     return null
+  }
+
+  /** Tells what waits for a full read that the graph was replaced or closed, or that the read failed. */
+  function noteGraphSettled(): void {
+    const waiting = [...graphWaiters]
+    graphWaiters.clear()
+    waiting.forEach((resolve) => resolve())
   }
 
   function openBriefs(root: string): BriefIndex {
@@ -463,7 +540,41 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
+  /** Gives the saved map of a project, with the number of files that changed since. */
+  function savedMap(root: string): ReuseMap | undefined {
+    if (!maps) {
+      return undefined
+    }
+    return (files) => {
+      const saved = maps.read(canonicalRoot(root))
+      // An empty map would say that the project has no code, and without code a full read takes no time.
+      if (!saved || saved.graph.nodes.length === 0) {
+        return null
+      }
+      const paths = new Set([...files.keys(), ...saved.files.keys()])
+      const changed = [...paths].filter((path) => files.get(path) !== saved.files.get(path)).length
+      return { ok: true, graph: saved.graph, unreadable: saved.unreadable, changed }
+    }
+  }
+
+  /** A read keeps this process busy, so it waits until the open is answered and the window has the outdated map. */
+  function refreshOutdated(waitMs: number): void {
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => {
+      const isReading = reloadQueued || (reloadLoop !== null && reloadWatchSeq === watchSeq)
+      if (!graphSnapshot?.outdated || isReading) {
+        return
+      }
+      if (pendingOpenRoot !== null) {
+        refreshOutdated(waitMs)
+      } else {
+        scheduleReload(graphSnapshot.root)
+      }
+    }, waitMs)
+  }
+
   function invalidateLoads(): void {
+    clearTimeout(refreshTimer)
     loadSeq += 1
     reloadQueued = false
     watchSeq += 1
@@ -483,12 +594,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const seq = ++loadSeq
     const owner = watchSeq
     briefIndex?.graphLoading()
+    const log = createLoadLog(options.log ?? (() => undefined), {
+      name: basename(root),
+      isReload: graphSnapshot?.root === root
+    })
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false
     try {
       loaded = await Promise.race([
-        load(root).catch((error: unknown) => ({
+        // While the project is open, the map on screen is newer than the saved one.
+        load(root, log.report, graphSnapshot?.root === root ? undefined : savedMap(root)).catch((error: unknown) => ({
           ok: false as const,
           error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
         })),
@@ -511,6 +627,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         clearTimeout(timer)
       }
     }
+    log.end(
+      loaded.ok
+        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length, changed: loaded.changed }
+        : { error: loaded.error }
+    )
     if (owner !== watchSeq || currentRoot !== root) {
       return false
     }
@@ -530,6 +651,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: HOST_MESSAGE.event,
         event: { type: 'graph.failed', payload: { root, error: loaded.error } }
       })
+      noteGraphSettled()
       void briefIndex?.refresh(false)
       return false
     }
@@ -540,15 +662,37 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     generation += 1
     sourceHashes = null
     pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
-    graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
-    publishedParts = loaded.parts ? { source: loaded.parts, read: readPartsInBackground(loaded.parts) } : null
+    const isOutdated = (loaded.changed ?? 0) > 0
+    graphSnapshot = {
+      root,
+      generation,
+      hostId,
+      graph: loaded.graph,
+      unreadable: loaded.unreadable,
+      ...(isOutdated ? { outdated: true as const } : {})
+    }
+    publishedParts = loaded.parts ? { source: loaded.parts, read: null } : null
+    // The parts of a saved map would parse all of the code, so they wait until someone asks.
+    if (publishedParts && loaded.changed === undefined) {
+      publishedParts.read = readPartsInBackground(publishedParts.source)
+    }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
-    if (pendingHashes) {
+    noteGraphSettled()
+    if (isOutdated) {
+      // The briefs wait for the new map. With this one they would be compared with code that it does not know.
+      refreshOutdated(options.refreshWaitMs ?? REFRESH_WAIT_MS)
+      return true
+    }
+    // The hashes of a saved map would parse all of the code, so they wait until someone asks.
+    if (pendingHashes && loaded.changed === undefined) {
       hashInBackground(pendingHashes)
+    }
+    if (loaded.files) {
+      maps?.save(canonicalRoot(root), { graph: loaded.graph, unreadable: loaded.unreadable, files: loaded.files })
     }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
@@ -697,6 +841,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return
     }
 
+    if (request.type === 'chat.sign-in') {
+      send({ id: request.id, type: 'chat.signed-in', result: await signIn(request.provider) })
+      return
+    }
+
+    if (request.type === 'chat.cancel-sign-in') {
+      signIns.get(request.provider)?.abort()
+      send({ id: request.id, type: 'chat.done', result: { ok: true } })
+      return
+    }
+
     if (request.type === 'chat.limits') {
       const windows = await sessions.usageLimits(request.provider, request.model ?? null)
       send({ id: request.id, type: 'chat.limits', windows })
@@ -807,6 +962,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'graph.get') {
       send({ id: request.id, type: 'graph.state', snapshot: graphSnapshot })
+      if (graphSnapshot?.outdated) {
+        refreshOutdated(REFRESH_DELAY_MS)
+      }
       return
     }
 
@@ -1170,6 +1328,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     try {
       // An open or an Accept that was asked for before this request has to finish first.
       const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
+      if (graphSnapshot?.root === request.root && graphSnapshot.outdated) {
+        return { ok: false, error: MAP_OUTDATED }
+      }
       return index
         ? await index.confirm(request.node, request.line, request.revision)
         : { ok: false, error: 'That project is no longer open.' }
@@ -1249,8 +1410,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function startWatch(path: string): Promise<ProjectWatcher> {
     const nextWatcher = watch(
       path,
-      (paths) => {
-        notifyChanged(path, paths, nextWatcher)
+      (paths, forMap) => {
+        notifyChanged(path, paths, nextWatcher, forMap)
       },
       undefined,
       () => {
@@ -1284,29 +1445,33 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function notifyChanged(
     path: string,
     paths: string[],
-    expectedWatcher: ProjectWatcher | null = watcher
+    expectedWatcher: ProjectWatcher | null = watcher,
+    forMap: string[] = paths
   ): void {
     const live = watcher === expectedWatcher && currentRoot === path
     const retiring = closingWatcher === expectedWatcher && closingRoot === path
     if (!live && !retiring) {
       return
     }
-    const sources = paths.filter((changed) => !isBriefsWatchPath(path, changed))
-    if (sources.length === 0) {
-      if (live) {
-        reloadBriefs()
-      }
+    const isSource = (changed: string): boolean => !isBriefsWatchPath(path, changed)
+    const sources = paths.filter(isSource)
+    if (sources.length > 0) {
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: path, paths: sources } }
+      })
+    }
+    if (!live) {
       return
     }
-    send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'project.changed', payload: { root: path, paths: sources } }
-    })
-    if (live) {
-      briefIndex?.sourcesChanged(sources.flatMap((source) => projectRelativePath(path, source) ?? []))
+    const mapSources = forMap.filter(isSource)
+    if (mapSources.length > 0) {
+      briefIndex?.sourcesChanged(mapSources.flatMap((source) => projectRelativePath(path, source) ?? []))
       // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
-      sessions.noteProjectChanged(sources)
+      sessions.noteProjectChanged(mapSources)
+    } else if (sources.length < paths.length) {
+      reloadBriefs()
     }
   }
 
@@ -1475,10 +1640,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     notifyChanged: (root, paths) => notifyChanged(root, paths),
     getSourceHashes,
     saveBriefs: async (request) =>
-      briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
+      graphSnapshot?.outdated
+        ? { ok: false, error: MAP_OUTDATED }
+        : (briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' }),
     stop: async () => {
       clearInterval(heartbeatTimer)
+      signIns.forEach((controller) => controller.abort())
       void closeWatcher()
+      maps?.close()
       chat.close()
       await sessions.close()
       await endAgentProcesses(SHUTDOWN_END_MS)

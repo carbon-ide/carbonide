@@ -6,6 +6,7 @@ import { createLinker } from '../../graph/links'
 import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
+import type { LoadReport } from '../../load-log'
 import type { PagePartsSource } from '../types'
 import { applyNextGroups } from './groups'
 import { readPageLinks } from './pageLinks'
@@ -28,12 +29,19 @@ export function assembleProject(
   files: string[],
   sources: Array<[string, string]>,
   tsconfig: string,
-  texts: Array<[string, string]> = sources
+  texts: Array<[string, string]> = sources,
+  report: LoadReport = () => undefined
 ): { graph: Graph; parts: PagePartsSource } {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
   const textByPath = new Map(texts)
-  const parsed = sources.map(([path, source]) => parseFile(path, source))
+  const parsed = sources.map(([path, source], index) => {
+    if (index > 0) {
+      report('parse', index, sources.length)
+    }
+    return parseFile(path, source)
+  })
+  report('parse', sources.length, sources.length)
   const parsedByPath = new Map(parsed.map((file) => [file.path, file]))
 
   const graph: Graph = { nodes: [], edges: [], groups: [] }
@@ -296,6 +304,7 @@ export function assembleProject(
     }
   }
   useEdges.forEach(pushEdge)
+  report('connect', functions.length, functions.length)
 
   const code = {
     sources: new Map(sources),
@@ -306,7 +315,8 @@ export function assembleProject(
     ...code,
     structural,
     files,
-    imports: resolvedImports
+    imports: resolvedImports,
+    report
   })
   graph.edges.push(...pageLinks)
   graph.linkGaps = gaps
@@ -314,7 +324,9 @@ export function assembleProject(
 
   const idByPlace = new Map(functions.map(({ id, file, fun }) => [`${file}:${fun.start}`, id]))
   const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
-  return { graph: applyNextGroups(graph), parts }
+  const grouped = applyNextGroups(graph)
+  report('finish', grouped.nodes.length, grouped.nodes.length)
+  return { graph: grouped, parts }
 }
 
 function moduleNode(file: ParsedFile): GraphNode {

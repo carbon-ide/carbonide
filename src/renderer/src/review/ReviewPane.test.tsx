@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DiffFile } from '../../../shared/diff'
 import type { AgentRunSnapshot } from '../../../shared/ipc'
@@ -143,8 +143,10 @@ describe('the changes of a run', () => {
     const files = names.map((name) => ({ ...NOTES, path: `${name}.txt`, patch: patch(name) }))
     workspace.diff.mockResolvedValue({ ok: true, files })
     await click('Open changes')
-    // By text and by attribute, because a search by role takes many seconds among thousands of line buttons.
+    // By attribute, and by text only among the names or notes, because a search through thousands of lines is slow.
     const heads = () => [...document.querySelectorAll('.diff__file-head [aria-expanded]')]
+    const name = (path: string) => screen.getByText(path, { selector: '.diff__path' })
+    const note = (text: RegExp) => screen.getByText(text, { selector: 'p' })
     const openFiles = () =>
       heads()
         .filter((head) => head.getAttribute('aria-expanded') === 'true')
@@ -152,17 +154,19 @@ describe('the changes of a run', () => {
     const firstFive = ['a.txt', 'b.txt', 'c.txt', 'd.txt', 'e.txt']
     expect(openFiles()).toEqual(firstFive)
     expect(document.querySelectorAll('.diff__cell')).toHaveLength(5 * 999)
-    expect(screen.getByText(/only 5 of 7 files start open/)).toBeInTheDocument()
+    expect(note(/only 5 of 7 files start open/)).toBeInTheDocument()
 
     // The agent adds a file that comes first. The files that are open stay open.
     workspace.diff.mockResolvedValue({ ok: true, files: [{ ...NOTES, path: '0.txt', patch: patch('0') }, ...files] })
     emit(id, { type: 'session.ended', reason: 'completed' })
-    await screen.findByText('0.txt')
+    // Each failed try of `findByText` would print all lines.
+    await waitFor(() => expect(heads()).toHaveLength(8))
+    expect(name('0.txt')).toBeInTheDocument()
     expect(openFiles()).toEqual(firstFive)
-    expect(screen.getByText(/only 5 of 8 files start open/)).toBeInTheDocument()
-    await user.click(screen.getByText('g.txt'))
+    expect(note(/only 5 of 8 files start open/)).toBeInTheDocument()
+    await user.click(name('g.txt'))
     expect(heads().at(-1)).toHaveAttribute('aria-expanded', 'true')
-    await user.click(screen.getByText('g.txt'))
+    await user.click(name('g.txt'))
 
     // Another comparison starts again.
     await pick('Changes', 'Uncommitted changes')

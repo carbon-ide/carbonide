@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../../shared/ipc'
+import { stubAgentsApi } from './agents.fixtures'
 import { App } from './App'
 import { fileOf, stubChatApi, stubFilesApi } from './chat.fixtures'
 import { writeStash } from './draft'
@@ -33,11 +34,13 @@ function stubApi(): void {
       onChanged: vi.fn().mockReturnValue(() => undefined)
     },
     start: stubStartApi(),
+    agents: stubAgentsApi().api,
     graph: {
       get: vi.fn().mockResolvedValue(null),
       parts: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
-      onFailed: vi.fn().mockReturnValue(() => undefined)
+      onFailed: vi.fn().mockReturnValue(() => undefined),
+      drawn: vi.fn()
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),

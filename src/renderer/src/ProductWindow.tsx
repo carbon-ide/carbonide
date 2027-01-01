@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import type { LeftOutSkill } from '../../shared/chat'
 import { allBriefsWait, briefRequest } from '../../shared/brief-request'
@@ -30,6 +30,11 @@ import { FileTab } from './files/FileTab'
 import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import { countText, projectFiles, withChanged } from './map/files'
+import { FlowCanvas } from './map/flow/FlowCanvas'
+import { MapSwitch } from './map/flow/MapSwitch'
+import { PagePanel } from './map/flow/PagePanel'
+import { pageNodes } from './map/flow/pages'
+import { defaultMapView, readMapView, saveMapView, type MapView } from './map/flow/view'
 import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
 import type { RunAction, RunControls } from './runRules'
 import { SearchPanel } from './search/SearchPanel'
@@ -37,7 +42,7 @@ import { AddVsCodeTheme } from './settings/AddVsCodeTheme'
 import { SettingsView } from './settings/SettingsView'
 import { ThemeEditor } from './settings/ThemeEditor'
 import { ChangesPanel } from './shell/ChangesPanel'
-import { matchesShortcut, menusOf, paletteItems, type Command } from './shell/commands'
+import { matchesShortcut, menusOf, PALETTE_SHORTCUT, paletteItems, type Command } from './shell/commands'
 import { FilesPanel } from './shell/FilesPanel'
 import { briefsToReview, changesToReview, folderName, writtenBriefs, type WrittenBriefs } from './shell/fileTree'
 import { PanelEdge } from './shell/PanelEdge'
@@ -70,8 +75,9 @@ import {
   type ConsoleLine,
   type ConsoleTab
 } from './ui'
-import { LAYOUT_VERSION } from '../../shared/graph'
+import { isSameGraph, LAYOUT_VERSION, type GraphVersion } from '../../shared/graph'
 import { ChangesIcon, ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
+import { OWN_ESCAPE } from './ui/overlay'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -94,6 +100,8 @@ const PALETTE_COMMAND = 'palette'
 
 const CHAT_BUSY =
   'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
+
+const MAP_LATE = 'The map did not arrive in time. Carbonide tries again.'
 
 const MAP_TAB = 'map'
 const SETTINGS_TAB = 'settings'
@@ -149,7 +157,8 @@ export function ProductWindow(): ReactElement {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
   /** A new count moves the focus into the view of the sidebar that a command asked for. */
   const [sidebarFocus, setSidebarFocus] = useState<{ tab: SidebarTab; count: number }>({ tab: 'files', count: 0 })
-  const [bottomTab, setBottomTab] = useState<ConsoleTab>('terminal')
+  /** Null until the user or a command chooses one. */
+  const [wantedBottomTab, setBottomTab] = useState<ConsoleTab | null>(null)
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
   const error = shownError?.text ?? null
@@ -166,7 +175,14 @@ export function ProductWindow(): ReactElement {
   /** The file that takes the focus. */
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
   /** The line that a test failed at, or that a search found. It stays the same object until another one is chosen. */
-  const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
+  const [lineTarget, setLineTarget] = useState<{ path: string; line: number; isOld?: boolean } | null>(null)
+  /** The view of the map in the open project. It stays when pages come or go, so the map does not change under the user. */
+  const [wantedView, setWantedView] = useState<{ root: string; view: MapView } | null>(null)
+  const switchTakesFocus = useRef(false)
+  /** The id of the page that is selected on the map. */
+  const [selectedPage, setSelectedPage] = useState<string | null>(null)
+  /** The page that was selected in the panel, for the map to show. */
+  const [pageTarget, setPageTarget] = useState<{ page: string } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string; runId?: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
   const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
@@ -198,6 +214,7 @@ export function ProductWindow(): ReactElement {
   const [busyRunIds, setBusyRunIds] = useState<string[]>([])
   const heartbeatCount = useRef<number | null>(null)
   const graphRef = useRef<GraphSnapshot | null>(null)
+  const runningLoads = useRef(0)
   const layoutRootRef = useRef<string | null>(null)
   const layoutReadyRef = useRef(true)
   const layoutWritableRef = useRef(true)
@@ -232,6 +249,41 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
+  const pageIds = useMemo(() => new Set(mapShown ? pageNodes(graph.graph).map(({ id }) => id) : []), [graph, mapShown])
+  const pageCount = pageIds.size
+  // A page that comes back later is not selected again.
+  if (mapShown && selectedPage !== null && !pageIds.has(selectedPage)) {
+    setSelectedPage(null)
+  }
+  // A project without any code yet has no map, so its view is chosen with its first files.
+  if (mapShown && graph.graph.nodes.length > 0 && wantedView?.root !== graph.root) {
+    setWantedView({ root: graph.root, view: readMapView(graph.root) ?? defaultMapView(pageCount) })
+    setSelectedPage(null)
+    setPageTarget(null)
+  }
+  const mapView: MapView = pageCount > 0 && wantedView?.root === graph?.root ? (wantedView?.view ?? 'files') : 'files'
+  const flowShown = mapView === 'flow'
+  /** Files have a card only in this view. Going there for one is not a choice of the user, so it is not remembered. */
+  const showFiles = useCallback(
+    (): void => setWantedView((current) => current && { ...current, view: 'files' }),
+    []
+  )
+  const chooseView = (view: MapView): void => {
+    if (graph) {
+      setWantedView({ root: graph.root, view })
+      saveMapView(graph.root, view)
+    }
+  }
+  const bottomTab: ConsoleTab =
+    wantedBottomTab === null ? (flowShown ? 'page' : 'terminal') : wantedBottomTab === 'page' && !flowShown ? 'terminal' : wantedBottomTab
+  const pageTabShown = flowShown && bottomTab === 'page'
+  /** The tab about the page comes to the front, but a panel that the user closed stays closed. */
+  const selectPage = useCallback((page: string | null): void => {
+    setSelectedPage(page)
+    if (page !== null) {
+      setBottomTab('page')
+    }
+  }, [])
   const skillsRoot = mapShown ? projectRoot : null
   const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
@@ -333,19 +385,40 @@ export function ProductWindow(): ReactElement {
     setAgentRuns(runs)
   }, [])
 
+  /** Another tab can cover the map, which is loaded behind it. */
+  const mapOnScreen = mapShown && tab === MAP_TAB
+
+  useEffect(() => {
+    // The map can arrive before the window knows which project is open, and waits for that.
+    if (!api || !graph || !mapOnScreen) {
+      return undefined
+    }
+    // The browser paints after the first frame, so the second one comes when the map is on the screen.
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => api.graph.drawn(graph.root))
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [api, graph, mapOnScreen])
+
+  /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(
-    async (quiet = false) => {
+    async (quiet = false, known: GraphSnapshot | null = null) => {
       if (!api) {
         return
       }
       const seq = ++loadSeq.current
+      runningLoads.current += 1
       if (!quiet) {
         setGraphLoading(true)
       }
       try {
-        const snapshot = await api.project.get()
-        const nextGraph = await api.graph.get()
-        const nextRoot = nextGraph?.root ?? snapshot.root
+        const openRoot = known ? known.root : (await api.project.get()).root
+        const nextGraph =
+          known ??
+          (await api.graph.get().catch(() => {
+            throw new Error(MAP_LATE)
+          }))
+        const nextRoot = nextGraph?.root ?? openRoot
         let nextLayout: LayoutLoad = EMPTY_LAYOUT
         let layoutError: string | null = null
         try {
@@ -395,6 +468,7 @@ export function ProductWindow(): ReactElement {
         }
         setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
       } finally {
+        runningLoads.current -= 1
         if (seq === loadSeq.current) {
           setGraphLoading(false)
         }
@@ -403,7 +477,8 @@ export function ProductWindow(): ReactElement {
     [api, pushLine, reportLayoutNotices, reportUnreadable]
   )
 
-  const refreshProject = useCallback(async () => {
+  /** `version` is the map that the host has. Without it, the map is read again. */
+  const refreshProject = useCallback(async (version?: GraphVersion | null) => {
     if (!api) {
       return
     }
@@ -433,27 +508,20 @@ export function ProductWindow(): ReactElement {
       reportedUnreadable.current = null
       return
     }
-    if (!graphRef.current && layoutRootRef.current !== snapshot.root) {
-      setGraphLoading(true)
+    // A large map can take longer than the time between two heartbeats. A new load would end the one that runs.
+    if (runningLoads.current > 0) {
+      return
     }
-    const nextGraph = await api.graph.get()
     const current = graphRef.current
-    if (
-      current &&
-      nextGraph &&
-      current.root === nextGraph.root &&
-      current.hostId === nextGraph.hostId &&
-      current.generation === nextGraph.generation &&
-      layoutRootRef.current === nextGraph.root &&
-      layoutReadyRef.current
-    ) {
-      return
-    }
-    if (!current && !nextGraph && layoutRootRef.current === snapshot.root) {
+    const isNewest = version !== undefined && isSameGraph(current, version)
+    if (isNewest && layoutRootRef.current === snapshot.root && (layoutReadyRef.current || !current)) {
       setGraphLoading(false)
+      // Nothing is tried again, because the window has the newest map. Other errors still count.
+      setGraphError((error) => (error === MAP_LATE ? null : error))
       return
     }
-    await loadGraph(Boolean(current))
+    // The map can be the newest one while its saved positions could not be read yet.
+    await loadGraph(Boolean(current), isNewest ? current : null)
   }, [api, loadGraph, showProject])
 
   const openTab = useCallback((id: string): void => {
@@ -511,12 +579,24 @@ export function ProductWindow(): ReactElement {
     },
     [chooseVersion, openFile]
   )
+  /** Opens a place that the map names. The code there can have moved or gone since an outdated map was made. */
+  const openMapLine = useCallback(
+    (path: string, line: number): void => {
+      openLine(path, line)
+      if (graphRef.current?.outdated) {
+        setLineTarget({ path, line, isOld: true })
+      }
+    },
+    [openLine]
+  )
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
+    showFiles()
     setMapTarget({ path })
-  }, [])
+  }, [showFiles])
   const showRunOnMap = (files: string[]): void => {
     setTab(MAP_TAB)
+    showFiles()
     setReveal({ files })
   }
   const closeTab = (id: string): void => {
@@ -581,16 +661,19 @@ export function ProductWindow(): ReactElement {
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
-      void refreshProject()
+      void refreshProject(payload.graph)
     })
     const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {
       const paths = event.paths.join(', ')
       pushLine(`project.changed ${event.root} ${paths}`)
     })
-    const stopGraph = api.graph.onUpdated((_snapshot: GraphSnapshot) => {
-      loadSeq.current += 1
-      void loadGraph(true)
+    const stopGraph = api.graph.onUpdated((snapshot: GraphSnapshot) => {
+      // Another project is still opening, which can also fail. Its map is read once it is open.
+      if (currentProject.current !== null && snapshot.root !== currentProject.current) {
+        return
+      }
+      void loadGraph(true, snapshot)
     })
     const stopGraphFailed = api.graph.onFailed((event: GraphFailedEvent) => {
       loadSeq.current += 1
@@ -694,6 +777,8 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(null)
       setBranch(null)
       setTab(MAP_TAB)
+      // The same project opens again in its saved view, and not in the one that a file needed.
+      setWantedView(null)
       pushLine(`Closed ${root ?? 'the lost project'}`)
       if (result.warning) {
         pushLine(result.warning)
@@ -796,6 +881,10 @@ export function ProductWindow(): ReactElement {
     const known = newestBriefs.current
     if (map?.root !== manager.root || known?.root !== map.root || known.hostId !== map.hostId || !known.settled) {
       pushLine('The briefs are being read again. Ask again in a moment.')
+      return
+    }
+    if (map.outdated) {
+      pushLine('The map is still being updated. Ask again in a moment.')
       return
     }
     if (known.ignoredUnknown) {
@@ -1179,7 +1268,7 @@ export function ProductWindow(): ReactElement {
     {
       id: PALETTE_COMMAND,
       title: 'Command palette',
-      shortcut: 'Mod+K',
+      shortcut: PALETTE_SHORTCUT,
       group: 'Palette',
       menu: 'View',
       run: () => setPaletteOpen(true)
@@ -1263,7 +1352,12 @@ export function ProductWindow(): ReactElement {
       handled: true,
       group: 'Edit',
       menu: 'Edit' as const,
-      run: () => void api?.frame.edit(action)
+      run: () => {
+        if (action === 'paste') {
+          terminals.notePaste()
+        }
+        void api?.frame.edit(action)
+      }
     })),
     ...(import.meta.env.DEV
       ? [
@@ -1351,7 +1445,11 @@ export function ProductWindow(): ReactElement {
   }
 
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
-  const shownBriefs = mapShown && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
+  // Briefs that are left from an earlier open of this project do not belong to an outdated map.
+  const shownBriefs =
+    mapShown && !graph.outdated && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
+  /** After a failed read, the error below the map says that it is not the newest one. */
+  const mapUpdating = mapShown && graph.outdated === true && graphError === null
   const shownGraph = mapShown ? graph.graph : null
   /** The files that have a card. A map without code is not drawn, so changed files get no card there either. */
   const files = useMemo(
@@ -1363,6 +1461,7 @@ export function ProductWindow(): ReactElement {
   const openChange = (path: string, runId: string): void => {
     if (mapFiles?.has(path)) {
       setTab(MAP_TAB)
+      showFiles()
       setMapTarget({ path, runId })
     } else {
       openFile(path, runId)
@@ -1440,26 +1539,71 @@ export function ProductWindow(): ReactElement {
       <EmptyState title="Still loading" description="The last project can take a while to open." />
     ) : null
   const waitingBriefs = useMemo(() => briefsToReview(runBriefs.current, agentRuns, projectRoot), [agentRuns, projectRoot])
+  const hasPages = pageCount > 0
+  /** One for each view. They stay the same while a reply arrives, or the maps would be drawn again for each word. */
+  const latestChooseView = useRef(chooseView)
+  latestChooseView.current = chooseView
+  const [flowSwitch, filesSwitch] = useMemo(
+    () =>
+      (['flow', 'files'] as const).map((own) => (
+        <Fragment key={own}>
+          {mapUpdating ? (
+            <span className="graph-canvas__hint" role="status" title="Files changed since this map was saved">
+              Updating
+            </span>
+          ) : null}
+          <MapSwitch
+            view={mapView}
+            shown={mapView === own}
+            hasPages={hasPages}
+            takesFocus={switchTakesFocus}
+            onChange={(view) => latestChooseView.current(view)}
+          />
+        </Fragment>
+      )),
+    [hasPages, mapUpdating, mapView]
+  )
   const map = projectRoot ? (
     mapShown && graph.graph.nodes.length === 0 ? (
       <EmptyState title="No files yet" description="The map shows the project as soon as it has code." />
     ) : mapShown ? (
-      <GraphCanvas
-        snapshot={graph}
-        briefs={shownBriefs}
-        waitingBriefs={waitingBriefs}
-        briefActions={briefActions}
-        layout={layout}
-        layoutEpoch={layoutEpoch}
-        visible={tab === MAP_TAB}
-        changes={changes}
-        review={review}
-        workspace={api?.workspace}
-        target={mapTarget}
-        reveal={reveal}
-        onOpenFile={openFile}
-        onLayoutChange={saveLayout}
-      />
+      // Both stay, so each one is where the user left it when it comes back.
+      <>
+        {hasPages ? (
+          <div className="map-view" hidden={!flowShown}>
+            <FlowCanvas
+              key={graph.root}
+              snapshot={graph}
+              briefs={shownBriefs}
+              visible={tab === MAP_TAB && flowShown}
+              viewSwitch={flowSwitch}
+              target={pageTarget}
+              selected={selectedPage}
+              onSelect={selectPage}
+              onOpenFile={openFile}
+            />
+          </div>
+        ) : null}
+        <div className="map-view" hidden={flowShown}>
+          <GraphCanvas
+            snapshot={graph}
+            briefs={shownBriefs}
+            waitingBriefs={waitingBriefs}
+            briefActions={briefActions}
+            layout={layout}
+            layoutEpoch={layoutEpoch}
+            visible={tab === MAP_TAB && !flowShown}
+            viewSwitch={filesSwitch}
+            changes={changes}
+            review={review}
+            workspace={api?.workspace}
+            target={mapTarget}
+            reveal={reveal}
+            onOpenFile={openFile}
+            onLayoutChange={saveLayout}
+          />
+        </div>
+      </>
     ) : (
       <EmptyState
         title={graphLoading ? 'Loading map' : 'Map unavailable'}
@@ -1745,6 +1889,14 @@ export function ProductWindow(): ReactElement {
             className={panelClass('bottom')}
             hidden={!bottom.open}
             style={{ height: bottom.size }}
+            {...(pageTabShown ? OWN_ESCAPE : {})}
+            onKeyDown={(event) => {
+              const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+              if (pageTabShown && event.key === 'Escape' && !hasModifier && !event.defaultPrevented) {
+                event.preventDefault()
+                selectPage(null)
+              }
+            }}
           >
             <Console
               label="Bottom panel"
@@ -1753,6 +1905,28 @@ export function ProductWindow(): ReactElement {
               emptyLabel="No output yet."
               tab={bottomTab}
               onTabChange={setBottomTab}
+              page={
+                flowShown && shownGraph ? (
+                  <PagePanel
+                    graph={shownGraph}
+                    briefs={shownBriefs}
+                    selected={selectedPage}
+                    onSelect={(page) => {
+                      setTab(MAP_TAB)
+                      selectPage(page)
+                      setPageTarget({ page })
+                    }}
+                    onOpenFile={openFile}
+                    onOpenLine={openMapLine}
+                    onShowFiles={() => {
+                      setTab(MAP_TAB)
+                      // This tab goes away with the view, and its button with it.
+                      switchTakesFocus.current = true
+                      chooseView('files')
+                    }}
+                  />
+                ) : undefined
+              }
               terminal={{
                 panel: (
                   <TerminalPanel

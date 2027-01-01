@@ -21,6 +21,7 @@ import {
   type TextPart,
   type Value
 } from '../../graph/values'
+import type { LoadReport } from '../../load-log'
 import { createMatcher, type Destination } from './addresses'
 import { placeOf, readNextConfig, type Place } from './config'
 import {
@@ -48,6 +49,7 @@ type Input = {
   resolveFile: (from: string, spec: string) => string | null
   /** The project files that each file imports. */
   imports: ReadonlyMap<string, readonly string[]>
+  report?: LoadReport
 }
 
 /** What stands around a link in the code. */
@@ -107,7 +109,7 @@ export function readPageLinks(input: Input): {
   held: Map<string, HeldLink[]>
   basePath: string
 } {
-  const { structural, files, sources, imports } = input
+  const { structural, files, sources, imports, report } = input
   const reader = createReader(sources, input.linker, input.resolveFile)
   const config = readNextConfig(files, reader)
   const match = createMatcher(structural, files, config.basePath)
@@ -221,7 +223,10 @@ export function readPageLinks(input: Input): {
   const canAnswer = filesThatOpen(sources, imports, ANSWERS)
   const canOpenOrAnswer = new Set([...canOpen, ...canAnswer])
   const read = new Set<string>()
-  for (const item of structural) {
+  for (const [index, item] of structural.entries()) {
+    if (index > 0) {
+      report?.('links', index, structural.length)
+    }
     const { id, kind, file } = item
     const isInPages = /^(src\/)?pages\//.test(file)
     const isRouteHandler = kind === 'endpoint' && !isInPages
@@ -267,6 +272,8 @@ export function readPageLinks(input: Input): {
     })
   }
 
+  report?.('links', structural.length, structural.length)
+
   for (const { id, file } of structural.filter(({ kind }) => kind === 'middleware')) {
     if (!isCode(file) || !canAnswer.has(file)) {
       continue
@@ -292,10 +299,17 @@ export function readPageLinks(input: Input): {
       addLink({ from: id, label: '', ...sentOn(place) }, { to: 'unreadable' }, 'unclear')
     if (!matcher.isKnown) {
       addUnread(matcher.place)
+      // The step ends here too, or its time would count for the next one.
+      report?.('middleware', addressesByPage.size, addressesByPage.size)
       continue
     }
     const found = new Map<string, Check & { pages: string[] }>()
+    let pagesRead = 0
     for (const [page, addresses] of addressesByPage) {
+      if (pagesRead > 0) {
+        report?.('middleware', pagesRead, addressesByPage.size)
+      }
+      pagesRead += 1
       if (!addresses.every(matcher.covers)) {
         continue
       }
@@ -332,6 +346,7 @@ export function readPageLinks(input: Input): {
       }
     }
     checks.push(...found.values())
+    report?.('middleware', addressesByPage.size, addressesByPage.size)
   }
 
   const opened = new Set(edges.flatMap(({ from, to }) => (from === to ? [] : [to])))

@@ -100,6 +100,8 @@ export type AgentAdapter = {
   prepare?: (options: { refresh: boolean }) => Promise<void>
   /** Replaces the vendor command check when the adapter signs in another way. */
   login?: () => Promise<AdapterLoginStatus>
+  /** Runs the sign-in of the vendor, which opens the browser. Rejects when it did not work. */
+  signIn?: (signal: AbortSignal) => Promise<void>
   /** Updates the models in `capabilities`. The session host calls it only when the login is ready. */
   refreshModels?: () => Promise<void>
   start: (context: AdapterSessionContext) => Promise<AdapterSessionHandle>
@@ -129,5 +131,5 @@ export type CommandResult = {
 export type CommandRunner = (
   command: string,
   args: string[],
-  options: { timeoutMs: number; env: NodeJS.ProcessEnv }
+  options: { timeoutMs: number; env: NodeJS.ProcessEnv; signal?: AbortSignal }
 ) => Promise<CommandResult>
