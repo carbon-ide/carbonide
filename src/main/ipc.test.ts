@@ -325,6 +325,19 @@ describe('host IPC', () => {
 })
 
 describe('project IPC', () => {
+  it('tells a host that did not send the map apart from a project without one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-graph-ipc-'))
+    const context = contextFor(dir, vi.fn())
+    handlers.clear()
+    registerIpc(context)
+    const graphGet = handlers.get(IPC_CHANNELS.graphGet)
+    await expect(graphGet?.({})).resolves.toBeNull()
+    context.host.getGraph = async () => {
+      throw new Error('Host request timed out')
+    }
+    await expect(graphGet?.({})).rejects.toThrow('Host request timed out')
+  })
+
   it('tells a host that did not answer apart from one with no open project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-project-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))

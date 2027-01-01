@@ -572,6 +572,23 @@ exec '${real}' "$@"
 })
 
 describe('host graph loads', () => {
+  it('names the published map in the heartbeat', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const mapOf = async (id: string) => {
+      await host.handleRequest({ id, type: 'heartbeat' })
+      const answer = recorder.responses.find((response) => response.id === id)
+      return answer?.type === 'heartbeat' ? answer.payload.graph : undefined
+    }
+    expect(await mapOf('before')).toBeNull()
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const { generation, hostId } = recorder.snapshots[0]!
+    expect(await mapOf('after')).toEqual({ root, generation, hostId })
+  })
+
   it('shows only the new project when switching during a slow load', async () => {
     const first = writeNextApp('first')
     const second = writeNextApp('second')
