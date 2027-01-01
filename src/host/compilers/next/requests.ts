@@ -390,7 +390,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         return worksHere ? [handler, ...left] : left
       }
       // Two actions can share one function. When the case does more than that, its work can also be in the handler itself.
-      return found.size === 0 || hasOthers ? [handler, ...found.values()] : [...found.values()]
+      return found.size === 0 || hasOthers || worksHere ? [handler, ...found.values()] : [...found.values()]
     }
     /** A function of the same file, or an imported one, also as `bikes.create` from `import * as bikes`. */
     const calledBy = (handler: CodeNode, name: string): CodeNode | null => {

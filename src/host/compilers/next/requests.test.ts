@@ -213,6 +213,13 @@ describe('cloud functions and queues of AWS Amplify', () => {
       'startMove requests move -> amplify/functions/data/handler.ts handler',
       'startMove requests move -> amplify/functions/data/handler.ts respond'
     ])
+    // The same when it gives its command to a helper that other cases call too.
+    expect(
+      withCases("    case 'move': return respond(new DeleteCommand(event))", "    case 'list': return respond(new PutCommand(event))")
+    ).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts handler',
+      'startMove requests move -> amplify/functions/data/handler.ts respond'
+    ])
     // The same when a helper is left that no other case calls.
     for (const work of ['await client.models.Bike.delete(event)', 'await client.send(new DeleteCommand(event))']) {
       expect(withCases(`    case 'move': assertAdmin(event); ${work}; return respond(200)`, list)).toEqual([
