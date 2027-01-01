@@ -210,6 +210,8 @@ describe('the pages flow', () => {
     rerender(canvas({ graph: wider }))
     await frames()
     expect(fitView).not.toHaveBeenCalled()
+    // Without the area the first card stands 30 pixels higher, and the view follows it.
+    expect(setViewport).toHaveBeenCalledExactlyOnceWith({ x: 0, y: 30, zoom: 1 })
   })
 })
 
