@@ -51,36 +51,35 @@ async function read(isReload, reuse) {
 }
 
 const folder = mkdtempSync(join(tmpdir(), 'carbonide-perf-'))
-try {
-  const { graph, unreadable, files } = await read(false)
-  const store = createMapStore({
-    folder,
-    version: 'perf',
-    delayMs: 0,
-    onError: (_root, reason) => {
-      console.error(`The map could not be saved: ${reason}`)
-      process.exitCode = 1
-    }
-  })
-  const start = performance.now()
-  store.save(project, { graph, unreadable, files })
-  const isSaved = () => readdirSync(folder).some((name) => name.endsWith('.db'))
-  while (!isSaved() && process.exitCode !== 1) {
-    await new Promise((done) => setTimeout(done, 10))
+// This also runs after process.exit, which a finally does not.
+process.on('exit', () => rmSync(folder, { recursive: true, force: true }))
+
+const { graph, unreadable, files } = await read(false)
+const store = createMapStore({
+  folder,
+  version: 'perf',
+  delayMs: 0,
+  onError: (_root, reason) => {
+    console.error(`The map could not be saved: ${reason}`)
+    process.exitCode = 1
   }
-  if (isSaved()) {
-    const took = ((performance.now() - start) / 1000).toFixed(1)
-    const size = readdirSync(folder).reduce((sum, name) => sum + statSync(join(folder, name)).size, 0)
-    console.log(`Saved the map in ${took} s, ${(size / 1024 / 1024).toFixed(1)} MB`)
-    console.log('The second open:')
-    await read(false, (now) => {
-      const saved = store.read(project)
-      const changed = saved && [...now].filter(([file, print]) => saved.files.get(file) !== print).length
-      return saved && { ok: true, graph: saved.graph, unreadable: saved.unreadable, changed }
-    })
-  }
-  console.log('A full read after a change of a file, once the code of Carbonide is warm:')
-  await read(true)
-} finally {
-  rmSync(folder, { recursive: true, force: true })
+})
+const start = performance.now()
+store.save(project, { graph, unreadable, files })
+const isSaved = () => readdirSync(folder).some((name) => name.endsWith('.db'))
+while (!isSaved() && process.exitCode !== 1) {
+  await new Promise((done) => setTimeout(done, 10))
 }
+if (isSaved()) {
+  const took = ((performance.now() - start) / 1000).toFixed(1)
+  const size = readdirSync(folder).reduce((sum, name) => sum + statSync(join(folder, name)).size, 0)
+  console.log(`Saved the map in ${took} s, ${(size / 1024 / 1024).toFixed(1)} MB`)
+  console.log('The second open:')
+  await read(false, (now) => {
+    const saved = store.read(project)
+    const changed = saved && [...now].filter(([file, print]) => saved.files.get(file) !== print).length
+    return saved && { ok: true, graph: saved.graph, unreadable: saved.unreadable, changed }
+  })
+}
+console.log('A full read after a change of a file, once the code of Carbonide is warm:')
+await read(true)
