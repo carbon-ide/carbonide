@@ -334,10 +334,15 @@ function readUses({ sources, nodes, code, resolveFile }: Input, models: Readonly
       const modelsIn = (node: ts.Node, depth = 0): Set<string> => {
         const own = new Set<string>()
         visit(node, (child) => {
-          if (ts.isPropertyAccessExpression(child) && models.has(child.name.text)) {
+          const table = ts.isPropertyAccessExpression(child)
+            ? child.name.text
+            : ts.isElementAccessExpression(child) && ts.isStringLiteralLike(child.argumentExpression)
+              ? child.argumentExpression.text
+              : null
+          if ((ts.isPropertyAccessExpression(child) || ts.isElementAccessExpression(child)) && table !== null && models.has(table)) {
             const from = ts.isIdentifier(child.expression) ? lookUp(child.expression.text, child) : { value: child.expression }
             if (from && 'value' in from && /\.resources\.tables$/.test(from.value.getText())) {
-              own.add(child.name.text)
+              own.add(table)
             }
           } else if (ts.isIdentifier(child) && depth < 3 && !(ts.isPropertyAccessExpression(child.parent) && child.parent.name === child)) {
             const value = lookUp(child.text, child)

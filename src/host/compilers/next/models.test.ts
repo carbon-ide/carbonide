@@ -79,6 +79,17 @@ describe('the models of AWS Amplify', () => {
     ])
   })
 
+  it('are found when the backend names their table in brackets', () => {
+    const { uses } = dataOf({
+      'amplify/backend.ts': [
+        'const backend = defineBackend({ data })',
+        "backend.worker.addEnvironment('BIKE_TABLE', backend.data.resources.tables['Bike'].tableName)"
+      ],
+      'amplify/worker.ts': [IMPORT, "async function load(id) { return getItem(needed('BIKE_TABLE'), id) }"]
+    })
+    expect(uses.map(({ from, kind, model }) => `${from} ${kind} ${model}`)).toEqual(['fn:amplify/worker.ts::load:0 reads Bike'])
+  })
+
   it('have no use where the table is not clear', () => {
     expect(
       usesIn(
