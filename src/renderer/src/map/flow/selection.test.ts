@@ -93,6 +93,47 @@ describe('the way to a page', () => {
     expect(found.otherWaysIn).toEqual([])
   })
 
+  it('takes a redirect in the settings of Next.js as the step, but only when it is the only one to the page', () => {
+    const graph = flowGraph(['/', '/start'], { paths: [['/'], ['/', '/start']], clicks: { '/start': 0 } })
+    graph.nodes.push(fileNode('config:next.config.ts', 'config', 'next.config.ts', 'next.config'))
+    const redirect = (line: number) => ({
+      ...opens('/', '/start', '', { kind: 'redirect', automatic: true, labelFrom: 'none', file: 'next.config.ts', line }),
+      from: 'config:next.config.ts'
+    })
+    graph.edges.push(redirect(5))
+    const one = select(graph, '/start')
+    expect(say(one.steps, stepWords)).toEqual(['You are sent on from / to /start'])
+    expect(one.steps.map(({ place }) => place)).toEqual([{ file: 'next.config.ts', line: 5 }])
+    expect(one.otherWaysIn).toEqual([])
+
+    graph.edges.push(redirect(6))
+    const two = select(graph, '/start')
+    expect(two.steps.map(({ place }) => place)).toEqual([null])
+    expect(two.otherWaysIn.map(({ place }) => place?.line)).toEqual([5, 6])
+  })
+
+  it('knows a step that proxy explains', () => {
+    const graph = flowGraph(['/', '/start'], { paths: [['/'], ['/', '/start']], clicks: { '/start': 0 } })
+    const check = { file: 'proxy.ts', line: 3 }
+    graph.nodes.push(fileNode('middleware:proxy.ts', 'middleware', 'proxy.ts', 'proxy'))
+    graph.edges.push({
+      ...opens('/', '/start', '', { kind: 'redirect', automatic: true, labelFrom: 'none', ...check }),
+      from: 'middleware:proxy.ts'
+    })
+    graph.pageFlow!.areas = [{ name: null, signInNeeded: false, to: 'route:/start', pages: ['route:/'], checks: [check] }]
+    const found = select(graph, '/start')
+    expect(found.steps.map(({ place }) => place)).toEqual([check])
+    expect(found.otherWaysIn).toEqual([])
+  })
+
+  it('has a place with several unreadable links once', () => {
+    const graph = devices()
+    const gap = { from: 'route:/devices', kind: 'link' as const, automatic: false, labelFrom: 'code' as const }
+    const place = { file: 'components/NavButton.tsx', line: 4 }
+    graph.linkGaps!.unreadable = [{ ...gap, ...place, label: 'One' }, { ...gap, ...place, label: 'Two' }]
+    expect(select(graph, '/devices').unreadable).toEqual([place])
+  })
+
   it('takes a link of a layout only for the pages in its folder', () => {
     const graph = flowGraph(['/', '/a', '/b'], { links: [opens('/a', '/b')], paths: [['/'], ['/', '/a'], ['/', '/a', '/b']] })
     graph.nodes.push(fileNode('layout:b', 'layout', 'app/b/layout.tsx', 'layout /b'))

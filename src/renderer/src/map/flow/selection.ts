@@ -7,6 +7,7 @@ import {
   lineId,
   menuLineId,
   NEEDS_NO_LINK,
+  placesOf,
   type FlowLink,
   type FlowPage,
   type PageMap,
@@ -26,7 +27,7 @@ export type PageLink = {
   labelFrom: LabelSource
   automatic: boolean
   condition: SignInState | null
-  /** Null when no link in the code is known for it, such as for a redirect in the settings of Next.js. */
+  /** Null when no link in the code is known for it, such as when several redirects in the settings of Next.js lead to the page. */
   place: Place | null
 }
 
@@ -130,9 +131,14 @@ export function selectPage(graph: Graph, map: PageMap, id: string): Selection | 
     // A step without a click is one that sends you on.
     const isSent = to.clicks === from.clicks
     const rank = (entry: Opens): number => rankOf(entry, isSent, index === 0)
-    const [edge] = links
+    const [met] = links
       .filter((entry) => entry.to === toId && rank(entry) < Infinity && isMetOn(entry, from))
       .sort((a, b) => rank(a) - rank(b))
+    // A redirect in the settings of Next.js does not say which page it is for, so only a single one explains the step.
+    const settings = links.filter(
+      (entry) => entry.to === toId && entry.link.automatic && nodes.get(entry.from)?.kind === 'config'
+    )
+    const edge = met ?? (isSent && settings.length === 1 ? settings[0] : undefined)
     last = edge
     const menu = edge ? menuOf(edge) : isSent ? undefined : menus.find((entry) => entry.pages.includes(toId))
     if (menu) {
@@ -160,9 +166,10 @@ export function selectPage(graph: Graph, map: PageMap, id: string): Selection | 
     steps,
     otherWaysIn: once(into.filter((edge) => edge !== last).map((edge) => pageLink(edge, pages.get(edge.from) ?? null))),
     leadsTo: once(own.map((edge) => pageLink(edge, page))),
-    unreadable: (graph.linkGaps?.unreadable ?? [])
-      .filter(({ from }) => from === id)
-      .map(({ file, line }) => ({ file, line })),
+    unreadable: placesOf(
+      (graph.linkGaps?.unreadable ?? []).filter(({ from }) => from === id),
+      ({ file, line }) => `${file}:${line}`
+    ).map(({ file, line }) => ({ file, line })),
     way,
     wayLines,
     near: new Set([

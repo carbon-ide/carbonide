@@ -179,7 +179,7 @@ export type FlowFacts = {
 }
 
 /** The same place once, because a shared component is read for every page that shows it. */
-function placesOf<T extends OpenLink>(links: T[], keyOf: (link: T) => string): T[] {
+export function placesOf<T extends OpenLink>(links: T[], keyOf: (link: T) => string): T[] {
   return [...new Map(links.map((link) => [keyOf(link), link])).values()].sort(
     (a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1)
   )
