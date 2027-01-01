@@ -40,7 +40,7 @@ describe('files that the watcher reports as added', () => {
     events.emit('add', page, bigAt(START - 60_000))
     events.emit('add', added, bigAt(START + 5))
     vi.advanceTimersByTime(100)
-    expect(onChange).toHaveBeenCalledExactlyOnceWith([added])
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([added], [added])
   })
 
   it.each([
@@ -52,7 +52,7 @@ describe('files that the watcher reports as added', () => {
     const { events, onChange, page } = setup()
     events.emit('add', page, stats)
     vi.advanceTimersByTime(100)
-    expect(onChange).toHaveBeenCalledExactlyOnceWith([page])
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([page], [page])
   })
 
   it('reports an old one that was removed, or that comes long after the start', () => {
@@ -76,7 +76,7 @@ describe('files that the watcher reports as added', () => {
     events.emit('add', page, at(START - 60_000))
     events.emit('add', moved, at(START - 60_000))
     vi.advanceTimersByTime(100)
-    expect(onChange).toHaveBeenCalledExactlyOnceWith([moved])
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([moved], [moved])
   })
 
   it('always reports a change', () => {

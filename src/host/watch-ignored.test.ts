@@ -22,18 +22,34 @@ function setup() {
   const events = Object.assign(new EventEmitter(), { close: async () => undefined })
   chokidar.watch.mockReturnValue(events)
   const reported: string[][] = []
-  const watcher = watchProject(root, (paths) => reported.push(paths), 60_000)
-  /** Closing reports what is waiting. */
+  const all: string[] = []
+  const watcher = watchProject(
+    root,
+    (paths, forMap = paths) => {
+      all.push(...paths.map((path) => path.slice(root.length + 1)))
+      if (forMap.length > 0) {
+        reported.push(forMap)
+      }
+    },
+    60_000
+  )
+  /** Closing reports what is waiting. Gives the changes that count for the map. */
   const report = async (event: string, ...paths: string[]): Promise<string[][]> => {
     paths.forEach((path) => events.emit(event, join(root, path)))
     await watcher.close()
     return reported.splice(0).map((group) => group.map((path) => path.slice(root.length + 1)))
   }
-  return { root, write, report }
+  return { root, write, report, all }
 }
 
 describe('changes in folders that git ignores', () => {
-  it('leaves them out and keeps the others', async () => {
+  it('still reports them for the open files and the list of files', async () => {
+    const { report, all } = setup()
+    await report('change', '.built/a/index.js')
+    expect(all).toEqual(['.built/a/index.js'])
+  })
+
+  it('leaves them out for the map and keeps the others', async () => {
     const { report } = setup()
     expect(await report('change', '.built/a/index.js')).toEqual([])
     expect(await report('change', '.built/a/index.js', 'app/page.tsx')).toEqual([['app/page.tsx']])

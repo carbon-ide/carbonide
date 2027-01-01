@@ -26,7 +26,7 @@ import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
 import { addIgnoredNotice, agentsLinkForCheck, agentsLinkInGit } from './skills'
-import { watchProject } from './watch'
+import { watchProject, type ProjectChangeListener } from './watch'
 
 // They work as always. The mocks count how many checks have come to each lookup, and let a test act when git answers.
 vi.mock('./skills', async (importActual) => {
@@ -2480,6 +2480,37 @@ describe('host graph loads', () => {
           (event) => event.type === 'session.ended' && event.sessionId === after.sessionId
         )
     ).toBe(false)
+  })
+
+  it('reports changes that do not count for the map without loading it again', async () => {
+    const root = writeNextApp('one')
+    let loads = 0
+    let change: ProjectChangeListener | undefined
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        return loadCompiledProject(path)
+      },
+      watch: (_root, onChange) => {
+        change = onChange
+        return silentWatch()
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const built = join(root, 'generated/client.ts')
+    const page = join(root, 'app/page.tsx')
+
+    change?.([built], [])
+    expect(recorder.changes).toEqual([{ root, paths: [built] }])
+    // A load starts at once, as the second change shows.
+    expect(loads).toBe(1)
+
+    change?.([built, page], [page])
+    expect(recorder.changes.at(-1)).toEqual({ root, paths: [built, page] })
+    expect(loads).toBe(2)
   })
 
   it('records a retiring watcher flush without reloading the outgoing project', async () => {

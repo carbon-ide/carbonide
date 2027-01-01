@@ -1247,8 +1247,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   async function startWatch(path: string): Promise<ProjectWatcher> {
     const nextWatcher = watch(
       path,
-      (paths) => {
-        notifyChanged(path, paths, nextWatcher)
+      (paths, forMap) => {
+        notifyChanged(path, paths, nextWatcher, forMap)
       },
       undefined,
       () => {
@@ -1282,29 +1282,33 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   function notifyChanged(
     path: string,
     paths: string[],
-    expectedWatcher: ProjectWatcher | null = watcher
+    expectedWatcher: ProjectWatcher | null = watcher,
+    forMap: string[] = paths
   ): void {
     const live = watcher === expectedWatcher && currentRoot === path
     const retiring = closingWatcher === expectedWatcher && closingRoot === path
     if (!live && !retiring) {
       return
     }
-    const sources = paths.filter((changed) => !isBriefsWatchPath(path, changed))
-    if (sources.length === 0) {
-      if (live) {
-        reloadBriefs()
-      }
+    const isSource = (changed: string): boolean => !isBriefsWatchPath(path, changed)
+    const sources = paths.filter(isSource)
+    if (sources.length > 0) {
+      send({
+        type: HOST_MESSAGE.event,
+        event: { type: 'project.changed', payload: { root: path, paths: sources } }
+      })
+    }
+    if (!live) {
       return
     }
-    send({
-      type: HOST_MESSAGE.event,
-      event: { type: 'project.changed', payload: { root: path, paths: sources } }
-    })
-    if (live) {
-      briefIndex?.sourcesChanged(sources.flatMap((source) => projectRelativePath(path, source) ?? []))
+    const mapSources = forMap.filter(isSource)
+    if (mapSources.length > 0) {
+      briefIndex?.sourcesChanged(mapSources.flatMap((source) => projectRelativePath(path, source) ?? []))
       // The briefs of this batch are read after the new graph is published.
       scheduleReload(path)
-      sessions.noteProjectChanged(sources)
+      sessions.noteProjectChanged(mapSources)
+    } else if (sources.length < paths.length) {
+      reloadBriefs()
     }
   }
 

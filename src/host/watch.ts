@@ -9,7 +9,8 @@ const START_MS = 60_000
 /** Some drives store times only to two seconds. */
 const TIME_MARGIN_MS = 3000
 
-export type ProjectChangeListener = (paths: string[]) => void
+/** `forMap` has the changes that count for the map, which leaves out the folders that git ignores. */
+export type ProjectChangeListener = (paths: string[], forMap?: string[]) => void
 
 export type ProjectWatcher = {
   ready: Promise<void>
@@ -66,11 +67,14 @@ export function watchProject(
 
   const flush = (): void => {
     timer = null
-    const paths = withoutIgnored(pending)
-    pending.clear()
-    if (paths.length > 0) {
-      onChange(paths)
+    if (pending.size === 0) {
+      return
     }
+    // The open files and the list of files also show what git ignores.
+    const paths = [...pending.keys()]
+    const forMap = withoutIgnored(pending)
+    pending.clear()
+    onChange(paths, forMap)
   }
 
   const watcher: FSWatcher = watch(root, {
