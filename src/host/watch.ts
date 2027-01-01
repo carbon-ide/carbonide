@@ -114,7 +114,8 @@ export function watchProject(
   // In a large project, the watcher can report an old file as added right after its start. A new graph for that would
   // read the whole project a second time.
   const isOld = (stats: Stats | undefined): boolean =>
-    stats !== undefined && Math.max(stats.ctimeMs, stats.mtimeMs) < startedAt - TIME_MARGIN_MS
+    // On Windows, chokidar gives the times of a link as BigInt, whatever its types say.
+    stats !== undefined && Math.max(Number(stats.ctimeMs), Number(stats.mtimeMs)) < startedAt - TIME_MARGIN_MS
   const wasThere = (filePath: string, stats: Stats | undefined): boolean =>
     isStarting &&
     isOld(stats) &&

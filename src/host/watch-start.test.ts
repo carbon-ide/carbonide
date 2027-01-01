@@ -33,6 +33,16 @@ describe('files that the watcher reports as added', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('reads the times of a link on Windows, which are BigInt', () => {
+    const { events, onChange, page } = setup()
+    const bigAt = (ms: number) => ({ ctimeMs: BigInt(ms), mtimeMs: BigInt(ms) })
+    const added = join(ROOT, 'AGENTS.md')
+    events.emit('add', page, bigAt(START - 60_000))
+    events.emit('add', added, bigAt(START + 5))
+    vi.advanceTimersByTime(100)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([added])
+  })
+
   it.each([
     ['a new one', at(START + 5)],
     ['one from just before the start', at(START - 1000)],
