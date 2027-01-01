@@ -229,7 +229,7 @@ export function createOutside(
   /** The start of the query in a tagged text such as sql`select …`, or in an argument such as `db.query('select …')`. */
   function queryOf(call: CallNode, env: Env): string | null {
     const isQuery = (text: string): boolean => SQL_CHANGES.test(text) || SQL_READS.test(text)
-    const canBeText = ts.isCallExpression(call) && waitOf(call) === 'no' && !namesOf(call).includes('prepare')
+    const canBeText = ts.isCallExpression(call) && waitOfResult(call, env) === 'no' && !namesOf(call).includes('prepare')
     // Also in a chain such as `db.prepare('select …').all()`.
     for (let current: ts.Expression = call; ; ) {
       if (ts.isTaggedTemplateExpression(current)) {
@@ -561,7 +561,23 @@ export function createOutside(
     const called = calledBy(callee, env, false)
     return called.length > 0
       ? waitsInside(called.map((fn) => ({ fn, names: namesGiven(fn, taker, (argument) => lists.has(argument)) })))
-      : rootKind(callee, env) !== 'global' && !isCallback(callee, env)
+      : canGetRequests(taker, (argument) => lists.has(argument), env)
+  }
+
+  /**
+   * Whether a package can get requests here, as in `pSettle(requests)` and `client.run(queries)`. `axios.post(url, days)`,
+   * `db.insert(days)` and `query.in('day', days)` get data.
+   */
+  function canGetRequests(call: ts.CallExpression, isMeant: (argument: ts.Expression) => boolean, env: Env): boolean {
+    const callee = unwrap(call.expression)
+    const [first] = call.arguments
+    return (
+      first !== undefined &&
+      isMeant(first) &&
+      rootKind(callee, env) !== 'global' &&
+      !isCallback(callee, env) &&
+      !methodsIn(callee).some((name) => CHANGES.test(name))
+    )
   }
 
   /**
@@ -654,9 +670,14 @@ export function createOutside(
     const isOfFunction = functionAround(node) === env.node && (waitOf(node) === 'returned' || isGivenBack(node))
     const isOfPackage = isOfFunction && outsideOf(callee, env) !== null && calledBy(callee, env, false).length === 0
     const text = callee.getText()
-    if (isOfPackage || WAITS_FOR_ALL.test(text) || RUNS_QUERIES.test(text)) {
-      return node.arguments.some((argument) => isOfInput(argument, env, input, true))
+    const isMeant = (argument: ts.Expression): boolean => isOfInput(argument, env, input, true)
+    if (WAITS_FOR_ALL.test(text) || RUNS_QUERIES.test(text)) {
+      return node.arguments.some(isMeant)
     }
+    if (isOfPackage && canGetRequests(node, isMeant, env)) {
+      return true
+    }
+    // Also `pSettle(requests).then(…)`, which starts with a package too.
     return (
       ts.isPropertyAccessExpression(callee) &&
       /^(then|catch|finally)$/.test(callee.name.text) &&
@@ -712,11 +733,12 @@ export function createOutside(
       // `requests.slice(0, 5)`. `task()` and `tasks[index]()` run an entry of the list.
       return true
     }
-    const canHandOn =
-      calledBy(callee, env, false).length > 0
-        ? isList
-        : rootKind(callee, env) !== 'global' || /^(Array\.from|Promise\.\w+)$/.test(callee.getText())
-    return canHandOn && isAny(node.arguments, isList)
+    if (calledBy(callee, env, false).length > 0) {
+      return isList && isAny(node.arguments, isList)
+    }
+    return /^(Array\.from|Promise\.\w+)$/.test(callee.getText())
+      ? isAny(node.arguments, isList)
+      : canGetRequests(node, (argument) => isAny([argument], isList), env)
   }
 
   /** The variable that a name stands for, also when it can get another value. */
@@ -736,7 +758,7 @@ export function createOutside(
     if (isStateSetter(callee, env)) {
       return 'no'
     }
-    return runsOf(call, callee, env) !== null ? 'waited' : waitOf(outermostCall(call))
+    return runsOf(call, callee, env) !== null ? 'waited' : waitOfResult(outermostCall(call), env)
   }
 
   /** Why the functions that a call gets count as waited for, when it is not because the code waits for the call. */

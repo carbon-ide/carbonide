@@ -912,6 +912,12 @@ describe('what a page does', () => {
     ['a list that the click waits for', 'Promise.all(requestsOf(params.ids)).then(close)', ['does requestsOf']],
     ['a function of the project that gives back what a package does', 'removeSettledByHelper(params.ids)', ['does removeSettledByHelper']],
     ['an async function that gives back what a package does', 'removeSettledLater(params.ids)', ['does removeSettledLater']],
+    ['a function of the project with then behind a package', 'removeSettledThen(params.ids)', ['does removeSettledThen']],
+    ['a function of the project with catch behind a package', 'removeSettledCatch(params.ids)', ['does removeSettledCatch']],
+    ['a callback that a package runs again', 'removeRetried(params.ids)', ['does removeRetried']],
+    ['queries of a database', 'deleteAll(params.ids)', ['does deleteAll']],
+    ['formatted texts that a function of the project gives to a callback', 'submitByHelper(params.dates, params.onSave)', []],
+    ['formatted texts that a function of the project gives to a callback in an object', 'submitPropsByHelper(params.dates, params)', []],
     ['queries that a client gets', 'runQueries(params.ids, params.client)', ['does runQueries']],
     ['formatted texts that a function of the project gets', 'sortDays(params.dates)', []],
     ['formatted texts that a function of the project formats again', 'formatTwice(params.dates)', []],
@@ -926,6 +932,19 @@ describe('what a page does', () => {
         "import pSettle from 'p-settle'",
         "import { format } from 'date-fns'",
         "import { formatDate, removeRide } from './rides'",
+        "import retry from 'p-retry'",
+        "import { Pool } from 'pg'",
+        'const pool = new Pool()',
+        'const settleThen = (requests) => pSettle(requests).then((results) => results.filter((result) => result.isRejected))',
+        'const settleCatch = (requests) => pSettle(requests).catch(report)',
+        'async function submit(days, onSave) { await onSave(days) }',
+        'async function submitTo(days, props) { await props.onSave(days) }',
+        'export async function removeSettledThen(ids) { await settleThen(ids.map((id) => removeRide(id))) }',
+        'export async function removeSettledCatch(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await settleCatch(requests) }',
+        'export async function removeRetried(ids) { const requests = []; for (const id of ids) requests.push(retry(() => removeRide(id))); await pSettle(requests) }',
+        "export async function deleteAll(ids) { const queries = []; for (const id of ids) queries.push(pool.query('delete from rides where id = $1', [id])); await all(queries) }",
+        'export async function submitByHelper(dates, onSave) { const days = []; for (const date of dates) days.push(formatDate(date)); await submit(days, onSave) }',
+        'export async function submitPropsByHelper(dates, props) { const days = []; for (const date of dates) days.push(formatDate(date)); await submitTo(days, props) }',
         'const all = (requests) => Promise.all(requests)',
         'const sorted = (days) => days.toSorted()',
         'const settle = (requests) => pSettle(requests, { concurrency: 3 })',
@@ -952,7 +971,8 @@ describe('what a page does', () => {
     }
     const names = [
       'formatTwice, keepDays, removeAll, removeByHelper, removeEachByHelper, removeLooped, removeSettled, removeSettledByHelper',
-      'removeSettledLater, removeShort, removeTold, requestsOf, runQueries, sortDays, submitDays, submitForm, submitProps'
+      'removeSettledLater, removeShort, removeTold, requestsOf, runQueries, sortDays, submitDays, submitForm, submitProps',
+      'deleteAll, removeRetried, removeSettledCatch, removeSettledThen, submitByHelper, submitPropsByHelper'
     ].join(', ')
     const body = [`return <button onClick={() => { ${code} }}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/single'`]).parts).toEqual(parts)
@@ -973,6 +993,17 @@ describe('what a page does', () => {
     const top = [...RIDES_TOP, 'const all = (requests) => Promise.all(requests)']
     const body = ['const requests = []', 'for (const id of params.ids) requests.push(getRide(id))', 'const rides = await all(requests)', 'return <p>{rides.length}</p>']
     expect(read(body, RIDES, top).parts).toEqual(['reads getRide'])
+  })
+
+  it('reads no formatter of texts that a page collects for a query', () => {
+    const top = [...RIDES_TOP, "import { createClient } from '@supabase/supabase-js'", "const supabase = createClient('', '')"]
+    const body = [
+      'const days = []',
+      'for (const date of params.dates) days.push(formatDate(date))',
+      "const { data } = await supabase.from('rides').select().in('day', days)",
+      'return <p>{data.length}</p>'
+    ]
+    expect(read(body, RIDES, top).parts).toEqual([])
   })
 
   it.each([
@@ -1044,13 +1075,19 @@ describe('what a page does', () => {
     ['as a list', 'requests.push(...ids.map((id) => removeRide(id))); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['for a function of the project', 'for (const id of ids) requests.push(removeRide(id)); await all(requests)', ['shows Rides', 'does removeRide']],
     ['for a package', 'for (const id of ids) requests.push(removeRide(id)); await pSettle(requests)', ['shows Rides', 'does removeRide']],
+    ['in a callback for a package', 'for (const id of ids) requests.push(retry(() => removeRide(id))); await pSettle(requests)', ['shows Rides', 'does removeRide']],
+    ['as a text in a form for a package', "const data = new FormData(); data.set('day', formatDate(ids[0])); await axios.post('/api/rides', data)", ['shows Rides', 'does removeAll']],
+    ['as a text in a form for a function of the project', "const data = new FormData(); data.set('day', formatDate(ids[0])); await createRide(data)", ['shows Rides', 'does createRide']],
     ['as texts for a hook', 'for (const id of ids) requests.push(formatDate(id)); await mutateAsync(requests)', ['shows Rides']],
     ['as texts', "requests.push(...ids.map((id) => formatDate(id))); await navigator.clipboard.writeText(requests.join(', '))", ['shows Rides']]
   ])('has a change whose requests a handler in a component collects %s', (_, code, parts) => {
     const [files, top] = component('Rides', [
       ...RIDES_TOP,
+      "import axios from 'axios'",
+      "import retry from 'p-retry'",
       "import pSettle from 'p-settle'",
       "import { useMutation } from '@tanstack/react-query'",
+      "const createRide = (data) => axios.post('/api/rides', data)",
       'const all = (requests) => Promise.all(requests)',
       'export function Rides({ ids }) {',
       '  const { mutateAsync } = useMutation({})',
