@@ -377,6 +377,21 @@ describe('terminal panel', () => {
     expect(field('shell 2')).toHaveFocus()
   })
 
+  it('comes to the front after a slow start when the shell that the person typed in has ended', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('exit')
+    stub.emit({ type: 'exit', id: 't1', code: 130 })
+    expect(field('shell')).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell, ended', 'shell 2']))
+    expect(current()).toBe('shell 2')
+    expect(field('shell 2')).toHaveFocus()
+  })
+
   it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
     render(<Panel />)
     await add()

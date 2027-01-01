@@ -300,9 +300,9 @@ export function useTerminals(
         }
         const focused = document.activeElement
         // The rest of a command or a password must not go to the new shell. Hiding a terminal also takes its keyboard, so
-        // the one that the person types in stays on screen, unless the new one takes its place.
-        const staysInOther =
-          typedInTerminal.current && isInTerminal(focused) && latest.current.activeId !== replaces?.id
+        // the one that the person types in stays on screen, unless its shell has ended or the new one takes its place.
+        const shown = current.current.find((entry) => entry.id === latest.current.activeId)
+        const staysInOther = typedInTerminal.current && isInTerminal(focused) && shown?.ended === null
         if (!staysInOther) {
           setActiveId(id)
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
