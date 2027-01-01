@@ -1110,9 +1110,10 @@ export function createOutside(
     let found: Wait = 'no'
     const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
       const canRun = taker !== null && canRunList(taker, lists, isEntry, { isTask, method, isStart }, env)
-      if (!taker || !(canRun || isTask)) {
+      if (!taker || !(canRun || isTask || method !== undefined)) {
         return
       }
+      // Nothing shows which method a package calls, but `chunk(jobs, 5).map((batch) => batch.map((job) => job.run()))` does.
       const outer = outermostCall(taker)
       const named = passedOn(outer).parent
       const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
@@ -1249,7 +1250,7 @@ export function createOutside(
     const called = isMethod ? parent : entry
     if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
       // `run()` of `({ run }) => run()` has the name of the method too.
-      const name = isMethod ? parent.name.text : entry.getText()
+      const name = isMethod ? parent.name.text : ts.isIdentifier(entry) ? propertyBehind(entry) : entry.getText()
       const isMeant = search.method === undefined || search.method === name
       return isMeant && (search.isStart || !isOnlyValue(called.parent, env, search.skipsReturned))
     }
@@ -2360,6 +2361,30 @@ function namedBy(value: ts.Node): { names: string[]; code: ts.Node } | null {
   const isAssigned =
     ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === value
   return isAssigned && ts.isIdentifier(parent.left) ? { names: [parent.left.text], code: functionAround(parent) } : null
+}
+
+/** The property that a name stands for, as `run` for `start` in `({ run: start }) => start()`. Without a pattern, it is the name. */
+function propertyBehind(name: ts.Identifier): string {
+  const elementsIn = (pattern: ts.BindingName): ts.BindingElement[] =>
+    ts.isIdentifier(pattern)
+      ? []
+      : pattern.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : [element, ...elementsIn(element.name)]))
+  for (let node: ts.Node = name.parent; ; node = node.parent) {
+    const lists = ts.isForOfStatement(node)
+      ? [node.initializer].filter(ts.isVariableDeclarationList)
+      : ts.isBlock(node)
+        ? node.statements.filter(ts.isVariableStatement).map(({ declarationList }) => declarationList)
+        : []
+    const patterns = ts.isFunctionLike(node) ? node.parameters : lists.flatMap(({ declarations }) => [...declarations])
+    const names = patterns.map((item) => item.name)
+    if (names.some((item) => namesIn(item).includes(name.text))) {
+      const element = names.flatMap(elementsIn).find((item) => ts.isIdentifier(item.name) && item.name.text === name.text)
+      return element?.propertyName?.getText() ?? name.text
+    }
+    if (ts.isSourceFile(node)) {
+      return name.text
+    }
+  }
 }
 
 /** The calls that get a list in an object, as in `run({ tasks })`, also by the name of the object. A hook only keeps it. */

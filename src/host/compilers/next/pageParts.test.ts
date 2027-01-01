@@ -1811,11 +1811,16 @@ describe('what a page does', () => {
     ['starts with a helper after a click', '<button onClick={() => { runByHelper(params.ids); close() }}>Go</button>', ['does runByHelper']],
     ['starts by their name after a click', '<button onClick={() => { runNamed(params.ids); close() }}>Go</button>', ['does runNamed']],
     ['starts from a spread after a click', '<button onClick={() => { runSpread(params.ids); close() }}>Go</button>', ['does runSpread']],
+    ['starts in another order after a click', '<button onClick={() => { runSorted(params.ids); close() }}>Go</button>', ['does runSorted']],
+    ['starts in batches of a package after a click', '<button onClick={() => { runBatches(params.ids); close() }}>Go</button>', ['does runBatches']],
+    ['starts in batches itself after a click', '<button onClick={() => { chunk(menuOf(params.ids), 5).map((batch) => batch.map((action) => action.run())); close() }}>Go</button>', ['does menuOf']],
+    ['starts by another name after a click', '<button onClick={() => { runRenamed(params.ids); close() }}>Go</button>', ['does runRenamed']],
+    ['only reads in batches of a package after a click', '<button onClick={() => { labelBatches(params.ids, params.t); close() }}>Go</button>', []],
     ['starts for a package after a click', '<button onClick={() => { settleAll(params.ids); close() }}>Go</button>', ['does settleAll']]
   ])('has a part for actions with several methods only when something runs the one that changes something: what a page %s', (_, shown, parts) => {
     const files = {
       'lib/menu-of.ts': [
-        "import { sortBy } from 'lodash'",
+        "import { chunk, sortBy } from 'lodash'",
         "import pSettle from 'p-settle'",
         "import { removeRide } from './rides'",
         "export function menuOf(ids) { const actions = []; for (const id of ids) actions.push({ name: id, label: (t) => t('remove'), run: async () => { await removeRide(id) } }); return actions }",
@@ -1826,13 +1831,17 @@ describe('what a page does', () => {
         "export const sortedMenuOf = (ids) => sortBy(menuOf(ids), 'name')",
         'export const labelsOf = (ids, t) => menuOf(ids).map((action) => action.label(t))',
         'export const runAll = (ids) => menuOf(ids).map((action) => action.run())',
+        "export const runSorted = (ids) => sortBy(menuOf(ids), 'name').map((action) => action.run())",
+        'export const runBatches = (ids) => chunk(menuOf(ids), 5).map((batch) => batch.map((action) => action.run()))',
+        'export const labelBatches = (ids, t) => chunk(menuOf(ids), 5).map((batch) => batch.map((action) => action.label(t)))',
+        'export const runRenamed = (ids) => menuOf(ids).map(({ run: start }) => start())',
         'export const runByHelper = (ids) => start(menuOf(ids))',
         'export const runNamed = () => namedOf().map((action) => action.run())',
         'export const runSpread = (ids) => spreadOf(ids).map((action) => action.run())',
         'export const settleAll = (ids) => pSettle(menuOf(ids).map((action) => action.run()))'
       ]
     }
-    const top = ["import { sortBy } from 'lodash'", "import { labelsOf, menuOf, runAll, runByHelper, runNamed, runSpread, settleAll, sortedMenuOf } from '@/lib/menu-of'"]
+    const top = ["import { chunk, sortBy } from 'lodash'", "import { labelBatches, labelsOf, menuOf, runAll, runBatches, runByHelper, runNamed, runRenamed, runSorted, runSpread, settleAll, sortedMenuOf } from '@/lib/menu-of'"]
     expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
