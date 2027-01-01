@@ -579,6 +579,10 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
       // A hook runs them when it needs them, so its own result says nothing about theirs.
       const ofCall = isHook || isLater ? 'waited' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
+      if (ofCall === 'no' && outside.isOnlyKept(call, callee, env)) {
+        // Nothing runs the functions of `tasks.push(removeFirst)` when nothing runs the list.
+        return
+      }
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
         const value = reader.evaluate(inner, env)

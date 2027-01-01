@@ -1292,7 +1292,7 @@ describe('what a page does', () => {
       ]
     }
     const body = ['return <button onClick={() => tasksOf()}>Go</button>']
-    expect(read(body, { ...RIDES, ...files }, ["import { tasksOf } from '@/lib/named'"]).parts).not.toContain('does tasksOf')
+    expect(read(body, { ...RIDES, ...files }, ["import { tasksOf } from '@/lib/named'"]).parts).toEqual([])
   })
 
   it.each([
@@ -1390,6 +1390,37 @@ describe('what a page does', () => {
     }
     const body = ['const columns = columnsOf(params.fields)', 'return <p>{columns.length}</p>']
     expect(read(body, { ...RIDES, ...files }, ["import { columnsOf } from '@/lib/columns'"]).parts).toEqual([])
+  })
+
+  it.each([
+    ['a handler that only starts it', 'reset(); close()', ['does reset']],
+    ['a function that only starts it', 'await refresh()', ['does refresh']]
+  ])('has a named function in a list that a package runs and the code gives back: %s', (_, code, parts) => {
+    const files = {
+      'lib/reset.ts': [
+        "import pAll from 'p-all'",
+        "import { getRides, removeRide } from './rides'",
+        'const removeFirst = async () => { await removeRide(1) }',
+        'export function reset() { const tasks = []; tasks.push(removeFirst); return pAll(tasks) }',
+        'export async function refresh() { reset(); await getRides() }'
+      ]
+    }
+    const body = [`return <button onClick={async () => { ${code} }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, ["import { refresh, reset } from '@/lib/reset'"]).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['gives to buttons', '{actionsOf(params.ids).map((action) => <button onClick={() => action()}>Go</button>)}', []],
+    ['only makes after a click', '<button onClick={() => { actionsOf(params.ids) }}>Go</button>', []],
+    ['runs after a click', '<button onClick={async () => { for (const action of actionsOf(params.ids)) await action() }}>Go</button>', ['does actionsOf']]
+  ])('has a part for actions with await only when something runs them: what a page %s', (_, shown, parts) => {
+    const files = {
+      'lib/actions-of.ts': [
+        "import { removeRide } from './rides'",
+        'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(async () => { await removeRide(id) }); return actions }'
+      ]
+    }
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { actionsOf } from '@/lib/actions-of'"]).parts).toEqual(parts)
   })
 
   it.each([

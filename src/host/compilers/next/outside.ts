@@ -385,8 +385,17 @@ export function createOutside(
         // The call that gets an arrow function decides what happens with its result, as in `ids.forEach((id) => remove(id))`.
         inner = ofCallback(node, env, outer, runs)
       }
+      const isKept = ts.isCallExpression(node) && written.length > 0 && isOnlyKept(node, unwrap(node.expression), env)
+      if (isKept && inner.outer !== 'no') {
+        // `tasks.push(async () => { await removeRide(id) })` only runs for who runs the list that is given back.
+        const kept = written.flatMap((argument) => functionsIn(reader.evaluate(argument, env)))
+        kept.forEach((given) => own.calls.push({ fn: given, args: null, wait: inner.outer, isKept }))
+      }
       ts.forEachChild(node, (child) => {
-        open.push({ node: child, ...(written.some((argument) => argument === child) ? inner : { outer, runs }) })
+        const isWritten = written.some((argument) => argument === child)
+        if (!isWritten || !isKept) {
+          open.push({ node: child, ...(isWritten ? inner : { outer, runs }) })
+        }
       })
     }
   }
@@ -427,7 +436,7 @@ export function createOutside(
         ? isForEntries || !isMade(inner, env)
         : ts.isCallExpression(inner) && !isForEntries && holdsTasks(reader.evaluate(inner, env))
       const handed = isHanded ? ofCallback(call, env, outer, runs).outer : 'no'
-      const isKept = onlyKeeps(callee, env) && !isWaiting(handed)
+      const isKept = isOnlyKept(call, callee, env)
       if (isHanded && (handed !== 'no' || !isKept)) {
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed, isKept }))
       }
@@ -546,6 +555,14 @@ export function createOutside(
       return made !== undefined && /^new (Weak)?Set\b/.test(unwrap(made).getText())
     }
     return from === null || from === 'project#' || LOCAL.test(from)
+  }
+
+  /**
+   * Whether a call only puts functions into a list that no code here runs. Whoever gets the list can still run them. In
+   * `return pAll(tasks)`, they run, and only the result is given back.
+   */
+  function isOnlyKept(call: ts.CallExpression, callee: ts.Expression, env: Env): boolean {
+    return onlyKeeps(callee, env) && ['no', 'returned entry'].includes(waitOfHanded(call, callee, env))
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */
@@ -1321,7 +1338,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, isMade }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, isOnlyKept, isMade }
 }
 
 /** What a function can give back. */
