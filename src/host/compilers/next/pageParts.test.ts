@@ -1183,6 +1183,28 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, ["import { removals } from '@/lib/removals'"]).parts).toEqual(['does add'])
   })
 
+  it.each([
+    ['merge', 'return columns.map((column) => merge({}, column))'],
+    ['omit', "return columns.map((column) => omit(column, 'hidden'))"],
+    ['filter', 'return columns.filter((column) => isPlainObject(column))'],
+    ['a function by its name', 'return columns.map(cloneDeep)'],
+    ['a copy of the list', 'const all = [...columns]; const merged = merge(all, {}); return merged']
+  ])('has no part for columns that a package only copies: %s', (_, code) => {
+    const files = {
+      'lib/columns.ts': [
+        "import { cloneDeep, isPlainObject, merge, omit } from 'lodash'",
+        "import { formatDate } from './rides'",
+        'const dateColumn = (id) => ({ id, cell: ({ row }) => formatDate(row[id]) })',
+        `export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push(dateColumn(field)); ${code} }`,
+        `export function spreadColumnsOf(fields) { const columns = []; columns.push(...fields.map((field) => ({ cell: (row) => formatDate(row[field]) }))); ${code} }`
+      ]
+    }
+    for (const name of ['columnsOf', 'spreadColumnsOf']) {
+      const body = [`const columns = ${name}(params.fields)`, 'return <p>{columns.length}</p>']
+      expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/columns'`]).parts).toEqual([])
+    }
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [
