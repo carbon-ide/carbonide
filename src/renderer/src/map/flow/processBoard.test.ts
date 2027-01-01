@@ -309,6 +309,28 @@ describe('what makes a page work', () => {
     expect(Object.values(everything(graph, SHOP)).flatMap(cardsOf).join()).not.toMatch(/\blist\b/i)
   })
 
+  it('leaves out a helper that many files call, also when one request leads to it', () => {
+    const shared = 'amplify/shared/http.ts'
+    const respond = uses('calls', 'respond', shared)
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'move', [uses('requests', 'handler', 'amplify/a/handler.ts'), uses('requests', 'respond', shared)], inPanel),
+      codeNode('components/Panel.tsx', 'pay', [uses('requests', 'handler', 'amplify/b/handler.ts')], inPanel),
+      codeNode(shared, 'respond'),
+      codeNode('lib/charge.ts', 'charge'),
+      codeNode('amplify/b/handler.ts', 'handler', [respond, uses('calls', 'charge', 'lib/charge.ts')]),
+      ...['a', 'c', 'd', 'e'].map((name) => codeNode(`amplify/${name}/handler.ts`, 'handler', [respond]))
+    ])
+    const page = boardOf(graph, SHOP)
+    const functionsOf = (name: string): string[] => cardsOf(boardOf(graph, idOf(page, name))).slice(1)
+    // The handler still shows what it does, without the helper.
+    expect(functionsOf('Pay')).toEqual(['Pay | Screen · Panel.tsx', 'B | Server · handler.ts | 2 functions'])
+    expect(functionsOf('Move')).toContain('A | Server · handler.ts')
+    expect(functionsOf('Move')).toContain('Respond | Server · http.ts')
+  })
+
   it('shows what an endpoint in pages/api does, and names it by its address', () => {
     const file = 'pages/api/bikes/index.ts'
     const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }

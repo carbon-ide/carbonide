@@ -111,6 +111,8 @@ export function codeIndex(graph: Graph): CodeIndex {
       const kind = kindOf(nodes, node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
+        // Only code that runs in the same place shows whether something is a tool.
+        continue
       }
       const known = users.get(to) ?? { files: new Set(), functions: new Set() }
       users.set(to, known)
@@ -123,7 +125,7 @@ export function codeIndex(graph: Graph): CodeIndex {
   children.forEach((ids) => ids.sort())
   const everyday = new Set(
     [...users].flatMap(([id, { files, functions }]) =>
-      !remote.has(id) && (files.size >= EVERYDAY_FILES || functions.size >= EVERYDAY_FUNCTIONS) ? [id] : []
+      files.size >= EVERYDAY_FILES || functions.size >= EVERYDAY_FUNCTIONS ? [id] : []
     )
   )
   const uses = new Map<string, Link[]>()
@@ -133,7 +135,9 @@ export function codeIndex(graph: Graph): CodeIndex {
     // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
     // The function of an endpoint can have the same name, but it does one thing.
     const isEntry = node.label === 'handler' && remote.has(id) && !endpointFiles.has(node.file)
-    const handsOut = isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to)) === true
+    // A tool that a request leads to says nothing about the other handlers that call it.
+    const isHandedOut = (to: string | null): boolean => to !== null && to !== id && remote.has(to) && !everyday.has(to)
+    const handsOut = isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && isHandedOut(to)) === true
     const links = new Map<string, Link>()
     for (const child of handsOut ? [] : (children.get(id) ?? [])) {
       links.set(child, { to: child, kind: 'inside' })
@@ -227,10 +231,11 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
       const node = nodes.get(id)!
       for (const use of node.code?.uses ?? []) {
         const { kind, to } = use
-        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || !everyday.has(to))) {
+        const isAsked = isRemote({ kind: kindOf(nodes, node, use) })
+        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || isAsked || !everyday.has(to))) {
           beforeScreen.add(to)
           // What the browser asks for, such as an endpoint, answers on the server.
-          if (isServer(id) || isRemote({ kind: kindOf(nodes, node, use) })) {
+          if (isServer(id) || isAsked) {
             onServer.add(to)
           }
         }
@@ -490,9 +495,10 @@ function usesOf(index: CodeIndex, id: string): ModelKinds {
   const seen = new Set([id])
   for (const own of seen) {
     index.modelUses.get(own)?.forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
-    for (const { kind, to } of index.nodes.get(own)?.code?.uses ?? []) {
-      if (to !== null && kind === 'calls' && index.everyday.has(to)) {
-        seen.add(to)
+    const node = index.nodes.get(own)
+    for (const use of node?.code?.uses ?? []) {
+      if (use.to !== null && index.everyday.has(use.to) && kindOf(index.nodes, node!, use) === 'calls') {
+        seen.add(use.to)
       }
     }
     if (own !== id) {
