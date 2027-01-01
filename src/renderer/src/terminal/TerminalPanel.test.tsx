@@ -832,6 +832,44 @@ describe('terminal panel', () => {
     }
   )
 
+  it.each([
+    ['leaves the keyboard in the list that a command went to', 'after', 'Go to changes'],
+    ['leaves the keyboard in the list that a command went to', 'before', 'Go to changes'],
+    ['takes the keyboard from the card', 'after', null],
+    ['takes the keyboard from the card', 'before', null]
+  ])('%s after a click on a file gave it to a card, when it opens %s the menu closes', async (_what, when, command) => {
+    const focus = (name: string): void => screen.getByRole('button', { name }).focus()
+    render(
+      <>
+        <MenuBar
+          menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]}
+          onSelect={() => focus('cart.ts, changed')}
+        />
+        <Panel />
+        <button type="button" onClick={() => focus('Card of cart.ts')}>
+          cart.ts, changed
+        </button>
+        <button type="button">Card of cart.ts</button>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('button', { name: 'cart.ts, changed' }))
+    expect(screen.getByRole('button', { name: 'Card of cart.ts' })).toHaveFocus()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    if (when === 'before') {
+      answer()
+      await waitFor(() => expect(names()).toEqual(['shell']))
+    }
+    await (command ? user.click(screen.getByRole('menuitem', { name: command })) : user.keyboard('{Escape}'))
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    if (when === 'after') {
+      answer()
+      await waitFor(() => expect(names()).toEqual(['shell']))
+    }
+    expect(command ? screen.getByRole('button', { name: 'cart.ts, changed' }) : field('shell')).toHaveFocus()
+  })
+
   it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
     const view = (open: boolean): ReactElement => (
       <>

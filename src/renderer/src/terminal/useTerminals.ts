@@ -143,8 +143,13 @@ export function useTerminals(
   const askedFrom = useRef<Element | null>(null)
   /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
   const lastField = useRef<Element | null>(null)
-  /** The button that the person clicked last since then. Without a key there, it does not need the keyboard. */
+  /**
+   * The button that the person clicked last since then, or what that click moved the keyboard to. Without a key there, it
+   * does not need the keyboard.
+   */
   const clicked = useRef<Element | null>(null)
+  /** That click is the last thing that the person did, so it is what moves the keyboard next, and not a command. */
+  const clickedLast = useRef(false)
   /** Paste was chosen in the menu over a new terminal. The text arrives once the menu is gone. */
   const pasteChosen = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
@@ -266,6 +271,7 @@ export function useTerminals(
       askedFrom.current = document.activeElement
       lastField.current = document.activeElement
       clicked.current = null
+      clickedLast.current = false
       if (!api || root === null || isStarting.current) {
         return
       }
@@ -279,6 +285,7 @@ export function useTerminals(
         if (repeat || MODIFIERS.has(key)) {
           return
         }
+        clickedLast.current = false
         if (isInTerminal(target)) {
           const shown = current.current.find((entry) => entry.id === latest.current.activeId)
           const owner = keyOwner(event, { platform: api.platform, selected: shown?.selected ?? false })
@@ -306,6 +313,7 @@ export function useTerminals(
         const field = target.closest(TAKES_TEXT)
         if (isInOverlay(target)) {
           usedOverlay.current = true
+          clickedLast.current = false
           // After a click on the map nothing has the keyboard, so the menu that opens now gives it back to nothing. A
           // change from one open menu to the next also comes from nothing, but without a press.
           if (target.closest('[role="menubar"]') && document.activeElement === document.body) {
@@ -314,6 +322,7 @@ export function useTerminals(
           return
         }
         clicked.current = target.closest('button')
+        clickedLast.current = true
         if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
@@ -330,6 +339,11 @@ export function useTerminals(
             lastField.current = from
           }
           return
+        }
+        // A click can move the keyboard on, as from a changed file to its card. A dialog or a menu that closes gives it back
+        // to the same element, and a command in it can move it to another one.
+        if (target !== clicked.current) {
+          clicked.current = clickedLast.current ? target : null
         }
         // The buttons of the search count as using it too.
         if (isInTerminal(target) || target.closest('.terminal-find') || target.matches(TAKES_TEXT)) {
