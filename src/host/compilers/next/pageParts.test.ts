@@ -1147,6 +1147,27 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
   })
 
+  it.each([
+    ['a queue that a function makes', 'for (const id of ids) getQueue().add(() => removeRide(id)); await getQueue().onIdle()', ['does run']],
+    ['a queue that a function makes, with await', 'for (const id of ids) await getQueue().add(() => removeRide(id))', ['does run']],
+    ['a queue of a class of the project', 'for (const id of ids) own.add(() => removeRide(id))', ['does run']],
+    ['a set that is given back', 'const tasks = new Set(); for (const id of ids) tasks.add(() => removeRide(id)); return tasks', []]
+  ])('has functions that add gets when it is no set: %s', (_, code, parts) => {
+    const files = {
+      'lib/queue.ts': [
+        "import PQueue from 'p-queue'",
+        "import { removeRide } from './rides'",
+        'class TaskQueue { add(task) { return task() } }',
+        'const own = new TaskQueue()',
+        'let queue',
+        'function getQueue() { queue ??= new PQueue({ concurrency: 3 }); return queue }',
+        `export async function run(ids) { ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={() => run(params.ids)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { run } from '@/lib/queue'"]).parts).toEqual(parts)
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [

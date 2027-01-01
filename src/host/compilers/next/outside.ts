@@ -519,10 +519,18 @@ export function createOutside(
     return found
   }
 
-  /** Whether a call only puts what it gets into a list, a set or a map. `add` of a queue that a package made runs it. */
+  /** Whether a call only puts what it gets into a list, a set or a map. `add` of anything but a set is one of a queue, which runs it. */
   function onlyKeeps(callee: ts.Expression, env: Env): boolean {
-    const from = isCollecting(callee) ? outsideOf(callee, env) : null
-    return isCollecting(callee) && (from === null || from === 'project#' || LOCAL.test(from))
+    if (!ts.isPropertyAccessExpression(callee) || !isCollecting(callee)) {
+      return false
+    }
+    const from = outsideOf(callee, env)
+    if (callee.name.text === 'add' && (from === null || from === 'project#')) {
+      // `getQueue().add(task)` runs the task.
+      const made = variableOf(unwrap(callee.expression), env)?.initializer
+      return made !== undefined && /^new (Weak)?Set\b/.test(unwrap(made).getText())
+    }
+    return from === null || from === 'project#' || LOCAL.test(from)
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */
