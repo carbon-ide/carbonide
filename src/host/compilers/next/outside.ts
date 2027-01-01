@@ -584,6 +584,13 @@ export function createOutside(
       const holding = items.filter((item) => functionsIn(reader.evaluate(item, inner)).length > 0)
       return holding.length > 0 && holding.every((item) => isMade(item, inner, steps + 1))
     }
+    if (ts.isObjectLiteralExpression(node)) {
+      // `{ city, days: dates.map(formatDate) }`. A method or a spread can bring a function that still runs.
+      const values = node.properties.flatMap((property) =>
+        ts.isPropertyAssignment(property) ? [property.initializer] : ts.isShorthandPropertyAssignment(property) ? [property.name] : []
+      )
+      return values.length === node.properties.length && !values.some((value) => holdsTasks(value, env)) && areMade(values, env)
+    }
     if (ts.isConditionalExpression(node)) {
       return areMade([node.whenTrue, node.whenFalse], env)
     }
@@ -604,14 +611,27 @@ export function createOutside(
       : first
         ? optionsOf(reader.evaluate(first, env)).flatMap((option) => (option.is === 'function' ? [option] : []))
         : []
-    if (makers.length === 0 && rootKind(callee, env) === 'global') {
-      // `JSON.stringify(dates.map(formatDate))`
+    if (makers.length === 0) {
+      // `JSON.stringify(dates.map(formatDate))` and `uniq(dates.map(formatDate))`
       return areMade(node.arguments.map((argument) => (ts.isSpreadElement(argument) ? argument.expression : argument)), env)
     }
     const args = isMemo ? [] : reader.argumentsOf(node, env)
     return (
       makers.length > 0 &&
       makers.every((fn) => areMade(fn.node.body ? resultsIn(fn.node.body) : [], reader.callOf(fn, args)))
+    )
+  }
+
+  /**
+   * Whether a value has a list of functions that are still to run, as `tasks` in `{ tasks: ids.map((id) => () => removeRide(id)) }`
+   * or `jobs` in `{ jobs: ids.map((id) => ({ run: () => removeRide(id) })) }`.
+   */
+  function holdsTasks(value: ts.Expression, env: Env): boolean {
+    const source = ts.isIdentifier(value) ? reader.sourceOf(value, env) : null
+    return contains(
+      source?.is === 'constant' ? source.node : value,
+      (node) => ts.isCallExpression(node) && (givesFunctions(node) || givesObjectsWithFunctions(node)),
+      true
     )
   }
 
@@ -936,10 +956,27 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
 
 /** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
 function givesFunctions(list: ts.CallExpression): boolean {
-  return list.arguments.some((argument) => {
+  return callbackResults(list).some(isFunctionLiteral)
+}
+
+/** The same for objects with functions, as in `ids.map((id) => ({ run: () => removeRide(id) }))`. */
+function givesObjectsWithFunctions(list: ts.CallExpression): boolean {
+  return callbackResults(list).some(
+    (result) =>
+      ts.isObjectLiteralExpression(result) &&
+      result.properties.some(
+        (property) =>
+          ts.isMethodDeclaration(property) || (ts.isPropertyAssignment(property) && isFunctionLiteral(unwrap(property.initializer)))
+      )
+  )
+}
+
+/** What the functions give back that are written in a call. */
+function callbackResults(call: ts.CallExpression): ts.Expression[] {
+  return call.arguments.flatMap((argument) => {
     const callback = unwrap(argument)
     const body = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callback.body : null
-    return body !== null && resultsIn(body).some((result) => isFunctionLiteral(unwrap(result)))
+    return body ? resultsIn(body).map(unwrap) : []
   })
 }
 
