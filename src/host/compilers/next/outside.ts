@@ -157,8 +157,8 @@ export function createOutside(
       // `client` in `connect().then((client) => client.insertOne(…))` comes from the promise, but `form` in
       // `saved.then(() => form.setValue(…))` is a parameter of the function around it, and `note` in
       // `notes.forEach((note) => hidden.then(() => note.remove()))` is an entry of a list.
-      const isHanded = rootKind(callee, env) === 'other' && isGivenByCall(rootOf(callee))
-      const isLocal = runs === 'effect' || (runs !== null && !isHanded)
+      const giver = rootKind(callee, env) === 'other' ? giverOf(rootOf(callee)) : null
+      const isLocal = runs === 'effect' || (runs !== null && giver === null)
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee) && !isLocal
       if (!isMethod || !isChange || wait === 'no') {
         return null
@@ -166,8 +166,9 @@ export function createOutside(
       if (isWaiting(wait)) {
         return { reach: SENDS, route: null, isReturned: false }
       }
-      // Whoever waits for `(bike) => db.transaction((tx) => tx.insert(…))` waits for the change.
-      return isHanded ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
+      // Whoever waits for `(bike) => db.transaction((tx) => tx.insert(…))` waits for the change. `node` in
+      // `(api) => api.forEachNode((node) => node.setSelected(true))` stays inside of the app, like `api` itself.
+      return giver && !isOfParameter(giver.expression, env) ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
     }
     if (LOCAL.test(from)) {
       return null
@@ -258,6 +259,21 @@ export function createOutside(
   function rootKind(expression: ts.Expression, env: Env): string | null {
     const root = rootOf(expression)
     return ts.isIdentifier(root) ? reader.sourceOf(root, env).is : null
+  }
+
+  /**
+   * Whether an expression starts with a parameter or a global, or with what a call on one of these hands to its callback, as
+   * `group` in `map.eachGroup((group) => group.eachLayer(…))`.
+   */
+  function isOfParameter(expression: ts.Expression, env: Env): boolean {
+    for (let current = expression; ; ) {
+      const kind = rootKind(current, env)
+      const giver = kind === 'other' ? giverOf(rootOf(current)) : null
+      if (!giver) {
+        return kind === 'parameter' || kind === 'global'
+      }
+      current = giver.expression
+    }
   }
 
   /** The package, as `postgres#default`, that gave or made what an expression starts with. `project#` is a function of it. */
@@ -771,29 +787,29 @@ function listWait(list: Wait): Wait {
 }
 
 /**
- * Whether a call gives a name to its callback, as `tx` in `db.transaction((tx) => …)` and `client` in
- * `connect().then((client) => …)`. A loop variable and an entry of a list are none.
+ * The call that gives a name to its callback, as `tx` in `db.transaction((tx) => …)` and `client` in
+ * `connect().then((client) => …)`. Null for a loop variable and for an entry of a list.
  */
-function isGivenByCall(root: ts.Expression): boolean {
+function giverOf(root: ts.Expression): ts.CallExpression | null {
   if (!ts.isIdentifier(root)) {
-    return false
+    return null
   }
   for (let node: ts.Node = root.parent; !ts.isSourceFile(node); node = node.parent) {
     if (declaresName(node, root.text)) {
-      return false
+      return null
     }
     if (ts.isFunctionLike(node) && node.parameters.some(({ name }) => namesIn(name).includes(root.text))) {
       const callback = passedOn(node)
       const call = callback.parent
-      return (
-        ts.isCallExpression(call) &&
+      return ts.isCallExpression(call) &&
         call.expression !== callback &&
         !isListCall(call.expression) &&
         namesOf(call.expression).at(-1) !== 'forEach'
-      )
+        ? call
+        : null
     }
   }
-  return false
+  return null
 }
 
 /** Whether a call only makes a list with the functions that it gets, such as `ids.map(…)` and `Array.from(ids, …)`. */
