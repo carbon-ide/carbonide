@@ -223,6 +223,35 @@ describe('a changed project', () => {
     expect(await ask({ id: 'graph', type: 'graph.get' })).toMatchObject({ snapshot: { outdated: true } })
   })
 
+  it('waits while another project opens, and is read again when that one is refused', async () => {
+    await openFirst()
+    write('lib/added.ts', 'export const added = 1\n')
+    const other = join(root, '..', 'other')
+    cpSync('fixtures/bike-depot', other, { recursive: true })
+    let refuse: (error: Error) => void = () => undefined
+    const ready = new Promise<void>((_resolve, reject) => {
+      refuse = reject
+    })
+    const watch = vi.fn((path: string) => ({
+      ready: path === other ? ready : Promise.resolve(),
+      failed: () => false,
+      close: async () => undefined
+    }))
+    const { graphs, ask } = await open({ watch, refreshWaitMs: 50 })
+    const opening = ask({ id: 'other', type: 'project.open', path: other })
+    await vi.waitFor(() => expect(watch.mock.lastCall?.[0]).toBe(other))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    expect(parsed).not.toHaveBeenCalled()
+    expect(graphs).toHaveLength(1)
+
+    refuse(new Error('The project could not be watched.'))
+    expect(await opening).toMatchObject({ type: 'project.rejected' })
+    await vi.waitFor(() => expect(graphs).toHaveLength(2), 15_000)
+    expect(graphs[1]).toMatchObject({ root })
+    expect(graphs[1]).not.toHaveProperty('outdated')
+    expect(has(graphs[1], 'file:lib/added.ts')).toBe(true)
+  })
+
   it('is not read again once it is closed', async () => {
     await openFirst()
     write('lib/added.ts', 'export const added = 1\n')
