@@ -192,7 +192,8 @@ function isName(segment: Segment, name: string, isLoose: boolean): boolean {
   if (!segment.includes(null)) {
     return segment[0] === name
   }
-  return isLoose && segment.length > 1 && couldBe(segment, name)
+  // `${id}${query}` shows no text of a name, so it is a value as well.
+  return isLoose && segment.some((part) => part !== null) && couldBe(segment, name)
 }
 
 /**

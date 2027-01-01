@@ -453,6 +453,15 @@ describe('the route handlers of the project', () => {
     expect(read(['return <Export />'], { ...button, ...route, ...fixed }, buttonTop).parts).toEqual(['shows Export', 'does onClick'])
   })
 
+  it('are named when an address only has unknown parts where the fixed route has its name', () => {
+    const [button, buttonTop] = component('Save', [
+      'export const Save = ({ id, query }) => <button onClick={() => fetch(`/api/bikes/${id}${query}`, { method: "PUT" })}>Save</button>'
+    ])
+    const fixed = { 'app/api/bikes/export/route.ts': ['export async function PUT() { return new Response() }'] }
+    const body = ['return <Save id={params.id} query={params.query} />']
+    expect(read(body, { ...button, ...route, ...fixed }, buttonTop).parts).toEqual(['shows Save', 'does PUT /api/bikes/[id]'])
+  })
+
   it('are found with the base path of the project', () => {
     const config = { 'next.config.js': ["module.exports = { basePath: '/shop' }"] }
     const [save, saveTop] = component('Save', [
