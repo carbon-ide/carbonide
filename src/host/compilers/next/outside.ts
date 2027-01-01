@@ -404,6 +404,10 @@ export function createOutside(
       if (ts.isTypeNode(node) || hasServerDirective(node) || kept.has(node)) {
         continue
       }
+      if (ts.isJsxAttribute(node) && isHandler(node.name.getText())) {
+        // Only an event runs `onClick`, and not the function that gives the element back.
+        continue
+      }
       if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
         const condition = ts.isIfStatement(node) ? node.expression : node.condition
         const [yes, no] = ts.isIfStatement(node)

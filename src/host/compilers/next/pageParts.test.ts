@@ -1658,6 +1658,18 @@ describe('what a page does', () => {
     expect(read(['return <Rides id={params.id} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
   })
 
+  it('has the click of a button in a cell, but no part for the columns', () => {
+    const files = {
+      'lib/columns.tsx': [
+        "import { removeRide } from './rides'",
+        'const actionCell = (ride) => <button onClick={async () => { await removeRide(ride.id) }}>Remove</button>',
+        "export function columnsOf() { const columns = []; columns.push({ id: 'actions', cell: actionCell }); return columns }"
+      ]
+    }
+    const body = ['return <tr>{columnsOf().map((column) => <td>{column.cell(params.ride)}</td>)}</tr>']
+    expect(read(body, { ...RIDES, ...files }, ["import { columnsOf } from '@/lib/columns'"]).parts).toEqual(['does removeRide'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [
