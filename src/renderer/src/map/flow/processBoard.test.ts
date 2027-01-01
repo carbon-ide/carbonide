@@ -180,6 +180,26 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`))).toContain('Toggle | /shop · Screen | 1 function')
   })
 
+  it('leaves out what the entry of a cloud function hands out, but not what one action asks of another', () => {
+    const file = 'amplify/data/handler.ts'
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'ping', [uses('requests', 'handler', file)], inPanel),
+      codeNode('components/Panel.tsx', 'moveAll', [uses('requests', 'move', file)], inPanel),
+      codeNode('components/Panel.tsx', 'reload', [uses('requests', 'list', file)], inPanel),
+      codeNode(file, 'handler', [uses('calls', 'move', file), uses('calls', 'list', file)]),
+      codeNode(file, 'move', [uses('calls', 'save', file), uses('calls', 'list', file)], { exported: false }),
+      codeNode(file, 'list', [], { exported: false }),
+      codeNode(file, 'save', [], { exported: false })
+    ])
+    const page = boardOf(graph, SHOP)
+    const functionsOf = (name: string): string[] => cardsOf(boardOf(graph, idOf(page, name))).slice(1)
+    expect(functionsOf('Ping')).toEqual(['Ping | Screen · Panel.tsx', 'Data | Server · handler.ts'])
+    expect(functionsOf('Move all')).toContain('Move | Server · handler.ts | 3 functions')
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()

@@ -121,8 +121,8 @@ export function codeIndex(graph: Graph): CodeIndex {
   const uses = new Map<string, Link[]>()
   for (const node of graph.nodes) {
     const { id, code } = node
-    // A cloud function that only hands out work can do many things. Each of them belongs to the request that asks for it.
-    if (remote.has(id) && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
+    // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
+    if (node.label === 'handler' && remote.has(id) &&code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
       continue
     }
     const links = new Map<string, Link>()
