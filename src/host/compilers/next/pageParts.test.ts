@@ -1329,7 +1329,13 @@ describe('what a page does', () => {
     ['cells that push gets', 'const cells = []; for (const column of columnsOf(params.fields)) cells.push(column.cell(params.ride))', "{cells.join(', ')}", []],
     ['cells in rows', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => columns.map((column) => column.cell(ride)))', '{rows.length}', []],
     ['cells that a function gives back', 'const cells = cellsOf(params.ride, params.fields)', '{cells.length}', []],
-    ['requests that a function gives back', 'const rides = await Promise.all(startAll(params.ids))', '{rides.length}', ['reads startAll']],
+    ['cells that a function collects and gives back', '', '{pushedCellsOf(params.ride, params.fields)}', []],
+    ['cells in pairs', 'const columns = columnsOf(params.fields); const cells = Object.fromEntries(columns.map((column) => [column.id, column.cell(params.ride)]))', '{cells.day}', []],
+    ['cells in pairs of flatMap', 'const cells = columnsOf(params.fields).flatMap((column) => [column.id, column.cell(params.ride)])', '{cells.length}', []],
+    ['requests that a function collects and gives back', 'const rides = await Promise.all(pushedLoadsOf(params.ids))', '{rides.length}', ['reads pushedLoadsOf']],
+    ['requests in pairs of flatMap', 'const rides = await Promise.all(loadersFor(params.ids).flatMap((load) => [load()]))', '{rides.length}', ['reads loadersFor']],
+    ['requests in lists that flat opens', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => [load()]).flat())', '{rides.length}', ['reads loadersFor']],
+    ['requests that a function gives back','const rides = await Promise.all(startAll(params.ids))', '{rides.length}', ['reads startAll']],
     ['requests in a list of lists', 'const rides = await Promise.all(params.groups.flatMap((ids) => loadersFor(ids).map((load) => load())))', '{rides.length}', ['reads loadersFor']],
     ['requests that Promise.all waits for', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
     ['requests that a package waits for', 'const rides = await pSettle(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
@@ -1353,10 +1359,12 @@ describe('what a page does', () => {
         'export const cellsOf = (ride, fields) => columnsOf(fields).map((column) => column.cell(ride))',
         'export function loadersFor(ids) { const loaders = []; for (const id of ids) loaders.push(() => getRide(id)); return loaders }',
         'export const startAll = (ids) => loadersFor(ids).map((load) => load())',
+        'export function pushedCellsOf(ride, fields) { const cells = []; for (const column of columnsOf(fields)) cells.push(column.cell(ride)); return cells }',
+        'export function pushedLoadsOf(ids) { const loads = []; for (const load of loadersFor(ids)) loads.push(load()); return loads }',
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import { debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, startAll } from '@/lib/collected'"]
+    const top = ["import { debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, pushedCellsOf, pushedLoadsOf, startAll } from '@/lib/collected'"]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

@@ -862,19 +862,8 @@ export function createOutside(
    */
   function isOnlyValue(call: ts.CallExpression, env: Env, skipsReturned = false): boolean {
     const wait = waitOfResult(call, env)
-    if (wait === 'returned') {
-      // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
-      const list = passedOn(functionAround(call)).parent
-      if (!ts.isCallExpression(list) || !isListCall(list.expression) || !isResultUsed(list)) {
-        return false
-      }
-      const entries = waitOfEntries(namesOf(list.expression).at(-1) ?? '', list)
-      if (entries === 'returned entry' || entries === 'returned list') {
-        // In `rides.map((ride) => columns.map((column) => column.cell(ride)))`, the list around it tells.
-        return functionAround(list) === env.node ? skipsReturned : isOnlyValue(list, env, skipsReturned)
-      }
-      // `await pSettle(tasks.map((task) => task()))`
-      return entries === 'no' && waitOfPushed(list, env) === 'no'
+    if (wait !== 'no' && !isWaiting(wait)) {
+      return isOnlyGivenBack(call, wait, env, skipsReturned)
     }
     if (wait !== 'no' || !isResultUsed(call)) {
       return false
@@ -887,6 +876,36 @@ export function createOutside(
     // `await withTimeout(task(), 500)` waits for it, and `cells.push(column.cell(ride))` does not.
     const callee = unwrap(taker.expression)
     return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env, skipsReturned)
+  }
+
+  /** The same for an entry whose result a function gives back, alone or in a list. What gets that from the function tells. */
+  function isOnlyGivenBack(call: ts.CallExpression, wait: Wait, env: Env, skipsReturned: boolean): boolean {
+    const { parent } = passedOn(call)
+    const filled = filledBy(ts.isSpreadElement(parent) ? parent.parent : parent)
+    const owner = functionAround(filled ?? call)
+    const isInList = wait !== 'returned'
+    if (isInList && owner === env.node) {
+      // `cells.push(column.cell(ride))` with `return cells`
+      return skipsReturned
+    }
+    // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
+    const list = passedOn(owner).parent
+    if (!ts.isCallExpression(list) || !isListCall(list.expression) || !isResultUsed(list)) {
+      return false
+    }
+    const name = namesOf(list.expression).at(-1) ?? ''
+    const entries = waitOfEntries(name, list)
+    if (entries === 'returned list' || (entries === 'returned entry' && !isInList)) {
+      // In `rides.map((ride) => columns.map((column) => column.cell(ride)))`, the list around it tells.
+      return functionAround(list) === env.node ? skipsReturned : isOnlyValue(list, env, skipsReturned)
+    }
+    if (isInList && /^(map|from)$/.test(name)) {
+      // Nobody waits for what stands in the pairs of `columns.map((column) => [column.id, column.cell(ride)])`. Only `flat`
+      // brings it into a list that `Promise.all` waits for.
+      return entries !== 'all'
+    }
+    // `await pSettle(tasks.map((task) => task()))`
+    return entries === 'no' && waitOfPushed(list, env) === 'no'
   }
 
   /** Whether code runs what some names stand for: one function or job with `isItem`, else a list of them. */
