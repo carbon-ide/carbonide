@@ -298,9 +298,9 @@ export function useTerminals(
         } else if (target instanceof Element) {
           // A dialog that opens next gives the keyboard back here, also to a file or the map, and not to the terminal.
           lastField.current = target
-          // The key of the palette works from anywhere, so it does not use the button that has the keyboard.
+          // The key of the palette works from anywhere, so it only counts in a field, where the person goes on typing.
           const opensPalette =
-            target instanceof HTMLButtonElement && matchesShortcut(event, PALETTE_SHORTCUT, api.platform === 'darwin')
+            !target.matches(TAKES_TEXT) && matchesShortcut(event, PALETTE_SHORTCUT, api.platform === 'darwin')
           if (!mayTakeKeyboard(target) && !opensPalette) {
             wentElsewhere.current = true
           }
