@@ -33,6 +33,7 @@ import {
   createOutside,
   isResultUsed,
   joinReach,
+  LIST_METHODS,
   namesOf,
   reachesOut,
   rootOf,
@@ -560,7 +561,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: inner,
             isGiven: isGiven(inner, env),
             isUsed: true,
-            isWaited: true
+            isWaited: !LIST_METHODS.test(last) || waitOf(call) === 'waited'
           })
         }
       }
@@ -585,7 +586,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const entry: Origin = isList ? { from: allFrom(from), props: null } : from
       const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
       for (const fn of callbacks) {
-        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited: true }
+        const isWaited = !isList || waitOf(call) === 'waited'
+        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited }
         if (nodeOf(fn) && !isHelper(fn, nodeOf(fn))) {
           runFunction(fn, null, [entry], run, how)
         } else {

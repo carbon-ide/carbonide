@@ -51,6 +51,8 @@ const SQL_CHANGES = /^\s*(insert\s+into|update\s+(\S+\s+)?set|delete\s+from|merg
 /** `with … insert into …` */
 const SQL_CHANGES_LATER = /\b(insert\s+into|delete\s+from|update\s+(\S+\s+)?set)\b/i
 const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
+/** Methods of lists. They do not wait for their callback, so a promise only counts when code waits for the whole list. */
+export const LIST_METHODS = /^(map|flatMap|forEach|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
 /** At most so many calls are followed to tell what one function does. */
 const MAX_REACHED = 400
 const MAX_STEPS = 12
@@ -288,7 +290,8 @@ export function createOutside(
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
       if (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) {
-        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: 'waited' }))
+        const isList = LIST_METHODS.test(namesOf(callee).at(-1) ?? '')
+        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: isList ? wait : 'waited' }))
       }
     }
   }

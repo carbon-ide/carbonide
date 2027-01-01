@@ -108,6 +108,16 @@ describe('what a page reads', () => {
     expect(result).toEqual({ parts: [], connections: [], smaller: '0 components, 2 functions' })
   })
 
+  it.each([
+    ['map', ['return <p>{params.dates.map(formatDate)}</p>'], []],
+    ['sort', ['return <p>{params.dates.sort(byDate).length}</p>'], []],
+    ['a function with map', ['return <p>{labels(params.dates)}</p>'], []],
+    ['map that the page waits for', ['const rides = await Promise.all(params.ids.map(getRide))', 'return <p>{rides.length}</p>'], ['reads getRide']]
+  ])('are functions that a list runs only when the page waits for the list: %s', (_, body, parts) => {
+    const files = { 'lib/labels.ts': ["import { formatDate } from './rides'", 'export const labels = (dates) => dates.map(formatDate)'] }
+    expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { labels } from '@/lib/labels'"]).parts).toEqual(parts)
+  })
+
   it('are also found when a package keeps their result', () => {
     const files = { 'lib/kept.ts': ["import { unstable_cache } from 'next/cache'", "import { sql } from './db'", 'export const getKept = unstable_cache(async () => sql`select id from bikes`)'] }
     const result = read(['const kept = await getKept()', 'return <p>{kept.length}</p>'], files, ["import { getKept } from '@/lib/kept'"])
