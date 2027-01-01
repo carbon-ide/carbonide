@@ -49,6 +49,8 @@ export type OpenTerminals = {
   focusAsked: number
   /** Goes to the terminal, and starts one if there is none. */
   show: () => void
+  /** Call it when Paste is chosen in a menu, so a new terminal under that menu can take the text. */
+  notePaste: () => void
 }
 
 export function terminalName({ name, program, number }: Pick<TerminalEntry, 'name' | 'program' | 'number'>): string {
@@ -142,6 +144,8 @@ export function useTerminals(
   const lastField = useRef<Element | null>(null)
   /** What had the keyboard before a dialog or a menu took it, and gets it back when that closes. */
   const beforeOverlay = useRef<Element | null>(null)
+  /** Paste was chosen in the menu over a new terminal. The text arrives once the menu is gone. */
+  const pasteChosen = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -407,6 +411,7 @@ export function useTerminals(
             askFocus()
           }
           if (isInOverlay(focused)) {
+            pasteChosen.current = false
             afterOverlay(() => {
               const now = document.activeElement
               // A chosen command works on what got the keyboard back, or moved the keyboard itself. A button that only
@@ -414,8 +419,10 @@ export function useTerminals(
               const isFree = mayTakeKeyboard(now) || (!wentElsewhere.current && isIdleButton(now))
               // With the keyboard, the terminal would also take the selected text away from Copy.
               const hasSelection = document.getSelection()?.isCollapsed === false
+              // Only a field can take a paste. From anywhere else, as from the conversation, it is for the new terminal.
+              const takes = pasteChosen.current ? isFree || !now?.matches(TAKES_TEXT) : isFree && !hasSelection
               // Another terminal can have come to the front in the meantime, or this one can be gone.
-              if (latest.current.activeId === id && isFree && !hasSelection) {
+              if (latest.current.activeId === id && takes) {
                 // At once, so the keyboard is there before a paste from the menu arrives.
                 flushSync(askFocus)
               }
@@ -520,6 +527,9 @@ export function useTerminals(
         } else {
           askFocus()
         }
+      },
+      notePaste: () => {
+        pasteChosen.current = true
       }
     }),
     [

@@ -625,12 +625,12 @@ describe('terminal panel', () => {
   })
 
   it.each([
-    ['a message', <input key="target" aria-label="Target" />],
-    ['the lines of a file', <div key="target" role="listbox" aria-label="Target" tabIndex={0} />]
-  ])('leaves the keyboard to a command of a menu that works on %s after a slow start', async (_what, target) => {
+    ['Paste', 'a message', <input key="target" aria-label="Target" />],
+    ['Copy', 'the lines of a file', <div key="target" role="listbox" aria-label="Target" tabIndex={0} />]
+  ])('leaves the keyboard to %s in a menu that works on %s after a slow start', async (title, _what, target) => {
     render(
       <>
-        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={vi.fn()} />
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'command', title }] }]} onSelect={vi.fn()} />
         <Panel />
         {target}
       </>
@@ -644,7 +644,7 @@ describe('terminal panel', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
     answer()
     await waitFor(() => expect(current()).toBe('shell 2'))
-    await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+    await user.click(screen.getByRole('menuitem', { name: title }))
     expect(element).toHaveFocus()
   })
 

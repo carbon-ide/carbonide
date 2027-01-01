@@ -1327,7 +1327,12 @@ export function ProductWindow(): ReactElement {
       handled: true,
       group: 'Edit',
       menu: 'Edit' as const,
-      run: () => void api?.frame.edit(action)
+      run: () => {
+        if (action === 'paste') {
+          terminals.notePaste()
+        }
+        void api?.frame.edit(action)
+      }
     })),
     ...(import.meta.env.DEV
       ? [
