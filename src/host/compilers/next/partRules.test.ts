@@ -68,6 +68,17 @@ describe('the components that are listed', () => {
     expect(isBuildingBlock('OpenBikeButton', 'components/OpenBikeButton.tsx')).toBe(false)
     expect(isBuildingBlock('FactCard', 'components/cards.tsx')).toBe(false)
   })
+
+  it.each([
+    ['src/components/ui/theme-picker.tsx', true],
+    ['packages/ui/src/theme-picker.tsx', true],
+    ['src/shared/ui/ThemePicker.tsx', true],
+    ['src/ui/ThemePicker.tsx', true],
+    ['features/bikes/ui/ThemePicker.tsx', false],
+    ['app/ui/ThemePicker.tsx', false]
+  ])('tell the folder of the building blocks from other ui folders: %s', (file, isBlock) => {
+    expect(isBuildingBlock('ThemePicker', file)).toBe(isBlock)
+  })
 })
 
 describe('the files that are shown instead', () => {

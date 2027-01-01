@@ -67,8 +67,11 @@ export function isListed(component: { isDirect: boolean; isBlock: boolean; actsI
   return component.actsItself || (component.isDirect && !component.isBlock)
 }
 
-/** The folders where projects keep the components that every page is built from. */
-const BLOCK_FOLDER = /(^|\/)(ui|primitives|icons?|design-system)\//
+/**
+ * The folders where projects keep the components that every page is built from. Other `ui` folders, such as `app/ui` and
+ * `features/bikes/ui`, can have all components of a project.
+ */
+const BLOCK_FOLDER = /(^|\/)((components|packages|shared)\/ui|primitives|icons?|design-system)\/|^(src\/)?ui\//
 /** Words that say how something looks or works, but not what it is about. */
 const BLOCK_WORDS = new Set(
   (
