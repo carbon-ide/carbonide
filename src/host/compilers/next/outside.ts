@@ -374,7 +374,7 @@ export function createOutside(
    */
   function ofHandedOn(list: ts.CallExpression, env: Env, outer: Wait, runs: Runs): { outer: Wait; runs: Runs } | null {
     let found: { outer: Wait; runs: Runs } | null = null
-    for (const taker of takersOf(list)) {
+    for (const taker of takersOf(list, (name) => variableOf(name, env))) {
       const callee = taker ? unwrap(taker.expression) : null
       if (callee && (isStateSetter(callee, env) || /^console\./.test(callee.getText()))) {
         continue
@@ -402,6 +402,12 @@ export function createOutside(
       found = { outer: 'returned', runs: null }
     }
     return found
+  }
+
+  /** The variable that a name stands for, also when it can get another value. */
+  function variableOf(name: ts.Expression, env: Env): ts.VariableDeclaration | null {
+    const parent = ts.isIdentifier(name) ? reader.initializerOf(name, env, true)?.node.parent : undefined
+    return parent && ts.isVariableDeclaration(parent) ? parent : null
   }
 
   /**
@@ -700,12 +706,22 @@ function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpres
 /**
  * The calls that get a list, also behind `...`, methods and the name of the list, as in
  * `requests.push(...ids.map(getRide).slice(0, 3))`. Null stands for a variable that gets the list later on, as in
- * `requests = requests.concat(ids.map(getRide))`, because nothing follows that variable.
+ * `requests = requests.concat(ids.map(getRide))`. What gets that variable, or the one before `push`, gets the list too, as in
+ * `await Promise.all(requests)`.
  */
-function takersOf(list: ts.Node): ReadonlySet<ts.CallExpression | null> {
+function takersOf(
+  list: ts.Node,
+  variableOf: (name: ts.Expression) => ts.VariableDeclaration | null
+): ReadonlySet<ts.CallExpression | null> {
   const takers = new Set<ts.CallExpression | null>()
   const seen = new Set<ts.Node>()
   const open = [list]
+  const follow = (variable: ts.VariableDeclaration | null): void => {
+    if (variable && !seen.has(variable)) {
+      seen.add(variable)
+      open.push(...usesOf(variable))
+    }
+  }
   for (let next = open.pop(); next; next = open.pop()) {
     const node = passedOn(next)
     const same = sameEntriesOf(node)
@@ -721,14 +737,18 @@ function takersOf(list: ts.Node): ReadonlySet<ts.CallExpression | null> {
         open.push(parent)
       } else {
         takers.add(parent)
+        const callee = unwrap(parent.expression)
+        if (ts.isPropertyAccessExpression(callee) && isCollecting(callee)) {
+          follow(variableOf(unwrap(callee.expression)))
+        }
       }
     } else if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node) {
       if (ts.isIdentifier(parent.left)) {
         takers.add(null)
+        follow(variableOf(parent.left))
       }
-    } else if (ts.isVariableDeclaration(parent) && !seen.has(parent)) {
-      seen.add(parent)
-      open.push(...usesOf(parent))
+    } else if (ts.isVariableDeclaration(parent)) {
+      follow(parent)
     }
   }
   return takers
