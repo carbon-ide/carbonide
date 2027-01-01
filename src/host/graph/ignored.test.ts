@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { git } from '../briefs/testkit'
+import { canCreateSymlink } from '../agent-runs.fixtures'
+import { commitAll, git } from '../briefs/testkit'
 import { inventory } from './discover'
+import { ignoredFolders } from './ignored'
 
 function project(files: string[], ignore?: string): string {
   const root = mkdtempSync(join(tmpdir(), 'carbonide-ignored-'))
@@ -53,6 +55,42 @@ describe('inventory', () => {
   it('applies the rules of the repository around a project', () => {
     const root = project(['web/app/page.tsx', 'web/.built/a.js'], '.built\n')
     expect(inventory(join(root, 'web')).files).toEqual(['app/page.tsx'])
+  })
+
+  describe('with a submodule', () => {
+    /** `libs/ui` is a submodule with its own submodule `icons`. Both ignore `.built`, and the project does not. */
+    function withSubmodules(): string {
+      const own = ['app/page.tsx', '.built/a.js']
+      const root = project([...own, 'libs/ui/b.ts', 'libs/ui/.built/b.js', 'libs/ui/icons/c.ts', 'libs/ui/icons/.built/c.js'], '')
+      for (const path of ['libs/ui/icons', 'libs/ui']) {
+        writeFileSync(join(root, path, '.gitignore'), '.built/\n')
+        commitAll(join(root, path))
+      }
+      git(root, 'add', 'libs/ui')
+      return root
+    }
+
+    it('applies the rules of each submodule only inside it', () => {
+      const root = withSubmodules()
+      expect(ignoredFolders(root)).toEqual(new Set(['libs/ui/.built', 'libs/ui/icons/.built']))
+      const { files } = inventory(root)
+      expect(files).toEqual(expect.arrayContaining(['.built/a.js', 'libs/ui/b.ts', 'libs/ui/icons/c.ts']))
+      expect(files.filter((path) => path.startsWith('libs/') && path.includes('.built'))).toEqual([])
+    })
+
+    it('skips a submodule that is not checked out', () => {
+      const root = withSubmodules()
+      rmSync(join(root, 'libs/ui'), { recursive: true })
+      mkdirSync(join(root, 'libs/ui'))
+      expect(ignoredFolders(root)).toEqual(new Set())
+    })
+
+    it.runIf(canCreateSymlink())('does not follow a link in the place of a submodule', () => {
+      const root = withSubmodules()
+      rmSync(join(root, 'libs/ui'), { recursive: true })
+      symlinkSync(root, join(root, 'libs/ui'), 'dir')
+      expect(ignoredFolders(root)).toEqual(new Set())
+    })
   })
 
   it('reads everything without git', () => {
