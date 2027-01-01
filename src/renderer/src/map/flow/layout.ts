@@ -1,6 +1,6 @@
 import { countText } from '../files'
 import type { Size, Spot } from '../board'
-import type { FlowLink, FlowMenu, FlowPage, PageMap } from './pages'
+import { GAPS, type FlowLink, type FlowMenu, type FlowPage, type PageMap } from './pages'
 import { routeLinks, type Bar, type Cell, type RoutedLine } from './routes'
 
 export type PageCard = { id: string; page: FlowPage; position: Spot; size: Size; /** What the area around it says. */ notes: string[] }
@@ -18,7 +18,6 @@ export type FlowBoard = {
 }
 
 export const PAGE_SIZE: Size = { width: 200, height: 74 }
-export const NO_LINK = 'No link found'
 
 const APART_COLUMNS = 4
 const APART_GAP: Size = { width: 24, height: 16 }
@@ -262,10 +261,13 @@ export function buildFlow(map: PageMap): FlowBoard {
     .map((text, column): Heading => ({ id: `heading:${column}`, text, position: { x: routed.columnLeft[column]!, y: headingTop } }))
     .filter((_, column) => used.has(column))
 
-  const apart = [...pages.values()].filter(({ path }) => path === null).sort(byAddress)
-  if (apart.length > 0) {
-    let y = placed.length > 0 ? routed.bottom + 40 : 0
-    headings.push({ id: 'heading:apart', text: NO_LINK, position: { x: 0, y } })
+  let y = placed.length > 0 ? routed.bottom + 40 : 0
+  for (const gap of GAPS) {
+    const apart = [...pages.values()].filter((page) => page.gap === gap).sort(byAddress)
+    if (apart.length === 0) {
+      continue
+    }
+    headings.push({ id: `heading:${gap}`, text: gap, position: { x: 0, y } })
     y += HEADING_HEIGHT
     for (const key of [...new Set(apart.map(({ id }) => keyOf(id)))].sort()) {
       const own = apart.filter(({ id }) => keyOf(id) === key)
@@ -289,7 +291,7 @@ export function buildFlow(map: PageMap): FlowBoard {
         const across = Math.min(own.length, APART_COLUMNS)
         const label = labelOf(key)
         boxes.push({
-          id: `area:apart:${key}`,
+          id: `area:${gap}:${key}`,
           label,
           position: { x: 0, y },
           size: {

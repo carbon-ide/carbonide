@@ -1,8 +1,7 @@
 import { useMemo, type ReactElement } from 'react'
 import type { Graph } from '../../../../shared/graph'
 import { countText } from '../files'
-import { NO_LINK } from './layout'
-import { flowFacts, readPages, type Place } from './pages'
+import { flowFacts, NO_LINK, NO_WAY, readPages, type FlowPage, type Place } from './pages'
 
 /** What the page tab says while no page is selected. */
 export function PagePanel({
@@ -17,7 +16,22 @@ export function PagePanel({
   onShowFiles: () => void
 }): ReactElement {
   const map = useMemo(() => readPages(graph), [graph])
-  const { apiRoutes, mostClicks, noPage, pageCount, unreadable, withoutPath } = useMemo(() => flowFacts(graph, map), [graph, map])
+  const { apiRoutes, mostClicks, noPage, pageCount, unreadable, withoutLink, withoutWay } = useMemo(
+    () => flowFacts(graph, map),
+    [graph, map]
+  )
+  const isComplete = withoutLink.length === 0 && withoutWay.length === 0
+  const pageList = (pages: FlowPage[]): ReactElement => (
+    <ul>
+      {pages.map(({ id, address }) => (
+        <li key={id}>
+          <button type="button" className="page-panel__link" onClick={() => onShowPage(id)}>
+            {address}
+          </button>
+        </li>
+      ))}
+    </ul>
+  )
   const placeButton = ({ file, line }: Place, address?: string): ReactElement => (
     <li key={`${file}:${line}:${address ?? ''}`}>
       <button type="button" className="page-panel__place" title={`${file}:${line}`} onClick={() => onOpenLine(file, line)}>
@@ -54,23 +68,21 @@ export function PagePanel({
         </p>
       </section>
       <section>
-        <h3 className={withoutPath.length > 0 ? 'page-panel__open' : undefined}>{NO_LINK}</h3>
-        {withoutPath.length > 0 ? (
+        {withoutWay.length > 0 ? (
           <>
-            <ul>
-              {withoutPath.map(({ id, address }) => (
-                <li key={id}>
-                  <button type="button" className="page-panel__link" onClick={() => onShowPage(id)}>
-                    {address}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            <p>Something else can still lead there. Lines from these pages are not drawn.</p>
+            <h3 className="page-panel__open">{NO_WAY}</h3>
+            {pageList(withoutWay)}
           </>
-        ) : (
-          <p>A way from the start was found to every page.</p>
-        )}
+        ) : null}
+        {withoutLink.length > 0 || isComplete ? (
+          <h3 className={isComplete ? undefined : 'page-panel__open'}>{NO_LINK}</h3>
+        ) : null}
+        {withoutLink.length > 0 ? pageList(withoutLink) : null}
+        <p>
+          {isComplete
+            ? 'A way from the start was found to every page.'
+            : 'Something else can still lead there. Lines from these pages are not drawn.'}
+        </p>
       </section>
       <section>
         <h3 className={unreadable.length > 0 ? 'page-panel__open' : undefined}>

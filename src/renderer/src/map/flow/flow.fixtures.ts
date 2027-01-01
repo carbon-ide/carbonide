@@ -31,7 +31,7 @@ export function flowGraph(
     const page = path.at(-1)!
     return { page: id(page), clicks: clicks[page] ?? path.length - 1, path: path.map(id) }
   })
-  const reached = new Set(distances.map(({ page }) => page))
+  const reached = new Set([...distances.map(({ page }) => page), ...links.flatMap(({ from, to }) => (from === to ? [] : [to]))])
   return {
     nodes: pages.map((address) => fileNode(id(address), 'route', `${folder(address)}/page.tsx`, address)),
     edges: links,

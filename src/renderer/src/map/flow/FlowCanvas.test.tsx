@@ -240,9 +240,24 @@ describe('the page tab', () => {
     expect(document.body.textContent).not.toMatch(/unreachable/i)
   })
 
+  it('lists pages with a link but no way from the start on their own, and no error pages', () => {
+    const graph = flowGraph(['/', '/404', '/admin', '/admin/users'], {
+      links: [opens('/admin', '/admin/users')],
+      paths: [['/']]
+    })
+    graph.linkGaps!.withoutLink = ['route:/admin']
+    panel(graph)
+    const listBelow = (name: string) => screen.getByRole('heading', { name }).nextElementSibling!.textContent
+    expect(listBelow('No way from the start found')).toBe('/admin/users')
+    expect(listBelow('No link found')).toBe('/admin')
+    expect(screen.queryByText('/404')).not.toBeInTheDocument()
+  })
+
   it('says in one line when there is nothing to list', () => {
-    panel(flowGraph(['/'], { paths: [['/']] }))
-    expect(screen.getByRole('heading', { name: '1 page' })).toBeInTheDocument()
+    const graph = flowGraph(['/', '/404'], { paths: [['/']] })
+    graph.linkGaps!.withoutLink = []
+    panel(graph)
+    expect(screen.getByRole('heading', { name: '2 pages' })).toBeInTheDocument()
     expect(screen.getByText('No links from the start to another page were found.')).toBeInTheDocument()
     expect(screen.getByText('A way from the start was found to every page.')).toBeInTheDocument()
     expect(screen.getByText('Every link could be read.')).toBeInTheDocument()

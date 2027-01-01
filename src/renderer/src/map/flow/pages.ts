@@ -2,6 +2,14 @@ import type { Graph, GraphNode, LinkCode, MenuName, OpenLink } from '../../../..
 import { countText } from '../files'
 import { baseName, stemOf } from '../heads'
 
+export const NO_LINK = 'No link found'
+export const NO_WAY = 'No way from the start found'
+/** Error pages, and pages that open over another one. */
+export const NEEDS_NO_LINK = 'Needs no link'
+/** Why a page has no path, in the order of the groups on the map. */
+export const GAPS = [NO_WAY, NO_LINK, NEEDS_NO_LINK] as const
+export type Gap = (typeof GAPS)[number]
+
 export type FlowPage = {
   id: string
   address: string
@@ -12,6 +20,8 @@ export type FlowPage = {
   extras: string[]
   /** From the start to this page. Null when no path was found. */
   path: string[] | null
+  /** Null for a page with a path. */
+  gap: Gap | null
   clicks: number
   linksIn: number
   linksOut: number
@@ -71,6 +81,7 @@ export function readPages(graph: Graph): PageMap {
           feature: node.group ?? node.label.split('/')[1] ?? '',
           extras: [...(extras.get(folderOf(node.file)) ?? [])].sort(),
           path: distance?.path ?? null,
+          gap: null,
           clicks: distance?.clicks ?? 0,
           linksIn: 0,
           linksOut: 0
@@ -102,6 +113,13 @@ export function readPages(graph: Graph): PageMap {
       known.labels.add(text)
     }
     links.set(id, known)
+  }
+
+  const withoutLink = graph.linkGaps && new Set(graph.linkGaps.withoutLink)
+  for (const page of pages.values()) {
+    if (page.path === null) {
+      page.gap = page.linksIn > 0 ? NO_WAY : !withoutLink || withoutLink.has(page.id) ? NO_LINK : NEEDS_NO_LINK
+    }
   }
 
   const addressOf = (id: string): string => pages.get(id)?.address ?? id.replace(/^route:/, '')
@@ -142,7 +160,9 @@ export type FlowFacts = {
   pageCount: number
   /** The most clicks to a page with a path. Null when only the start has one. */
   mostClicks: number | null
-  withoutPath: FlowPage[]
+  withoutLink: FlowPage[]
+  /** Something links to these, but no way from the start leads there. */
+  withoutWay: FlowPage[]
   unreadable: Place[]
   noPage: Array<Place & { address: string }>
   apiRoutes: number
@@ -157,11 +177,14 @@ function placesOf<T extends OpenLink>(links: T[], keyOf: (link: T) => string): T
 
 export function flowFacts(graph: Graph, { pages }: PageMap): FlowFacts {
   const all = [...pages.values()]
+  const withGap = (gap: Gap): FlowPage[] =>
+    all.filter((page) => page.gap === gap).sort((a, b) => (a.address < b.address ? -1 : 1))
   const reached = all.filter(({ path }) => path !== null && path.length > 1)
   return {
     pageCount: all.length,
     mostClicks: reached.length > 0 ? Math.max(...reached.map(({ clicks }) => clicks)) : null,
-    withoutPath: all.filter(({ path }) => path === null).sort((a, b) => (a.address < b.address ? -1 : 1)),
+    withoutLink: withGap(NO_LINK),
+    withoutWay: withGap(NO_WAY),
     unreadable: placesOf(graph.linkGaps?.unreadable ?? [], ({ file, line }) => `${file}:${line}`),
     noPage: placesOf(graph.linkGaps?.noPage ?? [], ({ file, line, address }) => `${file}:${line}:${address}`),
     apiRoutes: graph.nodes.filter(({ kind }) => kind === 'endpoint').length
@@ -174,7 +197,7 @@ export function pageName(page: FlowPage, brief: string, notes: string[]): string
     `${page.address}, ${baseName(page.file)}`,
     brief,
     page.extras.length > 0 ? `Also has ${page.extras.join(', ')}` : '',
-    page.path === null ? 'No link found' : '',
+    page.gap ?? '',
     ...notes,
     `${countText(page.linksIn, 'link')} in, ${countText(page.linksOut, 'link')} out`
   ]

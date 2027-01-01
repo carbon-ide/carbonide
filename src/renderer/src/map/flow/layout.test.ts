@@ -5,8 +5,8 @@ import { loadProject } from '../../../../host/compilers/next/load'
 import type { Graph } from '../../../../shared/graph'
 import type { Spot } from '../board'
 import { flowGraph, opens } from './flow.fixtures'
-import { buildFlow, columnsOf, NO_LINK, shownLinks, type FlowBoard } from './layout'
-import { flowFacts, readPages, shortAddress } from './pages'
+import { buildFlow, columnsOf, shownLinks, type FlowBoard } from './layout'
+import { flowFacts, NEEDS_NO_LINK, NO_LINK, NO_WAY, pageName, readPages, shortAddress } from './pages'
 import { LABEL_HEIGHT } from './routes'
 
 const root = join(import.meta.dirname, '../../../../../fixtures/bike-depot')
@@ -175,7 +175,7 @@ describe('the pages of bike-depot', () => {
   it('have the facts of the panel', () => {
     const facts = flowFacts(depot, readPages(depot))
     expect(facts).toMatchObject({ pageCount: 18, mostClicks: 3, apiRoutes: 2, noPage: [] })
-    expect(facts.withoutPath.map(({ address }) => address)).toEqual(['/bikes/retired', '/riders/invite'])
+    expect(facts.withoutLink.map(({ address }) => address)).toEqual(['/bikes/retired', '/riders/invite'])
     expect(facts.unreadable.map(({ file, line }) => `${file}:${line}`)).toEqual(['components/Notices.tsx:11', 'lib/leave-form.ts:6'])
   })
 
@@ -220,6 +220,32 @@ describe('other projects', () => {
     expect(board.lines).toEqual([])
     expect(board.headings.map(({ text }) => text)).toEqual(['start', NO_LINK])
     expect(card(board, '/a').position.y).toBeGreaterThan(card(board, '/').position.y)
+  })
+
+  it('tell pages without a link from those that need none, and from those with a link but no way from the start', () => {
+    const graph = flowGraph(['/', '/404', '/admin', '/admin/users'], {
+      links: [opens('/admin', '/admin/users')],
+      paths: [['/']]
+    })
+    // The host leaves error pages out of the list.
+    graph.linkGaps!.withoutLink = ['route:/admin']
+    const map = readPages(graph)
+    const facts = flowFacts(graph, map)
+    expect(facts.withoutLink.map(({ address }) => address)).toEqual(['/admin'])
+    expect(facts.withoutWay.map(({ address }) => address)).toEqual(['/admin/users'])
+    const board = buildFlow(map)
+    expectClean(board)
+    const groups = board.headings.slice(1)
+    expect(groups.map(({ text }) => text)).toEqual([NO_WAY, NO_LINK, NEEDS_NO_LINK])
+    for (const [index, address] of ['/admin/users', '/admin', '/404'].entries()) {
+      const { y } = card(board, address).position
+      expect(y).toBeGreaterThan(groups[index]!.position.y)
+      expect(y).toBeLessThan(groups[index + 1]?.position.y ?? Infinity)
+    }
+    expect(pageName(map.pages.get('route:/admin/users')!, '', [])).toBe(
+      '/admin/users, page.tsx. No way from the start found. 1 link in, 0 links out'
+    )
+    expect(pageName(map.pages.get('route:/404')!, '', [])).toBe('/404, page.tsx. Needs no link. 0 links in, 0 links out')
   })
 
   it('can have one page or none', () => {
