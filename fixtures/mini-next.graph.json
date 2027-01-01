@@ -763,5 +763,18 @@
       "route:/about",
       "route:/blog/[slug]"
     ]
+  },
+  "pageFlow": {
+    "areas": [],
+    "menus": [],
+    "distances": [
+      {
+        "page": "route:/",
+        "clicks": 0,
+        "path": [
+          "route:/"
+        ]
+      }
+    ]
   }
 }
