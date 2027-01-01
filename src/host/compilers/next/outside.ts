@@ -562,7 +562,36 @@ export function createOutside(
    * `return pAll(tasks)`, they run, and only the result is given back.
    */
   function isOnlyKept(call: ts.CallExpression, callee: ts.Expression, env: Env): boolean {
-    return onlyKeeps(callee, env) && ['no', 'returned entry'].includes(waitOfHanded(call, callee, env))
+    if (!onlyKeeps(callee, env)) {
+      return false
+    }
+    const wait = waitOfHanded(call, callee, env)
+    return wait === 'returned entry' || (wait === 'no' && !isHandedOn(listFilledBy(call, env), env))
+  }
+
+  /**
+   * Whether other code can run the functions in a list: it is no plain list, such as a queue of the project, or it stands in an
+   * object or in the arguments of a call, as in `toast.promise(pAll(tasks))` and `return { tasks }`.
+   */
+  function isHandedOn(list: ts.VariableDeclaration | null, env: Env): boolean {
+    const start = list?.initializer ? unwrap(list.initializer).getText() : ''
+    if (!list || !/^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(start)) {
+      return true
+    }
+    return usesWithCallbacks(list).some((use) => {
+      let node = passedOn(use)
+      for (let same = listBehind(node); same; same = listBehind(node)) {
+        node = passedOn(same)
+      }
+      const argument = ts.isSpreadElement(node.parent) ? node.parent : node
+      const { parent } = argument
+      if (ts.isCallExpression(parent) && parent.expression !== argument) {
+        // `console.log(tasks)`, `setTasks(tasks)` and `others.push(...tasks)` run none of them.
+        const taker = unwrap(parent.expression)
+        return rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && !onlyKeeps(taker, env)
+      }
+      return ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)
+    })
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */

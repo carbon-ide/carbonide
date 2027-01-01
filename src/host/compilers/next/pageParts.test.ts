@@ -1391,6 +1391,44 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(['reads getRide', 'shows Rides'])
   })
 
+  it.each([
+    ['a package that nobody waits for here', 'const tasks = []', "toast.promise(pAll(tasks), { loading: 'Removing' })", ['does removeAll']],
+    ['a package that gets a copy', 'const tasks = []', "toast.promise(pAll([...tasks]), { loading: 'Removing' })", ['does removeAll']],
+    ['the caller, in an object', 'const tasks = []', 'return { tasks, total: ids.length }', ['does removeAll']],
+    ['a queue of the project', 'const tasks = new TaskQueue()', '', ['does removeAll']],
+    ['only the console', 'const tasks = []', 'console.log(tasks)', []],
+    ['only another list', 'const tasks = []', 'const others = []; others.push(...tasks); return others', []]
+  ])('has functions with await in push when other code can run them: %s', (_, made, code, parts) => {
+    const files = {
+      'lib/handed.ts': [
+        "import pAll from 'p-all'",
+        "import { toast } from 'sonner'",
+        "import { removeRide } from './rides'",
+        'class TaskQueue { push(task) { task() } }',
+        `export function removeAll(ids) { ${made}; for (const id of ids) tasks.push(async () => { await removeRide(id) }); ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/handed'"]).parts).toEqual(parts)
+  })
+
+  it('has a function with await that a handler in a component collects for a package without waiting', () => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import pAll from 'p-all'",
+      "import { toast } from 'sonner'",
+      'export function Rides({ ids }) {',
+      '  function removeAll() {',
+      '    const tasks = []',
+      '    for (const id of ids) tasks.push(async () => { await removeRide(id) })',
+      "    toast.promise(pAll(tasks), { loading: 'Removing' })",
+      '  }',
+      '  return <button onClick={removeAll}>Remove</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(['shows Rides', 'does removeRide'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [
