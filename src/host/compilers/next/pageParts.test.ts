@@ -429,6 +429,11 @@ describe('the way of a value', () => {
     expect(gives(['const bikes = await getBikes()', 'return bikes.filter(Boolean).map((bike) => <Bike name={bike.name} />)'])).toEqual(['getBikes gives Bike'])
   })
 
+  it('goes through an arrow function that only gives back the result of another function', () => {
+    const body = ['const ride = await getBike(1).then((bike) => getRide(bike.ride))', 'return <Bike ride={ride} />']
+    expect(read(body, { ...files, ...RIDES }, [...top, ...RIDES_TOP]).connections).toEqual(['getRide gives Bike'])
+  })
+
   it('tells the results of several functions apart', () => {
     const body = ['const [bike, bikes] = await Promise.all([getBike(1), getBikes()])', 'return <><p>{bike.name}</p><Bike all={bikes} /></>']
     expect(gives(body)).toEqual(['getBikes gives Bike'])
