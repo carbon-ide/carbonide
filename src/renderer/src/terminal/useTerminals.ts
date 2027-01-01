@@ -62,6 +62,9 @@ function freeNumber(entries: TerminalEntry[]): number {
   return number
 }
 
+/** Pressed alone, these type nothing. Alt and Cmd are also the start of a switch to another window. */
+const MODIFIERS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
+
 const NOT_STARTED = 'The terminal could not be started.'
 
 /** The terminals of the open project. `notice` gets the reason when one could not be closed. */
@@ -227,9 +230,12 @@ export function useTerminals(
       setStarting(true)
       setProblem(null)
       // The start can wait for a full read, and the person can be typing somewhere else by then.
-      const onKey = ({ target, repeat }: KeyboardEvent): void => {
+      const onKey = ({ key, target, repeat }: KeyboardEvent): void => {
         // A key that is still held down can be the one that asked for the terminal.
-        if (!repeat && target instanceof Element && !mayTakeKeyboard(target)) {
+        if (repeat || MODIFIERS.has(key)) {
+          return
+        }
+        if (target instanceof Element && !mayTakeKeyboard(target)) {
           wentElsewhere.current = true
         }
       }

@@ -264,6 +264,7 @@ describe('terminal panel', () => {
 
   it.each([
     ['while its key is still held down', { key: '`', ctrlKey: true, repeat: true }, false],
+    ['when only Alt was pressed', { key: 'Alt', altKey: true }, false],
     ['when the person left the other field again', { key: 'h' }, true]
   ])('takes the keyboard after a slow start %s', async (_what, key, leaves) => {
     const answer = openLate()
