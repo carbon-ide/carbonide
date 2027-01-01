@@ -167,8 +167,13 @@ function ProviderSelect({ chat, models }: { chat: Chat; models: ModelChoices }):
 export function ModelNotices({ models }: { models: ModelChoices }): ReactElement | null {
   const { adapters, choice, blocked, loading, failed } = models
   const { increase, decrease } = models.preferences.effortKeys ?? {}
-  const { ready, model } = listsOf(models)
+  const { ready, notReady, model } = listsOf(models)
   const missing = useMissingAgents(models)
+  // An agent that needs an update or a repair was added, although the host cannot use its files.
+  const noneAdded =
+    notReady.length > 0 &&
+    notReady.every(({ login }) => login?.state === 'not-added') &&
+    !models.agentStates?.some(({ state }) => state === 'outdated' || state === 'broken')
   const checking = adapters === null && loading
   const needsEffort = Boolean((increase || decrease) && model?.efforts?.length && !choice?.effort && !model.defaultEffort)
   if (!checking && !failed && !blocked && !needsEffort) {
@@ -188,7 +193,9 @@ export function ModelNotices({ models }: { models: ModelChoices }): ReactElement
           <p className="chat-rail__hint">
             {ready.length > 0
               ? 'The agent of this thread is not ready. Sign in, or choose another provider.'
-              : 'No agent is ready. Add one and sign in to send a message.'}
+              : noneAdded
+                ? 'No agent is added yet. Add one and sign in to send a message.'
+                : 'No agent is ready. Add one and sign in to send a message.'}
           </p>
           {missing.rows}
           <CheckAgain models={models} />

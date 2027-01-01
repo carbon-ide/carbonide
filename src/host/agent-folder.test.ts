@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VendorProvider } from '../shared/adapters'
-import { loadClaudeSdk, resolveClaudeBinary, resolveSdkBinary } from './adapters/claude-binary'
+import { isAgentAdded } from './adapters/added'
+import { loadClaudeSdk,resolveClaudeBinary, resolveSdkBinary } from './adapters/claude-binary'
 import { createCursorAdapter } from './adapters/cursor'
 import { loadCursorSdk } from './adapters/cursor-sdk'
 import {
@@ -110,6 +111,15 @@ describe('the added agents', () => {
     expect(agentProgram('codex')).toBeNull()
     const root = put('codex', 'codex-one')
     expect(agentProgram('codex')).toContain(join(root, 'node_modules', '@openai'))
+  })
+
+  it.each(['claude', 'cursor'] as const)('count as added in a download, which has no package of %s', (provider) => {
+    const isAdded = (): boolean => isAgentAdded(provider, () => false)
+    expect(isAdded()).toBe(false)
+    put(provider, `${provider}-one`)
+    expect(isAdded()).toBe(true)
+    rmSync(recordPath(dir, provider))
+    expect(isAdded()).toBe(false)
   })
 
   it('are not used with other versions or missing files', () => {

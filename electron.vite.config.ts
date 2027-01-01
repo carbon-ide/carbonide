@@ -2,6 +2,7 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
+import { bundledPackagesPlugin } from './scripts/dist/bundled-packages'
 
 function launchTokenPlugin(): Plugin {
   return {
@@ -31,11 +32,15 @@ function launchTokenPlugin(): Plugin {
 export default defineConfig({
   main: {
     build: {
-      // The Cursor SDK finds its platform binaries next to its own files, so it cannot be bundled.
-      externalizeDeps: { include: ['@cursor/sdk'] }
-    }
+      // The downloads leave out the agents, so nothing of them may get into the bundle. The Cursor SDK also finds its
+      // platform binaries next to its own files.
+      externalizeDeps: { include: ['@anthropic-ai/claude-agent-sdk', '@cursor/sdk'] }
+    },
+    plugins: [bundledPackagesPlugin('main', __dirname)]
   },
-  preload: {},
+  preload: {
+    plugins: [bundledPackagesPlugin('preload', __dirname)]
+  },
   renderer: {
     build: {
       // The page allows no fonts from data URLs, which the smallest math fonts would become.
@@ -46,6 +51,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), launchTokenPlugin()]
+    plugins: [react(), launchTokenPlugin(), bundledPackagesPlugin('renderer', __dirname)]
   }
 })

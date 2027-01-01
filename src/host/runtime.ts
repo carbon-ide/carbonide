@@ -25,6 +25,7 @@ import type { AgentResult } from '../shared/agents'
 import type { ChatSetup } from '../shared/chat'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
+import { whenAdded } from './adapters/added'
 import { endAgentProcesses } from './adapters/agent-process'
 import { createChildAdapter } from './adapters/child'
 import { createClaudeAdapter } from './adapters/claude'
@@ -206,9 +207,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           modulePath: harnessChildPath
         })
       : createFakeAdapter(),
-    createClaudeAdapter(),
+    whenAdded(createClaudeAdapter(), 'claude'),
     createCodexAdapter(),
-    createCursorAdapter()
+    whenAdded(createCursorAdapter(), 'cursor')
   ]
   const sessions = createSessionHost({ blocked: (cwd) => agentRuns.blocksAgents(cwd), adapters })
   /** The sign-ins that wait for the user in the browser. */

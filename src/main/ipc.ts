@@ -970,7 +970,7 @@ export function registerIpc(context: IpcContext): void {
       type: 'info' as const,
       title: `About ${APP_NAME}`,
       message: APP_NAME,
-      detail: 'Carbonide is a node-and-flow IDE for Next.js apps.\nVersion 0.1.0'
+      detail: `Carbonide is a node-and-flow IDE for Next.js apps.\nVersion ${app.getVersion()}`
     }
     if (window) {
       await dialog.showMessageBox(window, options)
