@@ -286,7 +286,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 
 - **What goes in.** Of `node_modules`, only the `dependencies` in `package.json` are packed. A package that Vite bundles into the interface belongs in `devDependencies`. `contents.mjs` stops the build when a download holds software from Anthropic, OpenAI or Cursor, a package for another system, a test file, or a terminal that could not start. The one exception is `@modelcontextprotocol/sdk`. Anthropic wrote it, but it is the open protocol for MCP servers and no agent.
 - **Licenses.** The build writes `THIRD-PARTY-NOTICES.txt` into the resources of the app. It stops at a package whose license does not clearly allow handing it out, or that has no license text.
-- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
+- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, compares the pages on the map with `fixtures/bike-depot.expected.json`, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
 - **App data.** A download keeps its data in a folder called `Carbonide`, and the code in one called `carbonide-app`, so neither changes the settings of the other. Never change the name in `scripts/dist/config.mjs`, or people lose their settings with an update.
 - **PATH.** An app opened from the Finder or a menu gets a short `PATH`. On macOS and Linux, a download therefore asks your shell for its `PATH` at the start. It takes no other variable from there, so an API key that is set only in a shell file is not found.
 
@@ -396,8 +396,8 @@ The same warning comes again only when the memory doubled once more, or when it 
 - `src/preload` — isolated preload bridge (`window.carbonide`)
 - `src/shared` — channel names, payloads, graph types, adapter types, and `CarbonideApi`
 - `src/renderer` — Vite + React UI, scene focus, and XYFlow canvas
-- `fixtures/mini-next` — Next.js sample with Pages, API, Shared, and a function call
-- `fixtures/bike-depot` — the sample project of the start screen, a larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand
+- `fixtures/mini-next` — small Next.js project for the tests, with Pages, API, Shared, and a function call
+- `fixtures/bike-depot` — the sample project of the start screen, a larger Next.js sample with links between pages, a sign-in area, and pages with parts. `fixtures/bike-depot.expected.json` has what a correct reading must give, written by hand. `src/shared/sample.json` names the sample for the start screen and the downloads
 - `fixtures/not-next` — folder used to check the non-Next reject path
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
