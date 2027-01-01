@@ -108,8 +108,8 @@ export function useTerminals(
   const current = useRef<TerminalEntry[]>([])
   const [screenReaderFound, setScreenReaderFound] = useState(false)
   const screenReader = screenReaderAsked || screenReaderFound
-  const latest = useRef({ home, theme, screenReader, activeId })
-  latest.current = { home, theme, screenReader, activeId }
+  const latest = useRef({ home, theme, screenReader, activeId, pasting })
+  latest.current = { home, theme, screenReader, activeId, pasting }
   const isStarting = useRef(false)
   /** The person went on in another field since they last asked for a new terminal. */
   const wentElsewhere = useRef(false)
@@ -265,6 +265,19 @@ export function useTerminals(
       }
       window.addEventListener('keydown', onKey, true)
       window.addEventListener('mousedown', onPress, true)
+      /** The person is busy in the terminal on screen: they type in it, search it, or are asked about a paste in it. */
+      const usesOther = (): boolean => {
+        const { activeId: shownId, pasting: asked } = latest.current
+        if (shownId === null || shownId === replaces?.id) {
+          return false
+        }
+        const focused = document.activeElement
+        const runs = current.current.some((entry) => entry.id === shownId && entry.ended === null)
+        // The search can also have had the keyboard before, and then only typing in it counts.
+        const searches =
+          focused?.closest('.terminal-find') != null && (wentElsewhere.current || focused !== askedFrom.current)
+        return asked !== null || searches || (typedInTerminal.current && isInTerminal(focused) && runs)
+      }
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
           if (started.ok) {
@@ -304,16 +317,15 @@ export function useTerminals(
         } else {
           change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
         }
-        const focused = document.activeElement
         // The rest of a command or a password must not go to the new shell. Hiding a terminal also takes its keyboard, so
-        // the one that the person types in stays on screen, unless its shell has ended or the new one takes its place.
-        const shown = current.current.find((entry) => entry.id === latest.current.activeId)
-        const staysInOther = typedInTerminal.current && isInTerminal(focused) && shown?.ended === null
-        if (!staysInOther) {
+        // the one that the person uses stays on screen, unless its shell has ended or the new one takes its place.
+        if (!usesOther()) {
           setActiveId(id)
+          const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
           const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
-          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved)) {
+          const inDialog = focused?.closest('[aria-modal="true"]') != null
+          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || inDialog)) {
             askFocus()
           }
         }

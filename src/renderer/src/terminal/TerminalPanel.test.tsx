@@ -411,6 +411,57 @@ describe('terminal panel', () => {
     expect(field(front)).toHaveFocus()
   })
 
+  it.each(['', 'err'])('keeps the search of a terminal with "%s" in it after a slow start of another one', async (text) => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    field('shell').focus()
+    fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
+    const find = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    if (text) {
+      await user.type(find, text)
+    }
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(screen.getByRole('searchbox', { name: 'Find in terminal' })).toBe(find)
+    expect(find).toHaveFocus()
+    expect(find).toHaveValue(text)
+  })
+
+  it('keeps the question about a paste and its terminal after a slow start of another one', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    field('shell').focus()
+    fireEvent.paste(field('shell'), { clipboardData: { getData: () => 'make\nrm -r build\n' } })
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(cancel).toHaveFocus()
+    await user.click(cancel)
+    expect(field('shell')).toHaveFocus()
+  })
+
+  it('leaves the keyboard after a slow start in an open dialog', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+    expect(cancel).toHaveFocus()
+  })
+
   it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
     render(<Panel />)
     await add()
