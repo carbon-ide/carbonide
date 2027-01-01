@@ -14,6 +14,9 @@ import {
 } from '../shared/shell'
 import { HOST_TAG, processTree } from '../host/process-tree'
 import { FRAME_SCHEME } from '../shared/visual'
+import { AGENTS_DIR } from '../host/agent-folder'
+import { agentsFolder, createAgents } from './agents'
+import { registerAgentsIpc } from './agents-ipc'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
@@ -63,6 +66,7 @@ function themes(): Themes {
 
 /** Stops a project that is still being created, and removes what it created. */
 let cancelNewProject = async (): Promise<void> => undefined
+let stopAgentDownloads = async (): Promise<void> => undefined
 
 const unsavedTheme = createUnsavedTheme({
   show: (question) =>
@@ -84,7 +88,7 @@ const quit = createQuit({
   mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
-    return Promise.allSettled([host.stop(), closePrograms(), cancelNewProject()])
+    return Promise.allSettled([host.stop(), closePrograms(), cancelNewProject(), stopAgentDownloads()])
   },
   quit: () => app.quit()
 })
@@ -126,6 +130,7 @@ const host = createHostRuntime({
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })
 })
@@ -287,6 +292,14 @@ app.whenReady().then(() => {
     return
   }
   protocol.handle(FRAME_SCHEME, ({ url }) => frameResponse(url))
+  // Removes what an earlier download left, so it comes before the host can use an agent. The downloads use the network of
+  // Node, because `networkSwitches` closes the one of Electron.
+  const agents = createAgents({
+    dir: agentsFolder(app.getPath('userData')),
+    onUpdate: (states) => broadcastToWindows(IPC_CHANNELS.agentsUpdated, states)
+  })
+  stopAgentDownloads = agents.stop
+  registerAgentsIpc({ agents, host, getWindow: () => mainWindow, openExternal: (url) => shell.openExternal(url) })
   host.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)

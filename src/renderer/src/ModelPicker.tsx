@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
-import {
-  VENDOR_LOGIN_HINTS,
-  isVendorProvider,
-  type AdapterDescriptor,
-  type AdapterProvider,
-  type AdapterUsageWindow
-} from '../../shared/adapters'
+import type { AdapterProvider, AdapterUsageWindow, VendorProvider } from '../../shared/adapters'
 import type { ModelChoice } from '../../shared/chat'
 import type { ChatPreferences } from '../../shared/threads'
+import { AgentDialog, MissingAgentRows } from './Agents'
 import type { Chat } from './chat'
 import {
   fitChoice,
@@ -34,16 +29,6 @@ function choiceLabel({ provider, model }: ModelChoice, { adapters, preferences }
   const adapter = adapters?.find((entry) => entry.provider === provider)
   const listed = adapter && modelsOf(adapter, preferences.customModels).find(({ id }) => id === model)
   return [providerLabel(provider), listed?.label ?? model].filter(Boolean).join(' ')
-}
-
-export function notReadyText({ provider, available, login }: AdapterDescriptor): string {
-  const label = providerLabel(provider)
-  if (login?.state === 'ready') {
-    return available
-      ? `${label} allows no permission mode that chat can use.`
-      : `${label} is not available on this computer.`
-  }
-  return `${label}: ${login?.hint ?? (isVendorProvider(provider) ? VENDOR_LOGIN_HINTS[provider] : '')}`
 }
 
 export function contextText({ usedTokens, maxTokens }: { usedTokens: number; maxTokens: number }): string {
@@ -136,16 +121,18 @@ function listsOf({ adapters, choice, preferences: { customModels } }: ModelChoic
   }
 }
 
-function MissingAgents({ models }: { models: ModelChoices }): ReactElement {
-  return (
-    <>
-      {listsOf(models).notReady.map((entry) => (
-        <p key={entry.provider} className="chat-rail__hint">
-          {notReadyText(entry)}
-        </p>
-      ))}
-    </>
-  )
+/** The agents that are not ready, and the dialog of one of them. The dialog stays when the rows go away. */
+function useMissingAgents(models: ModelChoices): { rows: ReactElement; dialog: ReactElement | null } {
+  const { agents: api, agentStates: states, adapters, loading, refresh } = models
+  const [provider, setProvider] = useState<VendorProvider | null>(null)
+  const state = states?.find((entry) => entry.provider === provider)
+  const adapter = adapters?.find((entry) => entry.provider === provider)
+  return {
+    rows: <MissingAgentRows states={states} adapters={listsOf(models).notReady} onOpen={setProvider} />,
+    dialog: provider ? (
+      <AgentDialog {...{ api, provider, state, adapter, loading, refresh }} onClose={() => setProvider(null)} />
+    ) : null
+  }
 }
 
 function CheckAgain({ models: { loading, refresh } }: { models: ModelChoices }): ReactElement {
@@ -181,10 +168,11 @@ export function ModelNotices({ models }: { models: ModelChoices }): ReactElement
   const { adapters, choice, blocked, loading, failed } = models
   const { increase, decrease } = models.preferences.effortKeys ?? {}
   const { ready, model } = listsOf(models)
+  const missing = useMissingAgents(models)
   const checking = adapters === null && loading
   const needsEffort = Boolean((increase || decrease) && model?.efforts?.length && !choice?.effort && !model.defaultEffort)
   if (!checking && !failed && !blocked && !needsEffort) {
-    return null
+    return missing.dialog
   }
   return (
     <div className="chat-rail__notices">
@@ -200,15 +188,16 @@ export function ModelNotices({ models }: { models: ModelChoices }): ReactElement
           <p className="chat-rail__hint">
             {ready.length > 0
               ? 'The agent of this thread is not ready. Sign in, or choose another provider.'
-              : 'No agent is ready. Sign in with the tool of one vendor to send a message.'}
+              : 'No agent is ready. Add one and sign in to send a message.'}
           </p>
-          <MissingAgents models={models} />
+          {missing.rows}
           <CheckAgain models={models} />
         </div>
       ) : null}
       {needsEffort ? (
         <p className="chat-rail__hint">Choose an effort to change it with the shortcuts.</p>
       ) : null}
+      {missing.dialog}
     </div>
   )
 }
@@ -293,6 +282,7 @@ export function ModelOptions({
       .map(({ id }) => fitChoice({ provider: entry.provider, model: id }, entry, customModels))
   )
   const projectChoice = preferences.projectChoices?.[root]
+  const missing = useMissingAgents(models)
   const { context } = chat.state
   return (
     <div className="chat-rail__picker" role="group" aria-label="Model options">
@@ -366,11 +356,12 @@ export function ModelOptions({
               </fieldset>
             ) : null}
             {adapter.capabilities.customModels ? <CustomModelForm models={models} choice={choice} /> : null}
-            <MissingAgents models={models} />
+            {missing.rows}
             <CheckAgain models={models} />
           </div>
         </details>
       ) : null}
+      {missing.dialog}
     </div>
   )
 }

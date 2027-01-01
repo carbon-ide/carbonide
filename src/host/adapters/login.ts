@@ -6,9 +6,11 @@ import {
   type AdapterLoginStatus,
   type VendorProvider
 } from '../../shared/adapters'
+import { taskkill } from '../process-tree'
 import type { CommandResult, CommandRunner } from './types'
 
-const STATUS_TIMEOUT_MS = 4000
+/** A program that was just added can need several seconds for its first start. It stays below the limit of the host. */
+const STATUS_TIMEOUT_MS = 15_000
 
 const VENDOR_STATUS: Record<VendorProvider, { command: string; args: string[] }> = {
   claude: { command: 'claude', args: ['auth', 'status'] },
@@ -75,9 +77,10 @@ export function isBlockedCommand(error: NodeJS.ErrnoException): boolean {
 export function runVendorCommand(
   command: string,
   args: string[],
-  options: { timeoutMs: number; env: NodeJS.ProcessEnv }
+  options: { timeoutMs: number; env: NodeJS.ProcessEnv; signal?: AbortSignal }
 ): Promise<CommandResult> {
   return new Promise((resolve) => {
+    const { signal } = options
     const resolved = resolveVendorCommand(command, options.env)
     const windowsShim = process.platform === 'win32' && /\.(cmd|bat)$/i.test(resolved)
     const child = spawn(
@@ -94,10 +97,17 @@ export function runVendorCommand(
     let stdout = ''
     let stderr = ''
     let settled = false
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM')
+    const stop = (): void => {
+      if (windowsShim && child.pid !== undefined) {
+        // A signal ends only the shim, and leaves the program below it running.
+        taskkill(child.pid)
+      } else {
+        child.kill('SIGTERM')
+      }
       finish({ code: null, stdout, stderr, timedOut: true, missing: false })
-    }, options.timeoutMs)
+    }
+    const timer = setTimeout(stop, options.timeoutMs)
+    signal?.addEventListener('abort', stop, { once: true })
 
     function finish(result: CommandResult): void {
       if (settled) {
@@ -105,6 +115,7 @@ export function runVendorCommand(
       }
       settled = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', stop)
       resolve(result)
     }
 
@@ -243,6 +254,35 @@ export async function detectVendorLogin(
     provider,
     state: 'unavailable',
     hint: 'The vendor status check failed. Try again.'
+  }
+}
+
+/** Long enough to make an account, or to look for a password. */
+const SIGN_IN_TIMEOUT_MS = 10 * 60_000
+
+/** Runs the program's own sign-in. It opens the browser and keeps the login itself, so Carbonide never sees it. */
+export async function runVendorSignIn(
+  provider: 'claude' | 'codex',
+  command: string,
+  options: { env: NodeJS.ProcessEnv; signal: AbortSignal; run?: CommandRunner }
+): Promise<void> {
+  const { signal } = options
+  signal.throwIfAborted()
+  const result = await (options.run ?? runVendorCommand)(command, provider === 'claude' ? ['auth', 'login'] : ['login'], {
+    timeoutMs: SIGN_IN_TIMEOUT_MS,
+    env: envForVendor(provider, options.env),
+    signal
+  })
+  signal.throwIfAborted()
+  if (result.missing) {
+    throw new Error(missingHint(provider, result.blocked === true))
+  }
+  if (result.timedOut) {
+    throw new Error('The sign-in was not finished in time. Try again.')
+  }
+  if (result.code !== 0) {
+    // What the program printed can have a one-time code in it, so it is not shown.
+    throw new Error('The sign-in did not work. Try again.')
   }
 }
 

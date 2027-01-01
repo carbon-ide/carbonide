@@ -46,6 +46,14 @@ describe('exposeCarbonideApi', () => {
     expect(expose).not.toHaveBeenCalled()
   })
 
+  it('names only the agent to add', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().agents.add('claude', true)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentsAdd, 'claude', true)
+  })
+
   it('passes on the token of the host to restart', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
