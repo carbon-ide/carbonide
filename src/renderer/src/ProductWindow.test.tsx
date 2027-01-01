@@ -2584,6 +2584,24 @@ describe('ProductWindow', () => {
     expect(get).toHaveBeenCalledTimes(reads)
   })
 
+  it('says that the map is drawn only once it is on the screen', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: null, unknown: true }) })
+    render(<ProductWindow />)
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.(SAMPLE_GRAPH))
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.queryByRole('button', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledOnce())
+  })
+
   it('keeps the map while another project is still opening', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     render(<ProductWindow />)

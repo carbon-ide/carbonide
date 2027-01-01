@@ -367,7 +367,8 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   useEffect(() => {
-    if (!api || !graph) {
+    // The map can arrive before the window knows which project is open, and waits for that.
+    if (!api || !mapShown) {
       return undefined
     }
     // The browser paints after the first frame, so the second one comes when the map is on the screen.
@@ -375,7 +376,7 @@ export function ProductWindow(): ReactElement {
       frame = requestAnimationFrame(() => api.graph.drawn())
     })
     return () => cancelAnimationFrame(frame)
-  }, [api, graph])
+  }, [api, graph, mapShown])
 
   /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(
