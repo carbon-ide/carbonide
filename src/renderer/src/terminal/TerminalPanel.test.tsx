@@ -699,12 +699,17 @@ describe('terminal panel', () => {
     expect(document.getSelection()?.toString()).toBe('npm test')
   })
 
-  it('comes to the front under an open menu after a slow start when the person clicked a file', async () => {
+  it('keeps the terminal that the person typed in when they go from one open menu to the next', async () => {
     render(
       <>
-        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={vi.fn()} />
+        <MenuBar
+          menus={[
+            { label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] },
+            { label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }
+          ]}
+          onSelect={vi.fn()}
+        />
         <Panel />
-        <button type="button">cart.ts</button>
       </>
     )
     await add()
@@ -712,7 +717,31 @@ describe('terminal panel', () => {
     await add()
     await user.click(field('shell'))
     await user.keyboard('ls')
-    await user.click(screen.getByRole('button', { name: 'cart.ts' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    await user.hover(screen.getByRole('menuitem', { name: 'View' }))
+    expect(screen.getByRole('menu', { name: 'View' })).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+  })
+
+  it.each([
+    ['a file', <button key="target" type="button">cart.ts</button>],
+    ['the map, which takes no keyboard', <p key="target">cart.ts</p>]
+  ])('comes to the front under an open menu after a slow start when the person clicked %s', async (_what, target) => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        {target}
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    await user.click(screen.getByText('cart.ts'))
     await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
     answer()
     await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))

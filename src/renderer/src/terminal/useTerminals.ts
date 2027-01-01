@@ -298,7 +298,12 @@ export function useTerminals(
         const field = target.closest(TAKES_TEXT)
         if (isInOverlay(target)) {
           usedOverlay.current = true
-        } else if (field && !mayTakeKeyboard(field)) {
+          // After a click on the map nothing has the keyboard, so the menu that opens now gives it back to nothing. A
+          // change from one open menu to the next also comes from nothing, but without a press.
+          if (target.closest('[role="menubar"]') && document.activeElement === document.body) {
+            lastField.current = null
+          }
+        } else if (field &&!mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
       }
@@ -307,7 +312,8 @@ export function useTerminals(
           return
         }
         if (isInOverlay(target)) {
-          if (from instanceof Element && !isInOverlay(from)) {
+          // Without an element before it, a browser has null here, and jsdom the body.
+          if (from instanceof Element && from !== document.body && !isInOverlay(from)) {
             beforeOverlay.current = from
             // A menu gives the keyboard back here, also to a file that was only clicked.
             if (target.closest('[role="menubar"]')) {
