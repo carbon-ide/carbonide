@@ -928,6 +928,39 @@ describe('terminal panel', () => {
     expect(file).toHaveFocus()
   })
 
+  it.each([
+    ['minimized', 'Minimize'],
+    ['maximized', 'Maximize']
+  ])('takes the keyboard from a clicked folder after the window was %s', async (_, control) => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <button type="button">src</button>
+        <div onMouseDown={(event) => event.preventDefault()}>
+          <button type="button">{control}</button>
+        </div>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    const folder = screen.getByRole('button', { name: 'src' })
+    await user.click(folder)
+    await user.click(screen.getByRole('button', { name: control }))
+    expect(folder).toHaveFocus()
+    if (control === 'Minimize') {
+      // The folder gets its focus event again when the window comes back.
+      fireEvent.blur(window)
+      fireEvent.focusIn(folder)
+    }
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
     const view = (open: boolean): ReactElement => (
       <>

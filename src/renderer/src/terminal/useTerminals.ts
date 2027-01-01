@@ -321,9 +321,14 @@ export function useTerminals(
           }
           return
         }
-        // A click inside what already has the keyboard, as on another line of a file, sends no focus event.
+        // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A button that
+        // takes the keyboard sends one. A button of the window leaves it where it is, so an earlier click still counts.
         const focused = document.activeElement
-        clicked.current = target.closest('button') ?? (focused?.contains(target) ? focused : null)
+        if (focused?.contains(target)) {
+          clicked.current = focused
+        } else if (!target.closest('button')) {
+          clicked.current = null
+        }
         clickedLast.current = true
         if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
