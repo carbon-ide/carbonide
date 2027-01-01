@@ -718,9 +718,13 @@ export function createOutside(
     return !isPlainList(list, env) || usesWithCallbacks(list).some((use) => handedBy(use, env) === 'taken')
   }
 
-  /** How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array. */
-  function handedBy(use: ts.Node, env: Env): 'taken' | 'returned' | null {
-    const { outer, isInObject, isInArray } = aroundList(use)
+  /**
+   * How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array.
+   * It can also have another name first, as in `const options = { items }`. `held` are the names of the properties in which the
+   * value has the list, or null when they are not known. `seen` has what was found for each name, so two that use each other end.
+   */
+  function handedBy(use: ts.Node, env: Env, seen: Seen = new Map(), held: Held = []): Handed {
+    const { outer, isInArray, isInObject, names } = heldBy(use, held)
     const entry = entryOf(outer)
     if (entry && isGivenBack(entry)) {
       // `return jobs.find((job) => job.name === name)`
@@ -737,15 +741,133 @@ export function createOutside(
       if (rootKind(taker, env) === 'global' || isDependency(outer)) {
         return null
       }
-      const isKept = onlyKeeps(taker, env) && (!isInObject || isOnlyForState(filledBy(parent), env))
-      return isKept ? null : 'taken'
+      if (onlyKeeps(taker, env)) {
+        const isList = names !== null && names.length === 0
+        return isList || isOnlyForState(filledBy(parent), env, seen, null) ? null : 'taken'
+      }
+      const called = ts.isCallExpression(parent) ? calledBy(taker, env, false) : []
+      if (!ts.isCallExpression(parent) || called.length === 0) {
+        return 'taken'
+      }
+      // `const showMenu = (items) => setMenu({ title: 'Rides', items })` only hands the list to the state.
+      const inside = called.map((fn) => handedInside(fn, parent, outer, seen, names))
+      if (inside.includes('taken') || !inside.includes('returned')) {
+        return inside.includes('taken') ? 'taken' : null
+      }
+      // `setMenu(visible(items))`
+      return isForState(passedOn(parent), env) ? null : (handedBy(parent, env, seen, null) ?? (isGivenBack(parent) ? 'returned' : null))
+    }
+    if (ts.isVariableDeclaration(parent) && handedAs(parent, usesWithCallbacks(parent), env, seen, names) === 'taken') {
+      // `const shown = items.filter(isVisible)` with `showContextMenu(shown)(event)`
+      return 'taken'
     }
     if (isInObject) {
       // `const menu = { tasks }` with `setMenu(menu)`
-      return ts.isVariableDeclaration(parent) && isOnlyForState(parent, env) ? null : 'returned'
+      return ts.isVariableDeclaration(parent) && isOnlyForState(parent, env, seen, names) ? null : 'returned'
     }
     // `return [tasks, ids.length]`
     return isInArray && isGivenBack(outer) ? 'returned' : null
+  }
+
+  /** `handedBy` for all uses of a name. */
+  function handedAs(name: ts.Node, uses: readonly ts.Node[], env: Env, seen: Seen, held: Held, of: HandedOf = handedBy): Handed {
+    const known = seen.get(name)
+    if (known !== undefined) {
+      return known
+    }
+    seen.set(name, null)
+    const all = uses.map((use) => of(use, env, seen, held))
+    const found = all.includes('taken') ? 'taken' : all.includes('returned') ? 'returned' : null
+    seen.set(name, found)
+    return found
+  }
+
+  /** The same for the parameters of a function of the project that get the list in a call. */
+  function handedInside(fn: FunctionValue, call: ts.CallExpression, argument: ts.Node, seen: Seen, held: Held): Handed {
+    const { body, parameters } = fn.node
+    const at = call.arguments.findIndex((item) => item === argument) + fn.bound.length
+    const parameter = parameters[at] ?? parameters.find(({ dotDotDotToken }) => dotDotDotToken)
+    if (!body || isServerAction(fn) || ts.isSpreadElement(argument)) {
+      return 'taken'
+    }
+    const env = reader.callOf(fn, null)
+    const named = (name: ts.Node, text: string, inner: Held): Handed =>
+      handedAs(name, usesIn(body, text), env, seen, inner, (use, _, known, names) => handedByUse(use, fn, env, known, names))
+    if (!parameter || ts.isIdentifier(parameter.name)) {
+      return parameter ? named(parameter, parameter.name.getText(), held) : null
+    }
+    if (ts.isArrayBindingPattern(parameter.name)) {
+      return 'taken'
+    }
+    const all = parameter.name.elements.map((element): Handed => {
+      const property = (element.propertyName ?? element.name).getText()
+      const isHeld = held === null || element.dotDotDotToken !== undefined || held.includes(property)
+      if (!isHeld) {
+        return null
+      }
+      const inner = element.dotDotDotToken ? held : (held?.filter((name) => name !== property) ?? null)
+      return ts.isIdentifier(element.name) ? named(element, element.name.text, inner) : 'taken'
+    })
+    return all.includes('taken') ? 'taken' : all.includes('returned') ? 'returned' : null
+  }
+
+  /**
+   * `handedBy` for one use of a parameter. What the function does with single entries, or in an element, is not followed, so
+   * other code can run them then.
+   */
+  function handedByUse(use: ts.Node, fn: FunctionValue, env: Env, seen: Seen, held: Held): Handed {
+    const { outer } = heldBy(use, held)
+    const { parent } = outer
+    if (isForState(outer, env)) {
+      return null
+    }
+    if (ts.isJsxExpression(parent) || ts.isJsxSpreadAttribute(parent)) {
+      let element: ts.Node = parent
+      while (ts.isJsxAttributes(element.parent) || ts.isJsxOpeningLikeElement(element.parent) || isJsx(element.parent)) {
+        element = element.parent
+      }
+      return isForState(passedOn(element), env) ? null : 'taken'
+    }
+    if (isGivenBack(outer)) {
+      return functionAround(outer) === fn.node ? 'returned' : 'taken'
+    }
+    if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === outer) {
+      // `menuRef.current = items` only keeps the list.
+      return ts.isPropertyAccessExpression(parent.left) && parent.left.name.text === 'current' ? null : 'taken'
+    }
+    return givesEntries(outer, env, seen) ? 'taken' : handedBy(use, env, seen, held)
+  }
+
+  /** Whether a loop or a callback hands single entries of a list to other code, as in `items.forEach((item) => menu.add(item))`. */
+  function givesEntries(list: ts.Node, env: Env, seen: Seen): boolean {
+    const { parent } = list
+    const isGiven = (code: ts.Node, names: readonly string[]): boolean =>
+      names.some((name) =>
+        usesIn(code, name).some((use) => {
+          const { outer } = aroundList(use)
+          const call = outer.parent
+          const isArgument = (ts.isCallExpression(call) || ts.isNewExpression(call)) && call.expression !== outer
+          return isArgument && rootKind(unwrap(call.expression), env) !== 'global' && !isForState(outer, env)
+        })
+      )
+    if (ts.isForOfStatement(parent) && parent.expression === list) {
+      const { initializer } = parent
+      return !ts.isVariableDeclarationList(initializer) || isGiven(parent.statement, initializer.declarations.flatMap(({ name }) => namesIn(name)))
+    }
+    const call = parent.parent
+    if (!ts.isPropertyAccessExpression(parent) || !ts.isCallExpression(call) || call.expression !== parent) {
+      return false
+    }
+    const callback = call.arguments[0] ? unwrap(call.arguments[0]) : null
+    if (!callback || !(isListCall(parent) || parent.name.text === 'forEach')) {
+      return false
+    }
+    if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) {
+      return true
+    }
+    // `showPackage(items.map((item) => ({ ...item, icon })))`
+    const isMade = /^(map|flatMap)$/.test(parent.name.text) && handedBy(call, env, seen) === 'taken'
+    return isMade || isGiven(callback.body, callback.parameters.flatMap(({ name }) => namesIn(name)))
   }
 
   /**
@@ -761,10 +883,23 @@ export function createOutside(
     return isStateSetter(callee, env) || (taker === value.parent && /^console\./.test(callee.getText()))
   }
 
-  /** The same for all uses of a variable, without the calls of `push` and its like that fill it. */
-  function isOnlyForState(variable: ts.VariableDeclaration | null, env: Env): boolean {
-    const uses = variable ? usesWithCallbacks(variable).filter((use) => filledBy(use.parent.parent) !== variable) : []
-    return uses.length > 0 && uses.every((use) => isForState(aroundList(use).outer, env))
+  /**
+   * The same for all uses of a variable, without the calls of `push` and its like that fill it and without `groups.length`. A
+   * function of the project can also hand it to the state.
+   */
+  function isOnlyForState(variable: ts.VariableDeclaration | null, env: Env, seen: Seen, held: Held): boolean {
+    const isCount = ({ parent }: ts.Node): boolean => ts.isPropertyAccessExpression(parent) && /^(length|size)$/.test(parent.name.text)
+    const uses = variable
+      ? usesWithCallbacks(variable).filter((use) => filledBy(use.parent.parent) !== variable && !isCount(use))
+      : []
+    return (
+      uses.length > 0 &&
+      uses.every((use) => {
+        const { outer } = aroundList(use)
+        const isArgument = ts.isCallExpression(outer.parent) && outer.parent.expression !== outer
+        return isForState(outer, env) || (isArgument && handedBy(use, env, seen, held) === null)
+      })
+    )
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */
@@ -1642,7 +1777,10 @@ export function createOutside(
     }
   }
 
-  /** `setRides` of `const [rides, setRides] = useState([])`, also when it comes from a prop or a context. */
+  /**
+   * `setRides` of `const [rides, setRides] = useState([])`, also when it comes from a prop or a context, and `dispatch` of
+   * `useReducer`.
+   */
   function isStateSetter(callee: ts.Expression, env: Env): boolean {
     // Where the state is made is not known then, so the name has to tell. A function of the project tells it itself, but one
     // that only went into the value, as in `useState(() => readRides())`, does not.
@@ -1658,7 +1796,9 @@ export function createOutside(
     const hook = unwrap(source.node)
     return (
       ts.isCallExpression(hook) &&
-      optionsOf(reader.evaluate(hook.expression, source.env)).some((option) => option.is === 'package' && option.name === 'react#useState')
+      optionsOf(reader.evaluate(hook.expression, source.env)).some(
+        (option) => option.is === 'package' && /^react#use(State|Reducer)$/.test(option.name)
+      )
     )
   }
 
@@ -2013,10 +2153,72 @@ function entryOf({ parent }: ts.Node): ts.CallExpression | null {
   return isEntry && ts.isCallExpression(parent.parent) && parent.parent.expression === parent ? parent.parent : null
 }
 
-/** The outermost object, array or `...` that has the entries of a list, or the list itself, as `{ items }` for `items`. */
-function aroundList(list: ts.Node): { outer: ts.Node; isInObject: boolean; isInArray: boolean } {
+/** How other code gets a list. Null when none does that can run its functions. */
+type Handed = 'taken' | 'returned' | null
+/** What was found for each name that a list has. */
+type Seen = Map<ts.Node, Handed>
+/** The names of the properties in which an object has a list. Null when they are not known, and empty for the list itself. */
+type Held = readonly string[] | null
+type HandedOf = (use: ts.Node, env: Env, seen: Seen, held: Held) => Handed
+
+/**
+ * `aroundList` for a value that has the list in some properties, as `options` of `const options = { items }`. For
+ * `options.items`, that is the list itself. `isInObject` is set when an object is written around it here.
+ */
+function heldBy(use: ts.Node, held: Held): { outer: ts.Node; names: Held; isInObject: boolean; isInArray: boolean } {
+  let value = passedOn(use)
+  let names = held
+  for (;;) {
+    const { parent } = value
+    const isProperty = ts.isPropertyAccessExpression(parent) && parent.expression === value && !isCalled(parent)
+    const name = isProperty ? parent.name.text : ''
+    if (!isProperty || !(names === null ? !/^(length|size)$/.test(name) : names.includes(name))) {
+      break
+    }
+    names = names?.filter((item) => item !== name) ?? null
+    value = passedOn(parent)
+  }
+  const around = aroundList(value)
+  return { ...around, isInObject: around.names.length > 0, names: names === null ? null : [...names, ...around.names] }
+}
+
+function isCalled(callee: ts.Node): boolean {
+  return ts.isCallExpression(callee.parent) && callee.parent.expression === callee
+}
+
+function isJsx(node: ts.Node): boolean {
+  return ts.isJsxElement(node) || ts.isJsxFragment(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxExpression(node) || ts.isJsxAttribute(node)
+}
+
+/** Where code uses a parameter, also in the functions in it. */
+function usesIn(code: ts.Node, name: string): ts.Identifier[] {
+  const found: ts.Identifier[] = []
+  const open = [code]
+  for (let node = open.pop(); node; node = open.pop()) {
+    if (ts.isIdentifier(node)) {
+      if (node.text === name && !isPropertyName(node)) {
+        found.push(node)
+      }
+      continue
+    }
+    const isHidden =
+      declaresName(node, name) || (ts.isFunctionLike(node) && node.parameters.some((parameter) => namesIn(parameter.name).includes(name)))
+    if (!isHidden) {
+      ts.forEachChild(node, (child) => {
+        open.push(child)
+      })
+    }
+  }
+  return found
+}
+
+/**
+ * The outermost object, array or `...` that has the entries of a list, or the list itself, as `{ items }` for `items`. `names`
+ * are the properties in which the objects have it.
+ */
+function aroundList(list: ts.Node): { outer: ts.Node; names: readonly string[]; isInArray: boolean } {
   let outer = passedOn(list)
-  let isInObject = false
+  const names: string[] = []
   let isInArray = false
   for (;;) {
     const { parent } = outer
@@ -2024,13 +2226,14 @@ function aroundList(list: ts.Node): { outer: ts.Node; isInObject: boolean; isInA
     if (same) {
       outer = passedOn(same)
     } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
-      isInObject = true
+      names.push(parent.name.getText())
       outer = passedOn(parent.parent)
-    } else if (ts.isArrayLiteralExpression(parent)) {
+    } else if (ts.isArrayLiteralExpression(parent) || (ts.isCallExpression(parent) && parent.expression !== outer && isConcat(parent))) {
+      // `menu.concat(items)` has the entries too.
       isInArray = true
       outer = passedOn(parent)
     } else {
-      return { outer: ts.isSpreadElement(parent) ? parent : outer, isInObject, isInArray }
+      return { outer: ts.isSpreadElement(parent) ? parent : outer, names, isInArray }
     }
   }
 }

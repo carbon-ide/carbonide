@@ -1561,6 +1561,47 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['only the state gets from a function', 'showMenu(items)', ['shows Rides']],
+    ['only the state gets from a function that gets an object', "showOptions({ title: 'Rides', items })", ['shows Rides']],
+    ['only the state gets from a function that gives it back', 'setMenu(visible(items))', ['shows Rides']],
+    ['only the state gets with other entries', 'setMenu(menu.concat(items))', ['shows Rides']],
+    ['only a reducer gets', "dispatch({ type: 'open', items })", ['shows Rides']],
+    ['only the state gets in groups that code counts', "const groups = []; groups.push({ title: 'Rides', items }); if (groups.length > 0) setMenu(groups)", ['shows Rides']],
+    ['a package gets from a function', 'openPackage({ items })', ['shows Rides', 'does removeRide']],
+    ['a package gets one by one from a function', 'openEach(items)', ['shows Rides', 'does removeRide']],
+    ['a package gets from a function that gives it back', 'showContextMenu(visible(items))(event)', ['shows Rides', 'does removeRide']],
+    ['a package gets by the name of an object', 'const options = { items, x: event.clientX }; showContextMenu(options)(event)', ['shows Rides', 'does removeRide']],
+    ['a package gets by another name', "const shown = items.filter((item) => item.title !== ''); showContextMenu(shown)(event)", ['shows Rides', 'does removeRide']],
+    ['a class of a package gets by the name of an object', 'const options = { items }; new ContextMenu(options).show(event)', ['shows Rides', 'does removeRide']],
+    ['only the state gets by another name', "const shown = items.filter((item) => item.title !== ''); setMenu(shown)", ['shows Rides']]
+  ])('has functions in a list only when what really gets the list can run them: one that %s', (_, code, parts) => {
+    for (const name of ['onClick', 'run']) {
+      const [files, top] = component('Rides', [
+        ...RIDES_TOP,
+        "import { useReducer } from 'react'",
+        "import { ContextMenu, openMenuOf, useContextMenu } from 'menus'",
+        'const visible = (items) => items.filter((item) => item.title)',
+        'export function Rides({ ids }) {',
+        '  const [menu, setMenu] = useState([])',
+        '  const [state, dispatch] = useReducer((before, action) => action, null)',
+        '  const { showContextMenu } = useContextMenu()',
+        "  const showMenu = (items) => setMenu({ title: 'Rides', items })",
+        '  const showOptions = (options) => { document.title = options.title; setMenu(options.items) }',
+        '  const openPackage = ({ items }) => { openMenuOf(items) }',
+        '  const openEach = (items) => { items.forEach((item) => openMenuOf(item)) }',
+        '  function openMenu(event) {',
+        '    const items = []',
+        `    for (const id of ids) items.push({ title: 'Remove', ${name}: async () => { await removeRide(id) } })`,
+        `    ${code}`,
+        '  }',
+        '  return <button onContextMenu={openMenu}>Menu</button>',
+        '}'
+      ])
+      expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+    }
+  })
+
+  it.each([
     ['map makes', "ids.map((id) => ({ key: id, title: 'Open' }))", 'setMenu(items)', ['shows Rides']],
     ['filter makes', "menu.filter((item) => item.key !== 'all')", 'setMenu(items)', ['shows Rides']],
     ['a function of the project makes', 'itemsOf(ids)', 'setMenu(items)', ['shows Rides']],
