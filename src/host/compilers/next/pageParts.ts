@@ -37,7 +37,6 @@ import {
   reachesOut,
   rootOf,
   waitFrom,
-  waitOf,
   WAITS_FOR_ALL,
   type CallNode,
   type Reach,
@@ -558,7 +557,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: call,
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
-            wait: waitFrom(waitOf(call), run.wait)
+            wait: waitFrom(outside.waitOfResult(call, env), run.wait)
           })
         }
         return

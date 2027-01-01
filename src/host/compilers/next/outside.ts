@@ -127,7 +127,7 @@ export function createOutside(
    * What a call that runs no function of the project does. Null when it stays inside of the app. `runs` is set when a callback
    * gives the call back.
    */
-  function directOf(call: CallNode, env: Env, wait = waitOf(call), runs: Runs = null): Direct | null {
+  function directOf(call: CallNode, env: Env, wait = waitOfResult(call, env), runs: Runs = null): Direct | null {
     const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
     if (isPartOfChain(call)) {
       // `db.insert(bikes)` in `db.insert(bikes).values(bike)`. The last call says it all.
@@ -383,9 +383,7 @@ export function createOutside(
 
   function readCall(call: CallNode, env: Env, own: Own, outer: Wait, runs: Runs): void {
     const filled = filledBy(passedOn(call).parent)
-    const ownWait = waitOf(call)
-    // `requests.push(removeRide(id))`, and then `await all(requests)` or `await pSettle(requests)`
-    const later = filled && ownWait === 'no' ? waitOfPushed(call, env) : ownWait
+    const later = waitOfResult(call, env)
     // That is about the function that has the list, and not about a callback around `push`.
     const isCollected = filled !== null && functionAround(filled) === env.node
     const wait = waitFrom(later, isCollected ? 'returned' : outer)
@@ -418,7 +416,13 @@ export function createOutside(
       const isHanded = isName
         ? isForEntries || !isMade(inner, env)
         : ts.isCallExpression(inner) && !isForEntries && holdsTasks(reader.evaluate(inner, env))
-      if (isHanded) {
+      if (isHanded && !isName && isCollecting(callee)) {
+        // `columns.push(dateColumn(field))` only keeps the functions. What gets the list, or a loop over it, can run them.
+        const handed = waitFrom(waitOfTasks(call, inner, env), functionAround(call) === env.node ? 'returned' : outer)
+        if (handed !== 'no') {
+          functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
+        }
+      } else if (isHanded) {
         const handed = ofCallback(call, env, outer, runs).outer
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
@@ -499,6 +503,12 @@ export function createOutside(
     return found
   }
 
+  /** `waitOf`, also for a request that `push` puts into a list which other code waits for, as in `await all(requests)`. */
+  function waitOfResult(call: CallNode, env: Env): Wait {
+    const wait = waitOf(call)
+    return wait === 'no' && filledBy(passedOn(call).parent) ? waitOfPushed(call, env) : wait
+  }
+
   /** How code waits for a request that `push` puts into a list, when a function or a package gets that list. */
   function waitOfPushed(request: ts.Node, env: Env): Wait {
     let found: Wait = 'no'
@@ -506,6 +516,27 @@ export function createOutside(
       const callee = taker ? unwrap(taker.expression) : null
       if (taker && callee && !isCollecting(callee) && !isStateSetter(callee, env)) {
         found = strongest(found, waitOfTaker(taker, lists, env))
+      }
+    }
+    return found
+  }
+
+  /**
+   * How code waits for the functions that `push` and its like put into a list. They only run when a loop runs them, or a
+   * package or a function of the project that gets the list, also when nobody waits for that.
+   */
+  function waitOfTasks(push: ts.CallExpression, tasks: ts.Expression, env: Env): Wait {
+    const filled = filledBy(push)
+    if (filled && usesOf(filled).some(runsEntry)) {
+      return 'waited'
+    }
+    let found: Wait = 'no'
+    for (const [taker, lists] of takersOf(tasks, (name) => variableOf(name, env))) {
+      const callee = taker ? unwrap(taker.expression) : null
+      const isTaken = taker && callee && !isCollecting(callee) && !isStateSetter(callee, env) && !WAITS_FOR_ALL.test(callee.getText())
+      if (isTaken && canWaitForList(taker, lists, env)) {
+        const outer = outermostCall(taker)
+        found = strongest(found, isResultUsed(outer) ? waitOf(outer) : 'waited')
       }
     }
     return found
@@ -530,7 +561,16 @@ export function createOutside(
     const called = calledBy(callee, env, false)
     return called.length > 0
       ? waitsInside(called.map((fn) => ({ fn, names: namesGiven(fn, taker, (argument) => lists.has(argument)) })))
-      : rootKind(callee, env) !== 'global'
+      : rootKind(callee, env) !== 'global' && !isCallback(callee, env)
+  }
+
+  /**
+   * Whether a call runs a callback that the code gets, as `onSave(days)`, `props.onSave(days)` and `mutateAsync(days)` of a hook.
+   * Such a callback gets data and no requests, but a client can get queries, as in `client.run(queries)`.
+   */
+  function isCallback(callee: ts.Expression, env: Env): boolean {
+    const isNamed = ts.isIdentifier(callee) || /^(on[A-Z]|mutate)/.test(namesOf(callee).at(-1) ?? '')
+    return isNamed && isHandedIn(callee, env)
   }
 
   /** The names that a function has for some arguments of a call. */
@@ -669,8 +709,8 @@ export function createOutside(
     }
     const callee = unwrap(node.expression)
     if (isAny([ts.isPropertyAccessExpression(callee) ? callee.expression : callee], isList)) {
-      // `requests.slice(0, 5)`. `task()` and `tasks[index]()` run an entry of the list. `days.join(', ')` is only a text.
-      return !ts.isPropertyAccessExpression(callee) || callee.name.text !== 'join'
+      // `requests.slice(0, 5)`. `task()` and `tasks[index]()` run an entry of the list.
+      return true
     }
     const canHandOn =
       calledBy(callee, env, false).length > 0
@@ -946,7 +986,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, isMade }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfResult, isMade }
 }
 
 /** What a function can give back. */
@@ -1152,6 +1192,49 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
     statements
       .flatMap(({ declarationList }) => [...declarationList.declarations])
       .find(({ name }) => ts.isIdentifier(name) && name.text === list.text) ?? null
+  )
+}
+
+/**
+ * Whether code runs an entry of a list, or a method of it: `for (const task of tasks) await task()`, `tasks[0]()` and
+ * `jobs.map((job) => job.run())`.
+ */
+function runsEntry(list: ts.Node): boolean {
+  let node = passedOn(list)
+  for (let same = sameEntriesOf(node); same; same = sameEntriesOf(node)) {
+    node = passedOn(same.call)
+  }
+  const { parent } = node
+  const runsName = (code: ts.Node, names: readonly string[]): boolean =>
+    contains(
+      code,
+      (inner) => {
+        const callee = ts.isCallExpression(inner) ? unwrap(inner.expression) : null
+        const entry = callee && ts.isPropertyAccessExpression(callee) ? unwrap(callee.expression) : callee
+        return entry !== null && ts.isIdentifier(entry) && names.includes(entry.text)
+      },
+      true
+    )
+  if (ts.isForOfStatement(parent) && parent.expression === node && ts.isVariableDeclarationList(parent.initializer)) {
+    return runsName(
+      parent.statement,
+      parent.initializer.declarations.flatMap(({ name }) => namesIn(name))
+    )
+  }
+  if (ts.isElementAccessExpression(parent) && parent.expression === node) {
+    const entry = passedOn(parent)
+    const called = ts.isPropertyAccessExpression(entry.parent) ? entry.parent : entry
+    return ts.isCallExpression(called.parent) && called.parent.expression === called
+  }
+  if (!ts.isPropertyAccessExpression(parent) || !ts.isCallExpression(parent.parent)) {
+    return false
+  }
+  return (
+    (isListCall(parent) || parent.name.text === 'forEach') &&
+    parent.parent.arguments.map(unwrap).some((callback) => {
+      const isWritten = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)
+      return isWritten && runsName(callback.body, callback.parameters.flatMap(({ name }) => namesIn(name)))
+    })
   )
 }
 
