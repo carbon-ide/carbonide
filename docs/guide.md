@@ -87,7 +87,7 @@ While no project is open, one panel fills the window. The sidebar, the chat and 
 
 ### Themes
 
-**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Monochrome Light and Monochrome Dark, the look of the website, are the default. Carbonide Light, Carbonide Dark, Graphite and Docs are built in too. They cannot be changed, only copied.
+**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Monochrome Light and Monochrome Dark, the look of the website, are the default. Carbonide Light, Carbonide Dark, Graphite and Docs are built in too. They cannot be changed, only copied. They are theme files like your own, in `src/shared/bundled-themes`, and only come with the app.
 
 - **New theme** makes a theme file that builds on the current theme and opens it in a tab, with the colors on the left and the file on the right. The whole window wears it until you close the tab or go to the settings. Both sides save the same file, and what you save in another editor shows up here too. A text that is not a working theme is not saved until it is one. When another app changed the file in the meantime, you choose which text counts. Closing the tab, closing or reloading the window, and quitting ask first when that would lose a text that is not saved.
 - **Contrast.** Text with a contrast under 4.5 to 1 on its background gets a warning. It is saved all the same.

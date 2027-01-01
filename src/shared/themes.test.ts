@@ -1,3 +1,6 @@
+/// <reference types="node" />
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   BUILT_IN_THEMES,
@@ -46,6 +49,22 @@ describe('built-in themes', () => {
       expect(Object.keys(theme.colors).sort(), theme.id).toEqual([...THEME_COLORS].sort())
       expect(Object.values(theme.colors).every(isHexColor), theme.id).toBe(true)
     }
+  })
+
+  it('are theme files without unknown names, and have every color themselves', () => {
+    const folder = join(import.meta.dirname, 'bundled-themes')
+    const ids = readdirSync(folder).map((name) => name.replace(/\.json$/, ''))
+    expect(ids.sort()).toEqual(BUILT_IN_THEMES.map(({ id }) => id).sort())
+    for (const id of ids) {
+      const result = parseThemeFile(readFileSync(join(folder, `${id}.json`), 'utf8'), `${id}.json`)
+      expect(result, id).toMatchObject({ ok: true, notes: [] })
+      expect(Object.keys(result.ok ? result.theme.colors : {}).sort(), id).toEqual([...THEME_COLORS].sort())
+    }
+  })
+
+  it('cannot be replaced by another file', () => {
+    const other = parsed({ ...KELP, extends: 'kelp' })
+    expect(resolveTheme('carbonide-dark', () => other)).toEqual({ ok: true, theme: CARBONIDE_DARK })
   })
 
   it('names the CSS variables', () => {

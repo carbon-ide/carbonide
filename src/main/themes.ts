@@ -3,7 +3,7 @@ import { mkdirSync, realpathSync, watch as watchPath, type FSWatcher as PathWatc
 import { basename, join } from 'node:path'
 import { readContainedFile } from '../host/contained-file'
 import {
-  BUILT_IN_THEMES,
+  BUNDLED_THEME_FILES,
   baseTheme,
   defaultTheme,
   isBuiltInTheme,
@@ -73,7 +73,8 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
       problems.push(`The themes folder has more than ${MAX_THEME_FILES} files, so the last ones are not read.`)
     }
 
-    const nextFiles = new Map<string, ThemeFile>()
+    // The bundled themes are files too. They only come from the app instead of the folder.
+    const nextFiles = new Map<string, ThemeFile>(BUNDLED_THEME_FILES)
     const fileNames = new Map<string, string>()
     for (const fileName of names.slice(0, MAX_THEME_FILES)) {
       const id = fileName.slice(0, -'.json'.length)
@@ -141,7 +142,7 @@ export function createThemeReader(folder: string): () => { themes: Theme[]; prob
       }
     }
     resolved = nextResolved
-    return { themes: [...BUILT_IN_THEMES, ...resolved.values()], problems }
+    return { themes: [...resolved.values()], problems }
   }
 }
 
