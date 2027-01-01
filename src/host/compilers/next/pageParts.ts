@@ -637,7 +637,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     /** What the code of a component or of a function in it gets or changes itself, without a function of the project. */
     function visitDirect(call: CallNode, env: Env, run: Run): void {
       const direct = within ? null : outside.directOf(call, env)
-      if (!direct) {
+      // `setIds((ids) => ids.delete(id))` looks like a change in a transaction. Only `reachOf` knows who waits for it.
+      if (!direct || direct.isOfCallback) {
         return
       }
       const how = { at: placeOf(call), node: call, isGiven: false, isUsed: ts.isCallExpression(call) ? isResultUsed(call) : true }

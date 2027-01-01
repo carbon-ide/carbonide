@@ -29,6 +29,8 @@ type Direct = {
   route: RouteCall | null
   /** Set when the call is only given back, so whoever waits for the function waits for it. */
   isReturned: boolean
+  /** Set when it is given back and a method of what a callback gets, as `tx` in `db.transaction((tx) => tx.insert(…))`. */
+  isOfCallback?: boolean
 }
 
 /** What one function does itself, and which functions of the project it calls. */
@@ -157,7 +159,14 @@ export function createOutside(
       const isHanded = rootKind(callee, env) === 'other' && isGivenByCall(rootOf(callee))
       const isLocal = runs === 'effect' || (runs !== null && !isHanded)
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee) && !isLocal
-      return isMethod && isChange && isWaiting(wait) ? { reach: SENDS, route: null, isReturned: false } : null
+      if (!isMethod || !isChange || wait === 'no') {
+        return null
+      }
+      if (isWaiting(wait)) {
+        return { reach: SENDS, route: null, isReturned: false }
+      }
+      // Whoever waits for `(bike) => db.transaction((tx) => tx.insert(…))` waits for the change.
+      return isHanded ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
     }
     if (LOCAL.test(from)) {
       return null
