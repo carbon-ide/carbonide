@@ -25,7 +25,8 @@ export function watchProject(
 ): ProjectWatcher {
   const startedAt = Date.now()
   const removed = new Set<string>()
-  const pending = new Set<string>()
+  /** The changed files, with whether each one is new since the last report. */
+  const pending = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let settled = false
   let failed = false
@@ -33,21 +34,30 @@ export function watchProject(
 
   // The map leaves out the folders that git ignores, so a build that writes into one must not read the project again.
   // The rules are read each time, because a folder or a rule can be new.
-  const withoutIgnored = (paths: string[]): string[] => {
+  const withoutIgnored = (changes: ReadonlyMap<string, boolean>): string[] => {
+    const paths = [...changes.keys()]
     if (paths.every((path) => isBriefsWatchPath(root, path))) {
       return paths
     }
     const wasIgnored = isIgnored
     isIgnored = ignoredFolders(root)
-    // Git does not list a folder that is gone, so for that one the last answer counts.
-    const isLeftOut = (folder: string): boolean =>
-      isIgnored(folder) || (wasIgnored(folder) && !existsSync(join(root, folder)))
-    return paths.filter((path) => isBriefsWatchPath(root, path) || !foldersOf(root, path).some(isLeftOut))
+    const isLeftOut = (folder: string, isNew: boolean): boolean => {
+      if (wasIgnored(folder)) {
+        // Git does not list a folder that is gone, so for that one the last answer counts.
+        return isIgnored(folder) || !existsSync(join(root, folder))
+      }
+      // A folder that loses its last tracked file can become an ignored one. The map still has the files that were in it.
+      return isNew && isIgnored(folder)
+    }
+    return paths.filter((path) => {
+      const isNew = changes.get(path) ?? false
+      return isBriefsWatchPath(root, path) || !foldersOf(root, path).some((folder) => isLeftOut(folder, isNew))
+    })
   }
 
   const flush = (): void => {
     timer = null
-    const paths = withoutIgnored([...pending])
+    const paths = withoutIgnored(pending)
     pending.clear()
     if (paths.length > 0) {
       onChange(paths)
@@ -81,11 +91,11 @@ export function watchProject(
     })
   })
 
-  const enqueue = (filePath: string): void => {
+  const enqueue = (filePath: string, isNew = false): void => {
     if (isSkippedWatchPath(root, filePath)) {
       return
     }
-    pending.add(filePath)
+    pending.set(filePath, pending.get(filePath) ?? isNew)
     if (timer) {
       clearTimeout(timer)
     }
@@ -102,10 +112,10 @@ export function watchProject(
 
   watcher.on('add', (filePath, stats) => {
     if (!wasThere(filePath, stats)) {
-      enqueue(filePath)
+      enqueue(filePath, true)
     }
   })
-  watcher.on('change', enqueue)
+  watcher.on('change', (filePath) => enqueue(filePath))
   watcher.on('unlink', (filePath) => {
     removed.add(filePath)
     enqueue(filePath)

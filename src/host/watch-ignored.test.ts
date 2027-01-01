@@ -47,6 +47,18 @@ describe('changes in folders that git ignores', () => {
     expect(await report('unlink', '.built/a/index.js')).toEqual([])
   })
 
+  it('reports the removal of the last tracked file, which makes its folder an ignored one', async () => {
+    const { root, write, report } = setup()
+    write('.gitignore', '.built/\ngen/\n')
+    write('gen/client.ts')
+    write('gen/other.ts')
+    git(root, 'add', '-f', 'gen/client.ts')
+    expect(await report('add', 'gen/client.ts')).toEqual([['gen/client.ts']])
+    git(root, 'rm', '-q', '-f', 'gen/client.ts')
+    expect(await report('unlink', 'gen/client.ts')).toEqual([['gen/client.ts']])
+    expect(await report('change', 'gen/other.ts')).toEqual([])
+  })
+
   it('reports a folder again when its rule is gone', async () => {
     const { write, report } = setup()
     write('.gitignore', '')
