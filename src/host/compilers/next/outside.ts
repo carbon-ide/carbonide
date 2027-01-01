@@ -912,6 +912,28 @@ function isCollecting(callee: ts.Expression): boolean {
   return ts.isPropertyAccessExpression(callee) && /^(push|unshift|splice|add|set)$/.test(callee.name.text)
 }
 
+/** The variable that `push` and its like fill, as `requests` in `requests.push(removeRide(id))`. Null when it is no variable. */
+function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
+  const callee = ts.isCallExpression(taker) ? unwrap(taker.expression) : null
+  const list = callee && ts.isPropertyAccessExpression(callee) && isCollecting(callee) ? unwrap(callee.expression) : null
+  if (!list || !ts.isIdentifier(list)) {
+    return null
+  }
+  let scope: ts.Node = taker
+  while (!ts.isSourceFile(scope) && !declaresName(scope, list.text)) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some(({ name }) => namesIn(name).includes(list.text))) {
+      return null
+    }
+    scope = scope.parent
+  }
+  const statements = ts.isBlock(scope) ? scope.statements.filter(ts.isVariableStatement) : []
+  return (
+    statements
+      .flatMap(({ declarationList }) => [...declarationList.declarations])
+      .find(({ name }) => ts.isIdentifier(name) && name.text === list.text) ?? null
+  )
+}
+
 /** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
 function givesFunctions(list: ts.CallExpression): boolean {
   return list.arguments.some((argument) => {
@@ -1015,6 +1037,11 @@ export function waitOf(call: ts.Node): Wait {
     }
     const isThen = /^(then|catch|finally)$/.test(parent.name.text)
     return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
+  }
+  const filled = filledBy(ts.isSpreadElement(parent) ? parent.parent : parent)
+  if (filled) {
+    // `requests.push(...ids.map(getRide))` and `requests.push(getRide(id))`
+    return ts.isSpreadElement(parent) ? listWait(laterWait(filled, 'value')) : laterWait(filled, 'entry')
   }
   if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
     // The entries of `...ids.map(getRide)` are entries of the new list.
