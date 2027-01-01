@@ -623,7 +623,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         for (const fn of runBy(inner, env, run.when === 'event')) {
           // `tasksFor()[0]()` runs what `tasksFor` puts into the list that it gives back.
           const isRun = ofHanded === 'returned entry' && runsNamed(run.runsKept ?? false, outside.keysIn(value, fn))
-          if (handlers.has(fn.node) && !isRun) {
+          // With `for (const job of jobsFor()) job.onSelect()`, the code runs no other method.
+          const isPartly = ofHanded === 'returned entry' && typeof run.runsKept === 'object' && run.runsKept.length > 0
+          if ((handlers.has(fn.node) || isPartly) && !isRun) {
             continue
           }
           if (isKept && !isRun && !(isObject && waited.has(fn.node))) {

@@ -102,6 +102,8 @@ type Given = { isTask: boolean; isEntry: boolean; names: readonly string[] }
  */
 type Skips = 'lists' | 'all'
 
+/** The `method` of a search that only finds a package that gets the list, because it can call each method. */
+const ANY_METHOD = ''
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
 const SENDS: Reach = { ...NOTHING, sends: true }
@@ -222,7 +224,8 @@ export function createOutside(
       // `(api) => api.forEachNode((node) => node.setSelected(true))` stays inside of the app, like `api` itself.
       return giver && !staysInside(giver.expression, env) ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
     }
-    if (LOCAL.test(from)) {
+    if (LOCAL.test(from) || (from === 'project#' && /^(map|flatMap)$/.test(last))) {
+      // `menuOf(ids).map((action) => action.label(t))` is a list of the project, and no client as in `getDb().query(…)`.
       return null
     }
     if (from.startsWith('next/headers#')) {
@@ -988,8 +991,8 @@ export function createOutside(
       const runs = { first: list, uses: [list, ...named], inCallbacks, isEntry, isTask: given.some(({ isTask }) => isTask) }
       const found = waitOfRuns(runs, env)
       const starts = (method?: string): boolean => waitOfRuns({ ...runs, method, isStart: true }, env) !== 'no'
-      const keptRun = (): RunsKept =>
-        runs.isTask ? starts() : [...new Set(given.flatMap(({ names }) => names))].filter((method) => starts(method))
+      const namesRun = (): string[] => [...new Set(given.flatMap(({ names }) => names))].filter((method) => starts(method))
+      const keptRun = (): RunsKept => (runs.isTask ? starts() : namesRun())
       if (found === 'no') {
         // `pSettle(tasksFor(ids).map((task) => task()))` starts them, although nothing waits for what they give back.
         return { wait: waitOfResult(call, env), runsKept: keptRun() }
@@ -999,7 +1002,10 @@ export function createOutside(
       }
       if (isWaiting(found)) {
         if (waitOfRuns({ ...runs, skipsReturned: 'all' }, env) !== 'no') {
-          return { wait: 'all', runsKept: true }
+          // In `await runJobs(jobsFor(ids))`, a package can call each method. Else only the ones that the code calls run.
+          const names = namesRun()
+          const isOfPackage = isWaiting(waitOfRuns({ ...runs, method: ANY_METHOD }, env))
+          return { wait: 'all', runsKept: runs.isTask || isOfPackage || names.length === 0 || names }
         }
         // Whoever gets `loadersFor(ids).map((load) => load())` decides whether it waits for the requests in it. For
         // `pSettle(loadersFor(ids).map((load) => load()))`, waiting for the result is enough.
@@ -1152,7 +1158,7 @@ export function createOutside(
     }
     const isOfProject = calledBy(callee, env, false).length > 0
     // A package can also run a list of jobs, as in `await runJobs(jobs)`. Whether the code waits for it tells more.
-    const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || (!isOfProject && method === undefined), method, isStart }
+    const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || (!isOfProject && !method), method, isStart }
     return (
       runsGiven(taker, (argument) => lists.has(argument), isEntry, env, search) ||
       (isOfProject && method === undefined && canWaitForList(taker, lists, env))
@@ -1948,8 +1954,8 @@ export function createOutside(
   function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting, runsKept: RunsKept = false): Reach {
     const seen = new Set<Env>()
     const ranKept = new Map<Env, Set<RunsKept>>()
-    /** How the results were waited for so far. `all` finds everything that `waited` does. */
-    const waited = new Map<Env, Waiting>()
+    /** How the results were waited for so far, for each `runsKept`. `all` finds everything that `waited` does. */
+    const waited = new Map<Env, Map<string, Waiting>>()
     const depths = new Map<ts.Node, number>()
     const open: Own['calls'] = [{ fn, args, wait, runsKept }]
     let reach = NOTHING
@@ -1973,14 +1979,18 @@ export function createOutside(
         ranKept.set(env, ran.add(keptRun))
         open.push(...own.calls.filter(({ isKept, names }) => isKept && runsNamed(keptRun, names ?? [])))
       }
-      const before = waited.get(env)
+      const waits = waited.get(env) ?? new Map<string, Waiting>()
+      const before = waits.get(String(keptRun))
       if (isWaiting(next.wait) && before !== 'all' && before !== next.wait) {
         const { wait: outer } = next
-        waited.set(env, outer)
+        waited.set(env, waits.set(String(keptRun), outer))
+        // `await Promise.all(labelsOf(ids))` waits for `label` of each action and runs no other method.
+        const isRun = ({ isKept, names }: Own['calls'][number]): boolean =>
+          !isKept || typeof keptRun === 'boolean' || keptRun.length === 0 || runsNamed(keptRun, names ?? [])
         own.returned.filter((item) => waitFrom(item.wait, outer) !== 'no').forEach((item) => (reach = joinReach(reach, item.reach)))
         // Whoever waits for a function also waits for the calls that it gives back.
         own.calls
-          .filter((call) => !isWaiting(call.wait) && waitFrom(call.wait, outer) !== 'no')
+          .filter((call) => !isWaiting(call.wait) && waitFrom(call.wait, outer) !== 'no' && isRun(call))
           .forEach((call) => open.push({ ...call, wait: waitFrom(call.wait, outer) }))
       }
     }

@@ -1717,6 +1717,7 @@ describe('what a page does', () => {
     ['starts by their method', 'jobsFor().map((job) => job.run())', ['shows Rides', 'does removeRide']],
     ['starts by the name of a handler', 'jobsFor().map((job) => job.onSelect())', ['shows Rides', 'unclear getRide: only reads after an event']],
     ['only reads another method of', 'jobsFor().map((job) => job.label(ids))', ['shows Rides']],
+    ['starts by the name of a handler in a loop', '{ for (const job of jobsFor()) job.onSelect() }', ['shows Rides', 'unclear getRide: only reads after an event']],
     ['only makes', 'tasksFor()', ['shows Rides']],
     ['only counts', 'tasksFor().length', ['shows Rides']],
     ['starts with a package in', 'retriedFor().map((job) => job.run())', ['shows Rides', 'does removeRide']],
@@ -1811,6 +1812,14 @@ describe('what a page does', () => {
     ['starts with a helper after a click', '<button onClick={() => { runByHelper(params.ids); close() }}>Go</button>', ['does runByHelper']],
     ['starts by their name after a click', '<button onClick={() => { runNamed(params.ids); close() }}>Go</button>', ['does runNamed']],
     ['starts from a spread after a click', '<button onClick={() => { runSpread(params.ids); close() }}>Go</button>', ['does runSpread']],
+    ['waits for another method of', '{await Promise.all(asyncMenuOf(params.ids).map((action) => action.label(params.t)))}', []],
+    ['waits for another method of in a helper', '{await Promise.all(asyncLabelsOf(params.ids, params.t))}', []],
+    ['waits for another method of in a loop', '{await loopLabelsOf(params.ids, params.t)}', []],
+    ['waits for the changing method of', '{await Promise.all(asyncMenuOf(params.ids).map((action) => action.run()))}', ['reads asyncMenuOf']],
+    ['waits for another method of after a click', '<button onClick={async () => { for (const action of asyncMenuOf(params.ids)) await action.label(params.t) }}>Go</button>', []],
+    ['gives to a package that it waits for after a click', '<button onClick={async () => { await runJobs(asyncMenuOf(params.ids)) }}>Go</button>', ['does asyncMenuOf']],
+    ['reads and gives to a package that it waits for after a click', '<button onClick={async () => { const actions = asyncMenuOf(params.ids); await actions[0].label(params.t); await runJobs(actions) }}>Go</button>', ['does asyncMenuOf']],
+    ['gives to a package in a helper that it waits for after a click', '<button onClick={async () => { await runByPackage(params.ids) }}>Go</button>', ['does runByPackage']],
     ['starts in another order after a click', '<button onClick={() => { runSorted(params.ids); close() }}>Go</button>', ['does runSorted']],
     ['starts in batches of a package after a click', '<button onClick={() => { runBatches(params.ids); close() }}>Go</button>', ['does runBatches']],
     ['starts in batches itself after a click', '<button onClick={() => { chunk(menuOf(params.ids), 5).map((batch) => batch.map((action) => action.run())); close() }}>Go</button>', ['does menuOf']],
@@ -1821,6 +1830,7 @@ describe('what a page does', () => {
     const files = {
       'lib/menu-of.ts': [
         "import { chunk, sortBy } from 'lodash'",
+        "import { runJobs } from 'run-jobs'",
         "import pSettle from 'p-settle'",
         "import { removeRide } from './rides'",
         "export function menuOf(ids) { const actions = []; for (const id of ids) actions.push({ name: id, label: (t) => t('remove'), run: async () => { await removeRide(id) } }); return actions }",
@@ -1831,6 +1841,10 @@ describe('what a page does', () => {
         "export const sortedMenuOf = (ids) => sortBy(menuOf(ids), 'name')",
         'export const labelsOf = (ids, t) => menuOf(ids).map((action) => action.label(t))',
         'export const runAll = (ids) => menuOf(ids).map((action) => action.run())',
+        "export function asyncMenuOf(ids) { const actions = []; for (const id of ids) actions.push({ label: async (t) => t('remove'), run: async () => { await removeRide(id) } }); return actions }",
+        'export const asyncLabelsOf = (ids, t) => asyncMenuOf(ids).map((action) => action.label(t))',
+        'export async function loopLabelsOf(ids, t) { const labels = []; for (const action of asyncMenuOf(ids)) labels.push(await action.label(t)); return labels }',
+        'export const runByPackage = (ids) => runJobs(asyncMenuOf(ids))',
         "export const runSorted = (ids) => sortBy(menuOf(ids), 'name').map((action) => action.run())",
         'export const runBatches = (ids) => chunk(menuOf(ids), 5).map((batch) => batch.map((action) => action.run()))',
         'export const labelBatches = (ids, t) => chunk(menuOf(ids), 5).map((batch) => batch.map((action) => action.label(t)))',
@@ -1841,7 +1855,7 @@ describe('what a page does', () => {
         'export const settleAll = (ids) => pSettle(menuOf(ids).map((action) => action.run()))'
       ]
     }
-    const top = ["import { chunk, sortBy } from 'lodash'", "import { labelBatches, labelsOf, menuOf, runAll, runBatches, runByHelper, runNamed, runRenamed, runSorted, runSpread, settleAll, sortedMenuOf } from '@/lib/menu-of'"]
+    const top = ["import { chunk, sortBy } from 'lodash'", "import { runJobs } from 'run-jobs'", "import { asyncLabelsOf, asyncMenuOf, loopLabelsOf, runByPackage } from '@/lib/menu-of'", "import { labelBatches, labelsOf, menuOf, runAll, runBatches, runByHelper, runNamed, runRenamed, runSorted, runSpread, settleAll, sortedMenuOf } from '@/lib/menu-of'"]
     expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
