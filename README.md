@@ -78,7 +78,8 @@ npm run launch -- --windows
 ## Features
 
 - **Human context.** Each part of your code can have a one-line brief that says what it is for. Briefs are saved in your project, so agents can read them too, and Carbonide never overwrites a line that you wrote.
-- **Feature relationships.** Each file is a card on the map, and lines show which files use each other. The map updates when you save, and you see what a change touches before you accept it.
+- **Pages flow.** See the pages of your app and how you get from one to the next: what you click, what needs sign-in, and which pages no link was found to. The sample project shows it.
+- **Feature relationships.** In the Files view, each file is a card on the map, and lines show which files use each other. The map updates when you save, and you see what a change touches before you accept it.
 - **Multi-provider adapters.** Use Claude, Codex and Cursor in the same app.
 - **You have the last word.** Agents work in their own copy of the project. Your files change only when you choose **Accept**.
 - **Several threads at once.** Give each task its own thread, fork a conversation, or go back to an earlier message.

@@ -14,6 +14,10 @@ describe('the space around the whole map', () => {
     // The corner of the map is empty here, so the overview covers nothing.
     expect(fitPadding([card(0, 0), card(736, 0), card(0, 536)], SIZE, 1)).toEqual(EVEN)
     expect(fitPadding([], SIZE, 1)).toEqual(EVEN)
+    // An overview at the left only needs room when a card is there.
+    const left = (x: number) => fitPadding([card(400, 0), card(x, 536)], SIZE, 1, { width: 146, height: 134 }, 'left')
+    expect(left(400)).toEqual(EVEN)
+    expect(left(-200)).not.toEqual(EVEN)
     expect(fitPadding([card(0, 0)], { width: 0, height: 0 }, 1)).toEqual(EVEN)
   })
 

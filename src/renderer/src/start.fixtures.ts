@@ -13,7 +13,7 @@ export function stubStartApi() {
     clone: vi.fn<StartApi['clone']>(async (_address, root) => ({ ok: true, root })),
     cancelClone: vi.fn<StartApi['cancelClone']>(async () => undefined),
     onCloneProgress: vi.fn<StartApi['onCloneProgress']>(() => () => undefined),
-    sample: vi.fn<StartApi['sample']>(async () => ({ ok: true, root: '/home/me/projects/mini-next' })),
+    sample: vi.fn<StartApi['sample']>(async () => ({ ok: true, root: '/home/me/projects/bike-depot' })),
     openDropped: vi.fn<StartApi['openDropped']>(async () => ({ ok: true, root: '/tmp/dropped' }))
   }
 }

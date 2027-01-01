@@ -13,15 +13,23 @@ type Part = { x: number; y: number; width: number; height: number }
 /** The overview in the bottom right corner. Its margin is in styles.css too. */
 export const OVERVIEW: Size = { width: 146, height: 92 }
 const OVERVIEW_MARGIN = 11
-const OVERVIEW_ROOM: Size = { width: OVERVIEW.width + 2 * OVERVIEW_MARGIN, height: OVERVIEW.height + 2 * OVERVIEW_MARGIN }
+/** The overview of the pages, in the bottom left corner. */
+export const FLOW_OVERVIEW: Size = { width: 146, height: 134 }
 
 type FitPadding = { top: number; right: number; bottom: number; left: number }
 
 /**
  * The space to leave around the whole map: the same at all sides, unless a card would then be under the overview. The
- * bottom or the right side gets room for it in that case, whichever keeps the cards larger.
+ * bottom or the side of the overview gets room for it in that case, whichever keeps the cards larger.
  */
-export function fitPadding(cards: Part[], size: Size, maxZoom: number): FitPadding {
+export function fitPadding(
+  cards: Part[],
+  size: Size,
+  maxZoom: number,
+  overview: Size = OVERVIEW,
+  side: 'left' | 'right' = 'right'
+): FitPadding {
+  const room = { width: overview.width + 2 * OVERVIEW_MARGIN, height: overview.height + 2 * OVERVIEW_MARGIN }
   const even = { top: FIT_SPACE, right: FIT_SPACE, bottom: FIT_SPACE, left: FIT_SPACE }
   if (cards.length === 0 || size.width === 0 || size.height === 0) {
     return even
@@ -39,14 +47,16 @@ export function fitPadding(cards: Part[], size: Size, maxZoom: number): FitPaddi
   const view = viewWith(even)
   const isCovered = cards.some(
     (card) =>
-      (card.x + card.width) * view.zoom + view.x > size.width - OVERVIEW_ROOM.width &&
-      (card.y + card.height) * view.zoom + view.y > size.height - OVERVIEW_ROOM.height
+      (side === 'right'
+        ? (card.x + card.width) * view.zoom + view.x > size.width - room.width
+        : card.x * view.zoom + view.x < room.width) &&
+      (card.y + card.height) * view.zoom + view.y > size.height - room.height
   )
   if (!isCovered) {
     return even
   }
-  const below = { ...even, bottom: OVERVIEW_ROOM.height }
-  const beside = { ...even, right: OVERVIEW_ROOM.width }
+  const below = { ...even, bottom: room.height }
+  const beside = { ...even, [side]: room.width }
   return viewWith(beside).zoom > viewWith(below).zoom ? beside : below
 }
 
