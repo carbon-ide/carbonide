@@ -24,6 +24,9 @@ function Panel({ root = '/tmp/shop', lost = false, asked = false }: PanelProps):
       <button type="button" onClick={() => terminals.start()}>
         New terminal
       </button>
+      <button type="button" onClick={terminals.show}>
+        Show terminal
+      </button>
       <TerminalPanel terminals={terminals} visible onAddToChat={onAddToChat} />
     </>
   )
@@ -207,6 +210,49 @@ describe('terminal panel', () => {
     closed({ closed: true, left: [] })
     await waitFor(() => expect(names()).toEqual(['shell']))
     expect(field('shell')).toHaveFocus()
+  })
+
+  it.each([
+    ['New terminal', 'types', 'hello'],
+    ['New terminal', 'clicks', ''],
+    ['Show terminal', 'types', 'hello']
+  ])('leaves the keyboard after a slow "%s" where the person %s', async (name, _what, text) => {
+    let answer: (start: { ok: true; id: string }) => void = () => undefined
+    stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    await user.click(screen.getByRole('button', { name }))
+    const message = screen.getByRole('textbox', { name: 'Message' })
+    await user.click(message)
+    if (text) {
+      await user.keyboard(text)
+    }
+    answer({ ok: true, id: 'late' })
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(message).toHaveFocus()
+    expect(message).toHaveValue(text)
+  })
+
+  it('takes the keyboard after a slow start that the person asked for again', async () => {
+    let answer: (start: { ok: true; id: string }) => void = () => undefined
+    stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    await add()
+    await user.type(screen.getByRole('textbox', { name: 'Message' }), 'hello')
+    await user.click(screen.getByRole('button', { name: 'Show terminal' }))
+    answer({ ok: true, id: 'late' })
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+    expect(stub.api.open).toHaveBeenCalledOnce()
   })
 
   it('gives the keyboard to the next terminal in the same moment that the closed one goes', async () => {

@@ -104,6 +104,8 @@ export function useTerminals(
   const latest = useRef({ home, theme, screenReader })
   latest.current = { home, theme, screenReader }
   const isStarting = useRef(false)
+  /** The person went on in another field since they last asked for a new terminal. */
+  const wentElsewhere = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -216,12 +218,29 @@ export function useTerminals(
 
   const start = useCallback(
     (replaces?: TerminalEntry): void => {
+      // Asking again during a start also asks for the keyboard again.
+      wentElsewhere.current = false
       if (!api || root === null || isStarting.current) {
         return
       }
       isStarting.current = true
       setStarting(true)
       setProblem(null)
+      // The start can wait for a full read, and the person can be typing somewhere else by then.
+      const onKey = ({ target, repeat }: KeyboardEvent): void => {
+        // A key that is still held down can be the one that asked for the terminal.
+        if (!repeat && target instanceof Element && !mayTakeKeyboard(target)) {
+          wentElsewhere.current = true
+        }
+      }
+      const onPress = ({ target }: MouseEvent): void => {
+        const field = target instanceof Element ? target.closest('input, textarea, [contenteditable]') : null
+        if (field && !mayTakeKeyboard(field)) {
+          wentElsewhere.current = true
+        }
+      }
+      window.addEventListener('keydown', onKey, true)
+      window.addEventListener('mousedown', onPress, true)
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
           if (started.ok) {
@@ -262,7 +281,9 @@ export function useTerminals(
           change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
         }
         setActiveId(id)
-        askFocus()
+        if (!wentElsewhere.current || mayTakeKeyboard(document.activeElement)) {
+          askFocus()
+        }
         early.current.filter((event) => event.id === id).forEach(take)
       }
       api.terminal
@@ -273,6 +294,8 @@ export function useTerminals(
         }))
         .then(add)
         .finally(() => {
+          window.removeEventListener('keydown', onKey, true)
+          window.removeEventListener('mousedown', onPress, true)
           isStarting.current = false
           early.current = []
           setStarting(false)
@@ -348,9 +371,11 @@ export function useTerminals(
       found,
       focusAsked,
       show: () => {
-        askFocus()
         if (current.current.length === 0) {
+          // It asks for the keyboard itself once the terminal is there.
           start()
+        } else {
+          askFocus()
         }
       }
     }),
