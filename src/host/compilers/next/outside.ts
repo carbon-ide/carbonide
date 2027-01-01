@@ -415,6 +415,17 @@ export function createOutside(
         )
       )
     }
+    /** `[]` in `dates?.map(formatDate) ?? []` holds no function, so it does not count. */
+    const areMade = (items: readonly ts.Expression[], inner: Env): boolean => {
+      const holding = items.filter((item) => functionsIn(reader.evaluate(item, inner)).length > 0)
+      return holding.length > 0 && holding.every((item) => isMade(item, inner, steps + 1))
+    }
+    if (ts.isConditionalExpression(node)) {
+      return areMade([node.whenTrue, node.whenFalse], env)
+    }
+    if (ts.isBinaryExpression(node) && isChoice(node)) {
+      return areMade([node.left, node.right], env)
+    }
     if (!ts.isCallExpression(node)) {
       return false
     }
@@ -432,11 +443,7 @@ export function createOutside(
     const args = isMemo ? [] : reader.argumentsOf(node, env)
     return (
       makers.length > 0 &&
-      makers.every((fn) => {
-        const results = fn.node.body ? resultsIn(fn.node.body) : []
-        const inner = reader.callOf(fn, args)
-        return results.length > 0 && results.every((result) => isMade(result, inner, steps + 1))
-      })
+      makers.every((fn) => areMade(fn.node.body ? resultsIn(fn.node.body) : [], reader.callOf(fn, args)))
     )
   }
 

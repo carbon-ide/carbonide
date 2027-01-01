@@ -194,6 +194,8 @@ describe('what a page reads', () => {
     ['groupBy in a function', ['const days = byDay(params.dates)'], []],
     ['a list in a constant', ['const days = params.dates.map(formatDate)', "const rides = await supabase.from('rides').select().in('day', days)"], []],
     ['a list that a function gives', ["const rides = await supabase.from('rides').select().in('day', labels(params.dates))"], []],
+    ['a list that a function gives or an empty one', ["const rides = await supabase.from('rides').select().in('day', labelsOrNone(params.dates))"], []],
+    ['a list or the function itself', ['const rides = await retry(params.isAll ? params.ids.map(formatDate) : getRides)'], ['reads formatDate', 'reads getRides']],
     ['a list that is spread', ["const rides = await supabase.from('rides').select().in('day', [params.today, ...params.dates.map(formatDate)])"], []],
     ['a list that is spread next to a function', ['const rides = await retry([getRides, ...params.dates.map(formatDate)])'], ['reads getRides', 'reads formatDate']],
     ['a list in a constant of a function', ['const rides = await ridesOn(params.dates)'], ['reads ridesOn']],
@@ -210,11 +212,12 @@ describe('what a page reads', () => {
         "import { supabase } from './supabase'",
         'export const byDay = (dates) => groupBy(dates, formatDate)',
         'export const labels = (dates) => dates.map(formatDate)',
+        'export function labelsOrNone(dates) { if (!dates) return []; return dates.map(formatDate) }',
         "export async function ridesOn(dates) { const days = dates.map(formatDate); return supabase.from('rides').select().in('day', days) }",
         'export function logDays(dates) { const days = dates.map(formatDate); console.log(days) }'
       ]
     }
-    const top = [...RIDES_TOP, "import { supabase } from '@/lib/supabase'", "import { byDay, labels, logDays, ridesOn } from '@/lib/days'","import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
+    const top = [...RIDES_TOP, "import { supabase } from '@/lib/supabase'", "import { byDay, labels, labelsOrNone, logDays, ridesOn } from '@/lib/days'","import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
@@ -508,6 +511,19 @@ describe('what a page does', () => {
     }
     const body = [`return <button onClick={() => { ${name}(params.url); close() }}>Copy</button>`]
     expect(read(body, files, [`import { ${name} } from '@/lib/copy'`]).parts).toEqual([])
+  })
+
+  it.each([
+    ['??', 'params.dates?.map(formatDate) ?? []'],
+    ['a condition', 'params.dates ? params.dates.map(formatDate) : []'],
+    ['&&', 'params.dates && params.dates.map(formatDate)'],
+    ['an early return', '{ if (!params.dates) return []; return params.dates.map(formatDate) }']
+  ])('has no formatter of a list that useMemo keeps and that can be empty: %s', (_, list) => {
+    const body = [
+      `const days = useMemo(() => ${list}, [params.dates])`,
+      "return <button onClick={async () => { await navigator.clipboard.writeText(days.join(', ')) }}>Copy</button>"
+    ]
+    expect(read(body, RIDES, RIDES_TOP).parts).toEqual([])
   })
 
   it('has a function that is both read and run from an event only once', () => {
