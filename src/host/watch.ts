@@ -40,7 +40,7 @@ export function watchProject(
   let timer: ReturnType<typeof setTimeout> | null = null
   let settled = false
   let failed = false
-  let isIgnored = ignoredFolders(root)
+  let ignored = ignoredFolders(root)
 
   // The map leaves out the folders that git ignores, so a build that writes into one must not read the project again.
   // The rules are read each time, because a folder or a rule can be new.
@@ -49,16 +49,17 @@ export function watchProject(
     if (paths.every((path) => isBriefsWatchPath(root, path))) {
       return paths
     }
-    const wasIgnored = isIgnored
-    isIgnored = ignoredFolders(root)
-    const isLeftOut = (folder: string, isNew: boolean): boolean => {
-      if (wasIgnored(folder)) {
-        // Git does not list a folder that is gone, so for that one the last answer counts.
-        return isIgnored(folder) || !existsSync(join(root, folder))
+    const wasIgnored = ignored
+    ignored = ignoredFolders(root)
+    for (const folder of wasIgnored) {
+      // Git does not list a folder that is gone, but its files can still be reported, also in a later group.
+      if (!existsSync(join(root, folder))) {
+        ignored.add(folder)
       }
-      // A folder that loses its last tracked file can become an ignored one. The map still has the files that were in it.
-      return isNew && isIgnored(folder)
     }
+    // A folder that loses its last tracked file can become an ignored one. The map still has the files that were in it.
+    const isLeftOut = (folder: string, isNew: boolean): boolean =>
+      ignored.has(folder) && (isNew || wasIgnored.has(folder))
     return paths.filter((path) => {
       const isNew = changes.get(path) ?? false
       return isBriefsWatchPath(root, path) || !foldersOf(root, path).some((folder) => isLeftOut(folder, isNew))

@@ -100,6 +100,8 @@ const PALETTE_COMMAND = 'palette'
 const CHAT_BUSY =
   'The request for briefs was not sent, because this chat is busy. Ask again when its agent is done and no messages wait.'
 
+const MAP_LATE = 'The map did not arrive in time. Carbonide tries again.'
+
 const MAP_TAB = 'map'
 const SETTINGS_TAB = 'settings'
 const THEME_TAB = 'theme:'
@@ -366,16 +368,20 @@ export function ProductWindow(): ReactElement {
     setAgentRuns(runs)
   }, [])
 
+  /** Another tab can cover the map, which is loaded behind it. */
+  const mapOnScreen = mapShown && tab === MAP_TAB
+
   useEffect(() => {
-    if (!api || !graph) {
+    // The map can arrive before the window knows which project is open, and waits for that.
+    if (!api || !graph || !mapOnScreen) {
       return undefined
     }
     // The browser paints after the first frame, so the second one comes when the map is on the screen.
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => api.graph.drawn())
+      frame = requestAnimationFrame(() => api.graph.drawn(graph.root))
     })
     return () => cancelAnimationFrame(frame)
-  }, [api, graph])
+  }, [api, graph, mapOnScreen])
 
   /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(
@@ -393,7 +399,7 @@ export function ProductWindow(): ReactElement {
         const nextGraph =
           known ??
           (await api.graph.get().catch(() => {
-            throw new Error('The map did not arrive in time. Carbonide tries again.')
+            throw new Error(MAP_LATE)
           }))
         const nextRoot = nextGraph?.root ?? openRoot
         let nextLayout: LayoutLoad = EMPTY_LAYOUT
@@ -493,6 +499,8 @@ export function ProductWindow(): ReactElement {
     const isNewest = version !== undefined && isSameGraph(current, version)
     if (isNewest && layoutRootRef.current === snapshot.root && (layoutReadyRef.current || !current)) {
       setGraphLoading(false)
+      // Nothing is tried again, because the window has the newest map. Other errors still count.
+      setGraphError((error) => (error === MAP_LATE ? null : error))
       return
     }
     // The map can be the newest one while its saved positions could not be read yet.

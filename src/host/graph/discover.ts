@@ -23,7 +23,7 @@ export function inventory(root: string): Inventory {
 function walk(
   root: string,
   dir: string,
-  isIgnored: (path: string) => boolean,
+  ignored: ReadonlySet<string>,
   files: string[],
   unreadable: string[]
 ): void {
@@ -41,10 +41,10 @@ function walk(
   for (const entry of entries) {
     const full = join(dir, entry.name)
     if (entry.isDirectory()) {
-      if (shouldSkipDirectory(entry.name, dir === root) || isIgnored(relativeInventoryPath(root, full))) {
+      if (shouldSkipDirectory(entry.name, dir === root) || ignored.has(relativeInventoryPath(root, full))) {
         continue
       }
-      walk(root, full, isIgnored, files, unreadable)
+      walk(root, full, ignored, files, unreadable)
       continue
     }
     if (!entry.isFile()) {

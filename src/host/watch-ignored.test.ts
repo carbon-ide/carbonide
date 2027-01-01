@@ -63,6 +63,17 @@ describe('changes in folders that git ignores', () => {
     expect(await report('unlink', '.built/a/index.js')).toEqual([])
   })
 
+  it('leaves out a removed folder whose files are reported after another change', async () => {
+    const { root, write, report } = setup()
+    rmSync(join(root, '.built'), { recursive: true })
+    expect(await report('change', 'app/page.tsx')).toEqual([['app/page.tsx']])
+    expect(await report('unlink', '.built/a/index.js')).toEqual([])
+    write('.gitignore', '')
+    write('.built/a/index.js')
+    expect(await report('change', '.gitignore')).toEqual([['.gitignore']])
+    expect(await report('change', '.built/a/index.js')).toEqual([['.built/a/index.js']])
+  })
+
   it('reports the removal of the last tracked file, which makes its folder an ignored one', async () => {
     const { root, write, report } = setup()
     write('.gitignore', '.built/\ngen/\n')
