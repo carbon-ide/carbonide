@@ -65,15 +65,16 @@ type Runs = 'effect' | 'then' | 'returned then' | 'unused then' | null
 type Input = { env: Env; names: ReadonlySet<string> }
 
 /**
- * A search for code that runs the entries of a list. `seen` ends functions that call themselves. Without `isTask`, the entries
- * are objects, which a package can also only copy.
+ * A search for code that runs the entries of a list. `seen` has the names that are already followed in the function that is
+ * searched, and `known` what was found in each function that gets entries, so one that calls itself ends. Without `isTask`, the
+ * entries are objects, which a package can also only copy.
  */
-type Search = { seen: Set<string | ts.Node>; isTask: boolean; skipsReturned?: Skips }
+type Search = { seen: Set<ts.Node>; known: Map<string, boolean>; isTask: boolean; skipsReturned?: Skips }
 
 /**
  * When entries do not count because the caller decides. With `lists`, that is when the function only gives back a list of what
  * they give, as in `return tasks.map((task) => task())`. With `all`, a package can also get that list first, as in
- * `return pSettle(tasks.map((task) => task()))`.
+ * `return pSettle(tasks.map((task) => task()))`, or the function gives back what one entry gives, as in `return tasks[0]()`.
  */
 type Skips = 'lists' | 'all'
 
@@ -768,7 +769,7 @@ export function createOutside(
     }: { first?: ts.Node; uses: readonly ts.Node[]; inCallbacks: readonly ts.Node[]; isTask: boolean; skipsReturned?: Skips },
     env: Env
   ): Wait {
-    if (uses.some((use) => runsEntry(use, env, { seen: new Set(), isTask, skipsReturned }))) {
+    if (uses.some((use) => runsEntry(use, env, { seen: new Set(), known: new Map(), isTask, skipsReturned }))) {
       return 'waited'
     }
     let found: Wait = 'no'
@@ -780,7 +781,7 @@ export function createOutside(
       const outer = outermostCall(taker)
       const named = passedOn(outer).parent
       const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
-      if (results.some((result) => runsEntry(result, env, { seen: new Set(), isTask, skipsReturned }))) {
+      if (results.some((result) => runsEntry(result, env, { seen: new Set(), known: new Map(), isTask, skipsReturned }))) {
         // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`, also with a `chunk` of the
         // project, which only cuts the list.
         found = strongest(found, 'waited')
@@ -806,7 +807,7 @@ export function createOutside(
     }
     const isOfProject = calledBy(callee, env, false).length > 0
     // A package can also run a list of jobs, as in `await runJobs(jobs)`. Whether the code waits for it tells more.
-    const search = { seen: new Set<string | ts.Node>(), isTask: isTask || !isOfProject }
+    const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || !isOfProject }
     return runsGiven(taker, (argument) => lists.has(argument), false, env, search) || (isOfProject && canWaitForList(taker, lists, env))
   }
 
@@ -871,7 +872,7 @@ export function createOutside(
     })
     const canRun = !['global', null].includes(rootKind(callback, env)) && !isCallback(callback, env)
     return given.length > 0
-      ? runsInside(given, true, search)
+      ? runsForCall(given, true, search, () => isOnlyListed(call, false, env, search.skipsReturned, new Set()))
       : canRun && search.isTask && /^(map|flatMap|forEach)$/.test(parent.name.text)
   }
 
@@ -950,7 +951,22 @@ export function createOutside(
     }
     // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
     const list = passedOn(owner).parent
-    if (!ts.isCallExpression(list) || !isListCall(list.expression) || !isResultUsed(list)) {
+    if (!ts.isCallExpression(list) || !isListCall(list.expression)) {
+      // `return column.cell(ride)`: whoever waits for the function waits for the entry.
+      return owner === env.node && skipsReturned === 'all'
+    }
+    return isOnlyListed(list, isInList, env, skipsReturned, asked)
+  }
+
+  /** The same for what the callback of a list gives back. With `isInList`, that is a list with the result in it. */
+  function isOnlyListed(
+    list: ts.CallExpression,
+    isInList: boolean,
+    env: Env,
+    skipsReturned: Skips | undefined,
+    asked: Set<ts.Node>
+  ): boolean {
+    if (!isListCall(list.expression) || !isResultUsed(list)) {
       return false
     }
     const name = namesOf(list.expression).at(-1) ?? ''
@@ -1045,11 +1061,8 @@ export function createOutside(
     }
     const called = calledBy(callee, env, false)
     if (called.length > 0) {
-      return runsInside(
-        called.map((fn) => ({ fn, names: namesGiven(fn, call, isMeant) })),
-        isItem,
-        search
-      )
+      const given = called.map((fn) => ({ fn, names: namesGiven(fn, call, isMeant) }))
+      return runsForCall(given, isItem, search, () => isOnlyValue(call, env, search.skipsReturned))
     }
     const name = namesOf(callee).at(-1) ?? ''
     if (isItem && ONLY_ASKS.test(name)) {
@@ -1064,6 +1077,22 @@ export function createOutside(
     return search.isTask && (isItem ? !/^(on[A-Z]|mutate)/.test(name) : !isCallback(callee, env))
   }
 
+  /**
+   * `runsInside` for a call. What a function only gives back belongs to the call, as in `await settle(batch)`: with `isValue`,
+   * the code there only works with it, so it only counts when the function runs something else too.
+   */
+  function runsForCall(
+    fns: ReadonlyArray<{ fn: FunctionValue; names: ReadonlySet<string> }>,
+    isItem: boolean,
+    search: Search,
+    isValue: () => boolean
+  ): boolean {
+    return (
+      runsInside(fns, isItem, { ...search, skipsReturned: undefined }) &&
+      (!isValue() || runsInside(fns, isItem, { ...search, skipsReturned: 'all' }))
+    )
+  }
+
   /** Whether one of the functions of the project runs what its parameters with the given names get. */
   function runsInside(
     fns: ReadonlyArray<{ fn: FunctionValue; names: ReadonlySet<string> }>,
@@ -1072,12 +1101,18 @@ export function createOutside(
   ): boolean {
     return fns.some(({ fn, names }) => {
       const { body } = fn.node
-      const key = `${reader.idOf(fn.node)} ${[...names].join()} ${isItem}`
-      if (!body || names.size === 0 || search.seen.has(key) || search.seen.size > MAX_REACHED || isServerAction(fn)) {
+      const key = `${reader.idOf(fn.node)} ${[...names].join()} ${isItem} ${search.skipsReturned}`
+      const known = search.known.get(key)
+      if (known !== undefined) {
+        return known
+      }
+      if (!body || names.size === 0 || search.known.size > MAX_REACHED || isServerAction(fn)) {
         return false
       }
-      search.seen.add(key)
-      return runsNames(body, [...names], isItem, reader.callOf(fn, null), search)
+      search.known.set(key, false)
+      const isRun = runsNames(body, [...names], isItem, reader.callOf(fn, null), { ...search, seen: new Set() })
+      search.known.set(key, isRun)
+      return isRun
     })
   }
 

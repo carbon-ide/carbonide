@@ -1358,6 +1358,14 @@ describe('what a page does', () => {
     ['requests of a named function that a handler calls too', '', '{loadersFor(params.ids).map(async (load) => { const run = () => load(); return <b title={await run()} onClick={() => run()} /> })}', ['reads loadersFor']],
     ['buttons with a declared handler','', '{actionsOf(params.ids).map((action) => { function run() { action() } return <button onClick={run}>Go</button> })}', []],
     ['buttons with a handler that a call makes', '', '{actionsOf(params.ids).map((action) => <button onClick={debounce(action, 300)}>Go</button>)}', []],
+    ['requests in batches for a function of the project', 'const rides = []; for (const batch of chunk(loadersFor(params.ids), 5)) rides.push(...(await settle(batch)))', '{rides.length}', ['reads loadersFor', 'reads settle']],
+    ['requests in batches that a function of the project collects', 'const rides = []; for (const batch of chunk(loadersFor(params.ids), 5)) rides.push(...(await Promise.all(startBatch(batch))))', '{rides.length}', ['reads loadersFor']],
+    ['cells of a group that a function gives back', 'const rows = []; for (const group of chunk(columnsOf(params.fields), 2)) rows.push(cellsIn(group, params.ride))', '{rows.length}', []],
+    ['a cell that a function gives back after find', '', "{cellOf(params.ride, params.fields, 'day')}", []],
+    ['a request that a function gives back after find', 'const ride = await firstRide(params.ids)', '{ride.name}', ['reads firstRide']],
+    ['a request that a function runs for one entry', 'const rides = []; for (const load of loadersFor(params.ids)) rides.push(await startOne(load))', '{rides.length}', ['reads loadersFor']],
+    ['cells of a function by its name','const cells = columnsOf(params.fields).map(firstCell)', '{cells.length}', []],
+    ['requests of a function by its name', 'const rides = await Promise.all(loadersFor(params.ids).map(startOne))', '{rides.length}', ['reads loadersFor']],
     ['requests in an attribute', '', '{await Promise.all(loadersFor(params.ids).map(async (load) => <b title={await load()} />))}', ['reads loadersFor']],
     ['requests of a named function in an attribute', '', '{loadersFor(params.ids).map(async (load) => { const run = () => load(); return <b title={await run()} /> })}', ['reads loadersFor']],
     ['buttons of another function', 'const renderAction = (action) => <button onClick={() => action()}>Go</button>', '{actionsOf(params.ids).map(renderAction)}', []]
@@ -1377,11 +1385,19 @@ describe('what a page does', () => {
         'export const compactCellsOf = (ride, fields) => compact(columnsOf(fields).map((column) => column.cell(ride)))',
         'export function pushedCompactCellsOf(ride, fields) { const cells = []; for (const column of columnsOf(fields)) cells.push(column.cell(ride)); return compact(cells) }',
         'export const settleAll = (ids) => pSettle(loadersFor(ids).map((load) => load()))',
+        'export const settle = (batch) => pSettle(batch.map((load) => load()))',
+        'export function startBatch(batch) { const loads = []; for (const load of batch) loads.push(load()); return loads }',
+        'export function cellOf(ride, fields, id) { const column = columnsOf(fields).find((item) => item.id === id); return column.cell(ride) }',
+        'export const firstRide = (ids) => loadersFor(ids).find(Boolean)()',
+        'export const startOne =(load) => load()',
+        'export const cellsIn = (group, ride) => group.map((column) => column.cell(ride))',
+        'export const firstCell = (column) => column.cell({})',
         'export function pushedLoadsOf(ids) { const loads = []; for (const load of loadersFor(ids)) loads.push(load()); return loads }',
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import { compact, debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, compactCellsOf, filtersOf, loadersFor, pushedCellsOf, pushedCompactCellsOf, pushedLoadsOf, settleAll, startAll } from '@/lib/collected'"]
+    const names = files['lib/collected.ts'].flatMap((line) => /^export (?:const|function) (\w+)/.exec(line)?.[1] ?? [])
+    const top = ["import { chunk, compact, debounce } from 'lodash'", "import pSettle from 'p-settle'", `import { ${names.join(', ')} } from '@/lib/collected'`]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
