@@ -450,13 +450,19 @@ function waitOfEntries(name: string, wait: Wait): Wait {
   }
 }
 
-/** Whether the code waits for the value of a constant later on. */
-const waitedLater = new WeakMap<ts.VariableDeclaration, Waiting>()
+/** What the code does with the value of a variable later on. */
+const waitedLater = new WeakMap<ts.VariableDeclaration, Wait>()
+/** From the weakest to the strongest. */
+const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned', 'waited', 'all']
 
-/** How a function waits for a constant that it made before, as in `const bikes = getBikes()` and then `await bikes`. */
-function laterWait(declaration: ts.VariableDeclaration): Waiting {
+/**
+ * What a function does with a variable that it made before, as in `const bikes = getBikes()` and then `await bikes`. Of
+ * several uses, the strongest counts. With `let`, a later `await query` waits for the first value or for one that was made
+ * from it, as in `query = query.eq('brand', brand)`.
+ */
+function laterWait(declaration: ts.VariableDeclaration): Wait {
   const { name, parent: list } = declaration
-  if (!ts.isIdentifier(name) || !(list.flags & ts.NodeFlags.Const) || !ts.isVariableStatement(list.parent)) {
+  if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent)) {
     return 'no'
   }
   const scope = list.parent.parent
@@ -470,7 +476,7 @@ function laterWait(declaration: ts.VariableDeclaration): Waiting {
     for (let node = open.pop(); node && found !== 'all'; node = open.pop()) {
       if (ts.isIdentifier(node)) {
         const wait = node.text === name.text && node !== name ? waitOf(node, true) : 'no'
-        found = isWaiting(wait) ? wait : found
+        found = WAITS.indexOf(wait) > WAITS.indexOf(found) ? wait : found
       } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
         ts.forEachChild(node, (child) => {
           open.push(child)
@@ -484,7 +490,7 @@ function laterWait(declaration: ts.VariableDeclaration): Waiting {
 
 /**
  * What code does with the result of a call: it waits for it, also for its entries, it gives it back, or nothing of these.
- * With `isName`, it is the name of a constant, and only an `await` or a call that waits for it counts.
+ * With `isName`, it is the name of a variable, and another variable that gets its value does not count.
  */
 export function waitOf(call: ts.Node, isName = false): Wait {
   let node = call
@@ -514,7 +520,7 @@ export function waitOf(call: ts.Node, isName = false): Wait {
       return WAITS_FOR_ALL.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
     }
     const isBody = ts.isArrowFunction(parent) && parent.body === node
-    if (isName || (!isBody && !ts.isReturnStatement(parent))) {
+    if (!isBody && !ts.isReturnStatement(parent)) {
       return 'no'
     }
     let around: ts.Node = parent

@@ -75,6 +75,27 @@ describe('what a page reads', () => {
     expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['reads getRides', 'reads getRide'])
   })
 
+  it.each([
+    [
+      'a query that is made step by step',
+      ["let query = supabase.from('bikes').select()", "if (brand) query = query.eq('brand', brand)", 'const { data } = await query', 'return data'],
+      ['reads load']
+    ],
+    ['a promise that is given back by its name', ["const bikes = supabase.from('bikes').select()", 'return bikes'], ['reads load']],
+    ['a value that is not waited for', ["const bikes = supabase.from('bikes').select()", 'return { isReady: true }'], []]
+  ])('are also found when a function keeps the promise: %s', (_, code, parts) => {
+    const isAsync = code.some((line) => line.includes('await'))
+    const files = {
+      'lib/load.ts': ["import { createClient } from '@supabase/supabase-js'", "const supabase = createClient('')", `export ${isAsync ? 'async ' : ''}function load(brand) {`, ...code, '}']
+    }
+    expect(read(['const bikes = await load(params.brand)', 'return <p>{bikes.length}</p>'], files, ["import { load } from '@/lib/load'"]).parts).toEqual(parts)
+  })
+
+  it('are no formatters whose result is kept and given back', () => {
+    const files = { 'lib/day.ts': ["import { format } from 'date-fns'", "export function dayOf(date) { const day = format(date, 'PPP'); return day }"] }
+    expect(read(['return <p>{dayOf(params.date)}</p>'], files, ["import { dayOf } from '@/lib/day'"]).parts).toEqual([])
+  })
+
   it('are not found by another constant with the same name', () => {
     const body = ['const date = formatDate(params.date)', 'if (params.id) { const date = getBike(1); await date }', 'return <p>{date}</p>']
     expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['reads getBike'])
