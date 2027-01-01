@@ -14,6 +14,21 @@ const LIB = {
   ],
   'lib/actions.ts': ["'use server'", "import { sql } from './db'", 'export async function restart(id) { await sql`insert into restarts (id) values (${id})` }']
 }
+/** Functions that do not wait themselves, so only the code that calls them waits for the package. */
+const RIDES = {
+  'lib/rides.ts': [
+    "import { PrismaClient } from '@prisma/client'",
+    "import axios from 'axios'",
+    "import { compareAsc, format } from 'date-fns'",
+    'const prisma = new PrismaClient()',
+    'export const getRides = () => prisma.ride.findMany()',
+    'export const getRide = (id) => prisma.ride.findUnique({ where: { id } })',
+    'export const removeRide = (id) => axios.delete(`https://rides.example.com/${id}`)',
+    "export const formatDate = (date) => format(date, 'PPP')",
+    'export const byDate = (left, right) => compareAsc(left, right)'
+  ]
+}
+const RIDES_TOP = ["import { getRides, getRide, removeRide, formatDate, byDate } from '@/lib/rides'"]
 const IMPORTS = [
   "import { getBike, getBikes, saveBike, removeBike } from '@/lib/bikes'",
   "import { restart } from '@/lib/actions'",
@@ -42,6 +57,13 @@ describe('what a page reads', () => {
     expect(read(['const [bike, bikes] = await Promise.all([getBike(1), getBikes()])', 'return <p>{bikes.length}</p>']).parts).toEqual([
       'reads getBike',
       'reads getBikes'
+    ])
+  })
+
+  it('are also functions that give back what a method of a package gives', () => {
+    expect(read(['const rides = await getRides()', 'return <p>{rides.length}</p>'], RIDES, RIDES_TOP).parts).toEqual(['reads getRides'])
+    expect(read(['const [rides] = await Promise.all([getRides()])', 'return <p>{rides.length}</p>'], RIDES, RIDES_TOP).parts).toEqual([
+      'reads getRides'
     ])
   })
 
