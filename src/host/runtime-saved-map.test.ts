@@ -39,7 +39,7 @@ async function open({ version = '1', ...options }: HostRuntimeOptions & { versio
   const lines: string[] = []
   /** The events about the map, in the order in which they were sent. */
   const mapEvents: string[] = []
-  const host =createHostRuntime({
+  const host = createHostRuntime({
     maps: createMapStore({ folder, version, delayMs: 0 }),
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     refreshWaitMs: 20,
