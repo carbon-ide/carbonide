@@ -405,7 +405,9 @@ export function createOutside(
           // `loaded.then((ids) => pAll(ids.map(…)))`
           return { outer, runs }
         }
-        if (givesFunctions(list) && runsOf(taker, callee, env) === 'effect') {
+        // Nobody gets what `pAll` gives back in `groups.forEach((group) => pAll(…))`, so that is like a call that stands alone.
+        const isRun = wait === 'returned' ? runs === 'effect' : runsOf(taker, callee, env) === 'effect'
+        if (givesFunctions(list) && isRun) {
           // `pAll(ids.map((id) => () => removeRide(id)))` runs them, also when nobody waits for it.
           return { outer: 'waited', runs: 'effect' }
         }
