@@ -300,8 +300,10 @@ export function createOutside(
         return { callbacks, wait: waitOfChain(call, name === 'finally'), by: 'promise' }
       }
       if (LIST_METHODS.test(name)) {
-        // `reduce` gives back what its callback gave last, and no list.
-        return first('list', /^reduce(Right)?$/.test(name) ? waitOf(call) : waitOfEntries(call))
+        // `reduce` gives back what its callback gave last, and no list. `filter` and the others never give back what their
+        // callback gave.
+        const isMap = /^(map|flatMap)$/.test(name)
+        return first('list', isMap ? waitOfEntries(call) : /^reduce(Right)?$/.test(name) ? waitOf(call) : 'no')
       }
     }
     const packages = packagesOf(callee, env)
@@ -487,7 +489,9 @@ function waitOfChain(call: ts.CallExpression, isFinally: boolean): Wait {
       return isFinally || isResultUsed(end) ? waitOf(end) : 'no'
     }
     const callback = next.arguments[0] ? unwrap(next.arguments[0]) : null
-    if (!isFinally && parent.name.text === 'then' && callback && !(ts.isArrowFunction(callback) && callback.parameters.length === 0)) {
+    const getsNothing =
+      callback !== null && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) && callback.parameters.length === 0
+    if (!isFinally && parent.name.text === 'then' && callback && !getsNothing) {
       return 'waited'
     }
     end = next

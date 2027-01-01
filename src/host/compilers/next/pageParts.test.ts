@@ -163,6 +163,8 @@ describe('what a page reads', () => {
       ['const rides = params.ids.map(getRide)', 'const all = [getBike(1), ...rides]', 'await Promise.all(all)'],
       ['reads getRide', 'reads getBike']
     ],
+    ['filter', ['const ids = await Promise.all(params.ids.filter(getRide))'], []],
+    ['filter with a function that waits itself', ['params.ids.filter(async (id) => { await getRide(id) })'], ['unclear getRide: result not used']],
     ['a list that is spread without waiting', ['const all = [...params.dates.map(formatDate)]'], []],
     ['a list that is filtered without its entries', ['const load = async () => params.dates.map(formatDate).filter(Boolean)', 'const all = await load()'], []],
     ['a list that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
@@ -459,7 +461,7 @@ describe('what a page does', () => {
     expect(read([`return <button onClick={async () => { ${code} }}>Go</button>`], files, top).parts).toEqual([part])
   })
 
-  it.each(['copyLink', 'copyInBlock', 'copySafely', 'copyAndWait', 'copyTwice'])('has no message in then or catch whose result nothing uses: %s', (name) => {
+  it.each(['copyLink', 'copyInBlock', 'copySafely', 'copyAndWait', 'copyTwice', 'copyThenFunction'])('has no message in then or catch whose result nothing uses: %s', (name) => {
     const files = {
       'lib/copy.ts': [
         "import toast from 'react-hot-toast'",
@@ -467,7 +469,8 @@ describe('what a page does', () => {
         "export function copyInBlock(url) { navigator.clipboard.writeText(url).then(() => { toast.success('Copied') }) }",
         'export function copySafely(url) { navigator.clipboard.writeText(url).catch((error) => toast.error(error.message)) }',
         "export async function copyAndWait(url) { await navigator.clipboard.writeText(url).then(() => toast.success('Copied')).catch((error) => toast.error(error.message)) }",
-        "export function copyTwice(url) { navigator.clipboard.writeText(url).then(() => toast.success('Copied')).then(() => close()) }"
+        "export function copyTwice(url) { navigator.clipboard.writeText(url).then(() => toast.success('Copied')).then(() => close()) }",
+        "export function copyThenFunction(url) { navigator.clipboard.writeText(url).then(() => toast.success('Copied')).then(function () { close() }) }"
       ]
     }
     const body = [`return <button onClick={() => { ${name}(params.url); close() }}>Copy</button>`]
