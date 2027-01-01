@@ -299,8 +299,15 @@ export function useTerminals(
           wentElsewhere.current = true
         }
       }
-      const onFocus = ({ target }: FocusEvent): void => {
-        if (!(target instanceof Element) || isInOverlay(target)) {
+      const onFocus = ({ target, relatedTarget: from }: FocusEvent): void => {
+        if (!(target instanceof Element)) {
+          return
+        }
+        if (isInOverlay(target)) {
+          // A menu gives the keyboard back here, also to a file that was only clicked.
+          if (target.closest('[role="menubar"]') && from instanceof Element && !isInOverlay(from)) {
+            lastField.current = from
+          }
           return
         }
         // The buttons of the search count as using it too.
