@@ -529,7 +529,7 @@ export function createOutside(
       for (let next = nextInChain(end); next; next = nextInChain(end)) {
         end = next.call
       }
-      return !isResultUsed(call) ? 'unused then' : waitOf(end) === 'returned' ? 'returned then' : 'then'
+      return !isResultUsed(call) ? 'unused then' : isGivenBack(end) || waitOf(end) === 'returned' ? 'returned then' : 'then'
     }
     const outer = outermostCall(call)
     // In `await db.transaction((tx) => tx.insert(…))`, the code waits for what the callback gives back.
@@ -1105,6 +1105,15 @@ export function waitOf(call: ts.Node): Wait {
   }
   const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
   return isAsync ? 'waited' : 'returned'
+}
+
+/** Whether a function gives a value back, also an `async` one, for which `waitOf` says `waited`. */
+function isGivenBack(value: ts.Node): boolean {
+  let node = passedOn(value)
+  while (ts.isAwaitExpression(node.parent)) {
+    node = passedOn(node.parent)
+  }
+  return ts.isReturnStatement(node.parent) || (ts.isArrowFunction(node.parent) && node.parent.body === node)
 }
 
 /** The `then`, `catch` or `finally` that follows on a promise. */
