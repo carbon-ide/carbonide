@@ -25,6 +25,8 @@ export type RemoteUse = { from: string; use: NodeUse }
 type TextPart = string | null
 const FETCHES = /fetch|request|axios|swr/i
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+/** Endpoints of the Pages Router. */
+const PAGES_API = /^(src\/)?pages\/api[/.]/
 /** What a message calls the thing that the other side should do. */
 const ACTION_NAMES = new Set(['action', 'operation', 'type'])
 /** More ways to write one address than this are not followed. */
@@ -173,8 +175,20 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
   const endpoints = structural.flatMap(({ kind, label, file }): Endpoint[] =>
     kind === 'endpoint' ? [{ file, segments: label.split('/').filter(Boolean) }] : []
   )
+  /** The function that a file exports as its default. */
+  const defaultOf = (file: string): CodeNode | null => {
+    for (const statement of sourceOf(file).statements) {
+      if (ts.isFunctionDeclaration(statement) && ts.getCombinedModifierFlags(statement) & ts.ModifierFlags.Default) {
+        return topLevel(file, statement.name?.text ?? 'default')
+      }
+      if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+        return topLevel(file, nameOf(statement.expression) ?? 'default')
+      }
+    }
+    return null
+  }
   for (const [file, text] of sources) {
-    if (endpoints.length === 0 || !FETCHES.test(text) || !/["'`]\//.test(text)) {
+    if (endpoints.length === 0|| !FETCHES.test(text) || !/["'`]\//.test(text)) {
       continue
     }
     const source = sourceOf(file)
@@ -190,6 +204,12 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       const methods = methodsOf(node, names, text)
       for (const parts of textsOf(address, names)) {
         const endpoint = endpointOf(parts, endpoints)
+        if (endpoint && PAGES_API.test(endpoint.file)) {
+          // One function takes every method there, so it is the right one also when the method is not clear.
+          const method = methods.length === 1 ? `${methods[0]} ` : ''
+          add(around(node), 'requests', `${method}/${endpoint.segments.join('/')}`, node, defaultOf(endpoint.file))
+          continue
+        }
         for (const own of endpoint ? methods.filter((name) => METHODS.includes(name)) : []) {
           add(around(node), 'requests', `${own} /${endpoint!.segments.join('/')}`, node, topLevel(endpoint!.file, own))
         }

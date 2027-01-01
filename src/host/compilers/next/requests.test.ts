@@ -69,6 +69,26 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('finds the one function of an endpoint in pages/api', () => {
+    const files = {
+      'pages/api/hello.ts': ['export default function hello(req, res) {}'],
+      'pages/api/save.ts': ['const save = async (req, res) => {}', 'export default save'],
+      'pages/api/list.ts': ['export default async (req, res) => {}'],
+      'lib/call.ts': [
+        'export async function call(init) {',
+        "  await fetch('/api/hello')",
+        "  await fetch('/api/save', { method: 'POST' })",
+        "  await fetch('/api/list', init)",
+        '}'
+      ]
+    }
+    expect(waysOf(graphOf(files))).toEqual([
+      'call requests /api/list -> pages/api/list.ts default',
+      'call requests GET /api/hello -> pages/api/hello.ts hello',
+      'call requests POST /api/save -> pages/api/save.ts save'
+    ])
+  })
+
   it('takes no request with unclear options for a GET', () => {
     expect(
       calling(
