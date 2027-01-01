@@ -52,9 +52,9 @@ type Wait = Waiting | 'returned' | 'returned entry' | 'returned list'
 /**
  * Why a callback counts as waited for although the code may not wait: `effect` is for `forEach`, a timer and a call that
  * nothing waits for or uses, and `then` is for `then`, `catch` and `finally`. With `unused then`, nothing uses the result of
- * the whole chain.
+ * the whole chain. With `returned then`, the function gives the chain back, so whoever waits for the function decides.
  */
-type Runs = 'effect' | 'then' | 'unused then' | null
+type Runs = 'effect' | 'then' | 'returned then' | 'unused then' | null
 
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
@@ -184,7 +184,8 @@ export function createOutside(
       // counts when it changes something.
       return null
     }
-    if (isWaiting(wait)) {
+    // Whoever waits for `(url) => copy(url).then(() => toast.success('Copied'))` decides about the message.
+    if (isWaiting(wait) && (isChange || runs !== 'returned then')) {
       return { reach, route: null, isReturned: false }
     }
     return wait === 'no' ? null : { reach, route: null, isReturned: true }
@@ -375,9 +376,23 @@ export function createOutside(
     return (
       (isOpen ? ofHandedOn(call, env, outer, runs) : null) ?? {
         outer: waitFrom(handed, outer),
-        runs: isWaiting(handed) ? runsOf(call, callee, env) : runs
+        runs: isWaiting(handed) ? runsIn(runsOf(call, callee, env), outer, runs) : runs
       }
     )
+  }
+
+  /**
+   * Who decides about a chain that a callback gives back is known from the code around the callback. Nobody gets the one in
+   * `urls.forEach((url) => copy(url).then(…))`, and `await Promise.all(ids.map((id) => ready.then(…)))` waits for each.
+   */
+  function runsIn(own: Runs, outer: Wait, runs: Runs): Runs {
+    if (own !== 'returned then') {
+      return own
+    }
+    if (isWaiting(outer)) {
+      return runs === 'effect' ? 'unused then' : (runs ?? 'then')
+    }
+    return outer === 'no' ? 'unused then' : own
   }
 
   /**
@@ -458,7 +473,14 @@ export function createOutside(
     }
     if (/^(then|catch|finally)$/.test(name)) {
       // Nothing gets what the callback of `finally` gives back.
-      return isResultUsed(call) || (name !== 'finally' && isGivenOn(call, env)) ? 'then' : 'unused then'
+      if (name !== 'finally' && isGivenOn(call, env)) {
+        return 'then'
+      }
+      let end: ts.Node = call
+      for (let next = nextInChain(end); next; next = nextInChain(end)) {
+        end = next.call
+      }
+      return !isResultUsed(call) ? 'unused then' : waitOf(end) === 'returned' ? 'returned then' : 'then'
     }
     const outer = outermostCall(call)
     // In `await db.transaction((tx) => tx.insert(…))`, the code waits for what the callback gives back.
