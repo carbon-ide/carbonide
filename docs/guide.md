@@ -273,7 +273,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
-| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map |
+| `npm run perf -- <folder> [file]` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
@@ -336,7 +336,7 @@ The map leaves out the folders that git ignores, such as the output of a build. 
 After each full read, Carbonide saves the finished map, so the project opens at once the next time. The terminal says which of these happened:
 
 - **No file changed.** The saved map is used, and the code is not parsed again.
-- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready. Until then the map has no briefs, and no agent can be asked for one.
+- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready, and [only what the change can affect](#after-a-change) is read again. Until then the map has no briefs, and no agent can be asked for one.
 
 Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
 
@@ -349,7 +349,26 @@ Each open lists and reads the files and compares their contents with those of th
 
 ### After a change
 
-After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+After a change of a file there is one line, which says how many files were parsed again:
+
+```
+[map] Read shop again in 0.4 s, 1 file parsed again, 5,120 nodes and 9,102 connections, 420 MB of memory
+```
+
+The new map is always the same as after a full read. This is reused from earlier reads, both while the project is open and when it is opened again:
+
+- **Code files.** A file is parsed again only when its contents changed.
+- **Links.** For each page, each layout and `middleware`, Carbonide remembers what it looked up to find the links: the text of the code, where each import leads, and the routes. The links are followed again only when one of these answers is different now. So a new, renamed or removed file counts too, and so does a changed `tsconfig.json`. When a shared menu changes, the links of every page that shows it are followed again.
+
+This is not reused: the list of files and their contents, the page or address each link leads to, and the parts of a page.
+
+- **Where it is kept.** In memory as plain data, without syntax trees, and in the database of the saved map. A save replaces only the rows of what changed, and removes what belongs to files that are gone. Another version of Carbonide starts from zero.
+- **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again.
+- **While it runs.** The work is done in short turns, so the app keeps answering.
+
+`src/host/compilers/next/questions.ts` decides what can be used again. Code that follows links must ask for everything it needs through it. Otherwise a change of that is not noticed.
+
+A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 
 ## Project layout
 
