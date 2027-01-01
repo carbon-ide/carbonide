@@ -185,6 +185,13 @@ describe('each file of the sample project', () => {
   })
 })
 
+/** The map of made-up files, by their path. */
+function assembleFiles(files: Record<string, string>, used?: LoadMemory) {
+  const sources = Object.entries(files)
+  const input = { files: Object.keys(files), sources, texts: sources, tsconfig: '', prints: new Map(sources) }
+  return atOnce(assembleSteps(input, undefined, used)).graph
+}
+
 describe('code that leads back to itself', () => {
   it('gives the same links whichever page is read again', () => {
     const files: Record<string, string> = {
@@ -194,16 +201,53 @@ describe('code that leads back to itself', () => {
       'app/two/page.tsx': `${LINK}import { b } from '../../lib/b'\nexport default () => <Link href={b}>B</Link>`,
       'app/three/page.tsx': `${LINK}import { a, walk } from '../../lib/a'\nimport { b } from '../../lib/b'\nexport default () => <p><Link href={walk(3)}>W</Link><Link href={b}>B</Link><Link href={a}>A</Link></p>`
     }
-    const assemble = (used?: LoadMemory) => {
-      const sources = Object.entries(files)
-      const input = { files: Object.keys(files), sources, texts: sources, tsconfig: '', prints: new Map(sources) }
-      return atOnce(assembleSteps(input, undefined, used)).graph
-    }
     const memory = createLoadMemory()
-    assemble(memory)
+    assembleFiles(files, memory)
     for (const page of ['app/one/page.tsx', 'app/two/page.tsx', 'app/three/page.tsx']) {
       files[page] += '\n// Changed.'
-      expect(assemble(memory)).toStrictEqual(assemble())
+      expect(assembleFiles(files, memory)).toStrictEqual(assembleFiles(files))
     }
+  })
+})
+
+describe('a page or route handler whose own code stays the same', () => {
+  const opens = (graph: LoadedMap['graph']) => graph.edges.filter(({ kind }) => kind === 'opens')
+
+  it('notices that a dynamic import leads to another file', () => {
+    const files: Record<string, string> = {
+      'app/page.tsx': "import dynamic from 'next/dynamic'\nconst Menu = dynamic(() => import('../components/menu'))\nexport default () => <Menu />",
+      'app/one/page.tsx': 'export default () => null',
+      'app/two/page.tsx': 'export default () => null',
+      'components/menu/index.tsx': `${LINK}export default () => <Link href="/one">One</Link>`
+    }
+    const memory = createLoadMemory()
+    const before = assembleFiles(files, memory)
+    files['components/menu.tsx'] = `${LINK}export default () => <Link href="/two">Two</Link>`
+    const full = assembleFiles(files)
+    expect(opens(before)).toHaveLength(1)
+    expect(opens(full)).toHaveLength(1)
+    expect(opens(full)).not.toEqual(opens(before))
+    expect(assembleFiles(files, memory)).toStrictEqual(full)
+  })
+
+  it('notices the first redirect in code that a route handler leads to', () => {
+    const files: Record<string, string> = {
+      'app/page.tsx': 'export default () => <a href="/api/go">Go</a>',
+      'app/one/page.tsx': 'export default () => null',
+      'app/two/page.tsx': 'export default () => null',
+      'app/api/go/route.ts': `import { NextResponse } from 'next/server'
+import { go } from '../../../lib/go'
+export const GET = (request) => go(request)
+export const POST = (request) => NextResponse.redirect(new URL('/one', request.url))`,
+      'lib/go.ts': "import { answer } from './answer'\nexport function go(request) { return answer(request) }",
+      'lib/answer.ts': 'export function answer(request) { return null }'
+    }
+    const memory = createLoadMemory()
+    const before = assembleFiles(files, memory)
+    files['lib/answer.ts'] = `import { NextResponse } from 'next/server'
+export function answer(request) { return NextResponse.redirect(new URL('/two', request.url)) }`
+    const full = assembleFiles(files)
+    expect(opens(full)).not.toEqual(opens(before))
+    expect(assembleFiles(files, memory)).toStrictEqual(full)
   })
 })
