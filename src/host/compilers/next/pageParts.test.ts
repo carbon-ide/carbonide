@@ -1515,6 +1515,7 @@ describe('what a page does', () => {
     ['the state and a package get in groups', 'const groups = []; groups.push({ items }); setMenu(groups); runMenu(groups)', ['shows Rides', 'does removeRide']],
     ['a package gets in an array', "runMenu([{ title: 'Rides', items }])", ['shows Rides', 'does removeRide']],
     ['a package gets in the callback of a setter', 'setMenu(() => { runMenu({ items }); return null })', ['shows Rides', 'does removeRide']],
+    ['only the state gets, next to a property with its name', "setMenu(items); runMenu({ items: items.length })", ['shows Rides']],
     ['only the console gets', 'console.log({ items })', ['shows Rides']],
     ['a package gets', 'runMenu({ items })', ['shows Rides', 'does removeRide']],
     ['a package gets in groups', 'const groups = []; groups.push({ items }); runMenu(groups)', ['shows Rides', 'does removeRide']]
@@ -1688,6 +1689,7 @@ describe('what a page does', () => {
     ['makes with a request that a package repeats', '{(await retriedMenuOf(params.ids)).length}', ['reads retriedMenuOf']],
     ['makes with a list of requests', '{(await groupsOf(params.groups)).length}', ['reads groupsOf']],
     ['changes with a package after a click', '<button onClick={() => removeAll(params.ids)}>Go</button>', ['does removeAll']],
+    ['gives to buttons by the same name', '{menuOf(params.ids).map((action) => { const run = () => action.run(); return <button onClick={() => run()}>Go</button> })}', []],
     ['makes with a menu in it', '{nestedMenuOf(params.groups).length}', []],
     ['makes with a menu in it behind a condition', '{choiceMenuOf(params.groups).length}', []],
     ['makes with a menu in it by the name of an item', '{namedItemsOf(params.groups).length}', []],

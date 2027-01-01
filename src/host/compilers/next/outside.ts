@@ -2027,6 +2027,19 @@ function laterWait(declaration: ts.VariableDeclaration, of: keyof typeof waitedL
   return found
 }
 
+/** Whether a name is only the one of a property, as `run` in `action.run()`, `{ run: 1 }` and `<Item run={…} />`. */
+function isPropertyName(name: ts.Identifier): boolean {
+  const { parent } = name
+  return (
+    ((ts.isPropertyAccessExpression(parent) ||
+      ts.isPropertyAssignment(parent) ||
+      ts.isMethodDeclaration(parent) ||
+      ts.isJsxAttribute(parent)) &&
+      parent.name === name) ||
+    (ts.isBindingElement(parent) && parent.propertyName === name)
+  )
+}
+
 const knownUses = new WeakMap<ts.VariableDeclaration, readonly ts.Identifier[]>()
 
 /** Where a function uses a variable that it made, without the functions in it. */
@@ -2042,7 +2055,7 @@ function usesOf(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
     const open: ts.Node[] = [scope]
     for (let node = open.pop(); node; node = open.pop()) {
       if (ts.isIdentifier(node)) {
-        if (node.text === name.text && node !== name) {
+        if (node.text === name.text && node !== name && !isPropertyName(node)) {
           found.push(node)
         }
       } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
@@ -2078,7 +2091,7 @@ function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDecl
     const open: ts.Node[] = [scope]
     for (let node = open.pop(); node; node = open.pop()) {
       if (ts.isIdentifier(node)) {
-        if (node.text === name.text && node !== name) {
+        if (node.text === name.text && node !== name && !isPropertyName(node)) {
           found.push(node)
         }
         continue
