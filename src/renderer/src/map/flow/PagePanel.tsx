@@ -56,6 +56,7 @@ export function PagePanel({
     >
       {selection ? (
         <PageFacts
+          panel={panel}
           selection={selection}
           project={project}
           briefs={briefs}

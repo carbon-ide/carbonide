@@ -348,6 +348,35 @@ describe('the views of the map', () => {
     expect(isSelected('route:/cart')).toBe(false)
   })
 
+  it.each([
+    ['in the page tab', true],
+    ['somewhere else', false]
+  ])('keep the keyboard %s when the selected page is gone', async (_name, isInside) => {
+    await openFlow(shop('/cart'))
+    await openCard('route:/cart')
+    const focused = isInside ? pageTab().getByRole('button', { name: 'app/cart/page.tsx' }) : view('Flow')
+    act(() => focused.focus())
+    await change(shop())
+    await waitFor(() => expect(pageTab().getByText('How to read it')).toBeInTheDocument())
+    expect(isInside ? document.querySelector('.page-panel') : focused).toHaveFocus()
+  })
+
+  it('start without a selected page in another project', async () => {
+    const user = await openFlow(shop())
+    await openCard('route:/')
+    expect(isSelected('route:/')).toBe(true)
+    const { project, graph: graphApi } = window.carbonide
+    const root = '/work/other'
+    project.open = vi.fn(async () => {
+      project.get = async () => ({ root })
+      graphApi.get = async () => ({ ...snapshot(), root })
+      return { ok: true as const, root }
+    })
+    await user.keyboard('{Control>}k{/Control}Open project{Enter}')
+    await waitFor(() => expect(pageTab().getByText('How to read it')).toBeInTheDocument())
+    expect(isSelected('route:/')).toBe(false)
+  })
+
   it('leave a running agent alone with Escape on the map and in its panel, but not in the chat', async () => {
     const user = await openFlow(shop('/cart'))
     const { stop, send } = window.carbonide.chat

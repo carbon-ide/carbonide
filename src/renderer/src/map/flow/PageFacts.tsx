@@ -1,4 +1,4 @@
-import type { ReactElement, ReactNode } from 'react'
+import { useLayoutEffect, type ReactElement, type ReactNode, type RefObject } from 'react'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { IconButton } from '../../ui'
 import { FileIcon } from '../../ui/icons/Icon'
@@ -65,6 +65,7 @@ function LinkRow({
 
 /** What the page tab says about the selected page. */
 export function PageFacts({
+  panel,
   selection,
   project,
   briefs,
@@ -72,6 +73,8 @@ export function PageFacts({
   onOpenFile,
   onOpenLine
 }: {
+  /** What takes the keyboard when the page is gone. */
+  panel: RefObject<HTMLElement | null>
   selection: Selection
   project: ProjectFiles
   briefs: BriefSnapshot | null
@@ -79,6 +82,15 @@ export function PageFacts({
   onOpenFile: (path: string) => void
   onOpenLine: (path: string, line: number) => void
 }): ReactElement {
+  // When a change of the project takes the page away, its buttons go too. This runs while they still have the focus.
+  useLayoutEffect(
+    () => () => {
+      if (panel.current?.contains(document.activeElement)) {
+        panel.current.focus({ preventScroll: true })
+      }
+    },
+    [panel]
+  )
   const { page, steps, otherWaysIn, leadsTo, unreadable } = selection
   const file = project.files.get(page.file)
   const brief = file ? briefOf(file, briefs) : null
