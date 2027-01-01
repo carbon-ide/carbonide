@@ -164,9 +164,9 @@ function whenQuiet(ms: number, end: () => void): QuietTimer {
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 /**
  * `read` ends when all pages are read, or when a newer graph or a closed project ended the work. It is null until the work
- * starts.
+ * starts. `isSaved` is set for a saved map, whose parts first need all of the code to be read and parsed.
  */
-type PublishedParts = { source: PagePartsSource; read: Promise<void> | null }
+type PublishedParts = { source: PagePartsSource; read: Promise<void> | null; isSaved: boolean }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -545,7 +545,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /**
    * Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. An outdated map has
    * no parts, so the answer waits for the full read that replaces it. Until the answer, the next read for a change waits
-   * for the parts of the current map.
+   * for the parts of the current map, unless that is a saved one.
    */
   async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
     partsRequests += 1
@@ -770,9 +770,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       unreadable: loaded.unreadable,
       ...(isOutdated ? { outdated: true as const } : {})
     }
-    publishedParts = loaded.parts ? { source: loaded.parts, read: null } : null
+    publishedParts = loaded.parts
+      ? { source: loaded.parts, read: null, isSaved: loaded.changed !== undefined }
+      : null
     // The parts of a saved map would parse all of the code, so they wait until someone asks.
-    if (publishedParts && loaded.changed === undefined) {
+    if (publishedParts && !publishedParts.isSaved) {
       publishedParts.read = readPartsInBackground(publishedParts.source)
     }
     send({
@@ -832,8 +834,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function runReloadLoop(root: string, owner: number): Promise<void> {
     while (reloadQueued && currentRoot === root && watchSeq === owner) {
-      if (partsRequests > 0 && publishedParts?.read) {
-        // The next read would replace this map, and the work for its parts would start again.
+      if (partsRequests > 0 && publishedParts?.read && !publishedParts.isSaved) {
+        // The next read would replace this map, and the work for its parts would start again. A saved map is replaced only
+        // once, and its parts would take longer than that read.
         await publishedParts.read
         if (currentRoot !== root || watchSeq !== owner) {
           return
