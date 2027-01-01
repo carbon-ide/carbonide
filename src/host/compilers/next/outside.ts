@@ -127,24 +127,31 @@ export function createOutside(
 
   function requestOf(call: ts.CallExpression, env: Env): Direct {
     const [address, options] = call.arguments
-    const method = options ? methodOf(reader.evaluate(options, env)) : 'GET'
-    const isRead = method === 'GET' || method === 'HEAD'
-    const reach = method === null ? { ...LOADS, maySend: true } : isRead ? LOADS : SENDS
+    const methods = [...new Set(options ? methodsOf(reader.evaluate(options, env)) : ['GET'])]
+    const reads = methods.filter((method) => method === 'GET' || method === 'HEAD').length
+    const isKnown = !methods.includes(null) && (reads === 0 || reads === methods.length)
+    const reach = !isKnown ? { ...LOADS, maySend: true } : reads > 0 ? LOADS : SENDS
     const value = address ? reader.evaluate(address, env) : UNKNOWN
     const route = value.is === 'text' ? routeOf(value.parts) : null
+    const [method = null] = methods.length === 1 ? methods : []
     return { reach, route: route !== null && method !== null ? { route, method } : null, isReturned: false }
   }
 
-  /** The method in the options of `fetch`. Null when the code does not show it. */
-  function methodOf(options: Value): string | null {
-    if (options.is === 'plain') {
-      return 'GET'
-    }
-    if (options.is !== 'object') {
-      return null
-    }
-    const method = options.props.get('method')
-    return method ? (fixedText(method)?.toUpperCase() ?? null) : options.isOpen ? null : 'GET'
+  /** The methods that the options of `fetch` can have, as in `{ method: bike ? 'PUT' : 'POST' }`. Null is an unknown one. */
+  function methodsOf(options: Value): Array<string | null> {
+    return optionsOf(options).flatMap((option): Array<string | null> => {
+      if (option.is === 'plain') {
+        return ['GET']
+      }
+      if (option.is !== 'object') {
+        return [null]
+      }
+      const method = option.props.get('method')
+      if (!method) {
+        return [option.isOpen ? null : 'GET']
+      }
+      return optionsOf(method).map((value) => (value.is === 'plain' ? 'GET' : (fixedText(value)?.toUpperCase() ?? null)))
+    })
   }
 
   /** The start of the query in a tagged text such as sql`select …`, or in an argument such as `db.query('select …')`. */

@@ -129,6 +129,18 @@ describe('what a page does', () => {
     expect(connections).toEqual(['Bike runs save "Save"', 'Bike runs onClick "Put"'])
   })
 
+  it.each([
+    ["{ method: bike ? 'PUT' : 'POST' }", 'does save'],
+    ["bike ? { method: 'PUT' } : { method: 'POST' }", 'does save'],
+    ["{ method: bike ? 'PUT' : 'GET' }", 'unclear save: may change something'],
+    ["{ method: bike ? 'PUT' : bike.method }", 'unclear save: may change something'],
+    ["{ method: bike ? 'GET' : 'HEAD' }", 'unclear save: only reads after an event']
+  ])('depends on all methods that a request can have: %s', (options, part) => {
+    const files = { 'lib/save.ts': [`export const save = (bike) => fetch('https://bikes.example.com', ${options})`] }
+    const body = ['return <button onClick={() => save(params)}>Save</button>']
+    expect(read(body, files, ["import { save } from '@/lib/save'"]).parts).toEqual([part])
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")
