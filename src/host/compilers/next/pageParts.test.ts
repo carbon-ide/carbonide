@@ -1324,6 +1324,10 @@ describe('what a page does', () => {
   it.each([
     ['filters', 'const filters = filtersOf(params)', '{params.rides.filter((ride) => filters.every((matches) => matches(ride))).length}', []],
     ['cells of columns', 'const columns = columnsOf(params.fields)', '{columns.map((column) => column.cell(params.ride))}', []],
+    ['cells in rows', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => columns.map((column) => column.cell(ride)))', '{rows.length}', []],
+    ['cells that a function gives back', 'const cells = cellsOf(params.ride, params.fields)', '{cells.length}', []],
+    ['requests that a function gives back', 'const rides = await Promise.all(startAll(params.ids))', '{rides.length}', ['reads startAll']],
+    ['requests in a list of lists', 'const rides = await Promise.all(params.groups.flatMap((ids) => loadersFor(ids).map((load) => load())))', '{rides.length}', ['reads loadersFor']],
     ['requests that Promise.all waits for', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
     ['requests that a package waits for', 'const rides = await pSettle(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
     ['requests with a name', 'const rides = []; for (const load of loadersFor(params.ids)) { const ride = await load(); rides.push(ride) }', '{rides.length}', ['reads loadersFor']],
@@ -1336,11 +1340,13 @@ describe('what a page does', () => {
         "import { formatDate, getRide, removeRide } from './rides'",
         'export function filtersOf({ day }) { const filters = []; if (day) filters.push((ride) => isSameDay(ride.date, day)); return filters }',
         'export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push({ id: field, cell: (row) => formatDate(row[field]) }); return columns }',
+        'export const cellsOf = (ride, fields) => columnsOf(fields).map((column) => column.cell(ride))',
         'export function loadersFor(ids) { const loaders = []; for (const id of ids) loaders.push(() => getRide(id)); return loaders }',
+        'export const startAll = (ids) => loadersFor(ids).map((load) => load())',
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import pSettle from 'p-settle'", "import { actionsOf, columnsOf, filtersOf, loadersFor } from '@/lib/collected'"]
+    const top = ["import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, startAll } from '@/lib/collected'"]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

@@ -66,9 +66,10 @@ type Input = { env: Env; names: ReadonlySet<string> }
 
 /**
  * A search for code that runs the entries of a list. `seen` ends functions that call themselves. Without `isTask`, the entries
- * are objects, which a package can also only copy.
+ * are objects, which a package can also only copy. With `skipsReturned`, entries do not count when the function only gives back
+ * a list of what they give, as in `return tasks.map((task) => task())`.
  */
-type Search = { seen: Set<string | ts.Node>; isTask: boolean }
+type Search = { seen: Set<string | ts.Node>; isTask: boolean; skipsReturned?: boolean }
 
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
@@ -628,9 +629,14 @@ export function createOutside(
       const { parent } = passedOn(list)
       const named = ts.isVariableDeclaration(parent) ? usesWithCallbacks(parent) : []
       const inCallbacks = named.filter((use) => functionAround(use) !== functionAround(call))
-      const found = waitOfRuns({ first: list, uses: [list, ...named], inCallbacks, isTask: given.includes('function') }, env)
-      if (isWaiting(found) || found === 'returned') {
-        return found === 'returned' ? 'returned tasks' : 'all'
+      const runs = { first: list, uses: [list, ...named], inCallbacks, isTask: given.includes('function') }
+      const found = waitOfRuns(runs, env)
+      if (found === 'returned') {
+        return 'returned tasks'
+      }
+      if (isWaiting(found)) {
+        // Whoever gets `loadersFor(ids).map((load) => load())` decides whether it waits for the requests in it.
+        return waitOfRuns({ ...runs, skipsReturned: true }, env) === 'no' ? 'returned list' : 'all'
       }
     }
     return waitOfResult(call, env)
@@ -663,10 +669,16 @@ export function createOutside(
    * that gets the list, also when nobody waits for that. `first` is what goes into the list, or the list itself.
    */
   function waitOfRuns(
-    { first, uses, inCallbacks, isTask }: { first?: ts.Node; uses: readonly ts.Node[]; inCallbacks: readonly ts.Node[]; isTask: boolean },
+    {
+      first,
+      uses,
+      inCallbacks,
+      isTask,
+      skipsReturned
+    }: { first?: ts.Node; uses: readonly ts.Node[]; inCallbacks: readonly ts.Node[]; isTask: boolean; skipsReturned?: boolean },
     env: Env
   ): Wait {
-    if (uses.some((use) => runsEntry(use, env, { seen: new Set(), isTask }))) {
+    if (uses.some((use) => runsEntry(use, env, { seen: new Set(), isTask, skipsReturned }))) {
       return 'waited'
     }
     let found: Wait = 'no'
@@ -678,7 +690,7 @@ export function createOutside(
       const outer = outermostCall(taker)
       const named = passedOn(outer).parent
       const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
-      if (results.some((result) => runsEntry(result, env, { seen: new Set(), isTask }))) {
+      if (results.some((result) => runsEntry(result, env, { seen: new Set(), isTask, skipsReturned }))) {
         // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`, also with a `chunk` of the
         // project, which only cuts the list.
         found = strongest(found, 'waited')
@@ -783,7 +795,7 @@ export function createOutside(
     }
     const called = isMethod ? parent : entry
     if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
-      return !isOnlyValue(called.parent, env)
+      return !isOnlyValue(called.parent, env, search.skipsReturned)
     }
     const named = namedBy(entry)
     if (named && !search.seen.has(parent)) {
@@ -796,21 +808,23 @@ export function createOutside(
 
   /**
    * Whether code only works at once with what an entry of a list gives back, as in `filters.every((matches) => matches(ride))`
-   * and `columns.map((column) => column.cell(ride))`. So the entry is no request.
+   * and `columns.map((column) => column.cell(ride))`. So the entry is no request. `skipsReturned` is the one of a search.
    */
-  function isOnlyValue(call: ts.CallExpression, env: Env): boolean {
+  function isOnlyValue(call: ts.CallExpression, env: Env, skipsReturned = false): boolean {
     const wait = waitOfResult(call, env)
     if (wait === 'returned') {
       // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
       const list = passedOn(functionAround(call)).parent
-      return (
-        ts.isCallExpression(list) &&
-        isListCall(list.expression) &&
-        isResultUsed(list) &&
-        waitOfEntries(namesOf(list.expression).at(-1) ?? '', list) === 'no' &&
-        // `await pSettle(tasks.map((task) => task()))`
-        waitOfPushed(list, env) === 'no'
-      )
+      if (!ts.isCallExpression(list) || !isListCall(list.expression) || !isResultUsed(list)) {
+        return false
+      }
+      const entries = waitOfEntries(namesOf(list.expression).at(-1) ?? '', list)
+      if (entries === 'returned entry' || entries === 'returned list') {
+        // In `rides.map((ride) => columns.map((column) => column.cell(ride)))`, the list around it tells.
+        return functionAround(list) === env.node ? skipsReturned : isOnlyValue(list, env, skipsReturned)
+      }
+      // `await pSettle(tasks.map((task) => task()))`
+      return entries === 'no' && waitOfPushed(list, env) === 'no'
     }
     if (wait !== 'no' || !isResultUsed(call)) {
       return false
@@ -822,7 +836,7 @@ export function createOutside(
     }
     // `await withTimeout(task(), 500)` waits for it, and `cells.push(column.cell(ride))` does not.
     const callee = unwrap(taker.expression)
-    return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env)
+    return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env, skipsReturned)
   }
 
   /** Whether code runs what some names stand for: one function or job with `isItem`, else a list of them. */
