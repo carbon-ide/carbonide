@@ -40,7 +40,8 @@ type Direct = {
 type Own = {
   reach: Reach
   returned: Array<{ reach: Reach; wait: Wait }>
-  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait }>
+  /** With `isKept`, the function only goes into a list that is given back, so it only runs for who runs that list. */
+  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait; isKept?: boolean }>
 }
 
 /** How code waits for the result of a function. With `all`, it also waits for each entry of a list, as `Promise.all` does. */
@@ -49,8 +50,9 @@ export type Waiting = 'all' | 'waited' | 'no'
 /**
  * What code does with a result. `returned entry` is one in a list that is given back, as in `return ids.map(getBike)`.
  * `returned list` is a list whose entries go into another list that is given back, as in `return rides.slice(0, 3)`.
+ * `returned tasks` is a list whose functions a call runs that is given back, as in `return pAll(tasksFor(ids))`.
  */
-type Wait = Waiting | 'returned' | 'returned entry' | 'returned list'
+type Wait = Waiting | 'returned' | 'returned entry' | 'returned list' | 'returned tasks'
 
 /**
  * Why a callback counts as waited for although the code may not wait: `effect` is for `forEach`, a timer and a call that
@@ -129,6 +131,7 @@ export function createOutside(
   isServerAction: (fn: FunctionValue) => boolean
 ) {
   const known = new Map<Env, Own>()
+  const tasksGiven = new Map<ts.Node, 'function' | 'object' | null>()
 
   /**
    * What a call that runs no function of the project does. Null when it stays inside of the app. `runs` is set when a callback
@@ -390,12 +393,12 @@ export function createOutside(
 
   function readCall(call: CallNode, env: Env, own: Own, outer: Wait, runs: Runs): void {
     const filled = filledBy(passedOn(call).parent)
-    const later = waitOfResult(call, env)
+    const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
+    const called = calledBy(callee, env, false)
+    const later = waitOfCalled(call, called, env)
     // That is about the function that has the list, and not about a callback around `push`.
     const isCollected = filled !== null && functionAround(filled) === env.node
     const wait = waitFrom(later, isCollected ? 'returned' : outer)
-    const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
-    const called = calledBy(callee, env, false)
     if (called.length > 0) {
       const args = ts.isCallExpression(call) ? reader.argumentsOf(call, env) : null
       called.forEach((fn) => own.calls.push({ fn, args, wait }))
@@ -424,8 +427,9 @@ export function createOutside(
         ? isForEntries || !isMade(inner, env)
         : ts.isCallExpression(inner) && !isForEntries && holdsTasks(reader.evaluate(inner, env))
       const handed = isHanded ? ofCallback(call, env, outer, runs).outer : 'no'
-      if (isHanded && (handed !== 'no' || !onlyKeeps(callee, env))) {
-        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
+      const isKept = onlyKeeps(callee, env) && !isWaiting(handed)
+      if (isHanded && (handed !== 'no' || !isKept)) {
+        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed, isKept }))
       }
     }
   }
@@ -548,13 +552,72 @@ export function createOutside(
   }
 
   /**
-   * How code waits for the functions that `push` and its like put into a list. They only run when a loop runs them, or a
-   * package or a function of the project that gets the list, also when nobody waits for that.
+   * How code waits for the functions that `push` and its like put into a list. In `returned entry`, the function gives the
+   * list back, so whoever gets it can run them.
    */
   function waitOfTasks(push: ts.CallExpression, env: Env): Wait {
     const filled = listFilledBy(push, env)
     const uses = filled ? usesWithCallbacks(filled) : []
-    const isTask = getsTask(push, env)
+    const inCallbacks = uses.filter((use) => filled && functionAround(use) !== functionAround(filled))
+    const [first] = push.arguments
+    const found = waitOfRuns({ first, uses, inCallbacks, isTask: getsTask(push, env) }, env)
+    return found === 'no' && uses.some((use) => !inCallbacks.includes(use) && isGivenBack(use)) ? 'returned entry' : found
+  }
+
+  /**
+   * How code waits for the result of a call to functions of the project. When one of them collects functions and gives the list
+   * back, as in `await pAll(tasksFor(ids))`, the code here can run them.
+   */
+  function waitOfCalled(call: CallNode, called: readonly FunctionValue[], env: Env): Wait {
+    const given = ts.isCallExpression(call) ? called.map(tasksGivenBy).filter((tasks) => tasks !== null) : []
+    if (given.length > 0) {
+      let list: ts.Node = call
+      while (ts.isAwaitExpression(passedOn(list).parent)) {
+        list = passedOn(list).parent
+      }
+      const { parent } = passedOn(list)
+      const named = ts.isVariableDeclaration(parent) ? usesWithCallbacks(parent) : []
+      // `actionsOf(ids).map((action) => <button onClick={() => action()} />)` runs nothing here.
+      const uses = [list, ...named].filter((use) => !contains(passedOn(use).parent.parent, ts.isJsxAttribute, true))
+      const inCallbacks = named.filter((use) => uses.includes(use) && functionAround(use) !== functionAround(call))
+      const found = waitOfRuns({ first: list, uses, inCallbacks, isTask: given.includes('function') }, env)
+      if (isWaiting(found) || found === 'returned') {
+        return found === 'returned' ? 'returned tasks' : 'all'
+      }
+    }
+    return waitOfResult(call, env)
+  }
+
+  /** What a function collects with `push` and gives back: functions, or objects that have some. Null when it is neither. */
+  function tasksGivenBy(fn: FunctionValue): 'function' | 'object' | null {
+    const known = tasksGiven.get(fn.node)
+    if (known !== undefined) {
+      return known
+    }
+    // A function that calls itself ends here.
+    tasksGiven.set(fn.node, null)
+    const env = reader.callOf(fn, null)
+    const pushes = (fn.node.body ? resultsIn(fn.node.body) : []).flatMap((result) => {
+      const list = variableOf(unwrap(result), env)
+      const calls = (list ? usesWithCallbacks(list) : []).map((use) => use.parent.parent)
+      return calls.filter(ts.isCallExpression).filter((call) => filledBy(call) === list)
+    })
+    const holding = pushes.filter((push) =>
+      push.arguments.some((argument) => holdsTasks(reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env)))
+    )
+    const found = holding.length === 0 ? null : holding.some((push) => getsTask(push, env)) ? 'function' : 'object'
+    tasksGiven.set(fn.node, found)
+    return found
+  }
+
+  /**
+   * How code waits for the functions in a list. They only run when a loop runs them, or a package or a function of the project
+   * that gets the list, also when nobody waits for that. `first` is what goes into the list, or the list itself.
+   */
+  function waitOfRuns(
+    { first, uses, inCallbacks, isTask }: { first?: ts.Node; uses: readonly ts.Node[]; inCallbacks: readonly ts.Node[]; isTask: boolean },
+    env: Env
+  ): Wait {
     if (uses.some((use) => runsEntry(use, env, { seen: new Set(), isTask }))) {
       return 'waited'
     }
@@ -573,8 +636,6 @@ export function createOutside(
         found = strongest(found, isResultUsed(outer) && !isInside ? waitOf(outer) : 'waited')
       }
     }
-    const [first] = push.arguments
-    const inCallbacks = uses.filter((use) => filled && functionAround(use) !== functionAround(filled))
     for (const list of first ? [first, ...inCallbacks] : []) {
       takersOf(list, (name) => variableOf(name, env)).forEach((lists, taker) => take(taker, lists, list !== first))
     }
@@ -1210,7 +1271,7 @@ export function createOutside(
         seen.add(env)
         depths.set(next.fn.node, times + 1)
         reach = joinReach(reach, own.reach)
-        open.push(...own.calls)
+        open.push(...own.calls.filter(({ isKept }) => !isKept))
       }
       const before = waited.get(env)
       if (isWaiting(next.wait) && before !== 'all' && before !== next.wait) {
@@ -1226,7 +1287,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, waitOfResult, isMade }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, isMade }
 }
 
 /** What a function can give back. */
@@ -1266,6 +1327,9 @@ export function waitFrom(wait: Wait, outer: Wait): Wait
 export function waitFrom(wait: Wait, outer: Wait): Wait {
   if (wait === 'returned') {
     return outer
+  }
+  if (wait === 'returned tasks') {
+    return isWaiting(outer) ? 'all' : outer === 'returned' ? wait : 'no'
   }
   return wait === 'returned entry' ? entryWait(outer) : wait === 'returned list' ? listWait(outer) : wait
 }

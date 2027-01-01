@@ -1205,6 +1205,70 @@ describe('what a page does', () => {
     }
   })
 
+  it.each([
+    ['a package runs them', 'await pAll(tasksFor(ids))', ['does run']],
+    ['a package runs them, without waiting', 'pAll(tasksFor(ids))', ['does run']],
+    ['a package runs them and the code gives that back', 'return pAll(tasksFor(ids))', ['does run']],
+    ['a package runs them by their name', 'const tasks = tasksFor(ids); await pAll(tasks)', ['does run']],
+    ['a loop runs them', 'for (const task of tasksFor(ids)) await task()', ['does run']],
+    ['a loop runs them by their name', 'const tasks = tasksFor(ids); for (const task of tasks) await task()', ['does run']],
+    ['map runs them', 'await Promise.all(tasksFor(ids).map((task) => task()))', ['does run']],
+    ['they come from calls', 'await pAll(madeFor(ids))', ['does run']],
+    ['they come from a list', 'await pAll(spreadFor(ids))', ['does run']],
+    ['they have a name', 'await pAll(namedFor())', ['does run']],
+    ['the helper is async', 'await pAll(await laterFor(ids))', ['does run']],
+    ['nothing runs them', 'return tasksFor(ids)', []],
+    ['nothing runs them and they come from calls', 'return madeFor(ids)', []],
+    ['the code only counts them', 'console.log(madeFor(ids).length)', []],
+    ['a package only copies columns', 'const all = columnsOf(ids).map((column) => merge({}, column)); console.log(all.length)', []],
+    ['the list has texts', 'for (const day of daysOf(ids)) console.log(day.toUpperCase())', []]
+  ])('has functions that a helper collects and gives back only when something runs them: %s', (_, code, parts) => {
+    const files = {
+      'lib/given.ts': [
+        "import pAll from 'p-all'",
+        "import { merge } from 'lodash'",
+        "import { formatDate, removeRide } from './rides'",
+        'const removal = (id) => () => removeRide(id)',
+        'const removeFirst = async () => { await removeRide(1) }',
+        'function namedFor() { const tasks = []; tasks.push(removeFirst); return tasks }',
+        'function tasksFor(ids) { const tasks = []; for (const id of ids) tasks.push(() => removeRide(id)); return tasks }',
+        'function madeFor(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); return tasks }',
+        'function spreadFor(ids) { const tasks = []; tasks.push(...ids.map((id) => () => removeRide(id))); return tasks }',
+        'async function laterFor(ids) { const tasks = []; for (const id of ids) tasks.push(() => removeRide(id)); return tasks }',
+        'function columnsOf(ids) { const columns = []; for (const id of ids) columns.push({ id, cell: (row) => formatDate(row[id]) }); return columns }',
+        'function daysOf(dates) { const days = []; for (const date of dates) days.push(formatDate(date)); return days }',
+        `export ${code.includes('await') ? 'async ' : ''}function run(ids) { ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={() => run(params.ids)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { run } from '@/lib/given'"]).parts).toEqual(parts)
+  })
+
+  it('has no part for a function that only gives back a list with a named function', () => {
+    const files = {
+      'lib/named.ts': [
+        "import { removeRide } from './rides'",
+        'const removeFirst = async () => { await removeRide(1) }',
+        'export function tasksOf() { const tasks = []; tasks.push(removeFirst); return tasks }'
+      ]
+    }
+    const body = ['return <button onClick={() => tasksOf()}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { tasksOf } from '@/lib/named'"]).parts).not.toContain('does tasksOf')
+  })
+
+  it.each([
+    ['gives to buttons', '{actionsOf(params.ids).map((action) => <button onClick={() => action()}>Go</button>)}', []],
+    ['runs after a click', '<button onClick={async () => { for (const action of actionsOf(params.ids)) await action() }}>Go</button>', ['does actionsOf']]
+  ])('has a part for actions of a helper only when something runs them: what a page %s', (_, shown, parts) => {
+    const files = {
+      'lib/actions-of.ts': [
+        "import { removeRide } from './rides'",
+        'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
+      ]
+    }
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { actionsOf } from '@/lib/actions-of'"]).parts).toEqual(parts)
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [

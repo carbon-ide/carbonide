@@ -557,7 +557,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: call,
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
-            wait: waitFrom(outside.waitOfResult(call, env), run.wait)
+            wait: waitFrom(outside.waitOfCalled(call, called, env), run.wait)
           })
         }
         return
