@@ -309,7 +309,7 @@ export function createOutside(
     // A package runs what it gets, as `withRetry(load)` does. What is written there is already part of this code.
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
-      if (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) {
+      if ((ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) && !isMade(inner, env)) {
         const handed = waitOfHanded(call, callee, env)
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
@@ -334,6 +334,29 @@ export function createOutside(
       outer = outer.parent
     }
     return RUNS_FOR_EFFECT.test(name) || !isResultUsed(outer) ? 'waited' : waitOf(outer)
+  }
+
+  /**
+   * Whether a value comes from a list that is already made, so nothing runs the callback of the list again. It can be
+   * `days`, `days[0]` or `days.join(', ')` of `const days = dates.map(formatDate)`.
+   */
+  function isMade(expression: ts.Expression, env: Env, steps = 0): boolean {
+    const node = unwrap(expression)
+    if (steps > MAX_STEPS) {
+      return false
+    }
+    if (ts.isIdentifier(node)) {
+      const source = reader.sourceOf(node, env)
+      return source.is === 'constant' && source.path.length === 0 && isMade(source.node, source.env, steps + 1)
+    }
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      return isMade(node.expression, env, steps + 1)
+    }
+    if (!ts.isCallExpression(node)) {
+      return false
+    }
+    const callee = unwrap(node.expression)
+    return isListCall(callee) || (ts.isPropertyAccessExpression(callee) && isMade(callee.expression, env, steps + 1))
   }
 
   /** `setRides` of `const [rides, setRides] = useState([])` */
@@ -410,7 +433,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded }
+  return { directOf, calledBy, reachOf, waitOfHanded, isMade }
 }
 
 function isWaiting(wait: Wait): wait is 'all' | 'waited' {
@@ -433,7 +456,7 @@ function entryWait(list: Wait): Wait {
 }
 
 /** Whether a call only makes a list with the functions that it gets, such as `ids.map(…)` and `Array.from(ids, …)`. */
-export function isListCall(callee: ts.Expression): boolean {
+function isListCall(callee: ts.Expression): boolean {
   return LIST_METHODS.test(namesOf(callee).at(-1) ?? '') || callee.getText() === 'Array.from'
 }
 

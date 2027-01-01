@@ -176,12 +176,25 @@ describe('what a page reads', () => {
     ['groupBy', ['const days = groupBy(params.rides, (ride) => formatDate(ride.date))'], []],
     ['groupBy by name', ['const days = groupBy(params.dates, formatDate)'], []],
     ['groupBy in a function', ['const days = byDay(params.dates)'], []],
+    ['a list in a constant', ['const days = params.dates.map(formatDate)', "const rides = await supabase.from('rides').select().in('day', days)"], []],
+    ['a list in a constant of a function', ['const rides = await ridesOn(params.dates)'], ['reads ridesOn']],
+    ['a list in a constant that only logs in a function', ['const rides = await logDays(params.dates)'], []],
     ['a call that the page waits for', ['const rides = await retry(() => getRides())'], ['reads getRides']],
     ['a call that the page waits for later', ['const all = retry(getRides)', 'const rides = await all'], ['reads getRides']],
     ['useSWR', ["const { data } = useSWR('rides', () => getRides())"], ['unclear getRides: handed over']]
   ])('are functions that a package runs only when the page waits for it: %s', (_, body, parts) => {
-    const files = { 'lib/days.ts': ["import { groupBy } from 'lodash'", "import { formatDate } from './rides'", 'export const byDay = (dates) => groupBy(dates, formatDate)'] }
-    const top = [...RIDES_TOP, "import { byDay } from '@/lib/days'", "import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
+    const files = {
+      'lib/supabase.ts': ["import { createClient } from '@supabase/supabase-js'", "export const supabase = createClient('')"],
+      'lib/days.ts': [
+        "import { groupBy } from 'lodash'",
+        "import { formatDate } from './rides'",
+        "import { supabase } from './supabase'",
+        'export const byDay = (dates) => groupBy(dates, formatDate)',
+        "export async function ridesOn(dates) { const days = dates.map(formatDate); return supabase.from('rides').select().in('day', days) }",
+        'export function logDays(dates) { const days = dates.map(formatDate); console.log(days) }'
+      ]
+    }
+    const top = [...RIDES_TOP, "import { supabase } from '@/lib/supabase'", "import { byDay, logDays, ridesOn } from '@/lib/days'","import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
@@ -295,13 +308,15 @@ describe('what a page does', () => {
 
   it.each([
     ['a state update', 'setRides((rides) => sortRides(rides))', []],
+    ['a list in a constant', 'const days = params.dates.map(formatDate); console.log(days)', []],
+    ['a list that is joined', "await navigator.clipboard.writeText(params.dates.map(formatDate).join(', '))", []],
     ['a transition', 'startTransition(() => removeRide(1))', ['does removeRide']],
     ['a timer', 'const timer = setTimeout(() => removeRide(1), 100)', ['does removeRide']],
     ['a form', 'form.handleSubmit(removeRide)(event)', ['does removeRide']]
   ])('depends on what runs a function after a click: %s', (_, code, parts) => {
     const files = { 'lib/sort.ts': ["import { orderBy } from 'lodash'", "export const sortRides = (rides) => orderBy(rides, 'date')"] }
     const top = [...RIDES_TOP, "import { sortRides } from '@/lib/sort'", "import { startTransition } from 'react'", "import { useForm } from 'react-hook-form'"]
-    const body = ['const [rides, setRides] = useState([])', 'const form = useForm()', `return <button onClick={(event) => { ${code} }}>Go</button>`]
+    const body = ['const [rides, setRides] = useState([])', 'const form = useForm()', `return <button onClick={async (event) => { ${code} }}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

@@ -31,7 +31,6 @@ import { createElements, isHandler, nameInObject, nameOfFunction, NO_LABEL, type
 import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
 import {
   createOutside,
-  isListCall,
   isResultUsed,
   joinReach,
   namesOf,
@@ -586,9 +585,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const value = reader.evaluate(inner, env)
         const options = optionsIn(value)
         // `uniq(dates.map(formatDate))` gets a list that is already made.
-        const made = unwrap(inner)
-        const isMade = ts.isCallExpression(made) && isListCall(unwrap(made.expression))
-        const waited = new Set(isMade ? [] : waitedIn(value).map(({ node }) => node))
+        const waited = new Set(outside.isMade(inner, env) ? [] : waitedIn(value).map(({ node }) => node))
         // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
         const wait = optionsOf(value).some(({ is }) => is === 'object') ? 'waited' : ofCall
         for (const fn of runBy(inner, env, run.when === 'event')) {
