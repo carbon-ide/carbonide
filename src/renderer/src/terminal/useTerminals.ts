@@ -142,8 +142,8 @@ export function useTerminals(
   const askedFrom = useRef<Element | null>(null)
   /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
   const lastField = useRef<Element | null>(null)
-  /** What had the keyboard before a dialog or a menu took it, and gets it back when that closes. */
-  const beforeOverlay = useRef<Element | null>(null)
+  /** The button that the person clicked last since then. Without a key there, it does not need the keyboard. */
+  const clicked = useRef<Element | null>(null)
   /** Paste was chosen in the menu over a new terminal. The text arrives once the menu is gone. */
   const pasteChosen = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
@@ -264,7 +264,7 @@ export function useTerminals(
       typedIn.current.clear()
       askedFrom.current = document.activeElement
       lastField.current = document.activeElement
-      beforeOverlay.current = null
+      clicked.current = null
       if (!api || root === null || isStarting.current) {
         return
       }
@@ -307,7 +307,10 @@ export function useTerminals(
           if (target.closest('[role="menubar"]') && document.activeElement === document.body) {
             lastField.current = null
           }
-        } else if (field &&!mayTakeKeyboard(field)) {
+          return
+        }
+        clicked.current = target.closest('button')
+        if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
       }
@@ -317,12 +320,10 @@ export function useTerminals(
         }
         if (isInOverlay(target)) {
           // Without an element before it, a browser has null here, and jsdom the body.
-          if (from instanceof Element && from !== document.body && !isInOverlay(from)) {
-            beforeOverlay.current = from
-            // A menu gives the keyboard back here, also to a file that was only clicked.
-            if (target.closest('[role="menubar"]')) {
-              lastField.current = from
-            }
+          const hadKeyboard = from instanceof Element && from !== document.body && !isInOverlay(from)
+          // A menu gives the keyboard back here, also to a file that was only clicked.
+          if (hadKeyboard && target.closest('[role="menubar"]')) {
+            lastField.current = from
           }
           return
         }
@@ -349,9 +350,9 @@ export function useTerminals(
         const types = typedIn.current.has(shownId) && isInTerminal(focused)
         return asked !== null || searches || (types && runs)
       }
-      /** A button that asked for the terminal, or that only got the keyboard back from a dialog or a menu. */
+      /** A button that asked for the terminal or was clicked, and not one that a command moved the keyboard to. */
       const isIdleButton = (now: Element | null): boolean =>
-        now instanceof HTMLButtonElement && (now === askedFrom.current || now === beforeOverlay.current)
+        now instanceof HTMLButtonElement && (now === askedFrom.current || now === clicked.current)
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
           if (started.ok) {

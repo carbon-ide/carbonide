@@ -800,6 +800,58 @@ describe('terminal panel', () => {
     expect(screen.getByRole('button', { name: 'cart.ts, changed' })).toHaveFocus()
   })
 
+  it.each(['after', 'before'])(
+    'leaves the keyboard in the list that a command went to when the terminal opens %s a second menu closes',
+    async (when) => {
+      const goToChanges = (): void => screen.getByRole('button', { name: 'cart.ts, changed' }).focus()
+      render(
+        <>
+          <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={goToChanges} />
+          <Panel />
+          <button type="button">cart.ts, changed</button>
+        </>
+      )
+      const answer = openLate()
+      await add()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Go to changes' }))
+      const file = screen.getByRole('button', { name: 'cart.ts, changed' })
+      expect(file).toHaveFocus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      if (when === 'before') {
+        answer()
+        await waitFor(() => expect(names()).toEqual(['shell']))
+      }
+      await user.keyboard('{Escape}')
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+      if (when === 'after') {
+        answer()
+        await waitFor(() => expect(names()).toEqual(['shell']))
+      }
+      expect(file).toHaveFocus()
+    }
+  )
+
+  it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <button type="button">src</button>
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    const answer = openLate()
+    await add()
+    rerender(view(true))
+    await user.keyboard('a')
+    rerender(view(false))
+    await user.click(screen.getByRole('button', { name: 'src' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('forgets after a slow start that the palette was used during it', async () => {
     const view = (open: boolean): ReactElement => (
       <>
