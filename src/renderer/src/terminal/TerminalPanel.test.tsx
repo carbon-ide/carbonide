@@ -46,6 +46,13 @@ const add = (): Promise<void> => user.click(screen.getByRole('button', { name: '
 const field = (name: string): HTMLElement =>
   within(screen.getByRole('group', { name: `Terminal ${name}` })).getByRole('textbox')
 
+/** The next terminal only opens once the returned function is called. */
+const openLate = (): (() => void) => {
+  let answer: (start: { ok: true; id: string }) => void = () => undefined
+  stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+  return () => answer({ ok: true, id: 'late' })
+}
+
 beforeEach(() => {
   stubDisplay()
   stub = stubTerminalApi()
@@ -253,6 +260,30 @@ describe('terminal panel', () => {
     await waitFor(() => expect(names()).toEqual(['shell']))
     expect(field('shell')).toHaveFocus()
     expect(stub.api.open).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['while its key is still held down', { key: '`', ctrlKey: true, repeat: true }, false],
+    ['when the person left the other field again', { key: 'h' }, true]
+  ])('takes the keyboard after a slow start %s', async (_what, key, leaves) => {
+    const answer = openLate()
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    const message = screen.getByRole('textbox', { name: 'Message' })
+    message.focus()
+    // This leaves the keyboard in the message, as Ctrl+` does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    fireEvent.keyDown(message, key)
+    if (leaves) {
+      message.blur()
+    }
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
   })
 
   it('gives the keyboard to the next terminal in the same moment that the closed one goes', async () => {
