@@ -19,11 +19,12 @@ import { agentsFolder, createAgents } from './agents'
 import { registerAgentsIpc } from './agents-ipc'
 import { leaveAppImage, takeShellPath } from './app-environment'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
-import { createHostRuntime, forkUtilityHost } from './host'
+import { createHostRuntime, forkUtilityHost, GRAPH_TIMEOUT_MS } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { createMapLog } from './map-log'
+import { mapsVersion } from './maps-version'
 import { createNewProjects } from './new-projects'
 import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
@@ -143,6 +144,8 @@ const host = createHostRuntime({
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
+      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), hostModulePath),
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })
@@ -374,11 +377,11 @@ void ready.then(() => {
   registerTerminalIpc({
     terminals,
     getWindow: () => mainWindow,
-    getProject: () => host.getProject(),
+    getProject: () => host.getProject(GRAPH_TIMEOUT_MS),
     openExternal: (url) => shell.openExternal(url),
     screenReader: () => usesScreenReader(app)
   })
-  registerTestsIpc({ tests, getWindow: () => mainWindow, getProject: () => host.getProject() })
+  registerTestsIpc({ tests, getWindow: () => mainWindow, getProject: () => host.getProject(GRAPH_TIMEOUT_MS) })
   app.on('accessibility-support-changed', () => {
     broadcastToWindows(IPC_CHANNELS.terminalScreenReaderEvent, usesScreenReader(app))
   })

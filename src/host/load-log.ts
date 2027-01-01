@@ -23,8 +23,12 @@ const count = (value: number): string => value.toLocaleString('en-US')
 
 export type LoadLog = {
   report: LoadReport
-  end: (result: { nodes: number; edges: number } | { error: string }) => void
+  /** `changed` is for a saved map, with the number of files that are different now. */
+  end: (result: { nodes: number; edges: number; changed?: number } | { error: string }) => void
 }
+
+/** The name of a folder can have control characters, which could clear the terminal or end the line. */
+export const plainLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
 
 /**
  * Writes what a load of the map is doing and how long each step takes. A load after a change of a file writes only its
@@ -37,8 +41,7 @@ export function createLoadLog(
   const start = now()
   let stepStart = start
   let written = start
-  // The name of a folder can have control characters, which could clear the terminal or end the line.
-  const put = (text: string): void => write(text.replace(/[\p{Cc}\u2028\u2029]/gu, ' '))
+  const put = (text: string): void => write(plainLine(text))
   const line = (text: string): void => put(`${MAP_LOG} ${text}`)
   if (!isReload) {
     put(`${MAP_OPENING} ${name}`)
@@ -62,6 +65,13 @@ export function createLoadLog(
       const took = seconds(now() - start)
       if ('error' in result) {
         line(`${name} could not be read after ${took}: ${result.error}`)
+        return
+      }
+      if (result.changed === 0) {
+        line('No file changed, so the saved map is used and the code is not parsed')
+      } else if (result.changed !== undefined) {
+        const files = `${count(result.changed)} ${result.changed === 1 ? 'file' : 'files'}`
+        line(`${files} changed, so the saved map of ${name} is shown after ${took} until the new one is ready`)
         return
       }
       const memory = Math.round(process.memoryUsage().rss / 1024 / 1024)

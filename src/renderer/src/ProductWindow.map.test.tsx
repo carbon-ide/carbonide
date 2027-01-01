@@ -44,13 +44,27 @@ beforeEach(() => {
   // Most of these are about the files.
   saveMapView(ROOT, 'files')
   graph = smallGraph()
+  isOutdated = false
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
 })
 
 const graphListeners = new Set<(snapshot: GraphSnapshot) => void>()
 let graph: Graph
 let generation = 1
-const snapshot = (): GraphSnapshot => ({ root: ROOT, generation, hostId: 'host-a', graph, unreadable: [] })
+let isOutdated = false
+const snapshot = (): GraphSnapshot => ({
+  root: ROOT,
+  generation,
+  hostId: 'host-a',
+  graph,
+  unreadable: [],
+  ...(isOutdated ? { outdated: true as const } : {})
+})
+const sendMap = (next: Graph): Promise<void> => {
+  graph = next
+  generation += 1
+  return act(async () => graphListeners.forEach((listener) => listener(snapshot())))
+}
 
 function stub(runs: AgentRunSnapshot[]): CarbonideApi {
   const layout = { version: 4, canvases: {}, notices: [], writable: true }
@@ -495,6 +509,73 @@ describe('the views of the map', () => {
     await user.keyboard('{Control>}k{/Control}Open project{Enter}')
     await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
     expect(view('Flow')).toBeChecked()
+  })
+})
+
+describe('a saved map of files that changed', () => {
+  /** Both views have the note, and only the one on screen has a role. */
+  const updating = (): HTMLElement | null =>
+    screen.queryAllByRole('status').find(({ textContent }) => textContent === 'Updating') ?? null
+
+  it('says that it is updated until the new map is there, and shows no briefs for it', async () => {
+    isOutdated = true
+    const api = stub([])
+    api.briefs.get = async () => ({
+      root: ROOT,
+      hostId: 'host-a',
+      settled: true,
+      briefs: { [`file:${GREET}`]: { line: 'Greets the visitor', status: 'current' } },
+      marks: [],
+      revision: 1,
+      notices: []
+    })
+    render(<ProductWindow />)
+    await waitFor(() => expect(card(GREET)).toBeInTheDocument())
+    expect(updating()).toBeVisible()
+    expect(screen.queryByText('Greets the visitor')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    isOutdated = false
+    await sendMap(smallGraph())
+    await waitFor(() => expect(updating()).toBeNull())
+    expect(card(GREET)).toBeInTheDocument()
+    expect((await screen.findAllByText('Greets the visitor')).length).toBeGreaterThan(0)
+  })
+
+  it('says so when a file on it is gone', async () => {
+    isOutdated = true
+    const { api } = await openWindow()
+    vi.mocked(api.workspace.read).mockResolvedValue({ ok: false, error: `${GREET} does not exist.`, missing: true })
+    await openCard(GREET)
+    expect(await screen.findByText('This file was deleted')).toBeInTheDocument()
+
+    isOutdated = false
+    const now = smallGraph()
+    await sendMap({
+      ...now,
+      nodes: now.nodes.filter(({ file }) => file !== GREET),
+      edges: now.edges.filter((edge) => ![edge.from, edge.to].some((id) => id.includes(GREET)))
+    })
+    await waitFor(() => expect(card(GREET)).not.toBeInTheDocument())
+    expect(screen.getByText('This file was deleted')).toBeInTheDocument()
+  })
+
+  it('says that code which it names can be gone', async () => {
+    localStorage.clear()
+    graph = flowGraph(['/', '/about'])
+    graph.linkGaps = {
+      unreadable: [
+        { from: 'route:/', label: '', kind: 'link', automatic: false, labelFrom: 'none', file: 'app/page.tsx', line: 90 }
+      ],
+      noPage: [],
+      withoutLink: []
+    }
+    isOutdated = true
+    stub([])
+    render(<ProductWindow />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'app/page.tsx:90' }))
+    expect(await screen.findByText(/^The map was not up to date when you opened line 90/)).toBeInTheDocument()
   })
 })
 

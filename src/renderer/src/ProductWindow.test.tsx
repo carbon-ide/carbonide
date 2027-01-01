@@ -3734,6 +3734,46 @@ describe('ProductWindow', () => {
       expect(before).toHaveFocus()
     })
 
+    it.each([
+      ['gives a paste from the Edit menu to a terminal that opened under it', 'the conversation', 'Paste', true],
+      ['leaves the keyboard to Copy in the Edit menu when a terminal opened under it', 'the conversation', 'Copy', false],
+      ['leaves a paste from the Edit menu to the message when a terminal opened under it', 'the message', 'Paste', false]
+    ])('%s, from %s', async (_what, from, command, takes) => {
+      const { api, user } = await openWindow()
+      let answer: (start: { ok: true; id: string }) => void = () => undefined
+      api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const before =
+        from === 'the message' ? screen.getByLabelText('Message') : screen.getByRole('log', { name: 'Conversation' })
+      before.focus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+      expect(before).toHaveFocus()
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      answer({ ok: true, id: 'late' })
+      await waitFor(() => expect(field()).toBeInTheDocument())
+      await user.click(screen.getByRole('menuitem', { name: command }))
+      expect(window.carbonide.frame.edit).toHaveBeenCalledExactlyOnceWith(command.toLowerCase())
+      expect(takes ? field() : before).toHaveFocus()
+    })
+
+    it('forgets an earlier paste from the Edit menu when a terminal opens under it', async () => {
+      const { api, user } = await openWindow()
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+      let answer: (start: { ok: true; id: string }) => void = () => undefined
+      api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const conversation = screen.getByRole('log', { name: 'Conversation' })
+      conversation.focus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      answer({ ok: true, id: 'late' })
+      await waitFor(() => expect(field()).toBeInTheDocument())
+      await user.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      expect(window.carbonide.frame.edit).toHaveBeenLastCalledWith('copy')
+      expect(conversation).toHaveFocus()
+    })
+
     it('attaches the selected output to the message', async () => {
       const { emit, api, user } = await openWindow()
       await user.click(screen.getByRole('button', { name: 'New terminal' }))

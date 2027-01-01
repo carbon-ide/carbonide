@@ -18,6 +18,9 @@ export type Command = CommandItem & {
 
 type Keys = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { code?: string }
 
+/** Opens the palette from anywhere in the window, also over a dialog. */
+export const PALETTE_SHORTCUT = 'Mod+K'
+
 export function matchesShortcut(event: Keys, shortcut: string, mac: boolean): boolean {
   const parts = shortcut.split('+')
   const key = parts.at(-1)?.toLowerCase()

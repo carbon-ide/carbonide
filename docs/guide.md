@@ -273,7 +273,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
-| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes |
+| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
@@ -330,6 +330,24 @@ The terminal that started the app shows each step of opening a project with its 
 ```
 
 The map leaves out the folders that git ignores, such as the output of a build. Without git, only the folders of common tools are left out (`SKIP_DIRS` in `src/host/project.ts`).
+
+### The saved map
+
+After each full read, Carbonide saves the finished map, so the project opens at once the next time. The terminal says which of these happened:
+
+- **No file changed.** The saved map is used, and the code is not parsed again.
+- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready. Until then the map has no briefs, and no agent can be asked for one.
+
+Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
+
+- **Where it is.** In the `maps` folder of Carbonide's app data, with one SQLite file for each project, which only you can read. Nothing is written to the project or to git. You can delete the folder at any time. The next open then reads the project in full.
+- **When it is not used.** When another version of Carbonide made it, when it is damaged, or when it cannot be read. A build with other code counts as another version, even when its number is the same. The project is then read in full, as on the first open.
+- **What is removed.** A map that was not used for 30 days, and all but the 20 that were used last.
+- **When it cannot be saved.** The terminal says so once, and everything else works as before.
+
+`src/host/map-store.ts` has all of the database code. What the map is made from is read by `readFiles` in `src/host/compilers/next/load.ts`. Anything new that is read there must also count as a change.
+
+### After a change
 
 After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 

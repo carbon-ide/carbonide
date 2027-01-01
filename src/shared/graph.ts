@@ -194,6 +194,8 @@ export type GraphSnapshot = {
   hostId: string
   graph: Graph
   unreadable: string[]
+  /** A saved map of files that have changed since. It is only there to look at until the new one replaces it. */
+  outdated?: true
 }
 
 /** Tells one map from another without the map itself, which can be large. */
@@ -473,7 +475,8 @@ export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
     isGraphVersion(snapshot) &&
     isGraph(snapshot.graph) &&
     Array.isArray(snapshot.unreadable) &&
-    snapshot.unreadable.every((path) => typeof path === 'string')
+    snapshot.unreadable.every((path) => typeof path === 'string') &&
+    (snapshot.outdated === undefined || snapshot.outdated === true)
   )
 }
 
