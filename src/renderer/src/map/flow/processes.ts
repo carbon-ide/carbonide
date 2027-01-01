@@ -133,16 +133,18 @@ export function codeIndex(graph: Graph): CodeIndex {
     // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
     // The function of an endpoint can have the same name, but it does one thing.
     const isEntry = node.label === 'handler' && remote.has(id) && !endpointFiles.has(node.file)
-    if (isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
-      continue
-    }
+    const handsOut = isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to)) === true
     const links = new Map<string, Link>()
-    for (const child of children.get(id) ?? []) {
+    for (const child of handsOut ? [] : (children.get(id) ?? [])) {
       links.set(child, { to: child, kind: 'inside' })
     }
     for (const use of code?.uses ?? []) {
       const { to } = use
       const kind = kindOf(nodes, node, use)
+      // The jobs and requests that it sends itself are in no other function.
+      if (handsOut && !isRemote({ kind })) {
+        continue
+      }
       if (to === null || to === id || !nodes.has(to) || (everyday.has(to) && kind !== 'requests' && kind !== 'starts')) {
         continue
       }

@@ -290,6 +290,25 @@ describe('what makes a page work', () => {
     expect(functionsOf('Move all')).toContain('Move | Server · handler.ts | 3 functions')
   })
 
+  it('shows the jobs that the entry of a cloud function leaves itself, also when a request leads to its helper', () => {
+    const file = 'amplify/data/handler.ts'
+    const worker = 'amplify/mover/handler.ts'
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'move', [uses('requests', 'handler', file), uses('requests', 'respond', file)], inPanel),
+      codeNode(file, 'handler', [uses('starts', 'handler', worker), uses('calls', 'respond', file), uses('calls', 'list', file)]),
+      codeNode(file, 'respond', [], { exported: false }),
+      codeNode(file, 'list', [], { exported: false }),
+      codeNode(worker, 'handler')
+    ])
+    const page = boardOf(graph, SHOP)
+    expect(cardsOf(page)).toContain('Mover | Background')
+    expect(linesOf(page)).toContain('Move > Mover (leaves a job)')
+    expect(Object.values(everything(graph, SHOP)).flatMap(cardsOf).join()).not.toMatch(/\blist\b/i)
+  })
+
   it('shows what an endpoint in pages/api does, and names it by its address', () => {
     const file = 'pages/api/bikes/index.ts'
     const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
