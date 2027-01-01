@@ -1727,7 +1727,8 @@ function isInHandler(name: ts.Node, code: ts.Node, seen = new Set<ts.Node>()): b
     const named = ts.isFunctionDeclaration(node) ? node : passedOn(node).parent
     if ((ts.isFunctionDeclaration(named) || ts.isVariableDeclaration(named)) && !seen.has(named)) {
       seen.add(named)
-      const uses = usesWithCallbacks(named)
+      // `onClick={() => run()}` uses `run` too.
+      const uses = usesWithCallbacks(named, true)
       if (uses.length > 0 && uses.every(isForElement)) {
         return true
       }
@@ -1814,18 +1815,20 @@ function usesOf(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
 }
 
 const knownDeepUses = new WeakMap<ts.Node, readonly ts.Identifier[]>()
+const knownUsesWithHandlers = new WeakMap<ts.Node, readonly ts.Identifier[]>()
 
 /**
  * Where code uses a variable or a named function, also in callbacks and named functions. A function that is only given back may
- * never run.
+ * never run. With `withHandlers`, it also finds the uses in functions that elements get, as in `onClick={() => run()}`.
  */
-function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDeclaration): readonly ts.Identifier[] {
+function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDeclaration, withHandlers = false): readonly ts.Identifier[] {
   const { name } = declaration
   const statement = ts.isFunctionDeclaration(declaration) ? declaration : declaration.parent.parent
   if (!name || !ts.isIdentifier(name) || !(ts.isVariableStatement(statement) || ts.isFunctionDeclaration(statement))) {
     return []
   }
-  let uses = knownDeepUses.get(declaration)
+  const known = withHandlers ? knownUsesWithHandlers : knownDeepUses
+  let uses = known.get(declaration)
   if (!uses) {
     const found: ts.Identifier[] = []
     const scope = statement.parent
@@ -1837,8 +1840,9 @@ function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDecl
         }
         continue
       }
+      const canRun = (fn: ts.Node): boolean => canRunHere(fn) || (withHandlers && ts.isJsxExpression(passedOn(fn).parent))
       const isHidden = ts.isFunctionLike(node)
-        ? !canRunHere(node) || node.parameters.some((parameter) => namesIn(parameter.name).includes(name.text))
+        ? !canRun(node) || node.parameters.some((parameter) => namesIn(parameter.name).includes(name.text))
         : node !== scope && declaresName(node, name.text)
       if (!isHidden) {
         ts.forEachChild(node, (child) => {
@@ -1847,7 +1851,7 @@ function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDecl
       }
     }
     uses = found
-    knownDeepUses.set(declaration, uses)
+    known.set(declaration, uses)
   }
   return uses
 }
