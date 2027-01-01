@@ -1,4 +1,5 @@
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
@@ -12,7 +13,7 @@ import {
   type ProcessTarget
 } from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
-import { createHostRuntime, type HostChild } from './host'
+import { createHostRuntime, GRAPH_TIMEOUT_MS, type HostChild } from './host'
 import { writeCrashFile } from './host-crash'
 
 vi.mock('./host-crash', async (original) => ({
@@ -85,6 +86,27 @@ describe('createHostRuntime', () => {
     expect(children).toHaveLength(1)
     children[0]?.emit('exit', 1)
     expect(children).toHaveLength(2)
+  })
+
+  it('passes on the output of each host, also after a restart', () => {
+    const children: Array<FakeChild & { stdout: PassThrough }> = []
+    const onOutput = vi.fn()
+    const runtime = createHostRuntime({
+      fork: () => {
+        const child = Object.assign(new FakeChild(), { stdout: new PassThrough() })
+        children.push(child)
+        return child
+      },
+      createChannel: () => ({ port1: new FakePort() as never, port2: new FakePort() as never }),
+      onOutput
+    })
+
+    runtime.start()
+    children[0]?.emit('exit', 1)
+    expect(children).toHaveLength(2)
+    expect(onOutput).toHaveBeenCalledTimes(2)
+    expect(onOutput.mock.calls[0]?.[0]).toBe(children[0]?.stdout)
+    expect(onOutput.mock.calls[1]?.[0]).toBe(children[1]?.stdout)
   })
 
   it('sends a chat turn, passes its events on, and ends the turn when the host exits', async () => {
@@ -1259,6 +1281,27 @@ describe('createHostRuntime', () => {
     reply('project.state', '/tmp/two')
     await expect(current).resolves.toEqual(project)
     expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
+  })
+
+  it('waits longer for the open project when the caller asks for it', async () => {
+    vi.useFakeTimers()
+    try {
+      const port2 = new FakePort()
+      const runtime = createHostRuntime({
+        fork: () => new FakeChild(),
+        createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+      })
+      runtime.start()
+      const short = expect(runtime.getProject()).rejects.toThrow('Host request timed out')
+      const long = runtime.getProject(GRAPH_TIMEOUT_MS)
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      await vi.advanceTimersByTimeAsync(GRAPH_TIMEOUT_MS - 1)
+      await short
+      port2.emit('message', { data: { id: request.id, type: 'project.state', root: '/tmp/mini-next' } })
+      await expect(long).resolves.toMatchObject({ root: '/tmp/mini-next' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reopens the active project after the host restarts', async () => {

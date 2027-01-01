@@ -1,6 +1,7 @@
 import * as ts from 'typescript'
 import type { Linker } from './links'
 import { scriptKind } from './parse'
+import { createPattern, type Pattern } from './patterns'
 import { isFunctionLiteral, unwrap } from './uses'
 
 /** A piece of a text. Null stands for a part that is only known when the app runs. */
@@ -28,11 +29,15 @@ export type ListValue = {
   items: Value[]
   /** Set when the code shows the entries, but not at which place each one is. */
   isUnordered?: boolean
+  /** Set when only the running app knows whether all of the entries are there. */
+  canMiss?: boolean
+  /** With `canMiss`, the entries that are clearly there all the same. */
+  sure?: ReadonlySet<Value>
 }
 /** `isInside` stands for the children of the element instead of the element. */
 export type JsxValue = { is: 'jsx'; node: ts.Node; env: Env; isInside: boolean }
 /** `holds` has the functions that went into it, such as the callback of an unknown hook. */
-export type UnknownValue = { is: 'unknown'; holds: FunctionValue[] }
+export type UnknownValue = { is: 'unknown'; holds: readonly FunctionValue[] }
 
 /** What an expression is, as far as the code shows. */
 export type Value =
@@ -58,6 +63,10 @@ export type Env = {
   /** Whether the function runs once for each entry of a list. */
   isRepeated: boolean
   known: Map<ts.Node, Value>
+  /** The answers of `evaluate`. */
+  values: Map<ts.Node, Value>
+  /** The functions that the code in it makes. */
+  functions: Map<FunctionNode, FunctionValue>
 }
 
 /** The names of a file that something is written to. */
@@ -75,13 +84,34 @@ type Writes = {
 
 export type Reader = ReturnType<typeof createReader>
 
-type Declaration = { variable: ts.VariableDeclaration } | { node: ts.Node } | { import: string } | 'other'
+/** `changing` is a variable that can get another value, as with `let`. */
+type Declaration =
+  | { variable: ts.VariableDeclaration }
+  | { changing: ts.VariableDeclaration }
+  | { node: ts.Node }
+  | { import: string }
+  | 'other'
+
+/**
+ * Where a name gets its value. `path` is what is taken out of the constant, as `['0', 'id']` in `const [{ id }] = …`.
+ * `global` is declared nowhere, `changing` can get another value, and `other` is anything else, such as a loop variable.
+ */
+export type NameSource =
+  | { is: 'parameter'; env: Env }
+  | { is: 'constant'; node: ts.Expression; env: Env; path: string[] }
+  | { is: 'class'; node: ts.ClassDeclaration; env: Env }
+  | { is: 'package'; name: string }
+  | { is: 'function' | 'changing' | 'global' | 'other' }
 
 export const UNKNOWN: UnknownValue = { is: 'unknown', holds: [] }
+/** Stands for an answer that is still being worked out. */
+const PENDING: UnknownValue = { is: 'unknown', holds: [] }
 export const UNDEFINED: Value = { is: 'plain', value: undefined }
 
 const MAX_OPTIONS = 32
 const MAX_DEPTH = 150
+/** How far `originalOf` goes back. */
+const MAX_STEPS = 12
 /** How often a function can be inside itself. */
 export const MAX_SELF = 5
 /** Calls that give back the function that they get. */
@@ -106,7 +136,7 @@ export function either(options: readonly Value[]): Value {
     return UNDEFINED
   }
   if (flat.length > MAX_OPTIONS) {
-    return { is: 'unknown', holds: flat.flatMap((value) => functionsIn(value)) }
+    return unknownWith(flat)
   }
   return flat.length === 1 && flat[0] ? flat[0] : { is: 'either', options: flat }
 }
@@ -115,13 +145,45 @@ export function optionsOf(value: Value): Value[] {
   return value.is === 'either' ? value.options : [value]
 }
 
+const NO_FUNCTIONS: readonly FunctionValue[] = []
+/** The functions in each list and object, because the same ones are asked for on every page. */
+const knownFunctions = new WeakMap<Value, readonly FunctionValue[]>()
+
 /** The functions in a value, also in its lists and objects. */
-export function functionsIn(value: Value, depth = 0): FunctionValue[] {
+export function functionsIn(value: Value): readonly FunctionValue[] {
+  switch (value.is) {
+    case 'function':
+      return [value]
+    case 'unknown':
+      return value.holds
+    case 'object':
+    case 'list':
+    case 'either': {
+      let found = knownFunctions.get(value)
+      if (!found) {
+        found = [...new Set(collectFunctions(value, 0))]
+        knownFunctions.set(value, found)
+      }
+      return found
+    }
+    default:
+      return NO_FUNCTIONS
+  }
+}
+
+/** Something unknown that the functions in some values went into, each of them once. */
+function unknownWith(values: readonly Value[]): UnknownValue {
+  const holds = new Set<FunctionValue>()
+  values.forEach((value) => functionsIn(value).forEach((fn) => holds.add(fn)))
+  return { is: 'unknown', holds: [...holds] }
+}
+
+function collectFunctions(value: Value, depth: number): FunctionValue[] {
   if (depth > 5) {
     return []
   }
   const inAll = (values: Iterable<Value>): FunctionValue[] =>
-    [...values].flatMap((item) => functionsIn(item, depth + 1))
+    [...values].flatMap((item) => collectFunctions(item, depth + 1))
   switch (value.is) {
     case 'function':
       return [value]
@@ -132,7 +194,7 @@ export function functionsIn(value: Value, depth = 0): FunctionValue[] {
     case 'either':
       return inAll(value.options)
     case 'unknown':
-      return value.holds
+      return [...value.holds]
     default:
       return []
   }
@@ -209,6 +271,16 @@ function isOrdered(value: Value): boolean {
   return value.is === 'list' ? !value.isUnordered : value.is === 'plain'
 }
 
+/** Whether `entriesOf` can give entries of a value that are not there when the app runs. */
+function canMissEntries(value: Value): boolean {
+  return value.is === 'list' ? value.canMiss === true : value.is !== 'plain'
+}
+
+/** The entries of a list that are there whenever the app runs. */
+export function sureEntriesOf(value: Value): ReadonlySet<Value> {
+  return value.is !== 'list' ? new Set() : value.canMiss ? (value.sure ?? new Set()) : new Set(value.items)
+}
+
 /** Notes where a text stands, unless it was given and so has a better place. */
 export function placed(value: Value, at: ts.Node): Value {
   if (value.is === 'either') {
@@ -272,14 +344,16 @@ export function createReader(
   const files = new Map<string, Env | null>()
   const calls = new Map<string, Env>()
   const results = new Map<Env, Value>()
-  const declarations = new WeakMap<ts.Node, Map<string, Declaration>>()
-  const writes = new WeakMap<ts.SourceFile, Writes>()
-  const nodeIds = new WeakMap<ts.Node, number>()
-  const valueIds = new WeakMap<Value, number>()
+  const declarations = new Map<ts.Node, Map<string, Declaration>>()
+  const writes = new Map<ts.SourceFile, Writes>()
+  const nodeIds = new Map<ts.Node, number>()
+  const valueIds = new Map<Value, number>()
   const valueKeys = new Map<string, number>()
   /** The functions whose result is being worked out. */
   const running: ts.Node[] = []
   let depth = 0
+  /** How often an answer was cut short, by the depth or by code that leads back to itself. */
+  let cuts = 0
   let nextId = 0
 
   function idOf(node: ts.Node): number {
@@ -313,7 +387,13 @@ export function createReader(
       case 'object':
         return JSON.stringify([value.is, value.isOpen, [...value.props].map(([name, item]) => [name, keyOf(item)])])
       case 'list':
-        return JSON.stringify([value.is, value.items.map(keyOf), value.isUnordered ?? false])
+        return JSON.stringify([
+          value.is,
+          value.items.map(keyOf),
+          value.isUnordered ?? false,
+          value.canMiss ?? false,
+          value.items.flatMap((item, index) => (value.sure?.has(item) ? [index] : []))
+        ])
       case 'either':
         return JSON.stringify([value.is, value.options.map(keyOf)])
       case 'function':
@@ -331,7 +411,17 @@ export function createReader(
 
   function newEnv(partial: Pick<Env, 'path' | 'node' | 'parent' | 'isRepeated'>): Env {
     nextId += 1
-    return { ...partial, id: nextId, params: new Map(), known: new Map() }
+    return { ...partial, id: nextId, params: new Map(), known: new Map(), values: new Map(), functions: new Map() }
+  }
+
+  /** The same object each time, so lists of functions can leave out the ones that they have. */
+  function functionOf(node: FunctionNode, env: Env): FunctionValue {
+    let fn = env.functions.get(node)
+    if (!fn) {
+      fn = { is: 'function', node, env, bound: [] }
+      env.functions.set(node, fn)
+    }
+    return fn
   }
 
   function fileEnv(path: string): Env | null {
@@ -385,40 +475,155 @@ export function createReader(
     if ((value.is === 'list' || value.is === 'object') && changed.has(name)) {
       return UNKNOWN
     }
+    if (moved.size === 0) {
+      return value
+    }
     return [...moved].reduce((left, [depth, names]) => (names.has(name) ? withoutOrder(left, depth) : left), value)
   }
 
   function find(name: string, from: ts.Node, env: Env): Value {
+    const found = locate(name, from, env)
+    return 'is' in found ? found : declared(name, found.declaration, found.env)
+  }
+
+  /** Where a name gets its value, also in another file. Unlike `evaluate`, it says so when the value is not known. */
+  function sourceOf(name: ts.Identifier, env: Env): NameSource {
+    let source: NameSource = { is: 'global' }
+    const found = locate(name.text, name, env, (owner) => {
+      source = owner ? { is: 'parameter', env: owner } : { is: 'other' }
+    })
+    return 'is' in found ? source : sourceOfDeclaration(name.text, found.declaration, found.env)
+  }
+
+  function sourceOfDeclaration(name: string, declaration: Declaration, env: Env): NameSource {
+    if (declaration === 'other') {
+      return { is: 'other' }
+    }
+    if ('changing' in declaration) {
+      return { is: 'changing' }
+    }
+    if ('variable' in declaration) {
+      const { name: pattern, initializer } = declaration.variable
+      const path = ts.isIdentifier(pattern) ? [] : pathIn(pattern, name)
+      return initializer ? { is: 'constant', node: initializer, env, path } : { is: 'other' }
+    }
+    if ('node' in declaration) {
+      const { node } = declaration
+      if (ts.isExportAssignment(node)) {
+        return { is: 'constant', node: node.expression, env, path: [] }
+      }
+      return ts.isClassDeclaration(node)
+        ? { is: 'class', node, env }
+        : { is: ts.isFunctionDeclaration(node) ? 'function' : 'other' }
+    }
+    const found = linker.declarationOf(env.path, declaration.import)
+    if (found && 'from' in found) {
+      return { is: 'package', name: `${found.from}#${found.source}` }
+    }
+    const other = found && 'local' in found ? fileEnv(found.path) : null
+    const local = found && 'local' in found ? found.local : ''
+    const declared = other ? declarationsOf(other.node).get(local) : undefined
+    // The linker already followed the name to the file that declares it.
+    return other && declared && !(typeof declared === 'object' && 'import' in declared)
+      ? sourceOfDeclaration(local, declared, other)
+      : { is: 'other' }
+  }
+
+  /**
+   * The declaration of a name, or its value when a call gives it or the code does not show it. `onParameter` gets the call
+   * that a parameter belongs to, or null when the function around the name was not called.
+   */
+  function locate(
+    name: string,
+    from: ts.Node,
+    env: Env,
+    onParameter?: (owner: Env | null) => void
+  ): Value | { declaration: Declaration; env: Env } {
     let current: Env | null = env
     for (let node = from.parent; node && current; node = node.parent) {
       if (ts.isFunctionLike(node)) {
         if (node !== current.node) {
           if (node.parameters.some((parameter) => namesIn(parameter.name).includes(name))) {
+            onParameter?.(null)
             return UNKNOWN
           }
           continue
         }
         const param = current.params.get(name)
         if (param) {
+          onParameter?.(current)
           return param
         }
         const { parent }: Env = current
         if (ts.isFunctionExpression(node) && node.name?.text === name && parent) {
-          return { is: 'function', node, env: parent, bound: [] }
+          return functionOf(node, parent)
         }
         current = parent
         continue
       }
-      const declaration = declarationsOf(node).get(name)
+      const declaration = declares(node) ? declarationsOf(node).get(name) : undefined
       if (declaration) {
-        return declared(name, declaration, current)
+        return { declaration, env: current }
       }
     }
     return name === 'undefined' ? UNDEFINED : UNKNOWN
   }
 
+  /**
+   * The code that gives a constant its value. `key` is what is taken out of it, as in `const { data } = …`, and null for
+   * the whole value. With `isFirst`, it also gives the first value of a variable that can get another one.
+   */
+  function initializerOf(
+    name: ts.Identifier,
+    env: Env,
+    isFirst = false
+  ): { node: ts.Expression; env: Env; key: string | null } | null {
+    const found = locate(name.text, name, env)
+    if ('is' in found || typeof found.declaration === 'string') {
+      return null
+    }
+    const { declaration } = found
+    const variable =
+      'variable' in declaration ? declaration.variable : isFirst && 'changing' in declaration ? declaration.changing : null
+    if (!variable?.initializer) {
+      return null
+    }
+    const key = ts.isIdentifier(variable.name) ? null : keyIn(variable.name, name.text)
+    return { node: variable.initializer, env: found.env, key }
+  }
+
+  /**
+   * What an expression was before the code changed it. `evaluate` knows nothing about `url` or `request` in a file with
+   * `url.pathname = '/login'` or `request.nextUrl.pathname = '/login'`.
+   */
+  function originalOf(expression: ts.Expression, env: Env, steps = 0): Value {
+    const node = unwrap(expression)
+    const value = evaluate(node, env)
+    if (value.is !== 'unknown' || steps >= MAX_STEPS) {
+      return value
+    }
+    if (ts.isIdentifier(node)) {
+      const found = locate(node.text, node, env)
+      if ('is' in found) {
+        return found
+      }
+      const first = initializerOf(node, env, true)
+      const start = first ? originalOf(first.node, first.env, steps + 1) : UNKNOWN
+      return first?.key ? member(start, first.key) : first?.key === null ? start : UNKNOWN
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      return member(originalOf(node.expression, env, steps + 1), node.name.text)
+    }
+    const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null
+    const isCopy = callee && ts.isPropertyAccessExpression(callee) && callee.name.text === 'clone'
+    // `request.nextUrl.clone()` and `new URL(request.url)`
+    const source = isCopy ? callee.expression : ts.isNewExpression(node) ? node.arguments?.[0] : undefined
+    const start = source ? originalOf(source, env, steps + 1) : UNKNOWN
+    return isRequestAddress(start) ? start : value
+  }
+
   function declared(name: string, declaration: Declaration, env: Env): Value {
-    if (declaration === 'other') {
+    if (declaration === 'other' || 'changing' in declaration) {
       return UNKNOWN
     }
     if ('import' in declaration) {
@@ -427,7 +632,7 @@ export function createReader(
     if ('node' in declaration) {
       const { node } = declaration
       if (ts.isFunctionDeclaration(node)) {
-        return { is: 'function', node, env, bound: [] }
+        return functionOf(node, env)
       }
       if (ts.isExportAssignment(node)) {
         return evaluate(node.expression, env)
@@ -438,9 +643,11 @@ export function createReader(
     let value = env.known.get(variable)
     if (!value) {
       // A name that leads back to itself stays unknown.
-      env.known.set(variable, UNKNOWN)
+      env.known.set(variable, PENDING)
       value = variable.initializer ? evaluate(variable.initializer, env) : UNKNOWN
       env.known.set(variable, value)
+    } else if (value === PENDING) {
+      cuts += 1
     }
     if (ts.isIdentifier(variable.name)) {
       return value
@@ -504,7 +711,7 @@ export function createReader(
         part =
           value.is === 'object'
             ? { ...value, props: new Map([...value.props].filter(([key]) => !taken.has(key))) }
-            : { is: 'unknown', holds: functionsIn(value) }
+            : unknownWith([value])
       } else if (ts.isArrayBindingPattern(name)) {
         part = member(value, String(index))
       } else {
@@ -523,7 +730,8 @@ export function createReader(
   /** One call of a function. Without `args`, nothing is known about what it gets. */
   function callOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Env {
     const all = args && [...fn.bound, ...args]
-    const key = JSON.stringify([idOf(fn.node), fn.env.id, isRepeated, all && all.map(keyOf), fn.bound.map(keyOf)])
+    const given = all ? all.map(keyOf).join() : 'any'
+    const key = `${idOf(fn.node)} ${fn.env.id} ${isRepeated} ${given} ${fn.bound.map(keyOf).join()}`
     let env = calls.get(key)
     if (env) {
       return env
@@ -544,14 +752,16 @@ export function createReader(
 
   function resultOf(fn: FunctionValue, args: readonly Value[] | null, isRepeated = false): Value {
     if (running.filter((node) => node === fn.node).length >= MAX_SELF) {
+      cuts += 1
       return UNKNOWN
     }
     const env = callOf(fn, args, isRepeated)
     const known = results.get(env)
     if (known) {
+      cuts += known === PENDING ? 1 : 0
       return known
     }
-    results.set(env, UNKNOWN)
+    results.set(env, PENDING)
     running.push(fn.node)
     const { body } = fn.node
     let result: Value = UNKNOWN
@@ -632,14 +842,14 @@ export function createReader(
   function member(value: Value, name: string): Value {
     switch (value.is) {
       case 'object':
-        return value.props.get(name) ?? (value.isOpen ? { is: 'unknown', holds: functionsIn(value) } : UNDEFINED)
+        return value.props.get(name) ?? (value.isOpen ? unknownWith([value]) : UNDEFINED)
       case 'list':
         if (name === 'length') {
           return { is: 'plain', value: value.items.length }
         }
         return /^\d+$/.test(name) && !value.isUnordered
           ? (value.items[Number(name)] ?? UNDEFINED)
-          : { is: 'unknown', holds: functionsIn(value) }
+          : unknownWith([value])
       case 'either':
         return either(value.options.map((item) => member(item, name)))
       case 'plain':
@@ -692,13 +902,26 @@ export function createReader(
     )
   }
 
+  /**
+   * What an expression is. The same code is asked for on every page that shows it, so answers are kept, but not the ones
+   * that were cut short.
+   */
   function evaluate(expression: ts.Node, env: Env): Value {
+    const kept = env.values.get(expression)
+    if (kept) {
+      return kept
+    }
     if (depth >= MAX_DEPTH) {
+      cuts += 1
       return UNKNOWN
     }
+    const before = cuts
     depth += 1
     const value = read(unwrap(expression as ts.Expression), env)
     depth -= 1
+    if (cuts === before || depth === 0) {
+      env.values.set(expression, value)
+    }
     return value
   }
 
@@ -713,7 +936,7 @@ export function createReader(
       return lookUp(node.text, node, env)
     }
     if (isFunctionLiteral(node)) {
-      return { is: 'function', node, env, bound: [] }
+      return functionOf(node, env)
     }
     if (ts.isPropertyAccessExpression(node)) {
       return member(evaluate(node.expression, env), node.name.text)
@@ -722,7 +945,7 @@ export function createReader(
       const value = evaluate(node.expression, env)
       const key = evaluate(node.argumentExpression, env)
       const name = key.is === 'plain' && typeof key.value === 'number' ? String(key.value) : fixedText(key)
-      return name === null ? { is: 'unknown', holds: functionsIn(value) } : member(value, name)
+      return name === null ? unknownWith([value]) : member(value, name)
     }
     if (ts.isTemplateExpression(node)) {
       const pieces: Value[] = [{ is: 'text', parts: [node.head.text] }]
@@ -752,6 +975,9 @@ export function createReader(
     }
     if (ts.isAwaitExpression(node)) {
       return evaluate(node.expression, env)
+    }
+    if (ts.isNewExpression(node)) {
+      return readUrl(node, env)
     }
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) {
       return { is: 'jsx', node, env, isInside: false }
@@ -836,7 +1062,7 @@ export function createReader(
       } else if (ts.isShorthandPropertyAssignment(property)) {
         props.set(name, placed(lookUp(name, property, env), property))
       } else {
-        props.set(name, ts.isMethodDeclaration(property) ? { is: 'function', node: property, env, bound: [] } : UNKNOWN)
+        props.set(name, ts.isMethodDeclaration(property) ? functionOf(property, env) : UNKNOWN)
       }
     }
     return { is: 'object', props, isOpen }
@@ -859,7 +1085,7 @@ export function createReader(
       return false
     }
     for (const [name, item] of props) {
-      props.set(name, { is: 'unknown', holds: functionsIn(item) })
+      props.set(name, unknownWith([item]))
     }
     if (value.is === 'object') {
       value.props.forEach((item, name) => props.set(name, item))
@@ -873,21 +1099,27 @@ export function createReader(
 
   function readArray(node: ts.ArrayLiteralExpression, env: Env): Value {
     const items: Value[] = []
+    const sure = new Set<Value>()
     let isUnordered = false
+    let canMiss = false
     for (const element of node.elements) {
       if (!ts.isSpreadElement(element)) {
-        items.push(placed(evaluate(element, env), element))
+        const item = placed(evaluate(element, env), element)
+        items.push(item)
+        sure.add(item)
         continue
       }
       const value = evaluate(element.expression, env)
       const added = entriesOf(value)
       if (!added) {
-        return { is: 'unknown', holds: [...items, value].flatMap((item) => functionsIn(item)) }
+        return unknownWith([...items, value])
       }
       items.push(...added)
+      sureEntriesOf(value).forEach((item) => sure.add(item))
       isUnordered ||= !isOrdered(value)
+      canMiss ||= canMissEntries(value)
     }
-    return { is: 'list', items, isUnordered }
+    return { is: 'list', items, isUnordered, canMiss, ...(canMiss ? { sure } : {}) }
   }
 
   /** The values of the arguments of a call, marked with their place. */
@@ -942,7 +1174,78 @@ export function createReader(
         return { is: 'package', name: 'router' }
       }
     }
-    return { is: 'unknown', holds: [callee, ...(args ?? [])].flatMap((value) => functionsIn(value)) }
+    return unknownWith([callee, ...(args ?? [])])
+  }
+
+  /**
+   * `new URL('/login', request.url)` in `middleware`, `proxy` or a route handler. Every other address with a website stays
+   * unknown.
+   */
+  function readUrl(node: ts.NewExpression, env: Env): Value {
+    const [first, second] = node.arguments ?? []
+    if (!first || !ts.isIdentifier(node.expression) || node.expression.text !== 'URL') {
+      return UNKNOWN
+    }
+    const address = evaluate(first, env)
+    if (isRequestAddress(address)) {
+      return address
+    }
+    const base = second ? evaluate(second, env) : UNKNOWN
+    return isRequestAddress(base) || isRequestOrigin(base) ? requestAddress(address, staysOnWebsite(address)) : UNKNOWN
+  }
+
+  /** The methods of texts and patterns that a check of an address uses. Null when the result is not known. */
+  function readTextMethod(
+    call: ts.CallExpression,
+    callee: ts.PropertyAccessExpression,
+    target: Value,
+    env: Env
+  ): Value | null {
+    const name = callee.name.text
+    const [first] = call.arguments
+    if (!first) {
+      return null
+    }
+    if (name === 'test') {
+      const text = fixedText(evaluate(first, env))
+      const pattern = text === null ? null : patternOf(callee.expression, env)
+      return pattern && text !== null ? { is: 'plain', value: pattern.test(text) } : null
+    }
+    const text = target.is === 'text' ? fixedText(target) : null
+    if (text === null) {
+      return null
+    }
+    if (name === 'match') {
+      const pattern = patternOf(first, env)
+      return pattern && (pattern.test(text) ? { is: 'object', props: new Map(), isOpen: true } : { is: 'plain', value: null })
+    }
+    const other = call.arguments.length === 1 ? fixedText(evaluate(first, env)) : null
+    if (other === null) {
+      return null
+    }
+    switch (name) {
+      case 'startsWith':
+        return { is: 'plain', value: text.startsWith(other) }
+      case 'endsWith':
+        return { is: 'plain', value: text.endsWith(other) }
+      case 'includes':
+        return { is: 'plain', value: text.includes(other) }
+      default:
+        return null
+    }
+  }
+
+  function patternOf(expression: ts.Expression, env: Env): Pattern | null {
+    let node = unwrap(expression)
+    if (ts.isIdentifier(node)) {
+      const found = initializerOf(node, env)
+      node = found?.key === null ? unwrap(found.node) : node
+    }
+    if (!ts.isRegularExpressionLiteral(node)) {
+      return null
+    }
+    const end = node.text.lastIndexOf('/')
+    return createPattern(node.text.slice(1, end), node.text.slice(end + 1))
   }
 
   /** The methods of lists and functions that say more than an unknown call. */
@@ -969,6 +1272,13 @@ export function createReader(
       const args = argumentsOf(call, env)
       return args ? { ...target, bound: [...target.bound, ...args.slice(1)] } : { ...target, bound: [] }
     }
+    if (name === 'clone' && isRequestAddress(target)) {
+      return target
+    }
+    const checked = readTextMethod(call, callee, target, env)
+    if (checked) {
+      return checked
+    }
     const callback = first && evaluate(first, env)
     if (target.is === 'file' && name === 'then' && callback?.is === 'function') {
       return resultOf(callback, [target])
@@ -978,12 +1288,13 @@ export function createReader(
       return null
     }
     const isUnordered = !isOrdered(target)
+    const canMiss = canMissEntries(target)
     const calls = entryArguments(target) ?? []
     if (name === 'sort' || name === 'toSorted') {
-      return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1 }
+      return { is: 'list', items: entries, isUnordered: isUnordered || entries.length > 1, canMiss }
     }
     if (name === 'reverse' || name === 'toReversed') {
-      return { is: 'list', items: [...entries].reverse(), isUnordered }
+      return { is: 'list', items: [...entries].reverse(), isUnordered, canMiss }
     }
     if (name === 'concat') {
       const values = argumentsOf(call, env)
@@ -992,9 +1303,17 @@ export function createReader(
         ? {
             is: 'list',
             items: [...entries, ...added.flatMap((items) => items ?? [])],
-            isUnordered: isUnordered || !values.every(isOrdered)
+            isUnordered: isUnordered || !values.every(isOrdered),
+            canMiss: canMiss || values.some(canMissEntries)
           }
         : null
+    }
+    // Of several lists, only the running app knows which one it is.
+    if (name === 'includes' && callback && call.arguments.length === 1 && target.is === 'list') {
+      return anyOf(entries.map((entry) => isSame(entry, callback)), canMiss)
+    }
+    if (name === 'some' && callback?.is === 'function' && target.is === 'list') {
+      return anyOf(calls.map((args) => truthOf(resultOf(callback, args))), canMiss)
     }
     if (name === 'filter' && callback) {
       const truths =
@@ -1004,7 +1323,8 @@ export function createReader(
         // An entry that only the running app can leave out can be shown, like everything behind a condition.
         items: entries.filter((_, index) => truths[index] !== false),
         // Without it, the ones after it stand at other places.
-        isUnordered: isUnordered || truths.includes(null)
+        isUnordered: isUnordered || truths.includes(null),
+        canMiss: canMiss || truths.includes(null)
       }
     }
     if (callback?.is !== 'function') {
@@ -1013,7 +1333,7 @@ export function createReader(
     if (name === 'map' || name === 'flatMap') {
       const items = calls.map((args) => resultOf(callback, args, true))
       if (name === 'map') {
-        return { is: 'list', items, isUnordered }
+        return { is: 'list', items, isUnordered, canMiss }
       }
       const inner = items.map((item) => (item.is === 'list' ? item.items : item.is === 'unknown' ? null : [item]))
       return inner.some((list) => list === null)
@@ -1021,13 +1341,106 @@ export function createReader(
         : {
             is: 'list',
             items: inner.flatMap((list) => list ?? []),
-            isUnordered: isUnordered || items.some((item) => item.is === 'list' && !isOrdered(item))
+            isUnordered: isUnordered || items.some((item) => item.is === 'list' && !isOrdered(item)),
+            canMiss: canMiss || items.some((item) => item.is === 'list' && canMissEntries(item))
           }
     }
     return null
   }
 
-  return { idOf, keyOf, fileEnv, exported, evaluate, callOf, resultOf, entryArguments, argumentsOf, spread }
+  return {
+    idOf,
+    keyOf,
+    fileEnv,
+    exported,
+    evaluate,
+    sourceOf,
+    initializerOf,
+    originalOf,
+    callOf,
+    resultOf,
+    entryArguments,
+    argumentsOf,
+    spread
+  }
+}
+
+const REQUEST_ORIGIN: Value = { is: 'package', name: 'request#origin' }
+
+/**
+ * An address on the website of the project, such as the one that a visitor opens. `isOwn` is false when it can also be on
+ * another website, so nothing is known about addresses that start from it.
+ */
+function requestAddress(pathname: Value, isOwn = true): ObjectValue {
+  const props = new Map([['pathname', pathname]])
+  if (isOwn) {
+    props.set('origin', REQUEST_ORIGIN)
+  }
+  return { is: 'object', props, isOpen: true }
+}
+
+/** Whether an address clearly names no website of its own, as `https://example.com` and `//example.com` do. */
+function staysOnWebsite(address: Value): boolean {
+  return optionsOf(address).every((option) => {
+    const start = option.is === 'text' ? option.parts[0] : null
+    return typeof start === 'string' && !/^([a-z][a-z\d+.-]*:|[/\\]{2})/i.test(start)
+  })
+}
+
+/** The request that `middleware`, `proxy` or a route handler gets. Null stands for a path that is not known. */
+export function requestFor(path: string | null): ObjectValue {
+  const address = requestAddress(path === null ? UNKNOWN : { is: 'text', parts: [path] })
+  const props = new Map<string, Value>([
+    ['nextUrl', address],
+    ['url', address]
+  ])
+  return { is: 'object', props, isOpen: true }
+}
+
+function isRequestOrigin(value: Value | undefined): boolean {
+  return value?.is === 'package' && value.name === 'request#origin'
+}
+
+export function isRequestAddress(value: Value): boolean {
+  return value.is === 'object' && isRequestOrigin(value.props.get('origin'))
+}
+
+/** Whether one of several conditions holds. With `canMiss`, the entry that it holds for can be missing. */
+function anyOf(truths: ReadonlyArray<boolean | null>, canMiss: boolean): Value {
+  const holds = truths.includes(true)
+  return (holds && !canMiss) || truths.every((truth) => truth === false) ? { is: 'plain', value: holds } : UNKNOWN
+}
+
+/** The property that a name gets its value from, such as `data` for `session` in `{ data: session }`. */
+function keyIn(pattern: ts.BindingPattern, name: string): string {
+  for (const element of pattern.elements) {
+    if (ts.isOmittedExpression(element) || !namesIn(element.name).includes(name)) {
+      continue
+    }
+    if (!ts.isIdentifier(element.name)) {
+      return keyIn(element.name, name)
+    }
+    const key = element.propertyName ?? element.name
+    return ts.isObjectBindingPattern(pattern) && ts.isIdentifier(key) ? key.text : ''
+  }
+  return ''
+}
+
+/** The steps from a value to a name in a pattern: `['1', 'id']` for `id` in `[first, { id }]`. A rest ends them early. */
+function pathIn(pattern: ts.BindingPattern, name: string): string[] {
+  for (const [index, element] of pattern.elements.entries()) {
+    if (ts.isOmittedExpression(element) || !namesIn(element.name).includes(name)) {
+      continue
+    }
+    if (element.dotDotDotToken) {
+      return []
+    }
+    const key = element.propertyName ?? element.name
+    const isText = ts.isIdentifier(key) || ts.isStringLiteral(key)
+    const step = ts.isArrayBindingPattern(pattern) ? String(index) : isText ? key.text : ''
+    return ts.isIdentifier(element.name) ? [step] : [step, ...pathIn(element.name, name)]
+  }
+  return []
 }
 
 /** Puts texts together. A piece with several options gives one text for each. */
@@ -1037,6 +1450,9 @@ function join(pieces: readonly Value[]): Value {
     const options = optionsOf(piece).map((value): TextPart[] => {
       if (value.is === 'text') {
         return value.parts
+      }
+      if (isRequestOrigin(value)) {
+        return ['']
       }
       return [value.is === 'plain' && typeof value.value === 'number' ? String(value.value) : null]
     })
@@ -1084,10 +1500,33 @@ function isSame(left: Value, right: Value, isLoose = false): boolean | null {
   return isLoose ? a.value == b.value : a.value === b.value
 }
 
-function namesIn(name: ts.BindingName): string[] {
+/** The names that a parameter or a variable declares, as `id` and `name` for `{ id, name }`. */
+export function namesIn(name: ts.BindingName): string[] {
   return ts.isIdentifier(name)
     ? [name.text]
     : name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)))
+}
+
+/** Whether `findDeclarations` can find a name in a node. */
+function declares({ kind }: ts.Node): boolean {
+  switch (kind) {
+    case ts.SyntaxKind.SourceFile:
+    case ts.SyntaxKind.Block:
+    case ts.SyntaxKind.ModuleBlock:
+    case ts.SyntaxKind.CaseBlock:
+    case ts.SyntaxKind.CatchClause:
+    case ts.SyntaxKind.ForStatement:
+    case ts.SyntaxKind.ForOfStatement:
+    case ts.SyntaxKind.ForInStatement:
+      return true
+    default:
+      return false
+  }
+}
+
+/** Whether a file, a block or a loop declares a name itself, so the name means something else in it. */
+export function declaresName(node: ts.Node, name: string): boolean {
+  return declares(node) && findDeclarations(node).has(name)
 }
 
 /** The names that a file, a block or a loop declares itself. */
@@ -1114,7 +1553,7 @@ function findDeclarations(node: ts.Node): Map<string, Declaration> {
     if (ts.isVariableStatement(statement)) {
       const isConst = (statement.declarationList.flags & ts.NodeFlags.Const) !== 0
       for (const declaration of statement.declarationList.declarations) {
-        addAll(declaration.name, isConst ? { variable: declaration } : 'other')
+        addAll(declaration.name, isConst ? { variable: declaration } : { changing: declaration })
       }
     } else if (ts.isFunctionDeclaration(statement)) {
       if (statement.body) {
@@ -1251,14 +1690,14 @@ function findWrites(source: ts.SourceFile): Writes {
   return { assigned, changed, moved }
 }
 
-/** Whether the code of a node has such a node, without the functions inside it. */
-export function contains(node: ts.Node, test: (inner: ts.Node) => boolean): boolean {
+/** Whether the code of a node has such a node, without the functions inside it unless `isDeep` is set. */
+export function contains(node: ts.Node, test: (inner: ts.Node) => boolean, isDeep = false): boolean {
   const open: ts.Node[] = [node]
   for (let current = open.pop(); current; current = open.pop()) {
     if (test(current)) {
       return true
     }
-    if (current === node || !ts.isFunctionLike(current)) {
+    if (isDeep || current === node || !ts.isFunctionLike(current)) {
       ts.forEachChild(current, (child) => {
         open.push(child)
       })

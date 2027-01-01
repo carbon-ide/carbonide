@@ -1,9 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type CarbonideApi } from '../../shared/ipc'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type CarbonideApi, type GraphSnapshot } from '../../shared/ipc'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
-import { smallGraph } from './map/map.fixtures'
+import type { Graph } from '../../shared/graph'
+import { flowGraph, opens } from './map/flow/flow.fixtures'
+import { MAX_FLOW_PAGES, saveMapView } from './map/flow/view'
+import { moduleNode, smallGraph } from './map/map.fixtures'
 import { ProductWindow } from './ProductWindow'
 import { stubSearchApi } from './search/search.fixtures'
 import { stubFrameApi } from './shell/frame.fixtures'
@@ -38,8 +41,30 @@ let emitRuns: (list: AgentRunList) => void = () => undefined
 
 beforeEach(() => {
   localStorage.clear()
+  // Most of these are about the files.
+  saveMapView(ROOT, 'files')
+  graph = smallGraph()
+  isOutdated = false
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
 })
+
+const graphListeners = new Set<(snapshot: GraphSnapshot) => void>()
+let graph: Graph
+let generation = 1
+let isOutdated = false
+const snapshot = (): GraphSnapshot => ({
+  root: ROOT,
+  generation,
+  hostId: 'host-a',
+  graph,
+  unreadable: [],
+  ...(isOutdated ? { outdated: true as const } : {})
+})
+const sendMap = (next: Graph): Promise<void> => {
+  graph = next
+  generation += 1
+  return act(async () => graphListeners.forEach((listener) => listener(snapshot())))
+}
 
 function stub(runs: AgentRunSnapshot[]): CarbonideApi {
   const layout = { version: 4, canvases: {}, notices: [], writable: true }
@@ -59,9 +84,14 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     },
     start: stubStartApi(),
     graph: {
-      get: async () => ({ root: ROOT, generation: 1, hostId: 'host-a', graph: smallGraph(), unreadable: [] }),
-      onUpdated: none,
-      onFailed: none
+      get: async () => snapshot(),
+      parts: async () => null,
+      onUpdated: (listener: (snapshot: GraphSnapshot) => void) => {
+        graphListeners.add(listener)
+        return () => graphListeners.delete(listener)
+      },
+      onFailed: none,
+      drawn: () => undefined
     },
     briefs: { get: async () => null, onUpdated: none },
     skills: { check: async () => null, add: vi.fn(), remove: vi.fn(), notNow: vi.fn() },
@@ -116,6 +146,8 @@ const selected = (): string | null =>
   within(screen.getByRole('tablist', { name: 'Open tabs' })).getByRole('tab', { selected: true }).textContent
 /** Not with a mouse button, because the drags of the map need a window that these events do not have. */
 const openCard = (path: string): Promise<void> => act(async () => void fireEvent.click(card(path)))
+/** One click on a page only selects it. */
+const openPage = (id: string): Promise<void> => act(async () => void fireEvent.doubleClick(card(id)))
 
 it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the review', async (name) => {
   for (const place of [onMap, inReview]) {
@@ -209,6 +241,343 @@ it('goes from an open file to its card', async () => {
   await user.click(screen.getByRole('button', { name: 'Show on map' }))
   expect(selected()).toBe('map')
   await waitFor(() => expect(card(GREET)).toHaveFocus())
+})
+
+describe('the views of the map', () => {
+  const openFlow = async (next: Graph = smallGraph(), runs: AgentRunSnapshot[] = []) => {
+    graph = next
+    stub(runs)
+    render(<ProductWindow />)
+    await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
+    return userEvent.setup()
+  }
+  const view = (name: RegExp | string): HTMLElement => screen.getByRole('radio', { name })
+  const bottomTabs = (): string[] =>
+    within(screen.getByRole('tablist', { name: 'Bottom panel views' })).getAllByRole('tab').map((tab) => tab.textContent!)
+
+  beforeEach(() => localStorage.clear())
+
+  it('open on the pages, change with the keyboard, and come back as they were chosen', async () => {
+    const user = await openFlow()
+    expect(view('Flow')).toBeChecked()
+    expect(screen.getByRole('group', { name: 'Pages' })).toBeVisible()
+    expect(screen.getByText('How to read it')).toBeInTheDocument()
+    expect(bottomTabs()).toEqual(['Page', 'Terminal', 'Tests', 'Console', 'Problems'])
+    // What belongs to the files is not there.
+    expect(screen.queryByRole('radio', { name: 'All files' })).not.toBeInTheDocument()
+
+    act(() => view('Flow').focus())
+    await user.keyboard('{ArrowRight}')
+    expect(view('Files')).toBeChecked()
+    expect(view('Files')).toHaveFocus()
+    expect(screen.getByRole('radio', { name: 'All files' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Map' })).toBeVisible()
+    expect(bottomTabs()).toEqual(['Terminal', 'Tests', 'Console', 'Problems'])
+    cleanup()
+    await openFlow()
+    expect(view('Files')).toBeChecked()
+  })
+
+  it('stay on the files without pages, and say why', async () => {
+    await openFlow({ nodes: [moduleNode(GREET)], edges: [], groups: [] })
+    expect(view('Files')).toBeChecked()
+    expect(view('Flow. No pages were found in this project')).toBeDisabled()
+    expect(view(/^Flow/).closest('label')).toHaveAttribute('title', 'No pages were found in this project')
+  })
+
+  it.each([
+    [MAX_FLOW_PAGES, 'Flow'],
+    [MAX_FLOW_PAGES + 1, 'Files']
+  ])('open a project with %i pages on %s', async (count, name) => {
+    await openFlow(flowGraph(Array.from({ length: count }, (_, index) => `/page${index}`)))
+    expect(view(name)).toBeChecked()
+    expect(view('Flow')).toBeEnabled()
+  })
+
+  it('keep the keyboard when the page tab leads to the files', async () => {
+    const user = await openFlow()
+    act(() => screen.getByRole('button', { name: 'Show in Files' }).focus())
+    await user.keyboard('{Enter}')
+    expect(view('Files')).toBeChecked()
+    expect(view('Files')).toHaveFocus()
+  })
+
+  it('follow the project without changing the view', async () => {
+    await openFlow()
+    graph = flowGraph(['/', '/about', '/new'], { links: [opens('/', '/new', 'New')], paths: [['/'], ['/', '/new']] })
+    generation += 1
+    await act(async () => graphListeners.forEach((listener) => listener(snapshot())))
+    await waitFor(() => expect(card('route:/new')).toBeInTheDocument())
+    expect(view('Flow')).toBeChecked()
+  })
+
+  const change = async (next: Graph): Promise<void> => {
+    graph = next
+    generation += 1
+    await act(async () => graphListeners.forEach((listener) => listener(snapshot())))
+  }
+  const isSelected = (id: string): boolean => card(id).getAttribute('aria-pressed') === 'true'
+  const pageTab = () => within(screen.getByRole('tabpanel', { name: 'Page' }))
+  const shop = (...more: string[]): Graph =>
+    flowGraph(['/', '/shop', ...more], {
+      links: [opens('/', '/shop', 'Shop'), ...more.map((page) => opens('/shop', page, `To ${page}`))],
+      paths: [['/'], ['/', '/shop'], ...more.map((page) => ['/', '/shop', page])]
+    })
+
+  it('tell about the selected page, which can be selected in the panel too', async () => {
+    const user = await openFlow(shop('/cart'))
+    await user.click(screen.getByRole('tab', { name: 'Console' }))
+    await openCard('route:/cart')
+    // Nothing opens, and the tab about the page comes to the front.
+    expect(selected()).toBe('map')
+    expect(screen.getByRole('tab', { name: 'Page' })).toHaveAttribute('aria-selected', 'true')
+    expect(pageTab().getByText('How you get here')).toBeInTheDocument()
+
+    await user.click(pageTab().getByRole('button', { name: '2. Click “To /cart” on /shop' }))
+    expect(isSelected('route:/shop')).toBe(true)
+    expect(isSelected('route:/cart')).toBe(false)
+    await waitFor(() => expect(card('route:/shop')).toHaveFocus())
+    await user.click(pageTab().getByRole('button', { name: 'app/shop/page.tsx' }))
+    expect(selected()).toBe('page.tsx')
+  })
+
+  it('leave a closed panel closed when a page is selected', async () => {
+    const user = await openFlow(shop())
+    await user.click(screen.getByRole('button', { name: 'Close bottom panel' }))
+    await openCard('route:/shop')
+    expect(isSelected('route:/shop')).toBe(true)
+    expect(document.getElementById('bottom-panel')).not.toBeVisible()
+  })
+
+  it('keep the selection when the project changes, until the page is gone', async () => {
+    await openFlow(shop('/cart'))
+    await openCard('route:/cart')
+    await change(shop('/cart', '/new'))
+    await waitFor(() => expect(card('route:/new')).toBeInTheDocument())
+    expect(isSelected('route:/cart')).toBe(true)
+    await change(shop('/new'))
+    await waitFor(() => expect(card('route:/cart')).not.toBeInTheDocument())
+    expect(pageTab().getByText('How to read it')).toBeInTheDocument()
+    // It does not come back selected.
+    await change(shop('/cart'))
+    await waitFor(() => expect(card('route:/cart')).toBeInTheDocument())
+    expect(isSelected('route:/cart')).toBe(false)
+  })
+
+  it.each([
+    ['in the page tab', true],
+    ['somewhere else', false]
+  ])('keep the keyboard %s when the selected page is gone', async (_name, isInside) => {
+    await openFlow(shop('/cart'))
+    await openCard('route:/cart')
+    const focused = isInside ? pageTab().getByRole('button', { name: 'app/cart/page.tsx' }) : view('Flow')
+    act(() => focused.focus())
+    await change(shop())
+    await waitFor(() => expect(pageTab().getByText('How to read it')).toBeInTheDocument())
+    expect(isInside ? document.querySelector('.page-panel') : focused).toHaveFocus()
+  })
+
+  it.each([
+    ['of the selected page', 'route:/shop', 'Open components/Sidebar.tsx:5', 'Open components/Sidebar.tsx:6'],
+    ['that could not be read', null, 'lib/go.ts:5', 'lib/go.ts:6']
+  ])('keep the keyboard in the page tab when a link %s moves to another line', async (_name, page, before, after) => {
+    const at = (line: number): Graph => {
+      const next = flowGraph(['/', '/shop'], {
+        links: [opens('/', '/shop', 'Shop', { file: 'components/Sidebar.tsx', line })],
+        paths: [['/'], ['/', '/shop']]
+      })
+      next.linkGaps!.unreadable = [
+        { from: 'route:/', label: '', kind: 'push', automatic: false, labelFrom: 'none', file: 'lib/go.ts', line }
+      ]
+      return next
+    }
+    await openFlow(at(5))
+    if (page) {
+      await openCard(page)
+    }
+    act(() => pageTab().getByRole('button', { name: before }).focus())
+    await change(at(6))
+    await waitFor(() => expect(pageTab().getByRole('button', { name: after })).toBeInTheDocument())
+    expect(document.querySelector('.page-panel')).toHaveFocus()
+  })
+
+  it('start without a selected page in another project', async () => {
+    const user = await openFlow(shop())
+    await openCard('route:/')
+    expect(isSelected('route:/')).toBe(true)
+    const { project, graph: graphApi } = window.carbonide
+    const root = '/work/other'
+    project.open = vi.fn(async () => {
+      project.get = async () => ({ root })
+      graphApi.get = async () => ({ ...snapshot(), root })
+      return { ok: true as const, root }
+    })
+    await user.keyboard('{Control>}k{/Control}Open project{Enter}')
+    await waitFor(() => expect(pageTab().getByText('How to read it')).toBeInTheDocument())
+    expect(isSelected('route:/')).toBe(false)
+  })
+
+  it('leave a running agent alone with Escape on the map and in its panel, but not in the chat', async () => {
+    const user = await openFlow(shop('/cart'))
+    const { stop, send } = window.carbonide.chat
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.click(screen.getByLabelText('Message'))
+    await user.keyboard('Work{Enter}')
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+
+    await openCard('route:/cart')
+    expect(card('route:/cart')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(isSelected('route:/cart')).toBe(false)
+    // Also when nothing is selected.
+    await user.keyboard('{Escape}')
+    fireEvent.click(document.querySelector('.react-flow__pane')!)
+    await user.keyboard('{Escape}')
+    act(() => view('Flow').focus())
+    await user.keyboard('{Escape}')
+
+    await openCard('route:/cart')
+    act(() => pageTab().getByRole('button', { name: 'app/cart/page.tsx' }).focus())
+    await user.keyboard('{Escape}')
+    expect(isSelected('route:/cart')).toBe(false)
+    expect(document.querySelector('.page-panel')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    act(() => screen.getByRole('tab', { name: 'Page' }).focus())
+    await user.keyboard('{Escape}')
+
+    await user.click(view('Files'))
+    act(() => card('app/shop/page.tsx').focus())
+    await user.keyboard('{Escape}')
+    expect(stop).not.toHaveBeenCalled()
+
+    act(() => screen.getByRole('tab', { name: 'Console' }).focus())
+    act(() => within(document.getElementById('chat-panel')!).getAllByRole('tab')[0]!.focus())
+    await user.keyboard('{Escape}')
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
+  it('go to the files for the card of a file, without remembering that as a choice', async () => {
+    const user = await openFlow()
+    await openPage('route:/about')
+    expect(selected()).toBe('page.tsx')
+    await user.click(screen.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card('app/about/page.tsx')).toHaveFocus())
+    cleanup()
+    await openFlow()
+    expect(view('Flow')).toBeChecked()
+  })
+
+  it('go to the files for a change that waits for a review, and for the files of a run', async () => {
+    const user = await openFlow(smallGraph(), [RUN])
+    expect(view('Flow')).toBeChecked()
+    await user.click(await screen.findByRole('tab', { name: 'Changes, 1 file to review' }))
+    await user.click(within(screen.getByRole('region', { name: 'Run 11111111' })).getByRole('treeitem'))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card(GREET)).toHaveFocus())
+
+    await user.click(view('Flow'))
+    expect(view('Flow')).toBeChecked()
+    await user.click(screen.getByRole('tab', { name: 'Threads' }))
+    const loose = within(screen.getByRole('region', { name: 'Runs without a thread' }))
+    await user.click(loose.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card(GREET).closest('article')).toHaveClass('map-card--found'))
+  })
+
+  it('come back as they were chosen when the project is closed and opened again in the same window', async () => {
+    const user = await openFlow()
+    const { project, graph: graphApi } = window.carbonide
+    const [whenOpen, graphWhenOpen] = [project.get, graphApi.get]
+    project.close = vi.fn(async () => {
+      project.get = async () => ({ root: null })
+      graphApi.get = async () => null
+      return { ok: true as const }
+    })
+    project.open = vi.fn(async () => {
+      project.get = whenOpen
+      graphApi.get = graphWhenOpen
+      return { ok: true as const, root: ROOT }
+    })
+    await openPage('route:/about')
+    await user.click(screen.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    // The card takes the focus a moment later, which would take it from the palette.
+    await waitFor(() => expect(card('app/about/page.tsx')).toHaveFocus())
+
+    await user.keyboard('{Control>}k{/Control}Close project{Enter}')
+    await waitFor(() => expect(document.querySelector('[data-card]')).not.toBeInTheDocument())
+    await user.keyboard('{Control>}k{/Control}Open project{Enter}')
+    await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
+    expect(view('Flow')).toBeChecked()
+  })
+})
+
+describe('a saved map of files that changed', () => {
+  /** Both views have the note, and only the one on screen has a role. */
+  const updating = (): HTMLElement | null =>
+    screen.queryAllByRole('status').find(({ textContent }) => textContent === 'Updating') ?? null
+
+  it('says that it is updated until the new map is there, and shows no briefs for it', async () => {
+    isOutdated = true
+    const api = stub([])
+    api.briefs.get = async () => ({
+      root: ROOT,
+      hostId: 'host-a',
+      settled: true,
+      briefs: { [`file:${GREET}`]: { line: 'Greets the visitor', status: 'current' } },
+      marks: [],
+      revision: 1,
+      notices: []
+    })
+    render(<ProductWindow />)
+    await waitFor(() => expect(card(GREET)).toBeInTheDocument())
+    expect(updating()).toBeVisible()
+    expect(screen.queryByText('Greets the visitor')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Ask agent/ })).not.toBeInTheDocument()
+
+    isOutdated = false
+    await sendMap(smallGraph())
+    await waitFor(() => expect(updating()).toBeNull())
+    expect(card(GREET)).toBeInTheDocument()
+    expect((await screen.findAllByText('Greets the visitor')).length).toBeGreaterThan(0)
+  })
+
+  it('says so when a file on it is gone', async () => {
+    isOutdated = true
+    const { api } = await openWindow()
+    vi.mocked(api.workspace.read).mockResolvedValue({ ok: false, error: `${GREET} does not exist.`, missing: true })
+    await openCard(GREET)
+    expect(await screen.findByText('This file was deleted')).toBeInTheDocument()
+
+    isOutdated = false
+    const now = smallGraph()
+    await sendMap({
+      ...now,
+      nodes: now.nodes.filter(({ file }) => file !== GREET),
+      edges: now.edges.filter((edge) => ![edge.from, edge.to].some((id) => id.includes(GREET)))
+    })
+    await waitFor(() => expect(card(GREET)).not.toBeInTheDocument())
+    expect(screen.getByText('This file was deleted')).toBeInTheDocument()
+  })
+
+  it('says that code which it names can be gone', async () => {
+    localStorage.clear()
+    graph = flowGraph(['/', '/about'])
+    graph.linkGaps = {
+      unreadable: [
+        { from: 'route:/', label: '', kind: 'link', automatic: false, labelFrom: 'none', file: 'app/page.tsx', line: 90 }
+      ],
+      noPage: [],
+      withoutLink: []
+    }
+    isOutdated = true
+    stub([])
+    render(<ProductWindow />)
+    const user = userEvent.setup()
+    await user.click(await screen.findByRole('button', { name: 'app/page.tsx:90' }))
+    expect(await screen.findByText(/^The map was not up to date when you opened line 90/)).toBeInTheDocument()
+  })
 })
 
 it('attaches the chosen lines to the message in chat', async () => {

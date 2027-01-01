@@ -14,8 +14,10 @@ import {
   type CustomModel,
   type ModelChoice
 } from '../../shared/chat'
+import type { AgentsApi, AgentState } from '../../shared/agents'
 import { WINDOW_KEY_LABELS } from '../../shared/keys'
 import type { ChatPreferences } from '../../shared/threads'
+import { useAgentStates } from './agentStates'
 import type { Chat, PickChoice } from './chat'
 
 export function providerLabel(provider: AdapterProvider): string {
@@ -141,6 +143,9 @@ export function shortcutOf(event: KeyPress): string | null {
 }
 
 export type ModelChoices = {
+  /** Adds an agent that is not on this computer yet. */
+  agents?: AgentsApi
+  agentStates: AgentState[] | null
   /** Null until the vendors have answered. */
   adapters: AdapterDescriptor[] | null
   loading: boolean
@@ -163,11 +168,12 @@ export type ModelChoices = {
 
 export function useModelChoices({
   api,
+  agents,
   root,
   chat,
   preferences,
   savePreferences
-}: Pick<ModelChoices, 'preferences' | 'savePreferences'> & {
+}: Pick<ModelChoices, 'agents' | 'preferences' | 'savePreferences'> & {
   api: ChatApi | undefined
   root: string | null
   chat: Chat
@@ -207,6 +213,13 @@ export function useModelChoices({
       refresh()
     }
   }, [refresh, root])
+
+  // An agent can also be added or removed in the settings.
+  const agentStates = useAgentStates(agents, () => {
+    if (root) {
+      refresh()
+    }
+  })
 
   // The other models were picked for the next message of one thread.
   useEffect(() => setExtras([]), [root, chat.activeId])
@@ -271,6 +284,8 @@ export function useModelChoices({
   )
 
   return {
+    agents,
+    agentStates,
     adapters,
     loading,
     failed,

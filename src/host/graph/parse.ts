@@ -35,6 +35,8 @@ export type ParsedFn = {
   /** Whether other files can import it. A method goes with its class. */
   exported: boolean
   serverAction: boolean
+  /** Where the function that runs starts in the text, also when a call such as `memo` wraps it. */
+  start: number
   /** Position of the function that this one is written in. */
   parent: number | null
   /** False for wrapped functions and for functions inside others. */
@@ -247,6 +249,7 @@ function collectCode(sourceFile: ts.SourceFile, parsed: ParsedFile): void {
       ...linesOf(sourceFile, node),
       exported,
       serverAction: (isServerFile && exported && !isMethod) || hasServerDirective(literal),
+      start: (literal ?? node).getStart(sourceFile),
       parent: parent ? (indexOf.get(parent) ?? null) : null,
       hasBrief: !isAdded
     }

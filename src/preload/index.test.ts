@@ -46,6 +46,14 @@ describe('exposeCarbonideApi', () => {
     expect(expose).not.toHaveBeenCalled()
   })
 
+  it('names only the agent to add', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().agents.add('claude', true)
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.agentsAdd, 'claude', true)
+  })
+
   it('passes on the token of the host to restart', async () => {
     const { createCarbonideApi } = await import('./index')
     const { ipcRenderer } = await import('electron')
@@ -139,6 +147,14 @@ describe('exposeCarbonideApi', () => {
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.searchFind, request)
     await search.cancel()
     expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.searchCancel)
+  })
+
+  it('names the page whose parts it asks for', async () => {
+    const { createCarbonideApi } = await import('./index')
+    const { ipcRenderer } = await import('electron')
+
+    await createCarbonideApi().graph.parts('route:/')
+    expect(ipcRenderer.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.graphParts, 'route:/')
   })
 
   it('passes the project root on layout reads and saves', async () => {

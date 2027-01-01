@@ -8,10 +8,13 @@ import { chatKeys } from '../../../shared/keys'
 import type { SavedMcpServer } from '../../../shared/mcp'
 import { isBuiltInTheme, type ThemeMode, type ThemeState } from '../../../shared/themes'
 import { ON_LIMIT, type ChatPreferences, type TitlePreferences } from '../../../shared/threads'
+import { AgentSettings } from '../Agents'
+import { useAgentStates } from '../agentStates'
 import { effectiveMode, modeCaution, permissionModeOptions } from '../chat'
 import { ChatKeyFields, RECORDS_KEYS, sendKeyProblem, usedBy } from '../ChatKeys'
 import { EffortKeyFields } from '../ModelPicker'
 import { McpServerFields, SkillFields } from '../SessionSettings'
+import { useAgentList } from '../StartScreen'
 import { Button, Checkbox, Field, SearchField, Select, Toggle } from '../ui'
 import { installedFonts } from './fonts'
 import { ThemeCards } from './ThemeCards'
@@ -116,6 +119,14 @@ export function SettingsView({
   useEffect(() => search.current?.querySelector('input')?.focus(), [focusToken])
 
   const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const agentsShown = visible && (words.length > 0 || current === 'agents')
+  // Asking the agents starts their programs, so it waits until somebody looks.
+  const agentList = useAgentList(api.agents && api.chat, agentsShown)
+  const agentStates = useAgentStates(api.agents, () => {
+    if (agentsShown) {
+      agentList.refresh()
+    }
+  })
   const { theme, appearance, composer, chat, chatView, diffView } = settings
   const ownSendKey = composer.keys?.send
   const caution = project && agent ? modeCaution(agent, effectiveMode(defaultMode, agent)) : null
@@ -317,6 +328,30 @@ export function SettingsView({
         }
       ]
     },
+    ...(api.agents
+      ? [
+          {
+            id: 'agents',
+            title: 'Agents',
+            settings: [
+              {
+                title: 'Agents on this computer',
+                untitled: true,
+                words: 'claude codex cursor add remove repair update version sign in download',
+                body: (
+                  <AgentSettings
+                    api={api.agents}
+                    states={agentStates}
+                    adapters={agentList.adapters}
+                    loading={agentList.loading}
+                    refresh={agentList.refresh}
+                  />
+                )
+              }
+            ]
+          }
+        ]
+      : []),
     ...(project
       ? [
           {

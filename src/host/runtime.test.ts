@@ -13,7 +13,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
@@ -26,7 +26,7 @@ import { loadCompiledProject } from './compilers'
 import { sourceHash } from './graph/sourceHash'
 import { createHostRuntime, type HostPort } from './runtime'
 import { addIgnoredNotice, agentsLinkForCheck, agentsLinkInGit } from './skills'
-import { watchProject } from './watch'
+import { watchProject, type ProjectChangeListener } from './watch'
 
 // They work as always. The mocks count how many checks have come to each lookup, and let a test act when git answers.
 vi.mock('./skills', async (importActual) => {
@@ -54,6 +54,22 @@ function writeNextApp(label: string): string {
   writeFileSync(
     join(root, 'app/page.tsx'),
     `export default function ${label}() { return null }\n`
+  )
+  return root
+}
+
+/** Two pages that show the same component. */
+function writeAppWithParts(): string {
+  const root = writeNextApp('parts')
+  mkdirSync(join(root, 'app/late'))
+  writeFileSync(join(root, 'app/bike-list.tsx'), 'export function BikeList() { return <ul /> }\n')
+  writeFileSync(
+    join(root, 'app/page.tsx'),
+    `import { BikeList } from './bike-list'\nexport default function Home() { return <BikeList /> }\n`
+  )
+  writeFileSync(
+    join(root, 'app/late/page.tsx'),
+    `import { BikeList } from '../bike-list'\nexport default function Late() { return <BikeList /> }\n`
   )
   return root
 }
@@ -572,6 +588,42 @@ exec '${real}' "$@"
 })
 
 describe('host graph loads', () => {
+  it('names the published map in the heartbeat', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const mapOf = async (id: string) => {
+      await host.handleRequest({ id, type: 'heartbeat' })
+      const answer = recorder.responses.find((response) => response.id === id)
+      return answer?.type === 'heartbeat' ? answer.payload.graph : undefined
+    }
+    expect(await mapOf('before')).toBeNull()
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const { generation, hostId } = recorder.snapshots[0]!
+    expect(await mapOf('after')).toEqual({ root, generation, hostId })
+  })
+
+  it('logs each step when a project opens, and one line for a change', async () => {
+    const root = writeNextApp('one')
+    const lines: string[] = []
+    const host = createHostRuntime({ log: (line) => lines.push(line), watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const opened = lines.splice(0)
+    expect(opened[0]).toBe(`[map] Opening ${basename(root)}`)
+    expect(opened).toContainEqual(expect.stringContaining('[map] Parsed the code: '))
+    expect(opened.at(-1)).toContain(`[map] Ready: ${basename(root)} in `)
+
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length === 2)
+    expect(lines).toEqual([expect.stringContaining(`[map] Read ${basename(root)} again in `)])
+  })
+
   it('shows only the new project when switching during a slow load', async () => {
     const first = writeNextApp('first')
     const second = writeNextApp('second')
@@ -961,6 +1013,79 @@ describe('host graph loads', () => {
 
     expect(hashed).toEqual([oldFiles, PART_WAY_FILES])
     expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
+  })
+
+  it('sends the parts of one page when they are asked for, and none with the graph', async () => {
+    const root = writeAppWithParts()
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const partsOf = async (page: string): Promise<HostResponse | undefined> => {
+      await host.handleRequest({ id: page, type: 'graph.parts', page })
+      return recorder.responses.at(-1)
+    }
+
+    expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(await partsOf('route:/')).toMatchObject({
+      id: 'route:/',
+      answer: {
+        root,
+        generation: 1,
+        hostId: recorder.snapshots[0]?.hostId,
+        parts: { page: 'route:/', isRead: true, parts: [{ name: 'BikeList', group: 'shows', alsoOn: ['route:/late'] }] }
+      }
+    })
+    expect(await partsOf('route:/nowhere')).toEqual({ id: 'route:/nowhere', type: 'graph.parts', answer: null })
+    const sent = ['generation', 'graph', 'hostId', 'root', 'unreadable']
+    expect(Object.keys(recorder.snapshots[0] ?? {}).sort()).toEqual(sent)
+
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
+  })
+
+  it('answers with the parts of the newer graph when a save comes while the pages are read', async () => {
+    const root = writeAppWithParts()
+    let loads = 0
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        const loaded = await loadCompiledProject(path)
+        // The first load never gets to the end of its pages.
+        return loads === 1 ? { ...loaded, parts: { readNext: () => true, of: () => null } } : loaded
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.responses.at(-1)?.id === 'parts')
+    expect(recorder.responses.at(-1)).toMatchObject({ answer: { generation: 2, parts: { isRead: true } } })
+  })
+
+  it('keeps the graph and answers null when the pages cannot be read', async () => {
+    const root = writeAppWithParts()
+    const readNext = (): boolean => {
+      throw new Error('This page cannot be read.')
+    }
+    const host = createHostRuntime({
+      load: async (path) => ({ ...(await loadCompiledProject(path)), parts: { readNext, of: () => null } }),
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    expect(recorder.responses.at(-1)).toEqual({ id: 'parts', type: 'graph.parts', answer: null })
+    await host.handleRequest({ id: 'graph', type: 'graph.get' })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'graph', snapshot: { root } })
   })
 
   it('returns every hash when they are requested part-way', async () => {
@@ -2480,6 +2605,37 @@ describe('host graph loads', () => {
           (event) => event.type === 'session.ended' && event.sessionId === after.sessionId
         )
     ).toBe(false)
+  })
+
+  it('reports changes that do not count for the map without loading it again', async () => {
+    const root = writeNextApp('one')
+    let loads = 0
+    let change: ProjectChangeListener | undefined
+    const host = createHostRuntime({
+      load: async (path) => {
+        loads += 1
+        return loadCompiledProject(path)
+      },
+      watch: (_root, onChange) => {
+        change = onChange
+        return silentWatch()
+      }
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const built = join(root, 'generated/client.ts')
+    const page = join(root, 'app/page.tsx')
+
+    change?.([built], [])
+    expect(recorder.changes).toEqual([{ root, paths: [built] }])
+    // A load starts at once, as the second change shows.
+    expect(loads).toBe(1)
+
+    change?.([built, page], [page])
+    expect(recorder.changes.at(-1)).toEqual({ root, paths: [built, page] })
+    expect(loads).toBe(2)
   })
 
   it('records a retiring watcher flush without reloading the outgoing project', async () => {

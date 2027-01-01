@@ -94,6 +94,34 @@ export function createMatcher(
   }
 }
 
+/** Gives the id of the API route that an address of `fetch` leads to. Null for a page, and when the code does not show it. */
+export function createRouteMatcher(
+  structural: readonly Structural[],
+  basePath: string
+): (parts: readonly TextPart[]) => string | null {
+  const targets = structural.flatMap(({ kind, id, label }): Target[] =>
+    kind === 'route' || kind === 'endpoint' ? [{ id, isPage: kind === 'route', segments: label.split('/').filter(Boolean) }] : []
+  )
+  const base = basePath.split('/').filter(Boolean)
+  return (parts) => {
+    const [first] = parts
+    if (typeof first !== 'string' || !/^\/(?!\/)/.test(first)) {
+      return null
+    }
+    const segments = segmentsOf(splitQuery(parts).path)
+    if (base.some((name, index) => segments[index]?.length !== 1 || segments[index][0] !== name)) {
+      return null
+    }
+    const own = segments.slice(base.length)
+    const found = best(targets.filter((target) => fits(own, target.segments, false)))
+    // `/api/bikes/export${query}` can be the fixed route `export`, and not only `[id]`.
+    if (found !== best(targets.filter((target) => fits(own, target.segments, true)))) {
+      return null
+    }
+    return found && !found.isPage ? found.id : null
+  }
+}
+
 /** The path of an address, without what comes after `?` or `#`. */
 function splitQuery(parts: readonly TextPart[]): { path: TextPart[]; hasQuery: boolean } {
   const path: TextPart[] = []
@@ -164,7 +192,8 @@ function isName(segment: Segment, name: string, isLoose: boolean): boolean {
   if (!segment.includes(null)) {
     return segment[0] === name
   }
-  return isLoose && segment.length > 1 && couldBe(segment, name)
+  // `${id}${query}` shows no text of a name, so it is a value as well.
+  return isLoose && segment.some((part) => part !== null) && couldBe(segment, name)
 }
 
 /**

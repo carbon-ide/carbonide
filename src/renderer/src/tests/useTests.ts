@@ -7,15 +7,17 @@ export type ProjectTests = {
   /** Why the tests cannot run, in one line. */
   unavailable: string | null
   run: TestRun | null
+  /** The person asked for a run that has not started yet. It can wait for a full read of the project. */
+  starting: boolean
   /** Why the last run did not start. */
   problem: string | null
   start: () => void
   stop: () => void
 }
 
-type Known = Pick<ProjectTests, 'root' | 'unavailable' | 'run' | 'problem'>
+type Known = Pick<ProjectTests, 'root' | 'unavailable' | 'run' | 'starting' | 'problem'>
 
-const nothing = (root: string | null): Known => ({ root, unavailable: null, run: null, problem: null })
+const nothing = (root: string | null): Known => ({ root, unavailable: null, run: null, starting: false, problem: null })
 
 /** The tests of the open project. They only start through `start`. */
 export function useTests(api: Pick<CarbonideApi, 'tests' | 'project'> | undefined, root: string | null): ProjectTests {
@@ -65,21 +67,17 @@ export function useTests(api: Pick<CarbonideApi, 'tests' | 'project'> | undefine
   }, [api, root])
 
   const start = useCallback((): void => {
-    if (!api || root === null) {
+    if (!api || root === null || known.starting) {
       return
     }
-    const show = (problem: string | null): void =>
-      setKnown((current) => (current.root === root ? { ...current, problem } : current))
-    show(null)
+    const show = (fields: Partial<Known>): void =>
+      setKnown((current) => (current.root === root ? { ...current, ...fields } : current))
+    show({ starting: true, problem: null })
     void api.tests
       .run(root)
       .catch((): TestStart => ({ ok: false, error: 'The tests could not be started.' }))
-      .then((started) => {
-        if (!started.ok) {
-          show(started.error)
-        }
-      })
-  }, [api, root])
+      .then((started) => show({ starting: false, problem: started.ok ? null : started.error }))
+  }, [api, known.starting, root])
 
   const stop = useCallback((): void => void api?.tests.stop().catch(() => undefined), [api])
 

@@ -108,10 +108,16 @@ export const LABEL_SOURCES = ['code', 'row', 'saving', 'none'] as const
 
 export type LabelSource = (typeof LABEL_SOURCES)[number]
 
+export const SIGN_IN_STATES = ['signed-in', 'signed-out'] as const
+
+export type SignInState = (typeof SIGN_IN_STATES)[number]
+
 export type LinkCode = {
   kind: LinkKind
   /** Whether you are sent there without a click. */
   automatic: boolean
+  /** Who is sent there. Missing when the code has no condition, or one that is not clearly about signing in. */
+  condition?: SignInState
   labelFrom: LabelSource
   /** Where the address stands: in a list, where a component is given it, else at the link itself. */
   file: string
@@ -130,6 +136,110 @@ export type LinkGaps = {
   withoutLink: string[]
 }
 
+/** Pages that a layout above them, or `middleware` or `proxy`, sends visitors away from. */
+export type SignInArea = {
+  /** The route group or folder that the pages share, such as `(depot)`. Null when they share none. */
+  name: string | null
+  /** Whether the check clearly is about signing in. Otherwise it only may send you to the other page. */
+  signInNeeded: boolean
+  /** The page where visitors are sent. */
+  to: string
+  pages: string[]
+  checks: Array<{ file: string; line: number }>
+}
+
+export const MENU_NAMES = ['sidebar', 'menu in the layout'] as const
+
+export type MenuName = (typeof MENU_NAMES)[number]
+
+/** The links of one layout. It is a sidebar only when the code calls it that. */
+export type LayoutMenu = { layout: string; name: MenuName; pages: string[] }
+
+/**
+ * How far a page is from the start. A link of a layout counts as one click, and an automatic redirect as none. `path` goes
+ * from the start to the page, with both of them in it.
+ */
+export type PageDistance = { page: string; clicks: number; path: string[] }
+
+export type PageFlow = {
+  areas: SignInArea[]
+  menus: LayoutMenu[]
+  /** Pages that no path leads to are not in it. */
+  distances: PageDistance[]
+}
+
+/** What a part is for its page: it reads, it is shown, it does something, or a file of Next.js is shown instead. */
+export const PART_GROUPS = ['reads', 'shows', 'does', 'shown instead'] as const
+
+export type PartGroup = (typeof PART_GROUPS)[number]
+
+/**
+ * Why a function is in no group. The rules are in `partRules.ts`.
+ *
+ * - `result not used`: it is called while the page is made, but nothing uses what it gives back
+ * - `runs by itself`: it runs after the page is shown, without an event, as in `useEffect`
+ * - `only reads after an event`: it runs from an event, but changes nothing
+ * - `may change something`: it runs from an event, and the code does not show whether it only reads
+ * - `handed over`: a package or a component gets it, and the code does not show when it runs
+ */
+export const UNCLEAR_REASONS = [
+  'result not used',
+  'runs by itself',
+  'only reads after an event',
+  'may change something',
+  'handed over'
+] as const
+
+export type UnclearReason = (typeof UNCLEAR_REASONS)[number]
+
+/** A function or component of the project that a page uses. */
+export type PagePart = {
+  /** The same on every page. It is the id of the node when the part has one. */
+  id: string
+  /** The node in the graph. Null for a function without a name, and for one in an object such as `bikeApi.getAll`. */
+  node: string | null
+  /** `getBike`, `POST /api/notes` for a route handler, `loading.tsx` for a file, or `onClick` for a function without a name. */
+  name: string
+  file: string
+  line: number
+  /** The other pages that have it as a part too. */
+  alsoOn: string[]
+} & ({ group: PartGroup } | { group: 'unclear'; reason: UnclearReason })
+
+/**
+ * `gives` goes from what reads to the component that gets the result or calls it, `runs` from a component to what it
+ * runs, and `opens` from a part to the page that a link in it leads to.
+ */
+export const PART_CONNECTION_KINDS = ['gives', 'runs', 'opens'] as const
+
+export type PartConnection = {
+  kind: (typeof PART_CONNECTION_KINDS)[number]
+  /** The id of a part. */
+  from: string
+  /** The id of a part, or of a page for `opens`. */
+  to: string
+  /** What you click for `runs` and `opens`. Empty when the code does not say it. */
+  label: string
+  labelFrom: LabelSource
+  file: string
+  line: number
+}
+
+export type PageParts =
+  | {
+      page: string
+      isRead: true
+      parts: PagePart[]
+      connections: PartConnection[]
+      /** What the page uses that is no part, such as buttons and functions that only format a text. */
+      smaller: { components: number; functions: number }
+    }
+  /** Only pages of the `app` folder that are written as code are read. */
+  | { page: string; isRead: false; reason: 'pages folder' | 'no code' }
+
+/** The parts of one page of the graph with the same `generation` and `hostId`. */
+export type PagePartsAnswer = { root: string; generation: number; hostId: string; parts: PageParts }
+
 /**
  * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
  * the matching capability id. */
@@ -146,6 +256,8 @@ export type Graph = {
   groups: GraphGroup[]
   /** What the links between the pages leave open. Data that was saved before links were read does not have it. */
   linkGaps?: LinkGaps
+  /** Missing in older data too. */
+  pageFlow?: PageFlow
 }
 
 export type GraphSnapshot = {
@@ -154,6 +266,31 @@ export type GraphSnapshot = {
   hostId: string
   graph: Graph
   unreadable: string[]
+  /** A saved map of files that have changed since. It is only there to look at until the new one replaces it. */
+  outdated?: true
+}
+
+/** Tells one map from another without the map itself, which can be large. */
+export type GraphVersion = Pick<GraphSnapshot, 'root' | 'generation' | 'hostId'>
+
+export function isGraphVersion(value: unknown): value is GraphVersion {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const version = value as GraphVersion
+  return (
+    typeof version.root === 'string' &&
+    version.root.length > 0 &&
+    typeof version.generation === 'number' &&
+    Number.isInteger(version.generation) &&
+    version.generation >= 0 &&
+    typeof version.hostId === 'string' &&
+    version.hostId.length > 0
+  )
+}
+
+export function isSameGraph(left: GraphVersion | null, right: GraphVersion | null): boolean {
+  return left?.root === right?.root && left?.generation === right?.generation && left?.hostId === right?.hostId
 }
 
 export type LayoutPositions = Record<string, [number, number]>
@@ -258,6 +395,7 @@ function isLinkCode(value: unknown): value is LinkCode {
   return (
     (LINK_KINDS as readonly string[]).includes(link.kind) &&
     typeof link.automatic === 'boolean' &&
+    (link.condition === undefined || (SIGN_IN_STATES as readonly string[]).includes(link.condition)) &&
     (LABEL_SOURCES as readonly string[]).includes(link.labelFrom) &&
     typeof link.file === 'string' &&
     link.file.length > 0 &&
@@ -280,8 +418,46 @@ function isLinkGaps(value: unknown): value is LinkGaps {
     gaps.unreadable.every(isOpenLink) &&
     Array.isArray(gaps.noPage) &&
     gaps.noPage.every((link) => isOpenLink(link) && typeof link.address === 'string') &&
-    Array.isArray(gaps.withoutLink) &&
-    gaps.withoutLink.every((id) => typeof id === 'string')
+    isTexts(gaps.withoutLink)
+  )
+}
+
+function isTexts(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
+
+function isListOf<T>(value: unknown, test: (item: T) => boolean): boolean {
+  return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null && test(item as T))
+}
+
+function isPageFlow(value: unknown): value is PageFlow {
+  if (!value || typeof value !== 'object') {
+    return false
+  }
+  const flow = value as PageFlow
+  return (
+    isListOf<SignInArea>(
+      flow.areas,
+      (area) =>
+        (area.name === null || typeof area.name === 'string') &&
+        typeof area.signInNeeded === 'boolean' &&
+        typeof area.to === 'string' &&
+        isTexts(area.pages) &&
+        isListOf<SignInArea['checks'][number]>(
+          area.checks,
+          ({ file, line }) => typeof file === 'string' && isLine(line)
+        )
+    ) &&
+    isListOf<LayoutMenu>(
+      flow.menus,
+      ({ layout, name, pages }) =>
+        typeof layout === 'string' && (MENU_NAMES as readonly string[]).includes(name) && isTexts(pages)
+    ) &&
+    isListOf<PageDistance>(
+      flow.distances,
+      ({ page, clicks, path }) =>
+        typeof page === 'string' && Number.isInteger(clicks) && clicks >= 0 && isTexts(path) && path.at(-1) === page
+    )
   )
 }
 
@@ -311,7 +487,8 @@ export function isGraph(value: unknown): value is Graph {
     !graph.edges.every(isGraphEdge) ||
     !Array.isArray(graph.groups) ||
     !graph.groups.every(isGraphGroup) ||
-    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps))
+    (graph.linkGaps !== undefined && !isLinkGaps(graph.linkGaps)) ||
+    (graph.pageFlow !== undefined && !isPageFlow(graph.pageFlow))
   ) {
     return false
   }
@@ -367,16 +544,11 @@ export function isGraphSnapshot(value: unknown): value is GraphSnapshot {
   }
   const snapshot = value as GraphSnapshot
   return (
-    typeof snapshot.root === 'string' &&
-    snapshot.root.length > 0 &&
-    typeof snapshot.generation === 'number' &&
-    Number.isInteger(snapshot.generation) &&
-    snapshot.generation >= 0 &&
-    typeof snapshot.hostId === 'string' &&
-    snapshot.hostId.length > 0 &&
+    isGraphVersion(snapshot) &&
     isGraph(snapshot.graph) &&
     Array.isArray(snapshot.unreadable) &&
-    snapshot.unreadable.every((path) => typeof path === 'string')
+    snapshot.unreadable.every((path) => typeof path === 'string') &&
+    (snapshot.outdated === undefined || snapshot.outdated === true)
   )
 }
 

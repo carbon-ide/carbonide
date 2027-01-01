@@ -6,26 +6,35 @@ import { describe, expect, it } from 'vitest'
 import type { GraphNode } from '../../../shared/graph'
 import { inventory } from '../../graph/discover'
 import { loadProject } from './load'
+import { readAll } from './parts.fixtures'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
 const root = join(fixturesDir, 'bike-depot')
 
 type Entry = { [key: string]: unknown }
 type Place = { kind: string; label: string | null; file: string; line: number; note?: string }
-type Link = Place & { fromPage?: string; toPage: string }
+type Link = Place & { fromPage?: string; toPage: string; condition?: string }
 type Expected = {
   startPage: string
   pages: Array<{ page: string; file: string }>
-  signInArea: { folder: string; sendsToPage: string; checks: Array<{ file: string; line: number }>; pages: string[] }
-  sidebar: { shownBy: { file: string }; links: Link[] }
+  signInArea: {
+    folder: string
+    name: string
+    signInNeeded: boolean
+    sendsToPage: string
+    checks: Array<{ file: string; line: number }>
+    pages: string[]
+  }
+  sidebar: { name: string; shownBy: { file: string }; links: Link[] }
+  distances: Array<{ page: string; clicks: number; pathPages: string[] }>
   links: Link[]
   linksThatCannotBeRead: Array<Place & { fromPage: string }>
   pagesWithoutLink: Array<{ page: string }>
   apiRoutes: Array<{ route: string; method: string; file: string }>
   pageParts: Array<{
     page: string
-    parts: Array<{ name: string; group: string; file: string; line: number }>
-    connections: Array<{ from: string; to?: string; toPage?: string; file: string; line: number }>
+    parts: Array<{ name: string; group: string; file: string; line: number; alsoOnPages?: string[] }>
+    connections: Array<{ from: string; to?: string; toPage?: string; label?: string | null; file: string; line: number }>
     notConnections: Array<{ from: string; to: string; file: string; line: number }>
   }>
 }
@@ -130,12 +139,48 @@ describe('the links between the pages of bike-depot', () => {
   it('keep the sidebar and the sign-in check as links of the layout', async () => {
     const { links, inCode } = await read()
     const others = links.filter(({ from }) => !from.startsWith('route:'))
-    const [check] = expected.signInArea.checks
+    const { checks, sendsToPage } = expected.signInArea
     expect(others.map((link) => text(link.from, link.to, inCode(link))).sort()).toEqual(
       [
         ...expected.sidebar.links.map((link) => text(layout, `route:${link.toPage}`, link)),
-        text(layout, `route:${expected.signInArea.sendsToPage}`, { kind: 'redirect', label: null, file: '', line: 0, ...check })
+        ...checks.map(({ file, line }) =>
+          text(file === expected.sidebar.shownBy.file ? layout : `middleware:${file}`, `route:${sendsToPage}`, {
+            kind: 'redirect',
+            label: null,
+            file,
+            line
+          })
+        )
       ].sort()
+    )
+  })
+
+  it('say who a redirect is for only where the code shows it', async () => {
+    const { links } = await read()
+    const { checks, sendsToPage } = expected.signInArea
+    const said = (to: string, { file, line, condition }: { file: string; line: number; condition?: string }): string =>
+      `${to} ${condition} at ${file}:${line}`
+    expect(links.filter(({ condition }) => condition).map((link) => said(link.to, link)).sort()).toEqual(
+      [
+        ...expected.links.filter(({ condition }) => condition).map((link) => said(`route:${link.toPage}`, link)),
+        ...checks.map((check) => said(`route:${sendsToPage}`, { ...check, condition: 'signed-out' }))
+      ].sort()
+    )
+  })
+
+  it('give the expected sign-in area, sidebar and distances', async () => {
+    const { pageFlow } = (await loadGraph()).graph
+    const { name, signInNeeded, sendsToPage, pages, checks } = expected.signInArea
+    const ids = (list: string[]): string[] => list.map((page) => `route:${page}`)
+    expect(pageFlow?.areas.map((area) => ({ ...area, pages: [...area.pages].sort() }))).toEqual([
+      { name, signInNeeded, to: `route:${sendsToPage}`, pages: ids(pages).sort(), checks: checks.map(({ file, line }) => ({ file, line })) }
+    ])
+    expect(pageFlow?.menus).toEqual([
+      { layout, name: expected.sidebar.name, pages: ids(expected.sidebar.links.map(({ toPage }) => toPage)) }
+    ])
+    const byPage = <T extends { page: string }>(list: T[]): T[] => [...list].sort((a, b) => (a.page < b.page ? -1 : 1))
+    expect(byPage(pageFlow?.distances ?? [])).toEqual(
+      byPage(expected.distances.map(({ page, clicks, pathPages }) => ({ page: `route:${page}`, clicks, path: ids(pathPages) })))
     )
   })
 
@@ -242,6 +287,60 @@ describe('the parts of the pages of bike-depot', () => {
       }
     }
   )
+})
+
+describe('the read parts of the pages of bike-depot', () => {
+  async function read(page: string) {
+    const { parts } = await loadGraph()
+    const result = parts && readAll(parts).of(`route:${page}`)
+    if (!result?.isRead) {
+      throw new Error(`${page} has no parts`)
+    }
+    return result
+  }
+
+  it.each(expected.pageParts.map((item) => [item.page, item] as const))(
+    'are exactly the expected ones of %s',
+    async (page, { parts, connections }) => {
+      const result = await read(page)
+      const place = ({ file, line }: { file: string; line: number }): string => `${file}:${line}`
+      expect(
+        result.parts.map((part) => `${part.group} ${part.name} at ${place(part)}, also on ${part.alsoOn.join()}`).sort()
+      ).toEqual(
+        parts
+          .map((part) => `${part.group} ${part.name} at ${place(part)}, also on ${(part.alsoOnPages ?? []).map((url) => `route:${url}`).join()}`)
+          .sort()
+      )
+
+      const names = new Map(result.parts.map(({ id, name }) => [id, name]))
+      const said = (from: string, to: string, label: string | null | undefined, at: { file: string; line: number }): string =>
+        `${from} -> ${to} ${JSON.stringify(label ?? null)} at ${place(at)}`
+      expect(
+        result.connections
+          .map((item) =>
+            said(names.get(item.from) ?? '', names.get(item.to) ?? item.to, item.labelFrom === 'code' ? item.label : null, item)
+          )
+          .sort()
+      ).toEqual(
+        connections.map((item) => said(item.from, item.to ?? `route:${item.toPage}`, item.label, item)).sort()
+      )
+    }
+  )
+
+  it('are read for every other page too', async () => {
+    const named = async (page: string): Promise<string[]> => (await read(page)).parts.map(({ group, name }) => `${group} ${name}`)
+    expect(await named('/')).toEqual(['reads getUser'])
+    expect(await named('/help')).toEqual([])
+    expect(await named('/login')).toEqual(['shows LoginForm', 'does signIn', 'shown instead error.tsx'])
+    expect(await named('/bikes/new')).toEqual(['shows NewBikeForm', 'does createBike'])
+    expect(await named('/stations')).toEqual([
+      'reads getStations',
+      'reads getNotices',
+      'shows Notices',
+      'shows StationTable',
+      'shown instead loading.tsx'
+    ])
+  })
 })
 
 describe('the expected results of bike-depot', () => {
@@ -360,6 +459,9 @@ describe('the expected results of bike-depot', () => {
         .filter(({ file }) => file.startsWith(`${expected.signInArea.folder}/`))
         .map(({ page }) => page)
     )
+    // Only the pages without a link have no distance.
+    const reached = new Set(expected.distances.map(({ page }) => page))
+    expect(pages.filter((page) => !reached.has(page))).toEqual(expected.pagesWithoutLink.map(({ page }) => page))
     for (const { parts, connections, notConnections } of expected.pageParts) {
       const names = parts.map((part) => part.name)
       for (const part of parts) {
