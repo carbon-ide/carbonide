@@ -868,12 +868,13 @@ export function createOutside(
 
   /**
    * Whether code only works at once with what an entry of a list gives back, as in `filters.every((matches) => matches(ride))`
-   * and `columns.map((column) => column.cell(ride))`. So the entry is no request. `skipsReturned` is the one of a search.
+   * and `columns.map((column) => column.cell(ride))`. So the entry is no request. `skipsReturned` is the one of a search,
+   * and `asked` has the functions whose calls are already asked, so one that calls itself ends.
    */
-  function isOnlyValue(call: ts.CallExpression, env: Env, skipsReturned?: Skips): boolean {
+  function isOnlyValue(call: ts.CallExpression, env: Env, skipsReturned?: Skips, asked = new Set<ts.Node>()): boolean {
     const wait = waitOfResult(call, env)
     if (wait !== 'no' && !isWaiting(wait)) {
-      return isOnlyGivenBack(call, wait, env, skipsReturned)
+      return isOnlyGivenBack(call, wait, env, skipsReturned, asked)
     }
     if (wait !== 'no' || !isResultUsed(call)) {
       return false
@@ -885,11 +886,17 @@ export function createOutside(
     }
     // `await withTimeout(task(), 500)` waits for it, and `cells.push(column.cell(ride))` does not.
     const callee = unwrap(taker.expression)
-    return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env, skipsReturned)
+    return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env, skipsReturned, asked)
   }
 
   /** The same for an entry whose result a function gives back, alone or in a list. What gets that from the function tells. */
-  function isOnlyGivenBack(call: ts.CallExpression, wait: Wait, env: Env, skipsReturned?: Skips): boolean {
+  function isOnlyGivenBack(
+    call: ts.CallExpression,
+    wait: Wait,
+    env: Env,
+    skipsReturned: Skips | undefined,
+    asked: Set<ts.Node>
+  ): boolean {
     const { parent } = passedOn(call)
     const filled = filledBy(ts.isSpreadElement(parent) ? parent.parent : parent)
     const owner = functionAround(filled ?? call)
@@ -900,7 +907,15 @@ export function createOutside(
     }
     if (!isInList && filled) {
       // `cells.push(column.cell(ride))` with `return compact(cells)`
-      return isOnlyPassedOn(call, env, skipsReturned)
+      return isOnlyPassedOn(call, env, skipsReturned, asked)
+    }
+    const results = owner === env.node ? [] : resultsOfInner(owner, env)
+    if (results.length > 0) {
+      if (asked.has(owner)) {
+        return true
+      }
+      asked.add(owner)
+      return results.every((result) => isOnlyValue(result, env, skipsReturned, asked))
     }
     // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
     const list = passedOn(owner).parent
@@ -911,7 +926,7 @@ export function createOutside(
     const entries = waitOfEntries(name, list)
     if (entries === 'returned list' || (entries === 'returned entry' && !isInList)) {
       // In `rides.map((ride) => columns.map((column) => column.cell(ride)))`, the list around it tells.
-      return functionAround(list) === env.node ? skipsReturned !== undefined : isOnlyValue(list, env, skipsReturned)
+      return functionAround(list) === env.node ? skipsReturned !== undefined : isOnlyValue(list, env, skipsReturned, asked)
     }
     if (isInList && /^(map|from)$/.test(name)) {
       // Nobody waits for what stands in the pairs of `columns.map((column) => [column.id, column.cell(ride)])`. Only `flat`
@@ -919,14 +934,32 @@ export function createOutside(
       return entries !== 'all'
     }
     // `await pSettle(tasks.map((task) => task()))`
-    return entries === 'no' && isOnlyPassedOn(list, env, skipsReturned)
+    return entries === 'no' && isOnlyPassedOn(list, env, skipsReturned, asked)
+  }
+
+  /**
+   * The calls that give what a function inside another one gives back: each call of a named function, as `cellsFor(ride)`, and
+   * `useMemo` around its callback. Empty when other code can get the function too, so its results are not known.
+   */
+  function resultsOfInner(fn: ts.Node, env: Env): ts.CallExpression[] {
+    const holder = ts.isFunctionDeclaration(fn) ? fn : passedOn(fn).parent
+    if (ts.isCallExpression(holder)) {
+      return isMemo(unwrap(holder.expression), env) ? [holder] : []
+    }
+    if (!ts.isFunctionDeclaration(holder) && !ts.isVariableDeclaration(holder)) {
+      return []
+    }
+    // `rides.map(cellsFor)` gives the results in a list.
+    const takers = usesWithCallbacks(holder, true).map((use) => passedOn(use).parent)
+    const calls = takers.filter(ts.isCallExpression)
+    return calls.length === takers.length ? calls : []
   }
 
   /**
    * Whether nothing waits for the entries of a list in the calls that get it. When a function gives back what such a call
    * gives, as in `(ride) => compact(columns.map((column) => column.cell(ride)))`, what gets that tells.
    */
-  function isOnlyPassedOn(list: ts.Node, env: Env, skipsReturned?: Skips): boolean {
+  function isOnlyPassedOn(list: ts.Node, env: Env, skipsReturned: Skips | undefined, asked: Set<ts.Node>): boolean {
     return [...takersOf(list, (name) => variableOf(name, env))].every(([taker, lists]) => {
       const callee = taker ? unwrap(taker.expression) : null
       if (!taker || !callee || isCollecting(callee) || isStateSetter(callee, env)) {
@@ -936,7 +969,7 @@ export function createOutside(
       if (wait !== 'returned') {
         return wait === 'no'
       }
-      return functionAround(taker) === env.node ? skipsReturned === 'all' : isOnlyValue(outermostCall(taker), env, skipsReturned)
+      return functionAround(taker) === env.node ? skipsReturned === 'all' : isOnlyValue(outermostCall(taker), env, skipsReturned, asked)
     })
   }
 
@@ -1340,8 +1373,8 @@ export function createOutside(
       return true
     }
     const [first] = node.arguments
-    const isMemo = optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'package' && option.name === 'react#useMemo')
-    const makers = !isMemo
+    const isOfMemo = isMemo(callee, env)
+    const makers = !isOfMemo
       ? calledBy(callee, env, false)
       : first
         ? optionsOf(reader.evaluate(first, env)).flatMap((option) => (option.is === 'function' ? [option] : []))
@@ -1350,11 +1383,15 @@ export function createOutside(
       // `JSON.stringify(dates.map(formatDate))` and `uniq(dates.map(formatDate))`
       return areMadeWithoutTasks(node.arguments.map((argument) => (ts.isSpreadElement(argument) ? argument.expression : argument)))
     }
-    const args = isMemo ? [] : reader.argumentsOf(node, env)
+    const args = isOfMemo ? [] : reader.argumentsOf(node, env)
     return (
       makers.length > 0 &&
       makers.every((fn) => areMade(fn.node.body ? resultsIn(fn.node.body) : [], reader.callOf(fn, args)))
     )
+  }
+
+  function isMemo(callee: ts.Expression, env: Env): boolean {
+    return optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'package' && option.name === 'react#useMemo')
   }
 
   /**
