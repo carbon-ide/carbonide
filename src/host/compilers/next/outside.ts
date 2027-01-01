@@ -994,14 +994,20 @@ export function createOutside(
    * `useMemo` around its callback. Empty when other code can get the function too, so its results are not known.
    */
   function resultsOfInner(fn: ts.Node, env: Env): ts.CallExpression[] {
-    const holder = ts.isFunctionDeclaration(fn) ? fn : passedOn(fn).parent
+    let holder = ts.isFunctionDeclaration(fn) ? fn : passedOn(fn).parent
+    if (ts.isCallExpression(holder) && isOfReact(unwrap(holder.expression), 'useCallback', env)) {
+      // `useCallback` gives back the function that it gets.
+      holder = passedOn(holder).parent
+    }
     if (ts.isCallExpression(holder)) {
-      return isMemo(unwrap(holder.expression), env) ? [holder] : []
+      return isOfReact(unwrap(holder.expression), 'useMemo', env) ? [holder] : []
     }
     if (!ts.isFunctionDeclaration(holder) && !ts.isVariableDeclaration(holder)) {
       return []
     }
-    const calls = usesWithCallbacks(holder, true).map((use) => {
+    // `cellsFor` in `useMemo(() => rides.map(cellsFor), [cellsFor])` is only compared the second time.
+    const uses = usesWithCallbacks(holder, true).filter((use) => !isDependency(passedOn(use).parent))
+    const calls = uses.map((use) => {
       const given = passedOn(use)
       const { parent } = given
       if (!ts.isCallExpression(parent)) {
@@ -1009,7 +1015,7 @@ export function createOutside(
       }
       // `rides.map(cellsFor)` gives the results in a list. A package runs the function itself, as in `useSWR('rides', load)`.
       const callee = unwrap(parent.expression)
-      return parent.expression === given || isListCall(callee) || isMemo(callee, env) ? parent : null
+      return parent.expression === given || isListCall(callee) || isOfReact(callee, 'useMemo', env) ? parent : null
     })
     const known = calls.filter((call) => call !== null)
     return known.length === calls.length ? known : []
@@ -1455,7 +1461,7 @@ export function createOutside(
       return true
     }
     const [first] = node.arguments
-    const isOfMemo = isMemo(callee, env)
+    const isOfMemo = isOfReact(callee, 'useMemo', env)
     const makers = !isOfMemo
       ? calledBy(callee, env, false)
       : first
@@ -1472,8 +1478,8 @@ export function createOutside(
     )
   }
 
-  function isMemo(callee: ts.Expression, env: Env): boolean {
-    return optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'package' && option.name === 'react#useMemo')
+  function isOfReact(callee: ts.Expression, hook: 'useMemo' | 'useCallback', env: Env): boolean {
+    return optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'package' && option.name === `react#${hook}`)
   }
 
   /**
