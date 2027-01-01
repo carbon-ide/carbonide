@@ -1026,10 +1026,13 @@ export function createOutside(
         return true
       }
       const wait = waitOfTaker(taker, lists, env)
-      if (wait !== 'returned') {
+      if (wait === 'no' || isWaiting(wait)) {
         return wait === 'no'
       }
-      return functionAround(taker) === env.node ? skipsReturned === 'all' : isOnlyValue(outermostCall(taker), env, skipsReturned, asked)
+      // For `rows.push(compact(cells))` with `return rows`, the list tells.
+      return wait === 'returned' && functionAround(taker) === env.node
+        ? skipsReturned === 'all'
+        : isOnlyValue(outermostCall(taker), env, skipsReturned, asked)
     })
   }
 
