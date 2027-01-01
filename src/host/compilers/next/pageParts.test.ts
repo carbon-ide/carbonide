@@ -781,7 +781,16 @@ describe('what a page does', () => {
     ['a transaction of a database, with a list whose entries are known', 'removeCities', ['does removeCities']],
     ['a server action', 'submitDays', ['does saveDays']],
     ['a wait for an import', 'exportDays', []],
-    ['a wait for a global', 'copyDays', []]
+    ['a wait for a global', 'copyDays', []],
+    ['a wait for another parameter', 'fillDays', []],
+    ['a wait for another parameter in a function that it calls', 'fillNested', []],
+    ['a wait for a file that gets the texts', 'writeDays', []],
+    ['a callback next to the list', 'tellDays', []],
+    ['a wait in a function that gets the list in an object', 'removeInObject', ['does removeInObject']],
+    ['a wait for the rest of the arguments', 'removeRest', ['does removeRest']],
+    ['functions that it runs', 'removeTasks', ['does removeTasks']],
+    ['functions that it runs by their place', 'removeByPlace', ['does removeByPlace']],
+    ['functions in objects that it runs', 'removeJobs', ['does removeJobs']]
   ])('depends on whether a function of the project waits for the list that it gets: %s', (_, name, parts) => {
     const files = {
       'lib/helpers.ts': [
@@ -800,16 +809,37 @@ describe('what a page does', () => {
         'export const compact = (list) => list.filter(Boolean)',
         'export const inTransaction = (queries) => prisma.$transaction(queries)',
         "export async function toCsv(days) { await import('papaparse'); return days.toSorted() }",
-        "export async function copy(days) { await navigator.clipboard.writeText('Days'); return days.toSorted() }"
+        "export async function copy(days) { await navigator.clipboard.writeText('Days'); return days.toSorted() }",
+        "export async function fill(form, days) { form.setValue('days', days); await form.trigger('days') }",
+        'export const fillLater = (form, days) => fill(form, days)',
+        "export async function write(file, days) { await file.ready(); return days.join(', ') }",
+        'export async function tell(days, onDone) { await onDone(); return days.toSorted() }',
+        'const allOf = async ({ requests }) => { await Promise.all(requests) }',
+        'export const inObject = (requests) => allOf({ requests })',
+        'export const rest = (name, ...requests) => Promise.all(requests)',
+        'export async function runInOrder(tasks) { for (const task of tasks) await task() }',
+        'export async function runByPlace(tasks) { for (let index = 0; index < tasks.length; index++) await tasks[index]() }',
+        'export async function runJobs(jobs) { for (const { run } of jobs) await run() }'
       ],
       'lib/days.ts': ["'use server'", "import { sql } from './db'", 'export async function saveDays(days) { await sql`insert into days (day) values ${sql(days)}` }'],
       'lib/wait.ts': [
         "import { PrismaClient } from '@prisma/client'",
         "import { saveDays } from './days'",
         "import { all, batch, compact, copy, first, inOrder, inTransaction, nested, refill, safely, settle, sortDays, toCsv } from './helpers'",
+        "import { fill, fillLater, inObject, rest, runByPlace, runInOrder, runJobs, tell, write } from './helpers'",
         "import { formatDate, getRide, removeRide } from './rides'",
         "const CITIES = ['Bern', 'Basel']",
         'const prisma = new PrismaClient()',
+        'const removal = (id) => () => removeRide(id)',
+        'export async function fillDays(dates, form) { await fill(form, dates.map((date) => formatDate(date))) }',
+        'export async function fillNested(dates, form) { await fillLater(form, dates.map((date) => formatDate(date))) }',
+        'export async function writeDays(dates, file) { await write(file, dates.map((date) => formatDate(date))) }',
+        'export async function tellDays(dates, onDone) { await tell(dates.map((date) => formatDate(date)), onDone) }',
+        'export async function removeInObject(ids) { await inObject(ids.map((id) => removeRide(id))) }',
+        "export async function removeRest(ids) { await rest('rides', ...ids.map((id) => removeRide(id))) }",
+        'export async function removeTasks(ids) { await runInOrder(ids.map(removal)) }',
+        'export async function removeByPlace(ids) { await runByPlace(ids.map(removal)) }',
+        'export async function removeJobs(ids) { await runJobs(ids.map((id) => ({ run: () => removeRide(id) }))) }',
         'export async function removeBatch(ids) { await batch(ids.map((id) => removeRide(id))) }',
         'export async function removeRefilled(ids) { await refill(ids.map((id) => removeRide(id))) }',
         'export async function removeSettled(ids) { await settle(ids.map((id) => removeRide(id))) }',
@@ -828,7 +858,7 @@ describe('what a page does', () => {
         'export async function sortedCities() { return sortDays(CITIES.map((city) => formatDate(city))) }'
       ]
     }
-    const body = [`return <button onClick={() => ${name}(params.all)}>Go</button>`]
+    const body = [`return <button onClick={() => ${name}(params.all, params.other)}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/wait'`]).parts).toEqual(parts)
   })
 
@@ -839,13 +869,22 @@ describe('what a page does', () => {
     ['clearStored', []],
     ['selectIn', []],
     ['addBike', ['does addBike']],
-    ['addGlobal', ['does addGlobal']]
+    ['addGlobal', ['does addGlobal']],
+    ['addCached', ['does addCached']],
+    ['addByReact', ['does addByReact']],
+    ['addWithoutCallback', ['does addWithoutCallback']]
   ])('has a change in a callback that is given back only when no parameter hands out what changes: %s', (name, parts) => {
     const files = {
       'lib/grid.ts': [
         "import { drizzle } from 'drizzle-orm/postgres-js'",
         "import { create } from 'zustand'",
+        "import React, { cache } from 'react'",
         "const db = drizzle('')",
+        "const getDb = cache(() => drizzle(''))",
+        "const getOther = React.cache(() => drizzle(''))",
+        'export const addCached = (bike) => getDb().transaction((tx) => tx.insert(bikes).values(bike))',
+        'export const addByReact = (bike) => getOther().transaction((tx) => tx.insert(bikes).values(bike))',
+        'export async function addWithoutCallback(bike) { await getDb().insert(bikes).values(bike) }',
         'const useMapStore = create(() => ({ map: null }))',
         'const store = globalThis',
         'const kept = store.db',
@@ -871,16 +910,34 @@ describe('what a page does', () => {
     ['a function of the project that waits, in forEach', 'removeEachByHelper(params.ids)', ['does removeEachByHelper']],
     ['a package that waits', 'removeSettled(params.ids)', ['does removeSettled']],
     ['a list that the click waits for', 'Promise.all(requestsOf(params.ids)).then(close)', ['does requestsOf']],
+    ['a function of the project that gives back what a package does', 'removeSettledByHelper(params.ids)', ['does removeSettledByHelper']],
+    ['an async function that gives back what a package does', 'removeSettledLater(params.ids)', ['does removeSettledLater']],
+    ['queries that a client gets', 'runQueries(params.ids, params.client)', ['does runQueries']],
     ['formatted texts that a function of the project gets', 'sortDays(params.dates)', []],
+    ['formatted texts that a function of the project formats again', 'formatTwice(params.dates)', []],
+    ['formatted texts that a callback gets', 'submitDays(params.dates, params.onSave)', []],
+    ['formatted texts that a callback gets in a form', 'submitForm(params.dates, params.onSave)', []],
+    ['formatted texts that a callback in an object gets', 'submitProps(params.dates, params)', []],
     ['formatted texts', 'keepDays(params.dates)', []]
   ])('has a change whose requests a function collects one by one: %s', (_, code, parts) => {
     const files = {
       'lib/single.ts': [
         "import toast from 'react-hot-toast'",
         "import pSettle from 'p-settle'",
+        "import { format } from 'date-fns'",
         "import { formatDate, removeRide } from './rides'",
         'const all = (requests) => Promise.all(requests)',
         'const sorted = (days) => days.toSorted()',
+        'const settle = (requests) => pSettle(requests, { concurrency: 3 })',
+        'const settleLater = async (requests) => pSettle(requests)',
+        "const again = (days) => days.map((day) => format(day, 'P'))",
+        'export async function removeSettledByHelper(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await settle(requests) }',
+        'export async function removeSettledLater(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await settleLater(requests) }',
+        'export async function runQueries(ids, client) { const queries = []; for (const id of ids) queries.push(removeRide(id)); await client.run(queries) }',
+        'export async function formatTwice(dates) { const days = []; for (const date of dates) days.push(formatDate(date)); await again(days) }',
+        'export async function submitDays(dates, onSave) { const days = []; for (const date of dates) days.push(formatDate(date)); await onSave(days) }',
+        "export async function submitForm(dates, onSave) { const data = new FormData(); for (const date of dates) data.set('day', formatDate(date)); await onSave(data) }",
+        'export async function submitProps(dates, props) { const days = []; for (const date of dates) days.push(formatDate(date)); await props.onSave(days) }',
         'export async function removeByHelper(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await all(requests) }',
         'export async function removeEachByHelper(ids) { const requests = []; ids.forEach((id) => { requests.push(removeRide(id)) }); await all(requests) }',
         'export async function removeSettled(ids) { const requests = []; for (const id of ids) requests.push(removeRide(id)); await pSettle(requests) }',
@@ -893,7 +950,10 @@ describe('what a page does', () => {
         'export async function keepDays(dates) { const days = []; dates.forEach((date) => { days.push(formatDate(date)) }); await save(days.length) }'
       ]
     }
-    const names = 'keepDays, removeAll, removeByHelper, removeEachByHelper, removeLooped, removeSettled, removeShort, removeTold, requestsOf, sortDays'
+    const names = [
+      'formatTwice, keepDays, removeAll, removeByHelper, removeEachByHelper, removeLooped, removeSettled, removeSettledByHelper',
+      'removeSettledLater, removeShort, removeTold, requestsOf, runQueries, sortDays, submitDays, submitForm, submitProps'
+    ].join(', ')
     const body = [`return <button onClick={() => { ${code} }}>Go</button>`]
     expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/single'`]).parts).toEqual(parts)
   })
@@ -909,15 +969,91 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, ["import { loadAll } from '@/lib/single'"]).parts).toEqual(['reads loadAll'])
   })
 
+  it('reads with a request that a page collects for a function of the project', () => {
+    const top = [...RIDES_TOP, 'const all = (requests) => Promise.all(requests)']
+    const body = ['const requests = []', 'for (const id of params.ids) requests.push(getRide(id))', 'const rides = await all(requests)', 'return <p>{rides.length}</p>']
+    expect(read(body, RIDES, top).parts).toEqual(['reads getRide'])
+  })
+
+  it.each([
+    ['a text that grows', 'const slugs = getSlugs()', ['reads getSlugs']],
+    ['a list that grows, in an object for a package', 'const tree = useTree({ items: toRows(params.nodes, []) })', []]
+  ])('reads a page with a function that calls itself with %s', (_, code, parts) => {
+    const files = {
+      'lib/docs.ts': [
+        "import { readdirSync } from 'node:fs'",
+        "import { uniq } from 'lodash'",
+        'export const filesIn = (folder) => readdirSync(folder, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesIn(`${folder}/${entry.name}`) : [`${folder}/${entry.name}`])',
+        "export const getSlugs = () => uniq(filesIn('content'))",
+        'export const toRows = (nodes, parents) => nodes.flatMap((node) => [{ id: node.id, parents }, ...toRows(node.children, [...parents, node.id])])'
+      ]
+    }
+    const top = ["import { getSlugs, toRows } from '@/lib/docs'", "import { useTree } from 'tree'"]
+    expect(read([code, 'return <p>Docs</p>'], files, top).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['columns', 'columnsOf(params.ids)', []],
+    ['a menu', 'menuOf(params.ids)', []],
+    ['a menu that a callback gets', 'showMenu(params.ids, params.onChange)', []],
+    ['functions that a package runs', 'removeAll(params.ids)', ['does removeAll']],
+    ['functions that a package runs, without waiting', 'removeSoon(params.ids)', ['does removeSoon']],
+    ['functions that a helper runs', 'removeByHelper(params.ids)', ['does removeByHelper']],
+    ['functions that a loop runs', 'removeLooped(params.ids)', ['does removeLooped']],
+    ['functions that map runs', 'removeMapped(params.ids)', ['does removeMapped']],
+    ['functions that run by their place', 'removeFirst(params.ids)', ['does removeFirst']]
+  ])('has functions that push puts into a list only when something runs them: %s', (_, code, parts) => {
+    const files = {
+      'lib/pushed.ts': [
+        "import pAll from 'p-all'",
+        "import { formatDate, removeRide } from './rides'",
+        'const removal = (id) => () => removeRide(id)',
+        'const dateColumn = (id) => ({ id, cell: ({ row }) => formatDate(row[id]) })',
+        'const inOrder = async (tasks) => { for (const task of tasks) await task() }',
+        'export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push(dateColumn(field)); return columns }',
+        'export function menuOf(rides) { const items = []; items.push(...rides.map((ride) => ({ onSelect: () => removeRide(ride.id) }))); return items }',
+        'export function showMenu(rides, onChange) { const items = []; items.push(...rides.map((ride) => ({ onSelect: () => removeRide(ride.id) }))); onChange(items) }',
+        'export async function removeAll(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); await pAll(tasks) }',
+        'export function removeSoon(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); pAll(tasks) }',
+        'export async function removeByHelper(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); await inOrder(tasks) }',
+        'export async function removeLooped(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); for (const task of tasks) await task() }',
+        'export async function removeMapped(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); await Promise.all(tasks.map((task) => task())) }',
+        'export async function removeFirst(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); await tasks[0]() }'
+      ]
+    }
+    const names = 'columnsOf, menuOf, removeAll, removeByHelper, removeFirst, removeLooped, removeMapped, removeSoon, showMenu'
+    const body = [`return <button onClick={() => { ${code}; close() }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/pushed'`]).parts).toEqual(parts)
+  })
+
+  it('has no part for a function that only makes columns for a page', () => {
+    const files = {
+      'lib/columns.ts': [
+        "import { formatDate } from './rides'",
+        'const dateColumn = (id) => ({ id, cell: ({ row }) => formatDate(row[id]) })',
+        'export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push(dateColumn(field)); return columns }'
+      ]
+    }
+    const body = ['const columns = columnsOf(params.fields)', 'return <p>{columns.length}</p>']
+    expect(read(body, { ...RIDES, ...files }, ["import { columnsOf } from '@/lib/columns'"]).parts).toEqual([])
+  })
+
   it.each([
     ['in a for loop', 'for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['in forEach', 'ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['as a list', 'requests.push(...ids.map((id) => removeRide(id))); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
+    ['for a function of the project', 'for (const id of ids) requests.push(removeRide(id)); await all(requests)', ['shows Rides', 'does removeRide']],
+    ['for a package', 'for (const id of ids) requests.push(removeRide(id)); await pSettle(requests)', ['shows Rides', 'does removeRide']],
+    ['as texts for a hook', 'for (const id of ids) requests.push(formatDate(id)); await mutateAsync(requests)', ['shows Rides']],
     ['as texts', "requests.push(...ids.map((id) => formatDate(id))); await navigator.clipboard.writeText(requests.join(', '))", ['shows Rides']]
   ])('has a change whose requests a handler in a component collects %s', (_, code, parts) => {
     const [files, top] = component('Rides', [
       ...RIDES_TOP,
+      "import pSettle from 'p-settle'",
+      "import { useMutation } from '@tanstack/react-query'",
+      'const all = (requests) => Promise.all(requests)',
       'export function Rides({ ids }) {',
+      '  const { mutateAsync } = useMutation({})',
       `  async function removeAll() { const requests = []; ${code} }`,
       '  return <button onClick={removeAll}>Remove</button>',
       '}'
