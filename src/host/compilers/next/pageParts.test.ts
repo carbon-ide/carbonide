@@ -1118,6 +1118,53 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/pushed'`]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['in batches that splice takes out', 'while (tasks.length > 0) await Promise.all(tasks.splice(0, 5).map((task) => task()))'],
+    ['in batches with a name', 'while (tasks.length > 0) { const batch = tasks.splice(0, 5); await Promise.all(batch.map((task) => task())) }'],
+    ['from a copy', 'await Promise.all([...tasks].map((task) => task()))'],
+    ['from a copy of its values', 'await Promise.all([...tasks.values()].map((task) => task()))'],
+    ['from a copy that Array.from makes', 'for (const task of Array.from(tasks)) await task()'],
+    ['from a copy with a name', 'const queue = [...tasks]; while (queue.length > 0) await queue.shift()()'],
+    ['by a name that gets each of them', 'let task; while ((task = tasks.shift())) await task()'],
+    ['in batches of a package', 'for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))'],
+    ['in batches of a package, in a loop', 'for (const batch of chunk(tasks, 5)) for (const task of batch) await task()'],
+    ['in batches of a package, with a name', 'const batches = chunk(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))']
+  ])('has arrow functions in push that code runs %s', (_, code) => {
+    const lines = ['const tasks = []', 'for (const id of ids) tasks.push(() => removeRide(id))', code]
+    const files = {
+      'lib/batches.ts': ["import { chunk } from 'lodash'", "import { removeRide } from './rides'", 'export async function removeAll(ids) {', ...lines, '}']
+    }
+    const page = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
+    expect(read(page, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/batches'"]).parts).toEqual(['does removeAll'])
+    const [inComponent, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import { chunk } from 'lodash'",
+      'export function Rides({ ids }) {',
+      `  async function removeAll() { ${lines.join('; ')} }`,
+      '  return <button onClick={removeAll}>Remove</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
+  })
+
+  it('has no part for columns that code only reads in groups', () => {
+    const files = {
+      'lib/groups.ts': [
+        "import { chunk } from 'lodash'",
+        "import { formatDate } from './rides'",
+        'export function groupsOf(fields) {',
+        'const columns = []',
+        'for (const field of fields) columns.push({ id: field, cell: (row) => formatDate(row[field]) })',
+        'const rows = []',
+        'for (const group of chunk(columns, 2)) rows.push(group.map((column) => column.id))',
+        'return rows',
+        '}'
+      ]
+    }
+    const body = ['const rows = groupsOf(params.fields)', 'return <p>{rows.length}</p>']
+    expect(read(body, { ...RIDES, ...files }, ["import { groupsOf } from '@/lib/groups'"]).parts).toEqual([])
+  })
+
   it('has no part for a function that only makes columns for a page', () => {
     const files = {
       'lib/columns.ts': [

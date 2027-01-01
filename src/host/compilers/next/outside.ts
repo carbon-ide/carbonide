@@ -546,6 +546,13 @@ export function createOutside(
     const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
       if (taker && canRunList(taker, lists, env)) {
         const outer = outermostCall(taker)
+        const named = passedOn(outer).parent
+        const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
+        if (results.some((result) => runsEntry(result, env, new Set()))) {
+          // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`
+          found = strongest(found, 'waited')
+          return
+        }
         // What a callback such as the one of `startTransition` gives back says nothing about the function around it.
         found = strongest(found, isResultUsed(outer) && !isInside ? waitOf(outer) : 'waited')
       }
@@ -587,10 +594,11 @@ export function createOutside(
       const names = parent.initializer.declarations.flatMap(({ name }) => namesIn(name))
       return runsNames(parent.statement, names, true, env, seen)
     }
-    if (ts.isVariableDeclaration(parent) && parent.initializer === node && node !== list && !seen.has(parent)) {
+    const named = node === list ? null : namedBy(node)
+    if (named && !seen.has(parent)) {
       // `const batch = tasks.slice(0, 5)`
       seen.add(parent)
-      return runsNames(parent.parent.parent.parent, namesIn(parent.name), false, env, seen)
+      return runsNames(named.code, named.names, false, env, seen)
     }
     if (ts.isElementAccessExpression(parent) && parent.expression === node) {
       return runsItem(parent, env, seen)
@@ -624,14 +632,20 @@ export function createOutside(
   function runsItem(item: ts.Node, env: Env, seen: Set<string | ts.Node>): boolean {
     const entry = passedOn(item)
     const { parent } = entry
-    const called = ts.isPropertyAccessExpression(parent) && parent.expression === entry ? parent : entry
+    const isMethod = ts.isPropertyAccessExpression(parent) && parent.expression === entry
+    if ((isMethod && (isListCall(parent) || parent.name.text === 'forEach' || listBehind(entry))) || ts.isForOfStatement(parent)) {
+      // `batch.map((task) => task())` of `for (const batch of chunk(tasks, 5))`
+      return runsEntry(entry, env, seen)
+    }
+    const called = isMethod ? parent : entry
     if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
       return true
     }
-    if (ts.isVariableDeclaration(parent) && parent.initializer === entry && !seen.has(parent)) {
-      // `const task = tasks.shift()`
+    const named = namedBy(entry)
+    if (named && !seen.has(parent)) {
+      // `const task = tasks.shift()` and `while ((task = tasks.shift()))`
       seen.add(parent)
-      return runsNames(parent.parent.parent.parent, namesIn(parent.name), true, env, seen)
+      return runsNames(named.code, named.names, true, env, seen)
     }
     return ts.isCallExpression(parent) && runsGiven(parent, (argument) => argument === entry, true, env, seen)
   }
@@ -1389,11 +1403,30 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
   )
 }
 
-/** The call that gives the same entries of a list, as `tasks.slice(0, 3)` and `jobs.values()`. */
-function listBehind(list: ts.Node): ts.CallExpression | null {
+/** What gives the same entries of a list, as `tasks.slice(0, 3)`, `tasks.splice(0, 3)`, `jobs.values()` and `[...tasks]`. */
+function listBehind(list: ts.Node): ts.Expression | null {
   const { parent } = list
-  const isValues = ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries)$/.test(parent.name.text)
-  return isValues && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
+    return parent.parent
+  }
+  if (ts.isCallExpression(parent) && parent.expression.getText() === 'Array.from') {
+    // With a callback, it gives other entries.
+    return parent.arguments.length === 1 && parent.arguments[0] === list ? parent : null
+  }
+  const isSame =
+    ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice)$/.test(parent.name.text)
+  return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
+}
+
+/** The names that get a value, as in `const task = tasks.shift()` and `task = tasks.shift()`, and the code that can use them. */
+function namedBy(value: ts.Node): { names: string[]; code: ts.Node } | null {
+  const { parent } = value
+  if (ts.isVariableDeclaration(parent) && parent.initializer === value) {
+    return { names: namesIn(parent.name), code: parent.parent.parent.parent }
+  }
+  const isAssigned =
+    ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === value
+  return isAssigned && ts.isIdentifier(parent.left) ? { names: [parent.left.text], code: functionAround(parent) } : null
 }
 
 /** The calls that get a list in an object, as in `run({ tasks })`, also by the name of the object. A hook only keeps it. */
