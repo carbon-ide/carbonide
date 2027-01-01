@@ -4844,6 +4844,11 @@ body,
   overflow: visible;
 }
 
+/* Its button reaches over the next card. The map sets the order on the element itself. */
+.graph-canvas .react-flow__node:has(> .page-card--selected) {
+  z-index: 1 !important;
+}
+
 /* Below the card, so that it covers none of its words. */
 .page-card__open {
   position: absolute;
