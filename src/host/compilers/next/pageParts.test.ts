@@ -1634,6 +1634,26 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['gives them to a package', '(ids) => pSettle(tasksFor(ids).map((task) => task()))'],
+    ['gives back their promises', '(ids) => tasksFor(ids).map((task) => task())'],
+    ['gives back the promise of one', '(ids) => tasksFor(ids)[0]()']
+  ])('has functions with await that a click only starts when a helper %s', (_, code) => {
+    const files = {
+      'lib/started.ts': [
+        "import pSettle from 'p-settle'",
+        "import { removeRide } from './rides'",
+        'export function tasksFor(ids) { const tasks = []; for (const id of ids) tasks.push(async () => { await removeRide(id) }); return tasks }',
+        `export const removeAll = ${code}`
+      ]
+    }
+    const top = ["import { removeAll, tasksFor } from '@/lib/started'", "import pSettle from 'p-settle'"]
+    const body = ['return <button onClick={() => { removeAll(params.ids); close() }}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(['does removeAll'])
+    const inPage = [`const startAll = ${code}`, 'return <button onClick={() => { startAll(params.ids); close() }}>Go</button>']
+    expect(read(inPage, { ...RIDES, ...files }, top).parts).toEqual(['does tasksFor'])
+  })
+
+  it.each([
     ['gives to buttons', '{actionsOf(params.ids).map((action) => <button onClick={() => action()}>Go</button>)}', []],
     ['only makes after a click', '<button onClick={() => { actionsOf(params.ids) }}>Go</button>', []],
     ['runs after a click', '<button onClick={async () => { for (const action of actionsOf(params.ids)) await action() }}>Go</button>', ['does actionsOf']]

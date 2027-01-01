@@ -40,8 +40,11 @@ type Direct = {
 type Own = {
   reach: Reach
   returned: Array<{ reach: Reach; wait: Wait }>
-  /** With `isKept`, the function only goes into a list that is given back, so it only runs for who runs that list. */
-  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait; isKept?: boolean }>
+  /**
+   * With `isKept`, the function only goes into a list that is given back, so it only runs for who runs that list. `runsKept`
+   * is set when the code around a call runs the functions in the list that it gives back.
+   */
+  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait; isKept?: boolean; runsKept?: boolean }>
 }
 
 /** How code waits for the result of a function. With `all`, it also waits for each entry of a list, as `Promise.all` does. */
@@ -450,13 +453,13 @@ export function createOutside(
     const filled = filledBy(passedOn(call).parent)
     const callee = unwrap(ts.isCallExpression(call) ? call.expression : call.tag)
     const called = calledBy(callee, env, false)
-    const later = waitOfCalled(call, called, env)
+    const { wait: later, runsKept } = waitOfCalled(call, called, env)
     // That is about the function that has the list, and not about a callback around `push`.
     const isCollected = filled !== null && functionAround(filled) === env.node
     const wait = waitFrom(later, isCollected ? 'returned' : outer)
     if (called.length > 0) {
       const args = ts.isCallExpression(call) ? reader.argumentsOf(call, env) : null
-      called.forEach((fn) => own.calls.push({ fn, args, wait }))
+      called.forEach((fn) => own.calls.push({ fn, args, wait, runsKept }))
       return
     }
     const direct = directOf(call, env, wait, isWaiting(later) || isCollected ? null : runs)
@@ -701,9 +704,10 @@ export function createOutside(
 
   /**
    * How code waits for the result of a call to functions of the project. When one of them collects functions and gives the list
-   * back, as in `await pAll(tasksFor(ids))`, the code here can run them.
+   * back, as in `await pAll(tasksFor(ids))`, the code here can run them. `runsKept` tells that it does, also when nobody waits
+   * for what they give back.
    */
-  function waitOfCalled(call: CallNode, called: readonly FunctionValue[], env: Env): Wait {
+  function waitOfCalled(call: CallNode, called: readonly FunctionValue[], env: Env): { wait: Wait; runsKept: boolean } {
     const given = ts.isCallExpression(call) ? called.map(tasksGivenBy).filter((tasks) => tasks !== null) : []
     if (given.length > 0) {
       let list: ts.Node = call
@@ -716,18 +720,19 @@ export function createOutside(
       const runs = { first: list, uses: [list, ...named], inCallbacks, isTask: given.includes('function') }
       const found = waitOfRuns(runs, env)
       if (found === 'returned') {
-        return 'returned tasks'
+        return { wait: 'returned tasks', runsKept: true }
       }
       if (isWaiting(found)) {
         if (waitOfRuns({ ...runs, skipsReturned: 'all' }, env) !== 'no') {
-          return 'all'
+          return { wait: 'all', runsKept: true }
         }
         // Whoever gets `loadersFor(ids).map((load) => load())` decides whether it waits for the requests in it. For
         // `pSettle(loadersFor(ids).map((load) => load()))`, waiting for the result is enough.
-        return waitOfRuns({ ...runs, skipsReturned: 'lists' }, env) === 'no' ? 'returned list' : 'returned tasks'
+        const isList = waitOfRuns({ ...runs, skipsReturned: 'lists' }, env) === 'no'
+        return { wait: isList ? 'returned list' : 'returned tasks', runsKept: true }
       }
     }
-    return waitOfResult(call, env)
+    return { wait: waitOfResult(call, env), runsKept: false }
   }
 
   /** What a function collects with `push` and gives back: functions, or objects that have some. Null when it is neither. */
@@ -1556,13 +1561,15 @@ export function createOutside(
   /**
    * What a function does itself and through all that it calls. When code waits for the result, as for
    * `const getBikes = () => prisma.bike.findMany()`, what it gives back counts too. Each call is read once for both.
+   * With `runsKept`, the code also runs the functions in the list that it gives back.
    */
-  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting): Reach {
+  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting, runsKept = false): Reach {
     const seen = new Set<Env>()
+    const ranKept = new Set<Env>()
     /** How the results were waited for so far. `all` finds everything that `waited` does. */
     const waited = new Map<Env, Waiting>()
     const depths = new Map<ts.Node, number>()
-    const open: Own['calls'] = [{ fn, args, wait }]
+    const open: Own['calls'] = [{ fn, args, wait, runsKept }]
     let reach = NOTHING
     for (let next = open.pop(); next && seen.size < MAX_REACHED; next = open.pop()) {
       // A server action that it runs is a part of its own.
@@ -1576,6 +1583,11 @@ export function createOutside(
         depths.set(next.fn.node, times + 1)
         reach = joinReach(reach, own.reach)
         open.push(...own.calls.filter(({ isKept }) => !isKept))
+      }
+      if (next.runsKept && !ranKept.has(env)) {
+        // `async () => { await removeRide(id) }` waits itself, so it counts although nobody waits for it.
+        ranKept.add(env)
+        open.push(...own.calls.filter(({ isKept }) => isKept))
       }
       const before = waited.get(env)
       if (isWaiting(next.wait) && before !== 'all' && before !== next.wait) {

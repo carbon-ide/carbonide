@@ -374,15 +374,16 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         isGiven = false,
         isUsed,
         wait,
+        runsKept = false,
         isOption = false
-      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; isOption?: boolean }
+      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; runsKept?: boolean; isOption?: boolean }
     ): void {
       // A function that is only an option for other code belongs to what is around it.
       const own = isOption && !nodeOf(fn) ? null : ownPartOf(fn)
       const isAction = isServerAction(fn)
       const before = within
       if (own) {
-        const reach = isAction ? null : outside.reachOf(fn, values && [...values], wait)
+        const reach = isAction ? null : outside.reachOf(fn, values && [...values], wait, runsKept)
         // What a part calls is not listed again, but a server action always is a part of its own.
         const isPart = isAction ? !before?.isServerAction : !before && reach !== null && reachesOut(reach)
         if (isPart) {
@@ -551,13 +552,15 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const args = reader.argumentsOf(call, env)
         const origins = call.arguments.map((argument) => (ts.isSpreadElement(argument) ? NOWHERE : originOf(argument, env)))
         const place = placeOf(call)
+        const { wait, runsKept } = outside.waitOfCalled(call, called, env)
         for (const fn of called) {
           runFunction(fn, args, origins, run, {
             at: place,
             node: call,
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
-            wait: waitFrom(outside.waitOfCalled(call, called, env), run.wait)
+            wait: waitFrom(wait, run.wait),
+            runsKept
           })
         }
         return
