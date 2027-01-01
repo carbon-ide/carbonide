@@ -5,11 +5,11 @@ import { git } from '../run-git'
 const LIST_TIMEOUT_MS = 10_000
 
 /**
- * Tells which folders the rules of git ignore, such as the output of a build. One with a tracked file in it is not one of
+ * The folders that the rules of git ignore, such as the output of a build. One with a tracked file in it is not one of
  * them. A single ignored file is left to the briefs, which say that agent runs do not get it. Without an answer of git,
  * no folder is ignored.
  */
-export function ignoredFolders(root: string): (path: string) => boolean {
+export function ignoredFolders(root: string): Set<string> {
   const listed = git(
     root,
     ['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory'],
@@ -19,7 +19,7 @@ export function ignoredFolders(root: string): (path: string) => boolean {
   const ignored = new Set<string>()
   // The repository around the project ignores all of it, which says nothing about the files in it.
   if (paths.includes('./')) {
-    return () => false
+    return ignored
   }
   let folders = paths.filter((path) => path.endsWith('/')).map((path) => path.slice(0, -1))
   while (folders.length > 0) {
@@ -31,7 +31,7 @@ export function ignoredFolders(root: string): (path: string) => boolean {
     matched.forEach((path) => ignored.add(path))
     folders = folders.filter((path) => !matched.has(path)).flatMap((path) => foldersIn(root, path))
   }
-  return (path) => ignored.has(path)
+  return ignored
 }
 
 /** Null when git could not tell. */
