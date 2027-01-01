@@ -455,11 +455,27 @@ export function createOutside(
       return null
     }
     if (/^(then|catch|finally)$/.test(name)) {
-      return isResultUsed(call) ? 'then' : 'unused then'
+      // Nothing gets what the callback of `finally` gives back.
+      return isResultUsed(call) || (name !== 'finally' && isGivenOn(call, env)) ? 'then' : 'unused then'
     }
     const outer = outermostCall(call)
     // In `await db.transaction((tx) => tx.insert(…))`, the code waits for what the callback gives back.
     return RUNS_FOR_EFFECT.test(name) || (!isResultUsed(outer) && waitOf(outer) === 'no') ? 'effect' : null
+  }
+
+  /**
+   * Whether the next `then` gets the result of a promise, as `setKey` in `ready.then(() => axios.get(url)).then(setKey)`.
+   * `catch` and `finally` pass it on.
+   */
+  function isGivenOn(promise: ts.CallExpression, env: Env): boolean {
+    for (let next = nextInChain(promise); next; next = nextInChain(next.call)) {
+      const [callback] = next.call.arguments
+      if (next.name === 'then' && callback) {
+        const options = optionsOf(reader.evaluate(callback, env))
+        return !options.every((option) => option.is === 'function' && option.node.parameters.length === 0)
+      }
+    }
+    return false
   }
 
   /**
@@ -942,6 +958,12 @@ export function waitOf(call: ts.Node): Wait {
   }
   const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
   return isAsync ? 'waited' : 'returned'
+}
+
+/** The `then`, `catch` or `finally` that follows on a promise. */
+function nextInChain({ parent }: ts.Node): { name: string; call: ts.CallExpression } | null {
+  const isNext = ts.isPropertyAccessExpression(parent) && /^(then|catch|finally)$/.test(parent.name.text)
+  return isNext && ts.isCallExpression(parent.parent) ? { name: parent.name.text, call: parent.parent } : null
 }
 
 /** Whether something uses the result of a call. A call that stands alone, also behind a condition, is only run. */
