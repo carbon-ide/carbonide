@@ -12,7 +12,7 @@ import {
   type ProcessTarget
 } from '../host/process-tree'
 import { CLOSE_LIMIT_MS, CRASH_END_MS, HOST_STOP_TIMEOUT_MS, LEFTOVER_END_MS } from '../host/stop-times'
-import { createHostRuntime, type HostChild } from './host'
+import { createHostRuntime, GRAPH_TIMEOUT_MS, type HostChild } from './host'
 import { writeCrashFile } from './host-crash'
 
 vi.mock('./host-crash', async (original) => ({
@@ -1259,6 +1259,27 @@ describe('createHostRuntime', () => {
     reply('project.state', '/tmp/two')
     await expect(current).resolves.toEqual(project)
     expect(runtime.openedFolder(project.root)).toBe('/tmp/two')
+  })
+
+  it('waits longer for the open project when the caller asks for it', async () => {
+    vi.useFakeTimers()
+    try {
+      const port2 = new FakePort()
+      const runtime = createHostRuntime({
+        fork: () => new FakeChild(),
+        createChannel: () => ({ port1: new FakePort() as never, port2: port2 as never })
+      })
+      runtime.start()
+      const short = expect(runtime.getProject()).rejects.toThrow('Host request timed out')
+      const long = runtime.getProject(GRAPH_TIMEOUT_MS)
+      const { request } = port2.sent.at(-1) as { request: { id: string } }
+      await vi.advanceTimersByTimeAsync(GRAPH_TIMEOUT_MS - 1)
+      await short
+      port2.emit('message', { data: { id: request.id, type: 'project.state', root: '/tmp/mini-next' } })
+      await expect(long).resolves.toMatchObject({ root: '/tmp/mini-next' })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('reopens the active project after the host restarts', async () => {

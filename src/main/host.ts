@@ -115,7 +115,8 @@ export type HostRuntime = {
   ) => Promise<HostOpenResult>
   /** Ends the agents of the open project and closes it. A host that restarts later does not open it again. */
   closeProject: () => Promise<void>
-  getProject: () => Promise<ProjectSnapshot>
+  /** Waits for the answer for `timeoutMs`, or else for 5 seconds. */
+  getProject: (timeoutMs?: number) => Promise<ProjectSnapshot>
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
   openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
@@ -185,7 +186,8 @@ type Pending = {
 }
 
 const REQUEST_TIMEOUT_MS = 5000
-const GRAPH_TIMEOUT_MS = 30000
+/** Long enough for a full read of a project, which keeps the host busy. */
+export const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
@@ -759,15 +761,14 @@ export function createHostRuntime(options: {
     return type === 'adapter.list' ? GRAPH_TIMEOUT_MS : REQUEST_TIMEOUT_MS
   }
 
-  function request(payload: HostRequest): Promise<HostResponse> {
+  function request(payload: HostRequest, timeoutMs = timeoutFor(payload.type)): Promise<HostResponse> {
     if (!port) {
       return restarting
-        ? restarting.then(() => request(payload))
+        ? restarting.then(() => request(payload, timeoutMs))
         : Promise.reject(new Error('Host process is not running'))
     }
 
     return new Promise((resolve, reject) => {
-      const timeoutMs = timeoutFor(payload.type)
       const timer =
         timeoutMs === null
           ? undefined
@@ -791,8 +792,8 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function readProject(): Promise<ProjectSnapshot> {
-    const response = await request({ id: randomUUID(), type: 'project.get' })
+  async function readProject(timeoutMs?: number): Promise<ProjectSnapshot> {
+    const response = await request({ id: randomUUID(), type: 'project.get' }, timeoutMs)
     return response.type === 'project.state'
       ? { root: response.root, folder: response.folder, branch: response.branch }
       : { root: null }
