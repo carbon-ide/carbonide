@@ -21,6 +21,15 @@ describe('createMapLog', () => {
     expect(lines).toEqual(['[map] Opening shop', '[map] Listed the files'])
   })
 
+  it('keeps a character that arrives in two parts', () => {
+    const { lines, output } = setup()
+    const bytes = Buffer.from('[map] Opening café\n')
+    const middle = bytes.indexOf(0xc3) + 1
+    output.write(bytes.subarray(0, middle))
+    output.write(bytes.subarray(middle))
+    expect(lines).toEqual(['[map] Opening café'])
+  })
+
   it('says once how long the window needed for the first map', () => {
     const { lines, clock, output, log } = setup()
     log.drawn()
