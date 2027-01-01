@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
 import { flushSync } from 'react-dom'
 import type { LeftOutSkill } from '../../shared/chat'
 import { allBriefsWait, briefRequest } from '../../shared/brief-request'
@@ -172,7 +172,7 @@ export function ProductWindow(): ReactElement {
   /** The file that takes the focus. */
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
   /** The line that a test failed at, or that a search found. It stays the same object until another one is chosen. */
-  const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
+  const [lineTarget, setLineTarget] = useState<{ path: string; line: number; isOld?: boolean } | null>(null)
   /** The view of the map in the open project. It stays when pages come or go, so the map does not change under the user. */
   const [wantedView, setWantedView] = useState<{ root: string; view: MapView } | null>(null)
   const switchTakesFocus = useRef(false)
@@ -554,6 +554,16 @@ export function ProductWindow(): ReactElement {
     },
     [chooseVersion, openFile]
   )
+  /** Opens a place that the map names. The code there can have moved or gone since an outdated map was made. */
+  const openMapLine = useCallback(
+    (path: string, line: number): void => {
+      openLine(path, line)
+      if (graphRef.current?.outdated) {
+        setLineTarget({ path, line, isOld: true })
+      }
+    },
+    [openLine]
+  )
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
     showFiles()
@@ -846,6 +856,10 @@ export function ProductWindow(): ReactElement {
     const known = newestBriefs.current
     if (map?.root !== manager.root || known?.root !== map.root || known.hostId !== map.hostId || !known.settled) {
       pushLine('The briefs are being read again. Ask again in a moment.')
+      return
+    }
+    if (map.outdated) {
+      pushLine('The map is still being updated. Ask again in a moment.')
       return
     }
     if (known.ignoredUnknown) {
@@ -1401,7 +1415,11 @@ export function ProductWindow(): ReactElement {
   }
 
   const changes = useMemo(() => changesToReview(agentRuns, projectRoot), [agentRuns, projectRoot])
-  const shownBriefs = mapShown && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
+  // Briefs that are left from an earlier open of this project do not belong to an outdated map.
+  const shownBriefs =
+    mapShown && !graph.outdated && briefs?.root === graph.root && briefs.hostId === graph.hostId ? briefs : null
+  /** After a failed read, the error below the map says that it is not the newest one. */
+  const mapUpdating = mapShown && graph.outdated === true && graphError === null
   const shownGraph = mapShown ? graph.graph : null
   /** The files that have a card. A map without code is not drawn, so changed files get no card there either. */
   const files = useMemo(
@@ -1498,16 +1516,22 @@ export function ProductWindow(): ReactElement {
   const [flowSwitch, filesSwitch] = useMemo(
     () =>
       (['flow', 'files'] as const).map((own) => (
-        <MapSwitch
-          key={own}
-          view={mapView}
-          shown={mapView === own}
-          hasPages={hasPages}
-          takesFocus={switchTakesFocus}
-          onChange={(view) => latestChooseView.current(view)}
-        />
+        <Fragment key={own}>
+          {mapUpdating ? (
+            <span className="graph-canvas__hint" role="status" title="Files changed since this map was saved">
+              Updating
+            </span>
+          ) : null}
+          <MapSwitch
+            view={mapView}
+            shown={mapView === own}
+            hasPages={hasPages}
+            takesFocus={switchTakesFocus}
+            onChange={(view) => latestChooseView.current(view)}
+          />
+        </Fragment>
       )),
-    [hasPages, mapView]
+    [hasPages, mapUpdating, mapView]
   )
   const map = projectRoot ? (
     mapShown && graph.graph.nodes.length === 0 ? (
@@ -1849,7 +1873,7 @@ export function ProductWindow(): ReactElement {
                       setTab(MAP_TAB)
                       setPageTarget({ page })
                     }}
-                    onOpenLine={openLine}
+                    onOpenLine={openMapLine}
                     onShowFiles={() => {
                       setTab(MAP_TAB)
                       // This tab goes away with the view, and its button with it.

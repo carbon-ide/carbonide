@@ -44,6 +44,20 @@ describe('createLoadLog', () => {
     expect(lines[0]).toMatch(/^\[map\] Read shop again in 3\.0 s, 3 nodes and 4 connections/)
   })
 
+  it('says whether a saved map is used, or only shown until the new one is ready', () => {
+    const same = setup()
+    same.log.end({ nodes: 3, edges: 4, changed: 0 })
+    expect(same.lines[1]).toBe('[map] No file changed, so the saved map is used and the code is not parsed')
+    expect(same.lines[2]).toMatch(/^\[map\] Ready: shop in/)
+
+    const old = setup()
+    old.clock.now = 400
+    old.log.end({ nodes: 3, edges: 4, changed: 1200 })
+    expect(old.lines.slice(1)).toEqual([
+      '[map] 1,200 files changed, so the saved map of shop is shown after 0.4 s until the new one is ready'
+    ])
+  })
+
   it('says what went wrong', () => {
     const { lines, clock, log } = setup()
     clock.now = 20_000

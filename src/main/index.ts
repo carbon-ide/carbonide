@@ -24,6 +24,7 @@ import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } 
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { createMapLog } from './map-log'
+import { mapsVersion } from './maps-version'
 import { createNewProjects } from './new-projects'
 import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
@@ -143,6 +144,8 @@ const host = createHostRuntime({
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
+      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), app.isPackaged, hostModulePath),
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })

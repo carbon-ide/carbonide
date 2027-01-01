@@ -40,7 +40,8 @@ import {
   detectProject,
   loadCompiledProject,
   type GraphCompiler,
-  type LoadResult
+  type LoadResult,
+  type ReuseMap
 } from './compilers'
 import {
   createBriefIndex,
@@ -54,6 +55,7 @@ import { createChatHost } from './chat'
 import { readChatCatalog, readProjectFolder } from './chat-catalog'
 import { createCheckpoints } from './checkpoints'
 import { HASH_TURN_MS, type SourceHashes } from './graph/sourceHash'
+import type { MapStore } from './map-store'
 import type { ConnectMcp } from './mcp-client'
 import { isBriefsWatchPath, projectRelativePath } from './project'
 import { canonicalRoot, outgoingProjectRoot, shouldStopSessionsOnWatchFault } from './project-teardown'
@@ -80,7 +82,11 @@ export type HostPort = {
 
 export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
-  load?: (root: string, report?: LoadReport) => Promise<LoadResult>
+  load?: (root: string, report?: LoadReport, reuse?: ReuseMap) => Promise<LoadResult>
+  /** Keeps the maps, so a project opens at once the next time. */
+  maps?: MapStore
+  /** How long a full read waits for the window to ask for the outdated map. */
+  refreshWaitMs?: number
   /** Gets a line for each step of loading the map. */
   log?: (line: string) => void
   detect?: (root: string) => ReturnType<typeof detectProject>
@@ -116,6 +122,11 @@ const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const GIT_FOLDER_RETRY_MS = 10000
+/** A window that did not ask for the outdated map by then got it with the event. */
+const REFRESH_WAIT_MS = 1000
+/** The window asks for more right after the map, such as the briefs and the skills, and a read holds all of that up. */
+const REFRESH_DELAY_MS = 150
+const MAP_OUTDATED = 'The map is still being updated. Try again in a moment.'
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
@@ -132,7 +143,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const compilers = options.compilers
   const load =
     options.load ??
-    ((root: string, report?: LoadReport) => loadCompiledProject(root, compilers, report))
+    ((root: string, report?: LoadReport, reuse?: ReuseMap) => loadCompiledProject(root, compilers, report, reuse))
+  const maps = options.maps
   const detect =
     options.detect ??
     ((root: string) => (compilers ? detectProject(root, compilers) : detectProject(root)))
@@ -185,6 +197,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   /** Holds source text of the published graph until its hashes are ready. */
   let pendingHashes: PendingHashes | null = null
   let briefIndex: BriefIndex | null = null
+  /** Starts the full read that replaces an outdated map. */
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined
   let generation = 0
   let loadSeq = 0
   let settledSeq = 0
@@ -448,7 +462,40 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
+  /** Gives the saved map of a project, with the number of files that changed since. */
+  function savedMap(root: string): ReuseMap | undefined {
+    if (!maps) {
+      return undefined
+    }
+    return (files) => {
+      const saved = maps.read(canonicalRoot(root))
+      if (!saved) {
+        return null
+      }
+      const paths = new Set([...files.keys(), ...saved.files.keys()])
+      const changed = [...paths].filter((path) => files.get(path) !== saved.files.get(path)).length
+      return { ok: true, graph: saved.graph, unreadable: saved.unreadable, changed }
+    }
+  }
+
+  /** A read keeps this process busy, so it waits until the open is answered and the window has the outdated map. */
+  function refreshOutdated(waitMs: number): void {
+    clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => {
+      const isReading = reloadQueued || (reloadLoop !== null && reloadWatchSeq === watchSeq)
+      if (!graphSnapshot?.outdated || isReading) {
+        return
+      }
+      if (pendingOpenRoot !== null) {
+        refreshOutdated(waitMs)
+      } else {
+        scheduleReload(graphSnapshot.root)
+      }
+    }, waitMs)
+  }
+
   function invalidateLoads(): void {
+    clearTimeout(refreshTimer)
     loadSeq += 1
     reloadQueued = false
     watchSeq += 1
@@ -477,7 +524,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     let timedOut = false
     try {
       loaded = await Promise.race([
-        load(root, log.report).catch((error: unknown) => ({
+        // While the project is open, the map on screen is newer than the saved one.
+        load(root, log.report, graphSnapshot?.root === root ? undefined : savedMap(root)).catch((error: unknown) => ({
           ok: false as const,
           error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
         })),
@@ -502,7 +550,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     log.end(
       loaded.ok
-        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length }
+        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length, changed: loaded.changed }
         : { error: loaded.error }
     )
     if (owner !== watchSeq || currentRoot !== root) {
@@ -534,14 +582,31 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     generation += 1
     sourceHashes = null
     pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
-    graphSnapshot = { root, generation, hostId, graph: loaded.graph, unreadable: loaded.unreadable }
+    const isOutdated = (loaded.changed ?? 0) > 0
+    graphSnapshot = {
+      root,
+      generation,
+      hostId,
+      graph: loaded.graph,
+      unreadable: loaded.unreadable,
+      ...(isOutdated ? { outdated: true as const } : {})
+    }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
-    if (pendingHashes) {
+    if (isOutdated) {
+      // The briefs wait for the new map. With this one they would be compared with code that it does not know.
+      refreshOutdated(options.refreshWaitMs ?? REFRESH_WAIT_MS)
+      return true
+    }
+    // The hashes of a saved map would parse all of the code, so they wait until someone asks.
+    if (pendingHashes && loaded.changed === undefined) {
       hashInBackground(pendingHashes)
+    }
+    if (loaded.files) {
+      maps?.save(canonicalRoot(root), { graph: loaded.graph, unreadable: loaded.unreadable, files: loaded.files })
     }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
@@ -811,6 +876,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
     if (request.type === 'graph.get') {
       send({ id: request.id, type: 'graph.state', snapshot: graphSnapshot })
+      if (graphSnapshot?.outdated) {
+        refreshOutdated(REFRESH_DELAY_MS)
+      }
       return
     }
 
@@ -1169,6 +1237,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     try {
       // An open or an Accept that was asked for before this request has to finish first.
       const index = await inProjectQueue(() => (request.root === currentRoot ? briefIndex : null))
+      if (graphSnapshot?.root === request.root && graphSnapshot.outdated) {
+        return { ok: false, error: MAP_OUTDATED }
+      }
       return index
         ? await index.confirm(request.node, request.line, request.revision)
         : { ok: false, error: 'That project is no longer open.' }
@@ -1475,11 +1546,14 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     notifyChanged: (root, paths) => notifyChanged(root, paths),
     getSourceHashes,
     saveBriefs: async (request) =>
-      briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' },
+      graphSnapshot?.outdated
+        ? { ok: false, error: MAP_OUTDATED }
+        : (briefIndex?.save(request) ?? { ok: false, error: 'Open the project before saving briefs.' }),
     stop: async () => {
       clearInterval(heartbeatTimer)
       signIns.forEach((controller) => controller.abort())
       void closeWatcher()
+      maps?.close()
       chat.close()
       await sessions.close()
       await endAgentProcesses(SHUTDOWN_END_MS)
