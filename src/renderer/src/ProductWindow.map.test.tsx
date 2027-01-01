@@ -225,9 +225,9 @@ it('goes from an open file to its card', async () => {
 })
 
 describe('the views of the map', () => {
-  const openFlow = async (next: Graph = smallGraph()) => {
+  const openFlow = async (next: Graph = smallGraph(), runs: AgentRunSnapshot[] = []) => {
     graph = next
-    stub([])
+    stub(runs)
     render(<ProductWindow />)
     await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
     return userEvent.setup()
@@ -275,6 +275,14 @@ describe('the views of the map', () => {
     expect(view('Flow')).toBeEnabled()
   })
 
+  it('keep the keyboard when the page tab leads to the files', async () => {
+    const user = await openFlow()
+    act(() => screen.getByRole('button', { name: 'Show in Files' }).focus())
+    await user.keyboard('{Enter}')
+    expect(view('Files')).toBeChecked()
+    expect(view('Files')).toHaveFocus()
+  })
+
   it('follow the project without changing the view', async () => {
     await openFlow()
     graph = flowGraph(['/', '/about', '/new'], { links: [opens('/', '/new', 'New')], paths: [['/'], ['/', '/new']] })
@@ -294,6 +302,23 @@ describe('the views of the map', () => {
     cleanup()
     await openFlow()
     expect(view('Flow')).toBeChecked()
+  })
+
+  it('go to the files for a change that waits for a review, and for the files of a run', async () => {
+    const user = await openFlow(smallGraph(), [RUN])
+    expect(view('Flow')).toBeChecked()
+    await user.click(await screen.findByRole('tab', { name: 'Changes, 1 file to review' }))
+    await user.click(within(screen.getByRole('region', { name: 'Run 11111111' })).getByRole('treeitem'))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card(GREET)).toHaveFocus())
+
+    await user.click(view('Flow'))
+    expect(view('Flow')).toBeChecked()
+    await user.click(screen.getByRole('tab', { name: 'Threads' }))
+    const loose = within(screen.getByRole('region', { name: 'Runs without a thread' }))
+    await user.click(loose.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    await waitFor(() => expect(card(GREET).closest('article')).toHaveClass('map-card--found'))
   })
 
   it('come back as they were chosen when the project is closed and opened again in the same window', async () => {

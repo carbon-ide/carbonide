@@ -1838,6 +1838,8 @@ export function ProductWindow(): ReactElement {
                     onOpenLine={openLine}
                     onShowFiles={() => {
                       setTab(MAP_TAB)
+                      // This tab goes away with the view, and its button with it.
+                      switchTakesFocus.current = true
                       chooseView('files')
                     }}
                   />
