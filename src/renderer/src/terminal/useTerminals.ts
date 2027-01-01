@@ -109,6 +109,8 @@ export function useTerminals(
   const isStarting = useRef(false)
   /** The person went on in another field since they last asked for a new terminal. */
   const wentElsewhere = useRef(false)
+  /** What had the keyboard when the person last asked for a new terminal. */
+  const askedFrom = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -223,6 +225,7 @@ export function useTerminals(
     (replaces?: TerminalEntry): void => {
       // Asking again during a start also asks for the keyboard again.
       wentElsewhere.current = false
+      askedFrom.current = document.activeElement
       if (!api || root === null || isStarting.current) {
         return
       }
@@ -287,7 +290,10 @@ export function useTerminals(
           change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
         }
         setActiveId(id)
-        if (!wentElsewhere.current || mayTakeKeyboard(document.activeElement)) {
+        const focused = document.activeElement
+        // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
+        const moved = focused !== askedFrom.current && focused?.matches('input, textarea, select, iframe')
+        if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved)) {
           askFocus()
         }
         early.current.filter((event) => event.id === id).forEach(take)

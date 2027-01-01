@@ -287,6 +287,41 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
+  it('leaves the keyboard after a slow start in the field that a button gave it to', async () => {
+    const answer = openLate()
+    render(
+      <>
+        <Panel />
+        <button type="button" onClick={() => screen.getByRole('textbox', { name: 'Message' }).focus()}>
+          Ask about line 12
+        </button>
+        <input aria-label="Message" />
+      </>
+    )
+    await add()
+    await user.click(screen.getByRole('button', { name: 'Ask about line 12' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
+  })
+
+  it("leaves the keyboard after a slow start in an agent's page", async () => {
+    const answer = openLate()
+    render(
+      <>
+        <Panel />
+        <iframe title="Page of an agent" />
+      </>
+    )
+    await add()
+    const page = screen.getByTitle('Page of an agent')
+    page.focus()
+    expect(page).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(page).toHaveFocus()
+  })
+
   it('gives the keyboard to the next terminal in the same moment that the closed one goes', async () => {
     render(<Panel />)
     await add()
