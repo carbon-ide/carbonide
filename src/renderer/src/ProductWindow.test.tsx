@@ -11,9 +11,11 @@ import {
   type BriefSnapshot,
   type CarbonideSettings,
   type GraphSnapshot,
+  type HeartbeatPayload,
   type ProjectOpenResult,
   type SettingsPatch
 } from '../../shared/ipc'
+import type { GraphVersion } from '../../shared/graph'
 import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
 import { CARBONIDE_DARK } from '../../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
@@ -178,12 +180,16 @@ function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnaps
 }
 
 const FOLDER = { ino: '1', birthtime: '1' }
-const SAMPLE_VERSION = { root: SAMPLE_GRAPH.root, generation: SAMPLE_GRAPH.generation, hostId: SAMPLE_GRAPH.hostId }
+const SAMPLE_VERSION: GraphVersion = {
+  root: SAMPLE_GRAPH.root,
+  generation: SAMPLE_GRAPH.generation,
+  hostId: SAMPLE_GRAPH.hostId
+}
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
-  emitHeartbeat: (count: number) => void
+  emitHeartbeat: (count: number, graph?: GraphVersion | null) => void
 } {
-  let heartbeatListener: ((payload: { at: number; count: number }) => void) | undefined
+  let heartbeatListener: ((payload: HeartbeatPayload) => void) | undefined
   let openRoot: string | null = null
   let settings: CarbonideSettings = DEFAULT_SETTINGS
   window.carbonide = {
@@ -222,8 +228,10 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     agents: stubAgentsApi().api,
     graph: {
       get: vi.fn().mockResolvedValue(SAMPLE_GRAPH),
+      parts: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
-      onFailed: vi.fn().mockReturnValue(() => undefined)
+      onFailed: vi.fn().mockReturnValue(() => undefined),
+      drawn: vi.fn()
     },
     briefs: {
       get: vi.fn().mockResolvedValue(null),
@@ -291,8 +299,8 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   }
 
   return {
-    emitHeartbeat: (count: number) => {
-      heartbeatListener?.({ at: 11, count })
+    emitHeartbeat: (count, graph) => {
+      heartbeatListener?.({ at: 11, count, graph })
     }
   }
 }
@@ -429,7 +437,11 @@ describe('ProductWindow', () => {
     await user.click(view.getByRole('radio', { name: 'Dark' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { mode: 'dark' } })
     expect(view.getByRole('radio', { name: 'Dark' })).toBeChecked()
-    expect(offered('Light theme')).toEqual(['Carbonide Light, Built in', 'Docs, Built in'])
+    expect(offered('Light theme')).toEqual([
+      'Monochrome Light, Built in',
+      'Carbonide Light, Built in',
+      'Docs, Built in'
+    ])
     await user.click(view.getByRole('option', { name: 'Docs, Built in' }))
     expect(window.carbonide.settings.set).toHaveBeenLastCalledWith({ theme: { light: 'docs' } })
     expect(view.getByRole('option', { name: 'Docs, Built in' })).toHaveAttribute('aria-selected', 'true')
@@ -439,6 +451,7 @@ describe('ProductWindow', () => {
     act(() => emit(themeState({ themes, problems: [problem] })))
     act(() => emit(themeState({ themes, problems: [problem] })))
     expect(offered('Dark theme')).toEqual([
+      'Monochrome Dark, Built in',
       'Carbonide Dark, Built in',
       'Graphite, Built in',
       'Kelp, Made by you',
@@ -1361,15 +1374,11 @@ describe('ProductWindow', () => {
       const paths = Array.from({ length: 25 }, (_, index) => `lib/f${String(index).padStart(2, '0')}.ts`)
       const node = SAMPLE_GRAPH.graph.nodes[2]!
       const nodes = paths.map((path) => ({ ...node, id: `file:${path}`, file: path, label: path }))
-      window.carbonide.graph.get = vi
-        .fn()
-        .mockResolvedValue({ ...SAMPLE_GRAPH, generation: 2, graph: { ...SAMPLE_GRAPH.graph, nodes } })
-      act(() => {
+      await act(async () => {
         for (const [listener] of vi.mocked(window.carbonide.graph.onUpdated).mock.calls) {
-          listener(SAMPLE_GRAPH)
+          listener({ ...SAMPLE_GRAPH, generation: 2, graph: { ...SAMPLE_GRAPH.graph, nodes } })
         }
       })
-      await waitFor(() => expect(window.carbonide.graph.get).toHaveBeenCalled())
       update({ revision: 2, briefs: Object.fromEntries(paths.map((path) => [`file:${path}`, MISSING])) })
       await user.click(await screen.findByRole('button', { name: 'Ask for briefs' }))
       await user.click(await screen.findByRole('button', { name: 'Start chat' }))
@@ -2541,7 +2550,7 @@ describe('ProductWindow', () => {
     const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
 
     act(() => {
-      api.emitHeartbeat(4)
+      api.emitHeartbeat(4, SAMPLE_VERSION)
     })
 
     await waitFor(() => {
@@ -2553,19 +2562,16 @@ describe('ProductWindow', () => {
   })
 
   it('loads the map once when heartbeats find a newer one, also while it is still on its way', async () => {
-    const api = stubApi({
-      get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER, graph: SAMPLE_VERSION })
-    })
+    const api = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER }) })
     render(<ProductWindow />)
     await screen.findByRole('button', { name: 'Pages' })
 
     const newer = { ...SAMPLE_VERSION, generation: 2 }
-    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER, graph: newer })
     let arrive: (snapshot: GraphSnapshot) => void = () => undefined
     window.carbonide.graph.get = vi.fn(() => new Promise<GraphSnapshot>((resolve) => (arrive = resolve)))
 
     for (const count of [4, 5, 6]) {
-      act(() => api.emitHeartbeat(count))
+      act(() => api.emitHeartbeat(count, newer))
       await screen.findByTitle(`Host ${count}`)
       await waitFor(() => expect(window.carbonide.graph.get).toHaveBeenCalledOnce())
     }
@@ -2573,7 +2579,7 @@ describe('ProductWindow', () => {
     expect(await screen.findByText('unreadable lib/secret.ts')).toBeInTheDocument()
 
     const asked = vi.mocked(window.carbonide.project.get).mock.calls.length
-    await act(async () => api.emitHeartbeat(7))
+    await act(async () => api.emitHeartbeat(7, newer))
     await waitFor(() => expect(vi.mocked(window.carbonide.project.get).mock.calls.length).toBeGreaterThan(asked))
     expect(window.carbonide.graph.get).toHaveBeenCalledOnce()
   })
@@ -2596,6 +2602,133 @@ describe('ProductWindow', () => {
     expect(window.carbonide.project.get).toHaveBeenCalledTimes(2)
   })
 
+  it('lets a map that takes longer than a heartbeat arrive', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    let arrive: ((graph: GraphSnapshot) => void) | undefined
+    const get = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          arrive ??= resolve
+        })
+    )
+    window.carbonide.graph.get = get
+    render(<ProductWindow />)
+    await waitFor(() => expect(get).toHaveBeenCalledOnce())
+    for (const count of [3, 4, 5]) {
+      await act(async () => emitHeartbeat(count, SAMPLE_VERSION))
+    }
+    expect(get).toHaveBeenCalledOnce()
+    await act(async () => arrive?.(SAMPLE_GRAPH))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+  })
+
+  it('shows the map that comes with an update without asking for it again', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const get = vi.fn().mockResolvedValue(null)
+    window.carbonide.graph.get = get
+    render(<ProductWindow />)
+    expect(await screen.findByText('Map unavailable')).toBeInTheDocument()
+    const reads = get.mock.calls.length
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.(SAMPLE_GRAPH))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(get).toHaveBeenCalledTimes(reads)
+  })
+
+  it('says that the map is drawn only once it is on the screen', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: null, unknown: true }) })
+    render(<ProductWindow />)
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.(SAMPLE_GRAPH))
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.queryByRole('button', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
+  })
+
+  it('does not say that the map is drawn while a file covers it', async () => {
+    localStorage.setItem('carbonide.tabs:/tmp/mini-next', JSON.stringify({ open: ['app/page.tsx'], active: 'app/page.tsx' }))
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages', hidden: true })).not.toBeVisible()
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.getByRole('tab', { name: /page\.tsx/ })).toHaveAttribute('aria-selected', 'true')
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('tab', { name: 'map' }))
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
+  })
+
+  it('keeps the map while another project is still opening', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.({ ...SAMPLE_GRAPH, root: '/tmp/other', generation: 2 }))
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(screen.queryByText('Map unavailable')).not.toBeInTheDocument()
+    expect(window.carbonide.layout.get).not.toHaveBeenCalledWith('/tmp/other')
+  })
+
+  it('says that the map did not arrive, and asks for it again at the next heartbeat', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const late = 'The map did not arrive in time. Carbonide tries again.'
+    window.carbonide.graph.get = vi.fn().mockRejectedValueOnce(new Error('Host request timed out')).mockResolvedValue(SAMPLE_GRAPH)
+    render(<ProductWindow />)
+    expect(await screen.findByText(late)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(screen.queryByText(late)).not.toBeInTheDocument()
+  })
+
+  it('takes back that the map is late when the window has the newest one, but keeps other errors', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    const get = vi.fn().mockRejectedValue(new Error('Host request timed out'))
+    window.carbonide.graph.get = get
+    await openFolder(user)
+    const late = 'The map did not arrive in time. Carbonide tries again.'
+    expect(await screen.findByText(late)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(late)).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledOnce()
+
+    const failed = vi.mocked(window.carbonide.graph.onFailed).mock.calls[0]?.[0]
+    await act(async () => failed?.({ root: '/tmp/mini-next', error: 'The code could not be read.' }))
+    const isError = { selector: '.product-shell__error' }
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(4, SAMPLE_VERSION))
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+  })
+
+  it('reads only the saved positions again at a heartbeat when they could not be read', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    window.carbonide.layout.get = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('The layout file could not be read.'))
+      .mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
+    render(<ProductWindow />)
+    expect(await screen.findByText(/Saved positions could not be read/)).toBeInTheDocument()
+    const reads = vi.mocked(window.carbonide.graph.get).mock.calls.length
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(/Saved positions could not be read/)).not.toBeInTheDocument()
+    expect(window.carbonide.layout.get).toHaveBeenCalledTimes(2)
+    expect(window.carbonide.graph.get).toHaveBeenCalledTimes(reads)
+  })
+
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     window.carbonide.graph.get = vi.fn().mockResolvedValue(null)
@@ -2607,7 +2740,7 @@ describe('ProductWindow', () => {
 
     const heartbeat = vi.mocked(window.carbonide.host.onHeartbeat).mock.calls[0]?.[0]
     act(() => {
-      heartbeat?.({ at: 12, count: 5 })
+      heartbeat?.({ at: 12, count: 5, graph: null })
     })
     await waitFor(() => {
       expect(screen.getByTitle('Host 5')).toBeInTheDocument()
@@ -2777,12 +2910,8 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
@@ -2817,18 +2946,11 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).toHaveBeenCalled()
@@ -2857,18 +2979,11 @@ describe('ProductWindow', () => {
       notices: [],
       writable: true
     })
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     await user.click(screen.getByRole('button', { name: 'Save layout' }))
     expect(window.carbonide.layout.set).toHaveBeenCalled()
@@ -2891,18 +3006,11 @@ describe('ProductWindow', () => {
     })
     const openedEpoch = screen.getByTestId('layout-epoch').textContent
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2 })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getByTestId('layout-epoch').textContent).toBe(openedEpoch)
     expect(screen.getByTestId('saved-pages')).toHaveTextContent('[40,80]')
   })
@@ -2925,7 +3033,7 @@ describe('ProductWindow', () => {
     const layoutReads = vi.mocked(window.carbonide.layout.get).mock.calls.length
 
     act(() => {
-      api.emitHeartbeat(4)
+      api.emitHeartbeat(4, SAMPLE_VERSION)
     })
 
     await waitFor(() => {
@@ -3039,20 +3147,14 @@ describe('ProductWindow', () => {
       expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
     })
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      hostId: 'host-b',
-      unreadable: ['lib/secret.ts']
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, hostId: 'host-b', unreadable: ['lib/secret.ts'] })
     })
 
     await waitFor(() => {
       expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
     })
-    expect(window.carbonide.graph.get).toHaveBeenCalled()
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
   })
 
@@ -3070,19 +3172,11 @@ describe('ProductWindow', () => {
       expect(screen.getByText('unreadable lib/secret.ts')).toBeInTheDocument()
     })
 
-    window.carbonide.graph.get = vi.fn().mockResolvedValue({
-      ...SAMPLE_GRAPH,
-      generation: 2,
-      unreadable: ['lib/secret.ts']
-    })
     const updated = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
-    act(() => {
+    await act(async () => {
       updated?.({ ...SAMPLE_GRAPH, generation: 2, unreadable: ['lib/secret.ts'] })
     })
 
-    await waitFor(() => {
-      expect(window.carbonide.graph.get).toHaveBeenCalled()
-    })
     expect(screen.getAllByText('unreadable lib/secret.ts')).toHaveLength(1)
   })
 
@@ -3689,6 +3783,46 @@ describe('ProductWindow', () => {
       await waitFor(() => expect(field()).toHaveFocus())
       await user.keyboard('{Control>}`{/Control}')
       expect(before).toHaveFocus()
+    })
+
+    it.each([
+      ['gives a paste from the Edit menu to a terminal that opened under it', 'the conversation', 'Paste', true],
+      ['leaves the keyboard to Copy in the Edit menu when a terminal opened under it', 'the conversation', 'Copy', false],
+      ['leaves a paste from the Edit menu to the message when a terminal opened under it', 'the message', 'Paste', false]
+    ])('%s, from %s', async (_what, from, command, takes) => {
+      const { api, user } = await openWindow()
+      let answer: (start: { ok: true; id: string }) => void = () => undefined
+      api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const before =
+        from === 'the message' ? screen.getByLabelText('Message') : screen.getByRole('log', { name: 'Conversation' })
+      before.focus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+      expect(before).toHaveFocus()
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      answer({ ok: true, id: 'late' })
+      await waitFor(() => expect(field()).toBeInTheDocument())
+      await user.click(screen.getByRole('menuitem', { name: command }))
+      expect(window.carbonide.frame.edit).toHaveBeenCalledExactlyOnceWith(command.toLowerCase())
+      expect(takes ? field() : before).toHaveFocus()
+    })
+
+    it('forgets an earlier paste from the Edit menu when a terminal opens under it', async () => {
+      const { api, user } = await openWindow()
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+      let answer: (start: { ok: true; id: string }) => void = () => undefined
+      api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const conversation = screen.getByRole('log', { name: 'Conversation' })
+      conversation.focus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      answer({ ok: true, id: 'late' })
+      await waitFor(() => expect(field()).toBeInTheDocument())
+      await user.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      expect(window.carbonide.frame.edit).toHaveBeenLastCalledWith('copy')
+      expect(conversation).toHaveFocus()
     })
 
     it('attaches the selected output to the message', async () => {

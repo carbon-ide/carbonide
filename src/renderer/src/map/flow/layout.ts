@@ -15,6 +15,8 @@ export type FlowBoard = {
   headings: Heading[]
   bars: MenuBar[]
   lines: RoutedLine[]
+  /** The lines that were asked for on top. Everything else is the same with and without them. */
+  extra: RoutedLine[]
 }
 
 const APART_COLUMNS = 4
@@ -165,8 +167,15 @@ export function shownLinks({ pages, links }: PageMap, columns: ReadonlyMap<strin
   )
 }
 
-/** `textOf` is what a card says about its page, which decides how tall it is. */
-export function buildFlow(map: PageMap, textOf: (page: FlowPage) => string | null = () => null): FlowBoard {
+/**
+ * `textOf` is what a card says about its page, which decides how tall it is. `extra` are links to draw in the space that the
+ * others leave, such as those of a selected page.
+ */
+export function buildFlow(
+  map: PageMap,
+  textOf: (page: FlowPage) => string | null = () => null,
+  extra: FlowLink[] = []
+): FlowBoard {
   const { pages } = map
   const texts = new Map(
     [...pages.values()].map((page) => [
@@ -267,10 +276,13 @@ export function buildFlow(map: PageMap, textOf: (page: FlowPage) => string | nul
   const firstSection = [...firstRows.keys()][0]
   const isBoxed = (section: Section | undefined): boolean => section !== undefined && section.key !== ''
   const insideStart = [...firstRows].filter(([section]) => section.key !== '' && section.starts.length > 0).map(([, at]) => at)
+  const links = shownLinks(map, columns)
+  const drawn = new Set(links.map(({ id }) => id))
   const routed = routeLinks({
     cells,
     bars,
-    links: shownLinks(map, columns),
+    links,
+    extra: extra.filter(({ id, from, to }) => !drawn.has(id) && columns.has(from) && columns.has(to)),
     rowCount: row,
     columnCount,
     size: MIN_CARD,
@@ -375,6 +387,7 @@ export function buildFlow(map: PageMap, textOf: (page: FlowPage) => string | nul
     areas: boxes,
     headings,
     bars: [...routed.bars].map(([id, at]) => ({ id, name: names.get(id)!, ...at })),
-    lines: routed.lines
+    lines: routed.lines,
+    extra: routed.extra
   }
 }

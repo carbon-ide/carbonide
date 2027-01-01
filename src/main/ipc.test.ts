@@ -19,6 +19,7 @@ import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatSendRequest, FilesResult } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import { DEFAULT_SETTINGS, IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { DEFAULT_PANELS } from '../shared/panels'
 import { CARBONIDE_DARK } from '../shared/themes'
@@ -35,7 +36,7 @@ const { handlers } = vi.hoisted(() => ({
 }))
 
 vi.mock('electron', () => ({
-  app: { getPath: () => '/downloads' },
+  app: { getPath: () => '/downloads', getVersion: () => '1.2.3' },
   BrowserWindow: class {},
   dialog: {
     showOpenDialog: vi.fn(),
@@ -81,6 +82,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       restart: async () => true,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
+      getPageParts: async () => null,
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
@@ -291,6 +293,15 @@ describe('layoutRootAllowed', () => {
     await expect(layoutRootAllowed(context, '/tmp/unknown-next')).resolves.toBe(false)
   })
 
+  it('allows a recent project without waiting for a host that is busy', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
+    rememberOpenedProject(dir, '/tmp/mini-next')
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    context.host.getProject = () => new Promise<never>(() => undefined)
+
+    await expect(layoutRootAllowed(context, '/tmp/mini-next')).resolves.toBe(true)
+  })
+
   it('still allows the open project when recents could not be saved', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-layout-root-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
@@ -324,7 +335,29 @@ describe('host IPC', () => {
   })
 })
 
+describe('about IPC', () => {
+  it('shows the version of the app', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-about-'))
+    registerIpc(contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' })))
+    await handlers.get(IPC_CHANNELS.appAbout)?.({})
+    expect(dialog.showMessageBox).toHaveBeenLastCalledWith(expect.objectContaining({ detail: expect.stringContaining('Version 1.2.3') }))
+  })
+})
+
 describe('project IPC', () => {
+  it('tells a host that did not send the map apart from a project without one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-graph-ipc-'))
+    const context = contextFor(dir, vi.fn())
+    handlers.clear()
+    registerIpc(context)
+    const graphGet = handlers.get(IPC_CHANNELS.graphGet)
+    await expect(graphGet?.({})).resolves.toBeNull()
+    context.host.getGraph = async () => {
+      throw new Error('Host request timed out')
+    }
+    await expect(graphGet?.({})).rejects.toThrow('Host request timed out')
+  })
+
   it('tells a host that did not answer apart from one with no open project', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-project-ipc-'))
     const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
@@ -337,6 +370,31 @@ describe('project IPC', () => {
       throw new Error('Host request timed out')
     }
     await expect(projectGet?.({})).resolves.toEqual({ root: null, unknown: true })
+  })
+})
+
+describe('graph IPC', () => {
+  it('asks for the parts of one page, and answers null when the host does not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-graph-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const answer: PagePartsAnswer = {
+      root: '/tmp/mini-next',
+      generation: 1,
+      hostId: 'host-a',
+      parts: { page: 'route:/', isRead: false, reason: 'no code' }
+    }
+    const getPageParts = vi.fn(async (_page: string): Promise<PagePartsAnswer | null> => answer)
+    context.host.getPageParts = getPageParts
+    handlers.clear()
+    registerIpc(context)
+    const graphParts = handlers.get(IPC_CHANNELS.graphParts)
+
+    await expect(graphParts?.({}, 'route:/')).resolves.toEqual(answer)
+    expect(getPageParts).toHaveBeenLastCalledWith('route:/')
+    await expect(graphParts?.({}, { page: 'route:/' })).resolves.toBeNull()
+    expect(getPageParts).toHaveBeenCalledTimes(1)
+    getPageParts.mockRejectedValueOnce(new Error('Host request timed out'))
+    await expect(graphParts?.({}, 'route:/')).resolves.toBeNull()
   })
 })
 
@@ -375,7 +433,8 @@ describe('start screen IPC', () => {
   it('says that a clone is complete before its project opens', async () => {
     const { dir, context, openProject, call } = setup()
     const send = vi.fn()
-    context.getWindow = () => ({ webContents: { send } }) as unknown as ReturnType<IpcContext['getWindow']>
+    const webContents = { send, isDestroyed: () => false, isCrashed: () => false, mainFrame: { isDestroyed: () => false } }
+    context.getWindow = () => ({ isDestroyed: () => false, webContents }) as unknown as ReturnType<IpcContext['getWindow']>
     const path = join(dir, 'projects', 'shop')
     const clone = vi.spyOn(context.newProjects, 'clone').mockResolvedValueOnce({ ok: false, canceled: true })
     expect(await call(IPC_CHANNELS.startClone, 'https://example.com/owner/shop', path)).toEqual({ ok: false, canceled: true })

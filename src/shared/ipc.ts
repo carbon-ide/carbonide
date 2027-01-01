@@ -1,7 +1,7 @@
 import { APP_NAME } from './shell'
 import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
-import type { GraphSnapshot, GraphVersion, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
-import { isGraphSnapshot, isLayoutPositions } from './graph'
+import type { GraphSnapshot, GraphVersion, LayoutFile, LayoutLoad, LayoutPositions, PagePartsAnswer } from './graph'
+import { isGraphSnapshot, isGraphVersion, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
   AgentRunList,
@@ -142,8 +142,10 @@ export const IPC_CHANNELS = {
   projectGet: 'carbonide:project:get',
   projectChanged: 'carbonide:project:changed',
   graphGet: 'carbonide:graph:get',
+  graphParts: 'carbonide:graph:parts',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  graphDrawn: 'carbonide:graph:drawn',
   briefsGet: 'carbonide:briefs:get',
   briefsConfirm: 'carbonide:briefs:confirm',
   briefsUpdated: 'carbonide:briefs:updated',
@@ -250,6 +252,8 @@ export const IPC_CHANNELS = {
 export type HeartbeatPayload = {
   at: number
   count: number
+  /** The map that the host has, so the window only asks for one that it does not show yet. Null without a map. */
+  graph?: GraphVersion | null
 }
 
 export type ProjectSnapshot = {
@@ -258,8 +262,6 @@ export type ProjectSnapshot = {
   folder?: FolderIdentity | null
   /** The branch that is checked out. Null without git, for a detached HEAD, and until git has answered. */
   branch?: string | null
-  /** The graph that the host has now. Null until the project is read. */
-  graph?: GraphVersion | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
@@ -445,8 +447,12 @@ export type CarbonideApi = {
   agents: AgentsApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
+    /** The parts of one page, by its id in the graph. Null when the open project has no such page. */
+    parts: (page: string) => Promise<PagePartsAnswer | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
+    /** Says that the map of the project at `root` is on the screen. */
+    drawn: (root: string) => void
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
@@ -515,6 +521,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'graph.parts'; page: string }
   | { id: string; type: 'briefs.get' }
   | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string; revision: number; hostId: string }
   | ({ id: string } & SkillsHostRequest)
@@ -582,10 +589,10 @@ export type HostResponse =
       canonicalRoot: string | null
       folder: FolderIdentity | null
       branch: string | null
-      graph: GraphVersion | null
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'graph.parts'; answer: PagePartsAnswer | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'briefs.confirmed'; result: BriefConfirmResult }
   | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
@@ -738,7 +745,8 @@ export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
     Number.isFinite(payload.at) &&
     typeof payload.count === 'number' &&
     Number.isInteger(payload.count) &&
-    payload.count >= 0
+    payload.count >= 0 &&
+    (payload.graph === undefined || payload.graph === null || isGraphVersion(payload.graph))
   )
 }
 

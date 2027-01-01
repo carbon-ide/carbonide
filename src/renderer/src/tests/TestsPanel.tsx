@@ -165,9 +165,10 @@ function Output({ run }: { run: TestRun }): ReactElement {
 
 /** The results of the project's tests, with the button that runs them. */
 export function TestsPanel({ tests, ...actions }: Actions & { tests: ProjectTests }): ReactElement {
-  const { root, unavailable, run, problem, start, stop } = tests
+  const { root, unavailable, run, starting, problem, start, stop } = tests
   const [showsOutput, setShowsOutput] = useState(false)
   const isRunning = isTestRunning(run)
+  const isStarting = starting && !isRunning
   if (root === null || (unavailable !== null && run === null)) {
     return <p className="tests-panel__empty">{unavailable ?? 'Open a project to run its tests.'}</p>
   }
@@ -186,8 +187,8 @@ export function TestsPanel({ tests, ...actions }: Actions & { tests: ProjectTest
           {isRunning ? <StopIcon size={12} /> : <PlayIcon size={12} />}
           {isRunning ? 'Stop' : 'Run tests'}
         </Button>
-        <span role="status" className={run?.status === 'failed' ? 'tests-panel__failed' : undefined}>
-          {run ? summaryOf(run) : 'The tests have not run yet.'}
+        <span role="status" className={run?.status === 'failed' && !isStarting ? 'tests-panel__failed' : undefined}>
+          {isStarting ? 'Starting the tests' : run ? summaryOf(run) : 'The tests have not run yet.'}
         </span>
         {report ? (
           <Button size="small" kind="ghost" aria-pressed={showsOutput} onClick={() => setShowsOutput(!showsOutput)}>

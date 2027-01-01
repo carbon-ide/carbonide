@@ -18,12 +18,16 @@ describe('resolveCursorPlatform', () => {
     expect(found.ripgrep.startsWith(join(root, 'out'))).toBe(false)
   })
 
-  it('keeps the SDK external to the host bundle', () => {
-    const { dependencies } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
+  it('keeps the SDK out of the host bundle and out of the downloads, which hold only the dependencies', () => {
+    const { dependencies, devDependencies } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as {
       dependencies: Record<string, string>
+      devDependencies: Record<string, string>
     }
-    expect(dependencies['@cursor/sdk']).toBeDefined()
-    expect(config).toMatchObject({ main: { build: { externalizeDeps: { include: ['@cursor/sdk'] } } } })
+    expect(devDependencies['@cursor/sdk']).toBeDefined()
+    expect(dependencies['@cursor/sdk']).toBeUndefined()
+    expect(config).toMatchObject({
+      main: { build: { externalizeDeps: { include: expect.arrayContaining(['@cursor/sdk']) } } }
+    })
   })
 
   it('points into the unpacked folder of an asar archive', () => {

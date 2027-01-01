@@ -6,7 +6,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useNodesInitialized,
-  useReactFlow
+  useReactFlow,
+  type NodeMouseHandler
 } from '@xyflow/react'
 import {
   memo,
@@ -21,21 +22,25 @@ import {
   type ReactNode
 } from 'react'
 import type { BriefSnapshot, GraphSnapshot } from '../../../../shared/ipc'
-import { fitPadding, FLOW_OVERVIEW, MAX_ZOOM, MIN_ZOOM, useKeepView } from '../../mapView'
+import { fitPadding, FLOW_OVERVIEW, isUnderOverview, MAX_ZOOM, MIN_ZOOM, useKeepView } from '../../mapView'
 import { folderName } from '../../shell/fileTree'
 import { Breadcrumbs } from '../../ui'
+import { OWN_ESCAPE } from '../../ui/overlay'
 import { nextCard, type Direction } from '../board'
 import { briefOf, projectFiles } from '../files'
 import { FindOnMap, type Found } from '../FindOnMap'
+import { OWN_CONTROL } from '../MapCards'
 import { ZoomButton } from '../ZoomButton'
-import { FlowContext, flowEdgeTypes, flowNodeTypes, type FlowEdge, type FlowNode } from './FlowCards'
+import { FlowContext, flowEdgeTypes, flowNodeTypes, partOf, type FlowEdge, type FlowNode, type LinePart, type Lit } from './FlowCards'
 import { buildFlow, type FlowBoard, type PageCard } from './layout'
-import { readPages } from './pages'
-import { pathThrough, type Path } from './path'
+import { readPages, type FlowPage } from './pages'
+import { pathFrom, pathThrough } from './path'
 import type { CardCode } from './cardText'
 import { functionCode } from './functionCode'
 import { buildInside, type PartBoard, type PartCard } from './processBoard'
 import { codeIndex } from './processes'
+import type { RoutedLine } from './routes'
+import { selectedText, selectPage } from './selection'
 import '@xyflow/react/dist/style.css'
 
 /** With more cards than this, only the ones on screen are drawn. */
@@ -61,7 +66,7 @@ const SIDES = [
 
 type AnyCard = PageCard | PartCard
 /** All pages, or the inside of one card. */
-type AnyBoard = Omit<FlowBoard, 'cards'> & { cards: AnyCard[] }
+type AnyBoard = Omit<FlowBoard, 'cards' | 'extra'> & { cards: AnyCard[] }
 
 const insideBoard = ({ areas, cards, lines }: PartBoard): AnyBoard => ({ areas, cards, lines, headings: [], bars: [] })
 
@@ -103,24 +108,33 @@ function flowNodes({ areas, bars, cards, headings }: AnyBoard): FlowNode[] {
   ]
 }
 
-/** Lines of the path that is lit up are above the others, and those others step back. */
-function flowEdges({ lines }: AnyBoard, path: Path | null): FlowEdge[] {
-  const toneOf = (id: string): string => (!path ? '' : path.lines.has(id) ? ' flow-link--lit' : ' flow-link--far')
-  return lines.map((line) => ({
-    id: line.id,
-    type: 'way',
-    source: line.from,
-    target: line.to,
-    className: `flow-link${line.automatic ? ' flow-link--automatic' : ''}${toneOf(line.id)}`,
-    data: { line, isFar: path !== null && !path.lines.has(line.id) },
-    zIndex: path?.lines.has(line.id) ? 1 : 0,
-    markerEnd: {
-      type: MarkerType.ArrowClosed,
-      color: path?.lines.has(line.id) ? 'var(--color-function)' : 'var(--color-map-wire)',
-      width: 14,
-      height: 14
-    }
-  }))
+/** The lines that light up are last, because the last line is on top. */
+function flowEdges(lines: RoutedLine[], lit: Lit | null): FlowEdge[] {
+  const partOfLine = ({ id }: RoutedLine): LinePart =>
+    !lit ? null : lit.wayLines.has(id) ? 'way' : lit.nearLines.has(id) ? 'near' : 'dim'
+  const order: LinePart[] = [null, 'dim', 'near', 'way']
+  return lines
+    .map((line) => ({ line, part: partOfLine(line) }))
+    .sort((a, b) => order.indexOf(a.part) - order.indexOf(b.part))
+    .map(({ line, part }) => {
+      const isLit = part === 'way' || part === 'near'
+      // An arrow grows with the width of its line.
+      const size = part === 'way' ? 8 : 14
+      return {
+        id: line.id,
+        type: 'way',
+        source: line.from,
+        target: line.to,
+        className: ['flow-link', line.automatic && 'flow-link--automatic', part && `flow-link--${part}`].filter(Boolean).join(' '),
+        data: { line, part },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isLit ? 'var(--color-function)' : 'var(--color-map-wire)',
+          width: size,
+          height: size
+        }
+      }
+    })
 }
 
 export type FlowCanvasProps = {
@@ -129,15 +143,19 @@ export type FlowCanvasProps = {
   /** False while the files or another tab cover it. */
   visible: boolean
   viewSwitch: ReactNode
-  /** The page to go to. A new object goes there again. */
+  /** The page that was selected somewhere else, which takes the keyboard. A new object goes there again. */
   target: { page: string } | null
+  /** The id of a page. It stays selected while the map shows what is inside a page. */
+  selected: string | null
+  onSelect: (page: string | null) => void
   onOpenFile: (path: string) => void
   onOpenLine: (path: string, line: number) => void
   /** The text of a file of the project. Null when it cannot be read. */
   readFile: (path: string) => Promise<string | null>
 }
 
-type Goal = { type: 'fit'; focus?: string } | { type: 'card' | 'code'; id: string; focus: boolean }
+/** `show` moves the view only when a part of the card cannot be seen. */
+type Goal = { type: 'fit'; focus?: string } | { type: 'card' | 'code' | 'show'; id: string; focus: boolean }
 
 function FlowCanvasInner({
   snapshot,
@@ -145,12 +163,15 @@ function FlowCanvasInner({
   visible,
   viewSwitch,
   target,
+  selected,
+  onSelect,
   onOpenFile,
   onOpenLine,
   readFile
 }: FlowCanvasProps): ReactElement {
   const { fitView, getViewport, getZoom, setCenter, setViewport, zoomIn, zoomOut } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
+  const canvas = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
   useKeepView(flow)
   const [goal, setGoal] = useState<Goal | null>({ type: 'fit' })
@@ -161,10 +182,16 @@ function FlowCanvasInner({
   const words = JSON.stringify(Object.entries(briefs?.briefs ?? {}).flatMap(([id, { line }]) => (line ? [[id, line]] : [])))
   const briefLines = useMemo(() => new Map<string, string>(JSON.parse(words)), [words])
   const pageTexts = JSON.stringify([...project.files.values()].map((file) => [file.path, briefOf(file, briefs).text]))
-  const pages = useMemo((): AnyBoard => {
+  const textOf = useMemo(() => {
     const texts = new Map<string, string | null>(JSON.parse(pageTexts))
-    return buildFlow(readPages(snapshot.graph), ({ file }) => texts.get(file) ?? null)
-  }, [pageTexts, snapshot.graph])
+    return ({ file }: FlowPage): string | null => texts.get(file) ?? null
+  }, [pageTexts])
+  const map = useMemo(() => readPages(snapshot.graph), [snapshot.graph])
+  const pages = useMemo(() => buildFlow(map, textOf), [map, textOf])
+  const selection = useMemo(
+    () => (selected === null ? null : selectPage(snapshot.graph, map, selected)),
+    [map, selected, snapshot.graph]
+  )
   const index = useMemo(() => codeIndex(snapshot.graph), [snapshot.graph])
   /** The cards that were opened, each one inside the one before it. */
   const [opened, setOpened] = useState<string[]>([])
@@ -202,27 +229,51 @@ function FlowCanvasInner({
   const trail = opened.slice(0, inside.length)
   const openId = trail.at(-1) ?? null
   const openName = inside.at(-1)?.name ?? null
-  const board = useMemo(() => {
+  const board = useMemo((): AnyBoard => {
     const last = inside.at(-1)
     return last ? insideBoard(last) : pages
   }, [inside, pages])
-  /** The card that was clicked once. Its path is lit up, and the next click opens it. */
+  /** The card inside a page that was clicked once. Its path is lit up, and the next click opens it. */
   const [picked, setPicked] = useState<string | null>(null)
-  const path = useMemo(
-    () => (picked !== null && board.cards.some(({ id }) => id === picked) ? pathThrough(picked, board.lines) : null),
-    [board, picked]
+  const lit = useMemo((): Lit | null => {
+    if (openId === null) {
+      if (!selection) {
+        return null
+      }
+      const { page, way, wayLines, near, lines } = selection
+      const after = pathFrom(page.id, board.lines)
+      const menuLines = board.lines.filter(({ to }) => to === page.id)
+      return {
+        id: page.id,
+        way,
+        wayLines,
+        near: new Set([...near, ...after.nodes]),
+        nearLines: new Set([...[...lines, ...menuLines].map(({ id }) => id), ...after.lines])
+      }
+    }
+    const path = picked !== null && board.cards.some(({ id }) => id === picked) ? pathThrough(picked, board.lines) : null
+    return path && { id: picked!, way: new Set(), wayLines: new Set(), near: path.nodes, nearLines: path.lines }
+  }, [board, openId, picked, selection])
+  const nodes = useMemo(() => flowNodes(board), [board])
+  const edges = useMemo(() => {
+    const extra = openId === null && selection ? buildFlow(map, textOf, selection.lines).extra : []
+    return flowEdges([...board.lines, ...extra], lit)
+  }, [board, lit, map, openId, selection, textOf])
+  const overviewClass = useCallback(
+    ({ id, type }: FlowNode): string => {
+      const part = partOf(id, lit)
+      return type !== 'page' && type !== 'part'
+        ? 'map-overview__label'
+        : part === 'selected' || part === 'way'
+          ? `map-overview__card map-overview__card--${part}`
+          : 'map-overview__card'
+    },
+    [lit]
   )
-  const allNodes = useMemo(() => flowNodes(board), [board])
-  const nodes = useMemo(
-    () =>
-      !path
-        ? allNodes
-        : allNodes.map((node) =>
-            node.type === 'area' || node.type === 'heading' || path.nodes.has(node.id) ? node : { ...node, className: 'flow-far' }
-          ),
-    [allNodes, path]
-  )
-  const edges = useMemo(() => flowEdges(board, path), [board, path])
+  const wasSelected = useRef(false)
+  useEffect(() => {
+    wasSelected.current ||= selection !== null
+  }, [selection])
   const fit = useCallback(() => setGoal({ type: 'fit' }), [])
 
   // When pages or words come or go, the card in the middle stays where it is on screen, and the others move around it.
@@ -287,6 +338,30 @@ function FlowCanvasInner({
     attempt(20)
   }, [])
 
+  /** Moves the view only when the card is not fully on screen, or when the overview covers it. */
+  const showCard = useCallback(
+    (card: AnyCard): void => {
+      const { clientWidth, clientHeight } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
+      if (clientWidth === 0) {
+        return
+      }
+      const view = getViewport()
+      const { x, y, zoom } = view
+      const size = { width: clientWidth, height: clientHeight }
+      const [left, top] = [card.position.x * zoom + x, card.position.y * zoom + y]
+      if (
+        left < 0 ||
+        top < 0 ||
+        left + card.size.width * zoom > clientWidth ||
+        top + card.size.height * zoom > clientHeight ||
+        isUnderOverview({ ...card.position, ...card.size }, view, size, FLOW_OVERVIEW, 'left')
+      ) {
+        centerCard(card)
+      }
+    },
+    [centerCard, getViewport]
+  )
+
   useEffect(() => {
     // A map that is covered has no size to fit into, so it waits until it is on screen.
     if (!visible || !nodesInitialized || !goal || nodes.length === 0) {
@@ -308,6 +383,8 @@ function FlowCanvasInner({
         } else if (card) {
           if (goal.type === 'code') {
             showCode(card)
+          } else if (goal.type === 'show') {
+            showCard(card)
           } else {
             centerCard(card)
           }
@@ -321,14 +398,14 @@ function FlowCanvasInner({
       window.cancelAnimationFrame(outer)
       window.cancelAnimationFrame(inner)
     }
-  }, [board, centerCard, showCode, fitView, focusCard, goal, nodes.length, nodesInitialized, visible])
+  }, [board, centerCard, fitView, focusCard, goal, nodes.length, nodesInitialized, showCard, showCode, visible])
 
   useEffect(() => {
     if (target) {
       setOpened([])
+      setUnfolded(new Map())
       setPicked(null)
-      setFoundId(target.page)
-      setGoal({ type: 'card', id: target.page, focus: true })
+      setGoal({ type: 'show', id: target.page, focus: true })
     }
   }, [target])
 
@@ -377,53 +454,87 @@ function FlowCanvasInner({
     setGoal(from === undefined ? { type: 'fit' } : { type: 'card', id: from, focus: true })
   }
   const fold = (id: string): void => setUnfolded((all) => new Map([...all].filter(([own]) => own !== id)))
-  const choose = (card: AnyCard): void => {
-    // The path of the card that stands for the whole map is the whole map, and a card without lines has none.
-    const isWhole = 'part' in card && card.isOpen
-    if (card.id !== picked && !unfolded.has(card.id) && !isWhole && pathThrough(card.id, board.lines)) {
-      setPicked(card.id)
-      return
+  const openPageFile = useCallback(({ file }: FlowPage): void => onOpenFile(file), [onOpenFile])
+  const openPage = ({ id, page }: PageCard): void => {
+    if (buildInside(index, id)) {
+      openInside(id)
+    } else {
+      openPageFile(page)
     }
-    if ('part' in card && card.part.type === 'code' && card.part.codeId !== null) {
-      if (unfolded.has(card.id)) {
-        fold(card.id)
+  }
+  const openPart = ({ id, part }: PartCard): void => {
+    if (part.type === 'code' && part.codeId !== null) {
+      if (unfolded.has(id)) {
+        fold(id)
       } else {
-        setCodes((all) => new Map([...all].filter(([id]) => id !== card.id)))
-        setUnfolded(new Map(unfolded).set(card.id, card.part.codeId))
-        setWaiting(card.id)
+        setCodes((all) => new Map([...all].filter(([own]) => own !== id)))
+        setUnfolded(new Map(unfolded).set(id, part.codeId))
+        setWaiting(id)
         setPicked(null)
       }
-      return
-    }
-    const { file, line } = 'page' in card ? { file: card.page.file, line: null } : card.part
-    const opensMap = 'page' in card ? buildInside(index, card.id) !== null : card.part.size !== ''
-    if (opensMap) {
-      openInside(card.id)
+    } else if (part.size !== '') {
+      openInside(id)
     } else {
       setPicked(null)
-      if (line === null) {
-        onOpenFile(file)
+      if (part.line === null) {
+        onOpenFile(part.file)
       } else {
-        onOpenLine(file, line)
+        onOpenLine(part.file, part.line)
       }
     }
   }
+  const isOwnControl = ({ target }: { target: EventTarget }): boolean =>
+    (target as Element).closest(`[${OWN_CONTROL}], [data-code]`) !== null
 
-  /** Moves the view only when the card is not fully on screen. */
-  const showCard = (card: AnyCard): void => {
-    const { clientWidth, clientHeight } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
-    if (clientWidth === 0) {
+  /** The first click lights up what belongs to a card, and the next one opens it. */
+  const onNodeClick: NodeMouseHandler<FlowNode> = (event, node) => {
+    if (isOwnControl(event)) {
       return
     }
-    const { x, y, zoom } = getViewport()
-    const [left, top] = [card.position.x * zoom + x, card.position.y * zoom + y]
-    if (
-      left < 0 ||
-      top < 0 ||
-      left + card.size.width * zoom > clientWidth ||
-      top + card.size.height * zoom > clientHeight
-    ) {
-      centerCard(card)
+    if (node.type === 'page') {
+      if (node.id === selected) {
+        openPage(node.data.card)
+        return
+      }
+      onSelect(node.id)
+      focusCard(node.id)
+      // A card under the pointer stays there, or the second click would miss it. Space arrives here as a click too.
+      if (event.detail === 0) {
+        showCard(node.data.card)
+      }
+    } else if (node.type === 'part') {
+      const { card } = node.data
+      // The path of the card that stands for the whole map is the whole map, and a card without lines has none.
+      if (card.id !== picked && !unfolded.has(card.id) && !card.isOpen && pathThrough(card.id, board.lines)) {
+        setPicked(card.id)
+      } else {
+        openPart(card)
+      }
+    } else if (node.type === 'heading') {
+      onSelect(null)
+    }
+  }
+
+  /** Takes back one thing at a time: shown code, a lit path, an open card, and last the selected page. */
+  const onEscape = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Escape' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      return
+    }
+    event.preventDefault()
+    const open = (event.target as HTMLElement).closest('article')?.querySelector<HTMLElement>('[data-card]')?.dataset.card
+    if (open !== undefined && unfolded.has(open)) {
+      fold(open)
+      focusCard(open)
+    } else if (openId !== null && lit) {
+      setPicked(null)
+    } else if (trail.length > 0) {
+      closeTo(trail.length - 1)
+    } else {
+      // The button of the page goes away with the selection, and the keyboard must not leave the map with it.
+      if (selected !== null && isOwnControl(event)) {
+        focusCard(selected)
+      }
+      onSelect(null)
     }
   }
 
@@ -431,22 +542,21 @@ function FlowCanvasInner({
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return
     }
-    if (event.key === '+' || event.key === '=') {
+    if (event.key === 'Enter') {
+      const card = pages.cards.find(({ id }) => id === (event.target as HTMLElement).dataset.card)
+      // Inside a page Enter is a click. Here it would only select the page, which Space does.
+      if (openId !== null || !card) {
+        return
+      }
+      if (!event.repeat) {
+        openPage(card)
+      }
+    } else if (event.key === '+' || event.key === '=') {
       void zoomIn()
     } else if (event.key === '-') {
       void zoomOut()
     } else if (event.key === '0') {
       fit()
-    } else if (event.key === 'Escape' && (trail.length > 0 || path)) {
-      const open = (event.target as HTMLElement).closest('article')?.querySelector<HTMLElement>('[data-card]')?.dataset.card
-      if (open !== undefined && unfolded.has(open)) {
-        fold(open)
-        focusCard(open)
-      } else if (path) {
-        setPicked(null)
-      } else {
-        closeTo(trail.length - 1)
-      }
     } else {
       const direction = DIRECTIONS[event.key]
       const id = (event.target as HTMLElement).dataset.card
@@ -464,9 +574,15 @@ function FlowCanvasInner({
     event.preventDefault()
   }
 
-  const state = useMemo(() => ({ project, briefs, foundId, pickedId: path ? picked : null, onOpenLine }), [briefs, foundId, onOpenLine, path, picked, project])
+  const state = useMemo(
+    () => ({ project, briefs, foundId, lit, onOpenPageFile: openPageFile, onOpenLine }),
+    [briefs, foundId, lit, onOpenLine, openPageFile, project]
+  )
   return (
-    <div className="graph-canvas">
+    <div className="graph-canvas" ref={canvas} tabIndex={-1} {...OWN_ESCAPE} onKeyDown={onEscape}>
+      <p className="ui-visually-hidden" role="status" aria-label="Selected page">
+        {openId !== null ? '' : selection ? selectedText(selection) : wasSelected.current ? 'No page is selected.' : ''}
+      </p>
       <div className="graph-canvas__crumbs">
         <Breadcrumbs
           items={[
@@ -507,7 +623,13 @@ function FlowCanvasInner({
         />
         <ZoomButton onFit={fit} />
       </div>
-      <div className="graph-canvas__flow" ref={flow} role="group" aria-label={openName === null ? 'Pages' : `Inside ${openName}`} onKeyDown={onKeyDown}>
+      <div
+        className={`graph-canvas__flow${openId === null ? '' : ' graph-canvas__flow--inside'}`}
+        ref={flow}
+        role="group"
+        aria-label={openName === null ? 'Pages' : `Inside ${openName}`}
+        onKeyDown={onKeyDown}
+      >
         <FlowContext.Provider value={state}>
           <ReactFlow<FlowNode, FlowEdge>
             // The files are a map in the same window, and the arrows of both would have the same ids.
@@ -516,16 +638,15 @@ function FlowCanvasInner({
             edges={edges}
             nodeTypes={flowNodeTypes}
             edgeTypes={flowEdgeTypes}
-            onNodeClick={(event, node) => {
-              if ((event.target as Element).closest('[data-code]')) {
-                return
-              }
-              // Enter and Space on the head of a card arrive here as a click too.
-              if (node.type === 'page' || node.type === 'part') {
-                choose(node.data.card)
+            onNodeClick={onNodeClick}
+            onPaneClick={() => {
+              canvas.current?.focus({ preventScroll: true })
+              if (openId === null) {
+                onSelect(null)
+              } else {
+                setPicked(null)
               }
             }}
-            onPaneClick={() => setPicked(null)}
             // The second click of two opens a card, so it must not also zoom.
             zoomOnDoubleClick={false}
             minZoom={MIN_ZOOM}
@@ -547,7 +668,7 @@ function FlowCanvasInner({
               zoomable
               style={FLOW_OVERVIEW}
               nodeBorderRadius={10}
-              nodeClassName={({ type }) => (type === 'page' || type === 'part' ? 'map-overview__card' : 'map-overview__label')}
+              nodeClassName={overviewClass}
             />
           </ReactFlow>
         </FlowContext.Provider>

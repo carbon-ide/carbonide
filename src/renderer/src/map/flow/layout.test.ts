@@ -8,6 +8,7 @@ import { flowGraph, opens } from './flow.fixtures'
 import { buildFlow, columnsOf, shownLinks, type FlowBoard } from './layout'
 import { flowFacts, NEEDS_NO_LINK, NO_LINK, NO_WAY, pageName, readPages } from './pages'
 import { LABEL_HEIGHT } from './routes'
+import { selectPage } from './selection'
 
 const root = join(import.meta.dirname, '../../../../../fixtures/bike-depot')
 let depot: Graph
@@ -51,8 +52,8 @@ const line = (board: FlowBoard, from: string, to: string) =>
   board.lines.find((entry) => entry.from === `route:${from}` && entry.to === `route:${to}`)
 const flowOf = (graph: Graph): FlowBoard => buildFlow(readPages(graph))
 /** Cards of many heights. Some pages have no text, and others have a lot. */
-const withTexts = (graph: Graph): FlowBoard =>
-  buildFlow(readPages(graph), ({ address }) => 'Shows what this page is for. '.repeat((address.length * 7) % 6))
+const longText = ({ address }: { address: string }): string => 'Shows what this page is for. '.repeat((address.length * 7) % 6)
+const withTexts = (graph: Graph): FlowBoard => buildFlow(readPages(graph), longText)
 
 /** What has to be true for every project. */
 const expectClean = (board: FlowBoard): void => expect(problemsOf(board)).toEqual([])
@@ -194,6 +195,33 @@ describe('the pages of bike-depot', () => {
     expect(line(board, '/settings', '/help')).toBeUndefined()
   })
 
+  it('keep their places when one is selected, and get its other lines in the space that is left', () => {
+    const map = readPages(depot)
+    const before = buildFlow(map)
+    let count = 0
+    for (const { id, path } of map.pages.values()) {
+      const found = selectPage(depot, map, id)!
+      const { extra, ...board } = buildFlow(map, undefined, found.lines)
+      expect({ ...board, extra: [] }).toEqual(before)
+      count += extra.length
+      const all = [...board.lines, ...extra]
+      const ids = all.map((entry) => entry.id)
+      expect(new Set(ids).size).toBe(ids.length)
+      // Every step of the way has its line.
+      expect([...found.wayLines].filter((line) => !ids.includes(line)), id).toEqual([])
+      if (path !== null) {
+        expect(found.steps.length, id).toBe(path.length - 1)
+        const isDrawn = ({ from, to }: { from: string; to: string }): boolean =>
+          map.pages.get(from)!.path !== null && map.pages.get(to)!.path !== null
+        expect(found.lines.filter(isDrawn).filter((line) => !ids.includes(line.id)), id).toEqual([])
+      }
+      // The labels of the other lines are hidden then.
+      const shown = all.map((entry) => (found.lines.some((line) => line.id === entry.id) ? entry : { ...entry, label: null }))
+      expect(problemsOf({ ...board, extra, lines: shown }), id).toEqual([])
+    }
+    expect(count).toBeGreaterThan(10)
+  })
+
   it('have the facts of the panel', () => {
     const facts = flowFacts(depot, readPages(depot))
     expect(facts).toMatchObject({ pageCount: 18, mostClicks: 3, apiRoutes: 2, noPage: [] })
@@ -275,7 +303,7 @@ describe('other projects', () => {
     expect(one.cards).toHaveLength(1)
     expect(one.headings.map(({ text }) => text)).toEqual(['start'])
     expect(flowOf(flowGraph(['/lost'])).headings.map(({ text }) => text)).toEqual([NO_LINK])
-    expect(flowOf(flowGraph([]))).toEqual({ cards: [], areas: [], headings: [], bars: [], lines: [] })
+    expect(flowOf(flowGraph([]))).toEqual({ cards: [], areas: [], headings: [], bars: [], lines: [], extra: [] })
   })
 
   it('say what an unclear check does, and what a menu is called', () => {
@@ -446,6 +474,15 @@ describe('other projects', () => {
       // The labels of a page with more than 20 links have no room for all of them, but no line hides a card.
       for (const own of [board, withTexts(graph)]) {
         expect(problemsOf(own).filter((problem) => !isCrowded || problem.includes('through'))).toEqual([])
+      }
+      // Also with links to every feature, no line of a selected page hides a card.
+      graph.edges.push(...features.flatMap((name) => pages.slice(2).filter((page) => page !== `/${name}`).map((page) => opens(page, `/${name}`, 'Over there'))))
+      const map = readPages(graph)
+      for (const textOf of [() => null, longText]) {
+        const { extra, ...others } = buildFlow(map, textOf, selectPage(graph, map, 'route:/b')!.lines)
+        expect(extra.length).toBeGreaterThan(10)
+        expect({ ...others, extra: [] }).toEqual(buildFlow(map, textOf))
+        expect(problemsOf({ ...others, extra, lines: extra }).filter((problem) => problem.includes('through'))).toEqual([])
       }
     }
   })

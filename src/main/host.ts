@@ -42,6 +42,7 @@ import { isVendorProvider, type VendorProvider } from '../shared/adapters'
 import type { AgentResult } from '../shared/agents'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatRewindRequest, ChatRewindResult, FolderListing } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
 import {
   HOST_TAG,
@@ -115,7 +116,8 @@ export type HostRuntime = {
   ) => Promise<HostOpenResult>
   /** Ends the agents of the open project and closes it. A host that restarts later does not open it again. */
   closeProject: () => Promise<void>
-  getProject: () => Promise<ProjectSnapshot>
+  /** Waits for the answer for `timeoutMs`, or else for 5 seconds. */
+  getProject: (timeoutMs?: number) => Promise<ProjectSnapshot>
   /** Where the path led when the host last opened it as a project. Null when the host did not open it. */
   openedFolder: (root: string) => string | null
   onHeartbeat: (listener: (payload: HeartbeatPayload) => void) => void
@@ -123,6 +125,8 @@ export type HostRuntime = {
   onNotice: (listener: (text: string) => void) => void
   onProjectChanged: (listener: (event: ProjectChangedEvent) => void) => void
   getGraph: () => Promise<GraphSnapshot | null>
+  /** The parts of one page of the open project. Null when it has no such page. */
+  getPageParts: (page: string) => Promise<PagePartsAnswer | null>
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
@@ -185,7 +189,8 @@ type Pending = {
 }
 
 const REQUEST_TIMEOUT_MS = 5000
-const GRAPH_TIMEOUT_MS = 30000
+/** Long enough for a full read of a project, which keeps the host busy. */
+export const GRAPH_TIMEOUT_MS = 30000
 const HOST_EXITED = 'Host process exited'
 const CHAT_FORGOTTEN =
   'The host restarted, so the next message starts a new agent session. The agent gets the earlier messages as text and goes on with the edits that were not accepted or discarded.'
@@ -256,6 +261,10 @@ export function createHostRuntime(options: {
   processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
+  /** The last lines about the memory, for the crash file. */
+  memoryLines?: () => string[]
+  /** Gets what each host writes, from its start on. */
+  onOutput?: (output: NodeJS.ReadableStream | null | undefined) => void
 }): HostRuntime {
   let child: HostChild | null = null
   let port: MessagePortMain | null = null
@@ -551,11 +560,12 @@ export function createHostRuntime(options: {
    */
   async function reportCrash(code: number, output: HostOutput, fatal: FatalError | null): Promise<string> {
     const at = new Date()
+    const memory = options.memoryLines?.()
     await output.finish()
     const text = [...(fatal ? [`${fatal.details}\n\n`] : []), output.text()].join('')
     let path = null as string | null
     if (options.logsDir) {
-      const written = writeCrashFile(options.logsDir, { at, code, output: text })
+      const written = writeCrashFile(options.logsDir, { at, code, output: text, memory })
       await atMost(
         CRASH_FILE_WAIT_MS,
         written.then((file) => {
@@ -632,6 +642,7 @@ export function createHostRuntime(options: {
     started.tree = options.processTree?.(() => targetOf(started)) ?? null
     processes = started
     const output = readHostOutput(nextChild)
+    options.onOutput?.(nextChild.stdout)
     let fatal: FatalError | null = null
     // Comes before the exit. Without a listener it would be an uncaught error in this process.
     nextChild.on('error', (_type, location, report) => {
@@ -736,7 +747,7 @@ export function createHostRuntime(options: {
   }
 
   function timeoutFor(type: HostRequest['type']): number | null {
-    if (type === 'project.open' || type === 'graph.get') {
+    if (type === 'project.open' || type === 'graph.get' || type === 'graph.parts') {
       return GRAPH_TIMEOUT_MS
     }
     if (
@@ -756,15 +767,14 @@ export function createHostRuntime(options: {
     return type === 'adapter.list' ? GRAPH_TIMEOUT_MS : REQUEST_TIMEOUT_MS
   }
 
-  function request(payload: HostRequest): Promise<HostResponse> {
+  function request(payload: HostRequest, timeoutMs = timeoutFor(payload.type)): Promise<HostResponse> {
     if (!port) {
       return restarting
-        ? restarting.then(() => request(payload))
+        ? restarting.then(() => request(payload, timeoutMs))
         : Promise.reject(new Error('Host process is not running'))
     }
 
     return new Promise((resolve, reject) => {
-      const timeoutMs = timeoutFor(payload.type)
       const timer =
         timeoutMs === null
           ? undefined
@@ -788,10 +798,10 @@ export function createHostRuntime(options: {
     })
   }
 
-  async function readProject(): Promise<ProjectSnapshot> {
-    const response = await request({ id: randomUUID(), type: 'project.get' })
+  async function readProject(timeoutMs?: number): Promise<ProjectSnapshot> {
+    const response = await request({ id: randomUUID(), type: 'project.get' }, timeoutMs)
     return response.type === 'project.state'
-      ? { root: response.root, folder: response.folder, branch: response.branch, graph: response.graph }
+      ? { root: response.root, folder: response.folder, branch: response.branch }
       : { root: null }
   }
 
@@ -1123,6 +1133,10 @@ export function createHostRuntime(options: {
     getGraph: async () => {
       const response = await request({ id: randomUUID(), type: 'graph.get' })
       return response.type === 'graph.state' ? response.snapshot : null
+    },
+    getPageParts: async (page) => {
+      const response = await request({ id: randomUUID(), type: 'graph.parts', page })
+      return response.type === 'graph.parts' ? response.answer : null
     },
     onGraphUpdated: (listener) => {
       graphUpdatedListeners.add(listener)

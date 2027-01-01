@@ -26,6 +26,8 @@ type Input = {
   cells: Cell[]
   bars: Bar[]
   links: FlowLink[]
+  /** These take the space that the others leave, so nothing moves when they come or go. */
+  extra: FlowLink[]
   rowCount: number
   columnCount: number
   /** The size of the smallest card. */
@@ -44,6 +46,7 @@ export type Routed = {
   spots: Map<string, Spot>
   bars: Map<string, { position: Spot; size: Size }>
   lines: RoutedLine[]
+  extra: RoutedLine[]
   columnLeft: number[]
   rowTop: number[]
   /** The height of the tallest card in each row. */
@@ -77,7 +80,13 @@ const PORTS = [
   ...Array.from({ length: 31 }, (_, index) => 7 + index * 2).filter((port) => WIDE_PORTS.every((wide) => Math.abs(wide - port) > 1))
 ]
 
-type Horizontal = { type: 'port'; cell: Cell; offset: number } | { type: 'lane'; gap: number; track: number }
+type Horizontal =
+  | { type: 'port'; cell: Cell; offset: number }
+  | { type: 'lane'; gap: number; track: number }
+  | { type: 'height'; y: number }
+type Planned = { link: FlowLink; source: Cell; target: Cell }
+/** Finds a place between two rows for the part of a line that goes from one gap between columns to another. */
+type GiveLane = (source: Cell, target: Cell, from: number, to: number) => Horizontal
 type Way = {
   link: FlowLink
   source: Cell
@@ -93,8 +102,8 @@ type Way = {
   isDown: boolean
 }
 
-function labelText(label: string): string {
-  return label.length > LABEL_MAX ? `${label.slice(0, LABEL_MAX - 1).trimEnd()}…` : label
+function labelText(label: string, max = LABEL_MAX): string {
+  return label.length > max ? `${label.slice(0, max - 1).trimEnd()}…` : label
 }
 const labelWidth = (text: string): number => text.length * LABEL_CHAR + 10
 
@@ -122,7 +131,7 @@ function giveTracks(parts: Upright[]): Map<number, number> {
 }
 
 export function routeLinks(input: Input): Routed {
-  const { cells, bars, links, rowCount, columnCount, size, heightOf, widthOf = () => size.width, spaceAbove, belowStart } = input
+  const { cells, bars, links, extra, rowCount, columnCount, size, heightOf, widthOf = () => size.width, spaceAbove, belowStart } = input
   const byId = new Map(cells.map((cell) => [cell.id, cell]))
   const filled = new Set(cells.flatMap(({ row, column }) => (row === null ? [] : [`${row}:${column}`])))
   const hasBars = bars.length > 0
@@ -181,7 +190,7 @@ export function routeLinks(input: Input): Routed {
 
   const lanes = new Map<number, Array<Array<[number, number]>>>()
   const rowOf = ({ row, start }: Cell): number => (row ?? start * 1.3) + 0.5
-  const giveLane = (source: Cell, target: Cell, from: number, to: number): Horizontal => {
+  const giveLane: GiveLane = (source, target, from, to) => {
     const [low, high] = [Math.min(from, to), Math.max(from, to)]
     let best = 0
     let bestCost = Infinity
@@ -202,23 +211,25 @@ export function routeLinks(input: Input): Routed {
     return { type: 'lane', gap: best, track }
   }
 
-  const planned = links
-    .map((link) => ({ link, source: byId.get(link.from)!, target: byId.get(link.to)! }))
-    // A line that can be straight chooses its height first.
-    .map((entry) => ({
-      ...entry,
-      reach: Math.abs(entry.source.column - entry.target.column),
-      isLevel: entry.source.row === entry.target.row && entry.source.row !== null
-    }))
-    .sort((a, b) => Number(b.isLevel) - Number(a.isLevel) || a.reach - b.reach)
+  /** In the order in which the lines choose their way. */
+  const plan = (list: FlowLink[]): Planned[] =>
+    list
+      .map((link) => ({ link, source: byId.get(link.from)!, target: byId.get(link.to)! }))
+      // A line that can be straight chooses its height first.
+      .map((entry) => ({
+        ...entry,
+        reach: Math.abs(entry.source.column - entry.target.column),
+        isLevel: entry.source.row === entry.target.row && entry.source.row !== null
+      }))
+      .sort((a, b) => Number(b.isLevel) - Number(a.isLevel) || a.reach - b.reach)
   const downTo = new Map<number, true>()
-  const ways = planned.map(({ link, source, target }): Way => {
+  const wayOf = ({ link, source, target }: Planned, laneFor: GiveLane, mayGoDown: boolean): Way => {
     const isBack = target.column < source.column
     const out = isBack ? leftGap(source.column) : rightGap(source.column)
     const back = target.column > source.column ? leftGap(target.column) : rightGap(target.column)
     const way = { link, source, target, out, back, isDown: false }
     const isNext = source.row === null && target.row === null && target.start === source.start + 1
-    if (isNext && !downTo.has(target.start)) {
+    if (mayGoDown && isNext && !downTo.has(target.start)) {
       downTo.set(target.start, true)
       return { ...way, sourceOffset: 0, targetOffset: 0, across: null, isDown: true }
     }
@@ -246,9 +257,10 @@ export function routeLinks(input: Input): Routed {
       ...way,
       sourceOffset: givePort(source, out),
       targetOffset: givePort(target, back),
-      across: giveLane(source, target, out, back)
+      across: laneFor(source, target, out, back)
     }
-  })
+  }
+  const ways = plan(links).map((entry) => wayOf(entry, giveLane, true))
 
   // Heights. The lines above a row stand right above it, below the headings.
   const starts = cells.filter(({ row }) => row === null).sort((a, b) => a.start - b.start)
@@ -303,8 +315,11 @@ export function routeLinks(input: Input): Routed {
     })
   )
 
-  const middleOf = ({ across }: Way): number | null =>
-    across === null ? null : across.type === 'lane' ? laneHeight(across) : topOf(across.cell) + across.offset
+  const middleOf = ({ across }: Way): number | null => {
+    if (across === null) return null
+    if (across.type === 'height') return across.y
+    return across.type === 'lane' ? laneHeight(across) : topOf(across.cell) + across.offset
+  }
   // The other cards of the start are in no row, so one of their lines can meet another one by chance.
   const isLoose = (cell: Cell): boolean => cell.row === null && !isLevelStart(cell)
   const heights = [
@@ -339,7 +354,7 @@ export function routeLinks(input: Input): Routed {
   }
 
   // Uprights, now that all heights are known.
-  const uprights = ways.map((way): [Upright | null, Upright | null] => {
+  const uprightsOf = (way: Way): [Upright | null, Upright | null] => {
     const { source, target, out, back, sourceOffset, targetOffset, across, isDown } = way
     if (isDown) {
       return [null, null]
@@ -348,7 +363,8 @@ export function routeLinks(input: Input): Routed {
     const middle = middleOf(way) ?? to
     const part = (gap: number, a: number, b: number): Upright | null => (a === b ? null : { gap, from: a, to: b, track: 0 })
     return [part(out, from, middle), across === null ? null : part(back, middle, to)]
-  })
+  }
+  const uprights = ways.map(uprightsOf)
   const tracks = giveTracks([...uprights.flat(), ...menuLines.map(({ upright }) => upright)].filter((part) => part !== null))
 
   // Widths. A gap has room for its lines and for the longest label in it.
@@ -403,7 +419,7 @@ export function routeLinks(input: Input): Routed {
   const side = (cell: Cell, gap: number): number =>
     columnLeft[cell.column]! + (gap === rightGap(cell.column) ? widthOf(cell.id) : 0)
 
-  const wayPoints = ways.map((way, index): Spot[] => {
+  const pointsOf = (way: Way, parts: Array<Upright | null>, xOf: (part: Upright) => number): Spot[] => {
     const { source, target, out, back, sourceOffset, targetOffset, isDown } = way
     if (isDown) {
       const middle = columnLeft[0]! + size.width / 2
@@ -412,12 +428,11 @@ export function routeLinks(input: Input): Routed {
         { x: middle, y: topOf(target) }
       ]
     }
-    const [first, last] = uprights[index]!
     return [
       { x: side(source, out), y: topOf(source) + sourceOffset },
-      ...[first, last].flatMap((part) => {
+      ...parts.flatMap((part) => {
         if (part === null) return []
-        const at = trackX(part)
+        const at = xOf(part)
         return [
           { x: at, y: part.from },
           { x: at, y: part.to }
@@ -425,7 +440,8 @@ export function routeLinks(input: Input): Routed {
       }),
       { x: side(target, back), y: topOf(target) + targetOffset }
     ]
-  })
+  }
+  const wayPoints = ways.map((way, index) => pointsOf(way, uprights[index]!, trackX))
   const menuPoints = menuLines.map(({ bar, cell, start, end, upright }): Spot[] => {
     const left = barLeft[placeOfBar.get(bar.id)!]!
     if (cell.column === 1) {
@@ -438,11 +454,90 @@ export function routeLinks(input: Input): Routed {
     return [{ x: left, y: start }, ...(at === null ? [] : [{ x: at, y: start }, { x: at, y: end }]), { x: side(cell, 0), y: end }]
   })
 
+  const labelAreas: Area[] = []
   const labels = placeLabels(
     ways.map((way, index) => ({ way, text: texts[index]!, points: wayPoints[index]! })),
     menuPoints,
-    (gap) => ({ left: gapLeft.get(gap)!, width: gapWidth(gap) - (gap === 0 ? AREA_EDGE : 0) })
+    (gap) => ({ left: gapLeft.get(gap)!, width: gapWidth(gap) - (gap === 0 ? AREA_EDGE : 0) }),
+    labelAreas
   )
+
+  // The extra lines. All sizes are fixed by now, so each one looks for a place that no other line has.
+  const sideGap = rightGap(columnCount - 1)
+  const roomIn = (gap: number): number =>
+    gap === sideGap ? Math.max(COLUMN_GAP, gapWidth(gap)) : gapWidth(gap) - (gap === 0 ? AREA_EDGE : 0)
+  const usedHeights = [...lanes].flatMap(([gap, tracks]) =>
+    tracks.flatMap((spans, track) => spans.map(([low, high]) => ({ y: laneHeight({ gap, track }), low, high })))
+  )
+  const giveHeight: GiveLane = (source, target, from, to) => {
+    const [low, high] = [Math.min(from, to), Math.max(from, to)]
+    const away = (gap: number): number => Math.abs(gap - rowOf(source)) + Math.abs(gap - rowOf(target))
+    const near = usedHeights.filter((used) => used.low <= high && used.high >= low)
+    const all = Array.from({ length: rowCount + 1 }, (_, gap) => gap)
+      .filter((gap) => !(passesBars(low, high) && isBarAtGap(gap)))
+      .sort((a, b) => away(a) - away(b))
+      .flatMap((gap) =>
+        Array.from({ length: Math.floor((laneRoom[gap]! - 6) / 5) + 1 }, (_, index) => 3 + index * 5)
+          .sort((a, b) => Math.abs(a - 8) - Math.abs(b - 8))
+          .map((offset) => (gap === rowCount ? rowsBottom + offset : rowTop[gap]! - offset))
+      )
+    const y = all.find((height) => near.every((used) => Math.abs(used.y - height) >= 4)) ?? all[0]!
+    usedHeights.push({ y, low, high })
+    return { type: 'height', y }
+  }
+  const usedUprights = [...uprights.flat(), ...menuLines.map(({ upright }) => upright)].flatMap((part) =>
+    part === null ? [] : [{ ...part, x: trackX(part) }]
+  )
+  const giveX = (part: Upright): number => {
+    const [left, room] = [gapLeft.get(part.gap)!, roomIn(part.gap)]
+    // Right of the last column nothing else needs the room, so the line stays near the cards.
+    const wanted = part.gap === sideGap && gapWidth(sideGap) === 0 ? 24 : room / 2
+    const [top, bottom] = [Math.min(part.from, part.to) - 2, Math.max(part.from, part.to) + 2]
+    const near = usedUprights.filter(
+      ({ gap, from, to }) => gap === part.gap && Math.min(from, to) < bottom && Math.max(from, to) > top
+    )
+    // An arrow needs the last 12 pixels.
+    const all = Array.from({ length: Math.max(1, Math.floor((room - 20) / 2) + 1) }, (_, index) => 8 + index * 2)
+      .sort((a, b) => Math.abs(a - wanted) - Math.abs(b - wanted))
+      .map((offset) => left + offset)
+    const withSpace = (space: number): number | undefined =>
+      all.find((x) => near.every((used) => Math.abs(used.x - x) >= space))
+    const x = withSpace(8) ?? withSpace(4) ?? withSpace(2) ?? all[0]!
+    usedUprights.push({ ...part, x })
+    return x
+  }
+  const extraWays = plan(extra).map((entry) => {
+    const way = wayOf(entry, giveHeight, false)
+    way.sourceOffset = nudged(way.source, way.sourceOffset)
+    way.targetOffset = nudged(way.target, way.targetOffset)
+    return { way, points: pointsOf(way, uprightsOf(way), giveX) }
+  })
+  const lettersIn = (gap: number): number => Math.min(LABEL_MAX, Math.floor((roomIn(gap) - 10) / LABEL_CHAR))
+  const extraLabels = placeLabels(
+    extraWays.map(({ way, points }) => {
+      // Beside a bar a label has no room, so it stands where the line ends.
+      const isAtEnd = lettersIn(way.out) < lettersIn(way.back) && lettersIn(way.out) < way.link.label.length
+      const [gap, source] = isAtEnd ? [way.back, way.target] : [way.out, way.source]
+      const letters = lettersIn(gap)
+      return {
+        way: { ...way, out: gap, source },
+        text: letters < 3 ? '' : labelText(way.link.label, letters),
+        points: isAtEnd ? [...points].reverse() : points
+      }
+    }),
+    [...wayPoints, ...menuPoints],
+    (gap) => ({ left: gapLeft.get(gap)!, width: roomIn(gap) }),
+    labelAreas
+  )
+
+  const lineOf = ({ link }: Way, points: Spot[], label: LineLabel | null): RoutedLine => ({
+    id: link.id,
+    from: link.from,
+    to: link.to,
+    points,
+    automatic: link.automatic,
+    label
+  })
   const lines: RoutedLine[] = [
     ...menuLines.map(({ bar, page }, index) => ({
       id: `${bar.id}\n${page}`,
@@ -452,14 +547,7 @@ export function routeLinks(input: Input): Routed {
       automatic: false,
       label: null
     })),
-    ...ways.map(({ link }, index) => ({
-      id: link.id,
-      from: link.from,
-      to: link.to,
-      points: wayPoints[index]!,
-      automatic: link.automatic,
-      label: labels[index]!
-    }))
+    ...ways.map((way, index) => lineOf(way, wayPoints[index]!, labels[index]!))
   ]
   const lowest = lanes.has(rowCount) ? laneRoom[rowCount]! : 0
   return {
@@ -474,6 +562,7 @@ export function routeLinks(input: Input): Routed {
       ])
     ),
     lines,
+    extra: extraWays.map(({ way, points }, index) => lineOf(way, points, extraLabels[index]!)),
     columnLeft,
     rowTop,
     rowHeight,
@@ -502,10 +591,11 @@ function segmentsOf(points: Spot[]): Area[] {
 function placeLabels(
   lines: Array<{ way: Way; text: string; points: Spot[] }>,
   others: Spot[][],
-  gapAt: (gap: number) => { left: number; width: number }
+  gapAt: (gap: number) => { left: number; width: number },
+  /** The labels that are there already. The new ones are added. */
+  placed: Area[]
 ): Array<LineLabel | null> {
   const segments = [...lines.map(({ points }) => segmentsOf(points)), ...others.map(segmentsOf)]
-  const placed: Area[] = []
   const labels: Array<LineLabel | null> = lines.map(() => null)
   const isStraight = ({ points }: { points: Spot[] }): boolean => points.length === 2
   const order = lines.map((line, index) => ({ line, index })).sort((a, b) => Number(isStraight(b.line)) - Number(isStraight(a.line)))

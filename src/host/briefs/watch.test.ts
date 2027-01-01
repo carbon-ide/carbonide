@@ -7,6 +7,7 @@ import { HOST_MESSAGE, type HostEvent, type HostRequest, type HostResponse } fro
 import { createAgentRunHost } from '../agent-runs'
 import { loadCompiledProject } from '../compilers'
 import { createHostRuntime, type HostRuntimeOptions } from '../runtime'
+import type { ProjectChangeListener } from '../watch'
 import {
   GREET,
   GREET_DRAFTS,
@@ -140,6 +141,24 @@ describe('watching briefs', () => {
     expect(types).toEqual(['project.changed', 'graph.updated', 'briefs.updated'])
     const changed = project.events.find((event) => event.type === 'project.changed')
     expect(changed?.type === 'project.changed' && changed.payload.paths).toEqual([join(root, 'lib/extra.ts')])
+  })
+
+  it('reads a brief that changes in one batch with a file in an ignored folder', async () => {
+    const root = makeProject()
+    const listeners: ProjectChangeListener[] = []
+    const project = await open(root, {
+      watch: (_root, onChange) => {
+        listeners.push(onChange)
+        return { ready: Promise.resolve(), failed: () => false, close: async () => undefined }
+      }
+    })
+    writeBriefs(root, GREET_PATH, GREET_DRAFTS)
+    const ignored = join(root, 'generated/client.ts')
+    const brief = join(root, briefFile(GREET_PATH))
+    // The watcher leaves the ignored file out of the paths for the map.
+    listeners.at(-1)?.([ignored, brief], [brief])
+    await waitFor(() => project.latest()?.briefs[HI]?.line === 'Says hi')
+    expect(project.count('graph.updated')).toBe(1)
   })
 
   it('keeps the brief of a file that comes back under a new name until the graph has loaded', async () => {

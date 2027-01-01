@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import type { UtilityProcess } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -17,12 +18,17 @@ import { FRAME_SCHEME } from '../shared/visual'
 import { AGENTS_DIR } from '../host/agent-folder'
 import { agentsFolder, createAgents } from './agents'
 import { registerAgentsIpc } from './agents-ipc'
+import { leaveAppImage, takeShellPath } from './app-environment'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
-import { createHostRuntime, forkUtilityHost } from './host'
+import { createHostRuntime, forkUtilityHost, GRAPH_TIMEOUT_MS } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createMapLog } from './map-log'
+import { mapsVersion } from './maps-version'
+import { carbonideMemory, createMemoryLog } from './memory-log'
 import { createNewProjects } from './new-projects'
+import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
 import { askInTurn, createQuit } from './quit'
 import { createRunningPrograms } from './running-programs'
@@ -41,6 +47,13 @@ const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 }
+
+/** The file of the AppImage that this app runs from. Its folder goes away when the app closes. */
+const appImage = app.isPackaged ? leaveAppImage(process.env) : null
+// From the code, Carbonide has the environment of the terminal that it was started in.
+const shellPath = app.isPackaged && singleInstance ? takeShellPath(process.env) : Promise.resolve()
+/** The host and the terminals start with the PATH, so nothing opens before it is known. */
+const ready = app.whenReady().then(() => shellPath)
 
 // Electron takes these only before it is ready.
 for (const [name, value] of networkSwitches(getDevRendererUrl() !== undefined)) {
@@ -88,6 +101,7 @@ const quit = createQuit({
   mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
+    memoryLog.stop()
     return Promise.allSettled([host.stop(), closePrograms(), cancelNewProject(), stopAgentDownloads()])
   },
   quit: () => app.quit()
@@ -113,26 +127,41 @@ function reopenWindow(): void {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
         relaunching = true
-        app.relaunch()
+        app.relaunch(appImage ? { execPath: appImage } : undefined)
       }
     }
   })
 }
 
 app.on('second-instance', () => {
-  void app.whenReady().then(reopenWindow)
+  void ready.then(reopenWindow)
 })
+
+/** The background process that was started last. It has no `pid` once it has ended. */
+let hostProcess: UtilityProcess | null = null
+
+const memoryLog = createMemoryLog(
+  (line) => console.log(line),
+  () => carbonideMemory(app.getAppMetrics(), hostProcess?.pid)
+)
+const mapLog = createMapLog((line) => console.log(line), undefined, memoryLog.mapOpening)
 
 const host = createHostRuntime({
   processTree,
   logsDir: join(app.getPath('userData'), 'logs'),
-  fork: (tag) =>
-    forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
+  memoryLines: memoryLog.lastLines,
+  onOutput: mapLog.follow,
+  fork: (tag) => {
+    hostProcess = forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
+      CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
+      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), hostModulePath),
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })
+    return hostProcess
+  }
 })
 
 /** The terminals of the person. The host and its agents know nothing of them. */
@@ -236,11 +265,11 @@ function createWindow(): void {
     mainWindow?.show()
   })
 
-  const { webContents } = mainWindow
-  mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
-  mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
-
   const window = mainWindow
+  const { webContents } = window
+  window.on('maximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, true))
+  window.on('unmaximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, false))
+
   mainWindow.on('close', (event) => {
     runningPrograms.onClose(event, window)
     if (mainWindow && !event.defaultPrevented) {
@@ -249,8 +278,18 @@ function createWindow(): void {
   })
 
   // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
-  webContents.on('did-navigate', pageGone)
-  webContents.on('render-process-gone', pageGone)
+  let isLoaded = false
+  webContents.on('did-navigate', () => {
+    if (isLoaded) {
+      console.log('[window] The page of the window was loaded again.')
+    }
+    isLoaded = true
+    pageGone()
+  })
+  webContents.on('render-process-gone', (_event, details) => {
+    console.error(pageEndLine(details))
+    pageGone()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
     pageGone()
@@ -287,7 +326,7 @@ function createWindow(): void {
   })
 }
 
-app.whenReady().then(() => {
+void ready.then(() => {
   if (!singleInstance) {
     return
   }
@@ -301,6 +340,7 @@ app.whenReady().then(() => {
   stopAgentDownloads = agents.stop
   registerAgentsIpc({ agents, host, getWindow: () => mainWindow, openExternal: (url) => shell.openExternal(url) })
   host.start()
+  memoryLog.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
   })
@@ -312,8 +352,14 @@ app.whenReady().then(() => {
     tests.filesChanged(event.root, event.paths)
   })
   host.onGraphUpdated((snapshot) => {
+    mapLog.sent(snapshot.root)
+    // The full read that replaces an outdated map is still to come.
+    if (!snapshot.outdated) {
+      memoryLog.mapLoaded()
+    }
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
   })
+  ipcMain.on(IPC_CHANNELS.graphDrawn, (_event, root: unknown) => mapLog.drawn(root))
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })
@@ -349,11 +395,11 @@ app.whenReady().then(() => {
   registerTerminalIpc({
     terminals,
     getWindow: () => mainWindow,
-    getProject: () => host.getProject(),
+    getProject: () => host.getProject(GRAPH_TIMEOUT_MS),
     openExternal: (url) => shell.openExternal(url),
     screenReader: () => usesScreenReader(app)
   })
-  registerTestsIpc({ tests, getWindow: () => mainWindow, getProject: () => host.getProject() })
+  registerTestsIpc({ tests, getWindow: () => mainWindow, getProject: () => host.getProject(GRAPH_TIMEOUT_MS) })
   app.on('accessibility-support-changed', () => {
     broadcastToWindows(IPC_CHANNELS.terminalScreenReaderEvent, usesScreenReader(app))
   })

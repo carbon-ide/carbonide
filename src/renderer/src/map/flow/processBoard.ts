@@ -277,6 +277,7 @@ function place(open: Item, items: Item[], allWays: readonly DrawnWay[], shown: S
       label: isJob ? 'leaves a job' : (label ?? ''),
       automatic: isJob
     })),
+    extra: [],
     rowCount,
     columnCount: Math.max(0, ...columns.values()) + 1,
     size: PART_SIZE,

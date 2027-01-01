@@ -5,7 +5,7 @@ import { containedPath, readContainedFile } from '../host/contained-file'
 import { setJsonText } from '../shared/json-text'
 import {
   BUILT_IN_THEMES,
-  defaultTheme,
+  baseTheme,
   isBuiltInTheme,
   isPlainName,
   MAX_NAME_LENGTH,
@@ -131,7 +131,7 @@ export function createThemeFiles(options: {
       const base = read(name)
       const file = base.ok ? parseThemeFile(base.text, `${name}.json`) : undefined
       // A base that is there but broken is no fault of this theme, so it counts as one that works.
-      return file?.ok ? file.theme : { ...parsed.theme, extends: defaultTheme(parsed.theme.type).id }
+      return file?.ok ? file.theme : { ...parsed.theme, extends: baseTheme(parsed.theme.type).id }
     })
     if (!resolved.ok && resolved.culprit === id) {
       return failure(`${found.fileName}: ${resolved.reason}`)
@@ -192,7 +192,7 @@ export function createThemeFiles(options: {
         name: `${name.slice(0, MAX_NAME_LENGTH - 10)} copy`,
         type,
         // The copy has all the colors, so it must not stop working when the file of the other theme goes away.
-        extends: isBuiltInTheme(id) ? id : defaultTheme(type).id,
+        extends: isBuiltInTheme(id) ? id : baseTheme(type).id,
         colors,
         terminal
       }),
@@ -233,7 +233,7 @@ export function createThemeFiles(options: {
             text = setJsonText(text, ['terminal', name], color.toUpperCase())
           }
         }
-        text = setJsonText(text, ['extends'], defaultTheme(parsed.theme.type).id)
+        text = setJsonText(text, ['extends'], baseTheme(parsed.theme.type).id)
       } catch {
         // `JSON.parse` reads deeper brackets than the code that changes the text.
         return failure(`${id}.json cannot be shared, because the colors of its base cannot be filled in.`)

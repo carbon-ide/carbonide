@@ -1,13 +1,13 @@
 import { BaseEdge, EdgeLabelRenderer, Handle, Position, type Edge, type EdgeProps, type Node, type NodeProps } from '@xyflow/react'
-import { createContext, memo, useContext, type ReactElement } from 'react'
+import { createContext, memo, useContext, type ReactElement, type ReactNode } from 'react'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { Button } from '../../ui'
 import { CodeIcon, TableIcon } from '../../ui/icons/Icon'
 import { briefOf, type ProjectFiles } from '../files'
-import { Code } from '../MapCards'
+import { Code, OWN_CONTROL } from '../MapCards'
 import type { CardCode, CardText } from './cardText'
 import type { PageCard } from './layout'
-import { pageName } from './pages'
+import { pageName, type FlowPage } from './pages'
 import { partLabel, type PartCard } from './processBoard'
 import type { RoutedLine } from './routes'
 
@@ -16,10 +16,30 @@ export const FlowContext = createContext<{
   project: ProjectFiles
   briefs: BriefSnapshot | null
   foundId: string | null
-  /** The card whose path is lit up. */
-  pickedId: string | null
+  lit: Lit | null
+  onOpenPageFile: (page: FlowPage) => void
   onOpenLine: (path: string, line: number) => void
 } | null>(null)
+
+/** What lights up for a card that was clicked once: the ids of cards, bars and lines. */
+export type Lit = {
+  id: string
+  way: ReadonlySet<string>
+  wayLines: ReadonlySet<string>
+  near: ReadonlySet<string>
+  nearLines: ReadonlySet<string>
+}
+type CardPart = 'selected' | 'way' | 'dim' | null
+
+/** How a card or a bar looks while something is lit up. One that is only near looks as always. */
+export function partOf(id: string, lit: Lit | null): CardPart {
+  if (!lit) {
+    return null
+  }
+  return id === lit.id ? 'selected' : lit.way.has(id) ? 'way' : lit.near.has(id) ? null : 'dim'
+}
+
+const classes = (...names: Array<string | false | null>): string => names.filter(Boolean).join(' ')
 
 export type PageFlowNode = Node<{ card: PageCard }, 'page'>
 export type PartFlowNode = Node<{ card: PartCard }, 'part'>
@@ -27,7 +47,9 @@ export type AreaFlowNode = Node<{ label: string }, 'area'>
 export type HeadingFlowNode = Node<{ text: string }, 'heading'>
 export type BarFlowNode = Node<{ name: string }, 'bar'>
 export type FlowNode = PageFlowNode | PartFlowNode | AreaFlowNode | HeadingFlowNode | BarFlowNode
-export type FlowEdge = Edge<{ line: RoutedLine; isFar: boolean }, 'way'>
+/** `way` is a part of the way to the selected page, `near` another line that lights up with a card, and `dim` all the others. */
+export type LinePart = 'way' | 'near' | 'dim' | null
+export type FlowEdge = Edge<{ line: RoutedLine; part: LinePart }, 'way'>
 
 /** The map measures a card when it is drawn, and then only draws lines to the handles that it finds inside. */
 function Handles(): ReactElement {
@@ -43,27 +65,32 @@ type FlowCardProps = {
   id: string
   lines: CardText
   isFound: boolean
-  isPicked: boolean
+  part: CardPart
   title: string
   label: string
   isOld: boolean
   type?: PartCard['part']['type']
   code?: ReactElement | null
+  isPage?: boolean
+  children?: ReactNode
 }
 
 /** The lines are broken by the layout, which made the card as tall as they are. */
-function FlowCard({ id, lines, isFound, isPicked, title, label, isOld, type = 'brief', code = null }: FlowCardProps): ReactElement {
+function FlowCard(props: FlowCardProps): ReactElement {
+  const { id, lines, isFound, part, title, label, isOld, type = 'brief', code = null, isPage = false, children } = props
+  const isSelected = part === 'selected'
   return (
-    <article className={`map-card flow-card flow-card--${type}${isFound ? ' map-card--found' : ''}${isPicked ? ' flow-card--picked' : ''}`}>
+    <article className={classes('map-card', `flow-card flow-card--${type}`, isFound && 'map-card--found', part && `page-card--${part}`)}>
       <button
         type="button"
         className="map-card__head flow-card__head"
         data-card={id}
-        title={isPicked ? `${title}\nClick again to open` : title}
+        title={isSelected ? `${title}\nClick again to open` : title}
         aria-label={label}
-        aria-description={isPicked ? 'Its path is shown. Press Enter again to open.' : undefined}
+        aria-pressed={isPage ? isSelected : undefined}
+        aria-description={isSelected && !isPage ? 'Its path is shown. Press Enter again to open.' : undefined}
         aria-expanded={type === 'code' ? code !== null : undefined}
-        aria-keyshortcuts="ArrowUp ArrowDown ArrowLeft ArrowRight"
+        aria-keyshortcuts={`ArrowUp ArrowDown ArrowLeft ArrowRight${isPage ? ' Space Enter' : ''}`}
       >
         <span className="map-card__name">{lines.name.join('\n')}</span>
         {type === 'code' ? <CodeIcon size={12} className="flow-card__icon" /> : null}
@@ -88,6 +115,7 @@ function FlowCard({ id, lines, isFound, isPicked, title, label, isOld, type = 'b
         {lines.foot.length > 0 ? <p className="flow-card__text">{lines.foot.join('\n')}</p> : null}
       </div>
       {code}
+      {children}
       <Handles />
     </article>
   )
@@ -134,16 +162,31 @@ const PageView = memo(function PageView({ data }: NodeProps<PageFlowNode>): Reac
   const file = state.project.files.get(page.file)
   const { text, mark } = file ? briefOf(file, state.briefs) : { text: null, mark: null }
   const isOld = mark === 'stale'
+  const isSelected = partOf(card.id, state.lit) === 'selected'
   return (
     <FlowCard
       id={card.id}
       lines={card.lines}
       isFound={state.foundId === card.id}
-      isPicked={state.pickedId === card.id}
+      part={partOf(card.id, state.lit)}
       title={[page.address, ...card.notes].join('\n')}
       label={pageName(page, text ?? '', [...(isOld ? ['Brief out of date'] : []), ...card.notes])}
       isOld={isOld}
-    />
+      isPage
+    >
+      {isSelected ? (
+        <button
+          type="button"
+          className="page-card__open"
+          aria-label={`Open file of ${page.address}`}
+          title={page.file}
+          {...{ [OWN_CONTROL]: '' }}
+          onClick={() => state.onOpenPageFile(page)}
+        >
+          Open file
+        </button>
+      ) : null}
+    </FlowCard>
   )
 })
 
@@ -160,7 +203,7 @@ const PartView = memo(function PartView({ data }: NodeProps<PartFlowNode>): Reac
       id={id}
       lines={lines}
       isFound={state.foundId === id}
-      isPicked={state.pickedId === id}
+      part={partOf(id, state.lit)}
       title={`${part.name}\n${part.line === null ? part.file : `${part.file}:${part.line}`}`}
       label={partLabel(part, isOld)}
       isOld={isOld}
@@ -183,9 +226,10 @@ const HeadingView = memo(function HeadingView({ data }: NodeProps<HeadingFlowNod
   return <p className="map-label flow-heading">{data.text}</p>
 })
 
-const BarView = memo(function BarView({ data }: NodeProps<BarFlowNode>): ReactElement {
+const BarView = memo(function BarView({ id, data }: NodeProps<BarFlowNode>): ReactElement {
+  const part = partOf(id, useContext(FlowContext)?.lit ?? null)
   return (
-    <div className="flow-bar" title={data.name}>
+    <div className={classes('flow-bar', part && `flow-bar--${part}`)} title={data.name}>
       <span>{data.name}</span>
       <Handles />
     </div>
@@ -203,10 +247,11 @@ const WayView = memo(function WayView({ data, markerEnd }: EdgeProps<FlowEdge>):
   return (
     <>
       <BaseEdge path={`M${points.map(({ x, y }) => `${x},${y}`).join(' L')}`} {...(markerEnd ? { markerEnd } : {})} />
-      {label ? (
+      {/* The words of a dim line would cover the lines that lit up. */}
+      {label && data.part !== 'dim' ? (
         <EdgeLabelRenderer>
           <span
-            className={`flow-link__label nopan${data.isFar ? ' flow-far' : ''}`}
+            className={classes('flow-link__label', data.part && 'flow-link__label--lit', 'nopan')}
             title={label.full === label.text ? undefined : label.full}
             style={{
               width: label.width,

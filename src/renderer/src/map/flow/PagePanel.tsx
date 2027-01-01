@@ -1,21 +1,97 @@
-import { useMemo, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactElement } from 'react'
 import type { Graph } from '../../../../shared/graph'
-import { countText } from '../files'
-import { flowFacts, NO_LINK, NO_WAY, readPages, type FlowPage, type Place } from './pages'
+import type { BriefSnapshot } from '../../../../shared/ipc'
+import { countText, projectFiles } from '../files'
+import { PageFacts } from './PageFacts'
+import { flowFacts, NO_LINK, NO_WAY, readPages, type FlowPage, type PageMap, type Place } from './pages'
+import { selectPage } from './selection'
 
-/** What the page tab says while no page is selected. */
+/** The page tab: the selected page, or the whole flow while none is selected. */
 export function PagePanel({
   graph,
+  briefs,
+  selected,
+  onSelect,
+  onOpenFile,
+  onOpenLine,
+  onShowFiles
+}: {
+  graph: Graph
+  briefs: BriefSnapshot | null
+  /** The id of a page. */
+  selected: string | null
+  onSelect: (id: string) => void
+  onOpenFile: (path: string) => void
+  onOpenLine: (path: string, line: number) => void
+  onShowFiles: () => void
+}): ReactElement {
+  const panel = useRef<HTMLDivElement>(null)
+  const map = useMemo(() => readPages(graph), [graph])
+  const project = useMemo(() => projectFiles(graph), [graph])
+  const selection = useMemo(() => (selected === null ? null : selectPage(graph, map, selected)), [graph, map, selected])
+
+  // The panel scrolls in the one around it. Another page begins at its top.
+  useEffect(() => {
+    if (panel.current?.parentElement) {
+      panel.current.parentElement.scrollTop = 0
+    }
+  }, [selected])
+
+  /** The button that was used goes away with the old content, and the keyboard must not leave the panel with it. */
+  const keepFocus = (): void => panel.current?.focus({ preventScroll: true })
+  const select = (id: string): void => {
+    keepFocus()
+    onSelect(id)
+  }
+
+  // A change of the project can take away the button with the focus, for example when its link moves to another line.
+  // The button is already gone when the effect runs, so the focus is read before the update.
+  const hadFocus = panel.current?.contains(document.activeElement) ?? false
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) {
+      keepFocus()
+    }
+  })
+  return (
+    <div
+      className="page-panel"
+      ref={panel}
+      tabIndex={-1}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && selection) {
+          keepFocus()
+        }
+      }}
+    >
+      {selection ? (
+        <PageFacts
+          selection={selection}
+          project={project}
+          briefs={briefs}
+          onSelect={select}
+          onOpenFile={onOpenFile}
+          onOpenLine={onOpenLine}
+        />
+      ) : (
+        <WholeFlow graph={graph} map={map} onShowPage={select} onOpenLine={onOpenLine} onShowFiles={onShowFiles} />
+      )}
+    </div>
+  )
+}
+
+function WholeFlow({
+  graph,
+  map,
   onShowPage,
   onOpenLine,
   onShowFiles
 }: {
   graph: Graph
+  map: PageMap
   onShowPage: (id: string) => void
   onOpenLine: (path: string, line: number) => void
   onShowFiles: () => void
 }): ReactElement {
-  const map = useMemo(() => readPages(graph), [graph])
   const { apiRoutes, mostClicks, noPage, pageCount, unreadable, withoutLink, withoutWay } = useMemo(
     () => flowFacts(graph, map),
     [graph, map]
@@ -41,7 +117,7 @@ export function PagePanel({
     </li>
   )
   return (
-    <div className="page-panel">
+    <>
       <section>
         <h3>{countText(pageCount, 'page')}</h3>
         <p>
@@ -63,8 +139,8 @@ export function PagePanel({
       <section>
         <h3>How to read it</h3>
         <p>
-          Further right means more clicks. Each band is a feature. Dashed lines send you on by themselves. Links between
-          features show only when a page is selected, which is not possible yet. Click a page to see the processes that make it work.
+          Further right means more clicks. Each band is a feature. Dashed lines send you on by themselves. Select a page to
+          see how you get there, and its links to other features. Click it again to see the processes that make it work.
         </p>
       </section>
       <section>
@@ -96,6 +172,6 @@ export function PagePanel({
           </>
         ) : null}
       </section>
-    </div>
+    </>
   )
 }

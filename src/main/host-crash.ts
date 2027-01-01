@@ -116,7 +116,7 @@ export function readHostOutput(host: {
  */
 export async function writeCrashFile(
   folder: string,
-  crash: { at: Date; code: number; output: string }
+  crash: { at: Date; code: number; output: string; memory?: string[] }
 ): Promise<string | null> {
   const time = crash.at.toISOString()
   const name = `host-crash-${time.replace(/[:.]/g, '-')}.log`
@@ -124,7 +124,9 @@ export async function writeCrashFile(
   try {
     await mkdir(folder, { recursive: true })
     // The output can name files and projects, so other users may not read it.
-    await writeFile(path, `Time: ${time}\nExit code: ${crash.code}\n\n${crash.output}`, { mode: 0o600 })
+    // The memory comes before the output, which ends with the error.
+    const memory = crash.memory?.length ? `Memory before the crash:\n${crash.memory.join('\n')}\n\n` : ''
+    await writeFile(path, `Time: ${time}\nExit code: ${crash.code}\n\n${memory}${crash.output}`, { mode: 0o600 })
   } catch {
     return null
   }

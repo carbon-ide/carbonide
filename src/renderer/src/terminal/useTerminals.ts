@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
 import type { Theme } from '../../../shared/themes'
-import { isInTerminal, mayTakeKeyboard } from './keys'
+import { matchesShortcut, PALETTE_SHORTCUT } from '../shell/commands'
+import { isInTerminal, keyOwner, mayTakeKeyboard } from './keys'
 import { createScreen, type FindResult, type TerminalScreen } from './screen'
 
 export type TerminalEntry = {
@@ -48,6 +50,8 @@ export type OpenTerminals = {
   focusAsked: number
   /** Goes to the terminal, and starts one if there is none. */
   show: () => void
+  /** Call it when Paste is chosen in a menu, so a new terminal under that menu can take the text. */
+  notePaste: () => void
 }
 
 export function terminalName({ name, program, number }: Pick<TerminalEntry, 'name' | 'program' | 'number'>): string {
@@ -62,7 +66,32 @@ function freeNumber(entries: TerminalEntry[]): number {
   return number
 }
 
-const NOT_STARTED = 'The terminal could not be started.'
+/** Pressed alone, these type nothing. Alt and Cmd are also the start of a switch to another window. */
+const MODIFIERS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
+
+/** What the person can go on typing in. A radio button and a checkbox take no text. */
+const TAKES_TEXT =
+  'input:not([type="radio"]):not([type="checkbox"]), textarea, select, iframe, [contenteditable]:not([contenteditable="false"])'
+
+/** A dialog and a menu only borrow the keyboard: they give it back when they close. */
+const isInOverlay = (focused: Element | null): boolean =>
+  focused?.closest('[aria-modal="true"], [role="menubar"]') != null
+
+/**
+ * Runs once no dialog or menu is open any more. What gets the keyboard back can be hidden by then and cannot take it,
+ * and that sends no event.
+ */
+function afterOverlay(run: () => void): void {
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector('[aria-modal="true"], [role="menu"]')) {
+      observer.disconnect()
+      run()
+    }
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+}
+
+const NOT_STARTED ='The terminal could not be started.'
 
 /** The terminals of the open project. `notice` gets the reason when one could not be closed. */
 export function useTerminals(
@@ -101,9 +130,28 @@ export function useTerminals(
   const current = useRef<TerminalEntry[]>([])
   const [screenReaderFound, setScreenReaderFound] = useState(false)
   const screenReader = screenReaderAsked || screenReaderFound
-  const latest = useRef({ home, theme, screenReader })
-  latest.current = { home, theme, screenReader }
+  const latest = useRef({ home, theme, screenReader, activeId, pasting })
+  latest.current = { home, theme, screenReader, activeId, pasting }
   const isStarting = useRef(false)
+  /** The person went on in another field since they last asked for a new terminal. */
+  const wentElsewhere = useRef(false)
+  /** The person used a dialog or a menu since then, so a command in it can have moved the keyboard. */
+  const usedOverlay = useRef(false)
+  /** The terminals that the person typed in since they last asked for a new one. */
+  const typedIn = useRef(new Set<string>())
+  /** What had the keyboard when the person last asked for a new terminal. */
+  const askedFrom = useRef<Element | null>(null)
+  /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
+  const lastField = useRef<Element | null>(null)
+  /**
+   * The button that the person clicked last since then, or what that click gave the keyboard to, as the tab of a file.
+   * Without a key there, it does not need the keyboard.
+   */
+  const clicked = useRef<Element | null>(null)
+  /** That click is the last thing that the person did, so it is what moves the keyboard next, and not a command. */
+  const clickedLast = useRef(false)
+  /** Paste was chosen in the menu over a new terminal. The text arrives once the menu is gone. */
+  const pasteChosen = useRef(false)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -216,12 +264,137 @@ export function useTerminals(
 
   const start = useCallback(
     (replaces?: TerminalEntry): void => {
+      // Asking again during a start also asks for the keyboard again.
+      wentElsewhere.current = false
+      usedOverlay.current = false
+      typedIn.current.clear()
+      askedFrom.current = document.activeElement
+      lastField.current = document.activeElement
+      clicked.current = null
+      clickedLast.current = false
       if (!api || root === null || isStarting.current) {
         return
       }
       isStarting.current = true
       setStarting(true)
       setProblem(null)
+      // The start can wait for a full read, and the person can be typing somewhere else by then.
+      const onKey = (event: KeyboardEvent): void => {
+        const { key, target, repeat } = event
+        // A key that is still held down can be the one that asked for the terminal.
+        if (repeat || MODIFIERS.has(key)) {
+          return
+        }
+        clickedLast.current = false
+        if (isInTerminal(target)) {
+          const shown = current.current.find((entry) => entry.id === latest.current.activeId)
+          const owner = keyOwner(event, { platform: api.platform, selected: shown?.selected ?? false })
+          // Copy, Find and the keys of the window type nothing. Cmd+V does, although the system menu gets it.
+          if (shown && (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v'))) {
+            typedIn.current.add(shown.id)
+          }
+        } else if (target instanceof Element && isInOverlay(target)) {
+          usedOverlay.current = true
+        } else if (target instanceof Element) {
+          // A dialog that opens next gives the keyboard back here, also to a file or the map, and not to the terminal.
+          lastField.current = target
+          // The key of the palette works from anywhere, so it only counts in a field, where the person goes on typing.
+          const opensPalette =
+            !target.matches(TAKES_TEXT) && matchesShortcut(event, PALETTE_SHORTCUT, api.platform === 'darwin')
+          if (!mayTakeKeyboard(target) && !opensPalette) {
+            wentElsewhere.current = true
+          }
+        }
+      }
+      const onPress = ({ target }: MouseEvent): void => {
+        if (!(target instanceof Element)) {
+          return
+        }
+        const field = target.closest(TAKES_TEXT)
+        if (isInOverlay(target)) {
+          usedOverlay.current = true
+          clickedLast.current = false
+          // After a click on the map nothing has the keyboard, so the menu that opens now gives it back to nothing. A
+          // change from one open menu to the next also comes from nothing, but without a press.
+          if (target.closest('[role="menubar"]') && document.activeElement === document.body) {
+            lastField.current = null
+          }
+          return
+        }
+        // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A press
+        // that leaves the keyboard elsewhere, as on a scroll bar, a button of the window or an option of a select, keeps
+        // the earlier click. Without the keyboard anywhere, as when the press closed a menu, that click is over.
+        // The buttons of the window also work over a dialog and leave the keyboard in it. A button that takes the
+        // keyboard sends a focus event.
+        const focused = document.activeElement
+        const leavesOverlay = isInOverlay(focused) && !target.closest('button')
+        if (focused === document.body || leavesOverlay) {
+          clicked.current = null
+        } else if (focused?.contains(target)) {
+          clicked.current = focused
+        }
+        clickedLast.current = true
+        if (field && !mayTakeKeyboard(field)) {
+          wentElsewhere.current = true
+        }
+      }
+      const onFocus = ({ target, relatedTarget: from }: FocusEvent): void => {
+        if (!(target instanceof Element)) {
+          return
+        }
+        if (isInOverlay(target)) {
+          // Without an element before it, a browser has null here, and jsdom the body.
+          const hadKeyboard = from instanceof Element && from !== document.body && !isInOverlay(from)
+          // A menu gives the keyboard back here, also to a file that was only clicked.
+          if (hadKeyboard && target.closest('[role="menubar"]')) {
+            lastField.current = from
+          }
+          return
+        }
+        // A click can move the keyboard on, as from a changed file to its card. A dialog or a menu that closes gives it back
+        // to the same element, and a command in it can move it to another one.
+        if (target !== clicked.current) {
+          clicked.current = clickedLast.current ? target : null
+        }
+        // The buttons of the search count as using it too.
+        if (isInTerminal(target) || target.closest('.terminal-find') || target.matches(TAKES_TEXT)) {
+          lastField.current = target
+        }
+      }
+      // A click on the map takes the keyboard away. When the window goes to the back, the element stays the active one.
+      const onBlur = ({ target, relatedTarget }: FocusEvent): void => {
+        const isGone = relatedTarget === null && target !== document.activeElement
+        if (isGone && target instanceof Element && !isInOverlay(target)) {
+          clicked.current = null
+        }
+      }
+      // When the person comes back to the window, what had the keyboard gets a focus event again, and not from a click.
+      const onLeave = (): void => {
+        clickedLast.current = false
+      }
+      window.addEventListener('keydown', onKey, true)
+      window.addEventListener('mousedown', onPress, true)
+      window.addEventListener('focusin', onFocus, true)
+      window.addEventListener('focusout', onBlur, true)
+      window.addEventListener('blur', onLeave)
+      /** The person is busy in the terminal on screen: they type in it, search it, or are asked about a paste in it. */
+      const usesOther = (): boolean => {
+        const { activeId: shownId, pasting: asked } = latest.current
+        if (shownId === null || shownId === replaces?.id) {
+          return false
+        }
+        // What is under a dialog or a menu has to stay on screen to get the keyboard back.
+        const focused = isInOverlay(document.activeElement) ? lastField.current : document.activeElement
+        const runs = current.current.some((entry) => entry.id === shownId && entry.ended === null)
+        // The search can also have had the keyboard before, and then only typing in it counts.
+        const searches =
+          focused?.closest('.terminal-find') != null && (wentElsewhere.current || focused !== askedFrom.current)
+        const types = typedIn.current.has(shownId) && isInTerminal(focused)
+        return asked !== null || searches || (types && runs)
+      }
+      /** A button that asked for the terminal or was clicked, and not one that a command moved the keyboard to. */
+      const isIdleButton = (now: Element | null): boolean =>
+        now instanceof HTMLButtonElement && (now === askedFrom.current || now === clicked.current)
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
           if (started.ok) {
@@ -230,7 +403,12 @@ export function useTerminals(
           return
         }
         if (!started.ok) {
-          setProblem(started.error)
+          // The message takes the place of the terminal on screen, so it must not hide one that the person uses.
+          if (usesOther()) {
+            notice(`The new terminal did not start. ${started.error}`)
+          } else {
+            setProblem(started.error)
+          }
           return
         }
         const { id } = started
@@ -261,8 +439,43 @@ export function useTerminals(
         } else {
           change((all) => [...all, { ...fresh, number: freeNumber(all), name: null }])
         }
-        setActiveId(id)
-        askFocus()
+        // The rest of a command or a password must not go to the new shell. Hiding a terminal also takes its keyboard, so
+        // the one that the person uses stays on screen, unless its shell has ended or the new one takes its place.
+        if (!usesOther()) {
+          setActiveId(id)
+          const focused = document.activeElement
+          // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
+          // A command of a menu or the palette can have moved it to a list too.
+          const moved =
+            focused !== askedFrom.current &&
+            (focused?.matches(TAKES_TEXT) || (usedOverlay.current && focused !== clicked.current))
+          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
+          if (takesKeyboard) {
+            askFocus()
+          }
+          if (isInOverlay(focused)) {
+            pasteChosen.current = false
+            afterOverlay(() => {
+              const now = document.activeElement
+              // A chosen command works on what got the keyboard back, or moved the keyboard itself. A button that only
+              // got it back needs neither, unless the person went on with the keys there, as in the file tree.
+              const isFree = mayTakeKeyboard(now) || (!wentElsewhere.current && isIdleButton(now))
+              // With the keyboard, the terminal would also take the selected text away from Copy.
+              const hasSelection = document.getSelection()?.isCollapsed === false
+              // Only a field can take a paste. From anywhere else, as from the conversation, it is for the new terminal.
+              const takes = pasteChosen.current ? isFree || !now?.matches(TAKES_TEXT) : isFree && !hasSelection
+              // Another terminal can have come to the front in the meantime, or this one can be gone.
+              if (latest.current.activeId === id && takes) {
+                // At once, so the keyboard is there before a paste from the menu arrives.
+                flushSync(askFocus)
+              }
+            })
+          }
+          // An open search starts again in the new terminal and takes the keyboard, so it only stays while it has that.
+          if (takesKeyboard || !focused?.closest('.terminal-find')) {
+            setFinding(false)
+          }
+        }
         early.current.filter((event) => event.id === id).forEach(take)
       }
       api.terminal
@@ -273,12 +486,17 @@ export function useTerminals(
         }))
         .then(add)
         .finally(() => {
+          window.removeEventListener('keydown', onKey, true)
+          window.removeEventListener('mousedown', onPress, true)
+          window.removeEventListener('focusin', onFocus, true)
+          window.removeEventListener('focusout', onBlur, true)
+          window.removeEventListener('blur', onLeave)
           isStarting.current = false
           early.current = []
           setStarting(false)
         })
     },
-    [api, askFocus, change, root, take, update]
+    [api, askFocus, change, notice, root, setFinding, take, update]
   )
 
   const end = useCallback(
@@ -348,10 +566,15 @@ export function useTerminals(
       found,
       focusAsked,
       show: () => {
-        askFocus()
         if (current.current.length === 0) {
+          // It asks for the keyboard itself once the terminal is there.
           start()
+        } else {
+          askFocus()
         }
+      },
+      notePaste: () => {
+        pasteChosen.current = true
       }
     }),
     [

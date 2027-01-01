@@ -132,7 +132,11 @@ type FileTabProps = {
   /** A new number moves the focus here. */
   focusToken?: number
   /** A line of the version in the project that comes into view. */
-  target?: { line: number }
+  target?: {
+    line: number
+    /** It comes from a map that was made before the last changes. */
+    isOld?: boolean
+  }
   onVersion: (path: string, runId: string | null) => void
   onOpen: (path: string) => void
   onShowOnMap: (path: string) => void
@@ -253,6 +257,11 @@ function OpenFile({
         ) : null}
       </div>
       {version.note ? <p className="file-tab__note">{version.note}</p> : null}
+      {file && runId === null && target?.isOld ? (
+        <p className="file-tab__note" role="status">
+          The map was not up to date when you opened line {target.line}, so the code from there can have moved or be gone.
+        </p>
+      ) : null}
       {file?.note && file.kind !== 'binary' ? <p className="file-tab__note">{file.note}</p> : null}
       <div className="file-tab__body">
         <div className="file-tab__content">{content}</div>

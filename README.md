@@ -22,6 +22,7 @@
 
 <p align="center">
   <a href="https://carbonide.dev">Website</a> ·
+  <a href="#download">Download</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#features">Features</a> ·
   <a href="#agents">Agents</a> ·
@@ -32,9 +33,32 @@
 > [!NOTE]
 > Carbonide is in early development and opens Next.js projects only.
 
+## Download
+
+Get the file for your computer from the [latest release](https://github.com/carbon-ide/carbonide-app/releases/latest). You do not need Node.js to open Carbonide.
+
+| System | File |
+| --- | --- |
+| macOS on Apple silicon | `Carbonide-<version>-macos-arm64.dmg` |
+| macOS on Intel | `Carbonide-<version>-macos-x64.dmg` |
+| Windows on x64 | `Carbonide-<version>-windows-x64-setup.exe`, installs for your user and needs no administrator |
+| Linux on x64 | `Carbonide-<version>-linux-x64.AppImage`, or `.deb` for Debian and Ubuntu |
+
+The downloads contain no coding agent. Without one, the map, the terminal and the tests work, and the start screen shows each missing agent as **Not added**. Choose **Add** next to it to [add it from inside the app](#agents).
+
+`Carbonide-<version>-SHA256SUMS.txt` has the checksum of each file. Compare it with the output of `shasum -a 256 <file>` on macOS, `Get-FileHash <file>` in PowerShell, or `sha256sum <file>` on Linux.
+
+### Open an unsigned download
+
+The notes of each release say whether its files are signed. The system warns about an unsigned one, because it cannot tell who made it. Check the checksum first, then:
+
+- **macOS.** Open the `.dmg` and drag Carbonide to Applications. Open it once and close the warning. Then open **System Settings > Privacy & Security**, scroll down to the message about Carbonide, choose **Open Anyway**, and confirm.
+- **Windows.** Open the installer. When **Windows protected your PC** shows, choose **More info**, then **Run anyway**. If Smart App Control is on, it can block the installer without this choice.
+- **Linux.** There is no warning. On Debian and Ubuntu, use the package: run `sudo apt install ./Carbonide-*.deb`. On other systems, run `chmod +x Carbonide-*.AppImage`, then open it. Where the system restricts user namespaces, such as on Ubuntu 24.04, the AppImage runs without the sandbox of Chromium.
+
 ## Quick start
 
-You need npm and Node.js `^22.13.0`, `^24.0.0`, or `>=26.0.0`. Odd-numbered releases such as 23 and 25 are not supported.
+To run Carbonide from the code, you need npm and Node.js `^22.13.0`, `^24.0.0`, or `>=26.0.0`. Odd-numbered releases such as 23 and 25 are not supported.
 
 ```bash
 git clone https://github.com/carbon-ide/carbonide-app.git
@@ -91,6 +115,8 @@ Signing in happens with the vendor, in your browser. Carbonide does not read the
 | `npm run build` | Compile everything to `out/` |
 | `npm run check:agents` | Add each agent from its real source to a clean copy of the built app |
 | `npm run preview` | Start the production build |
+| `npm run dist` | Make the downloads for this computer in `release/`, see [Downloads and releases](docs/guide.md#downloads-and-releases) |
+| `npm run dist:check` | Open the packaged app and check that it works |
 
 Carbonide is built with TypeScript, Electron, React, and XYFlow.
 
@@ -107,4 +133,4 @@ See [Project layout](docs/guide.md#project-layout) for how the processes work to
 
 ## License
 
-Carbonide is open source, under the [MIT License](LICENSE). The Spline Sans Mono font keeps its own license, the [SIL Open Font License 1.1](src/renderer/public/licenses/SplineSansMono-OFL.txt).
+Carbonide is open source, under the [MIT License](LICENSE). Each download has the licenses of the software in it in `THIRD-PARTY-NOTICES.txt`, in its resources folder. The Spline Sans Mono font keeps its own license, the [SIL Open Font License 1.1](src/renderer/public/licenses/SplineSansMono-OFL.txt).

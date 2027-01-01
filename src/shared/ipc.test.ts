@@ -16,6 +16,8 @@ describe('isHeartbeatPayload', () => {
   it('accepts a finite timestamp and a non-negative count', () => {
     expect(isHeartbeatPayload({ at: 1, count: 0 })).toBe(true)
     expect(isHeartbeatPayload({ at: Date.now(), count: 4 })).toBe(true)
+    expect(isHeartbeatPayload({ at: 1, count: 0, graph: null })).toBe(true)
+    expect(isHeartbeatPayload({ at: 1, count: 0, graph: { root: '/tmp/app', generation: 2, hostId: 'a' } })).toBe(true)
   })
 
   it('rejects incomplete or invalid heartbeats', () => {
@@ -24,6 +26,7 @@ describe('isHeartbeatPayload', () => {
     expect(isHeartbeatPayload({ at: Number.NaN, count: 1 })).toBe(false)
     expect(isHeartbeatPayload({ at: 1, count: -1 })).toBe(false)
     expect(isHeartbeatPayload({ at: 1, count: 1.5 })).toBe(false)
+    expect(isHeartbeatPayload({ at: 1, count: 1, graph: { root: '/tmp/app' } })).toBe(false)
   })
 })
 
@@ -176,7 +179,7 @@ describe('isAbsoluteProjectPath', () => {
 
 describe('theme and settings', () => {
   it('falls back to defaults for malformed persisted settings', () => {
-    const theme = { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' }
+    const theme = { mode: 'system', light: 'monochrome-light', dark: 'monochrome-dark' }
     for (const older of ['graphite', 'docs', 'neon', undefined]) {
       expect(parseSettings({ theme: older }).theme).toEqual(theme)
     }
@@ -215,7 +218,7 @@ describe('theme and settings', () => {
     })
 
     expect(parsed).toEqual({
-      theme: { mode: 'dark', light: 'docs', dark: 'carbonide-dark' },
+      theme: { mode: 'dark', light: 'docs', dark: 'monochrome-dark' },
       appearance: { font: 'Fira Code', textSize: 12 },
       composer: { liveMarkdown: true, followUp: 'queue', sendKey: 'enter' },
       lastProjectPath: '/tmp/mini-next',

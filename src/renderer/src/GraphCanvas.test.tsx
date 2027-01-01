@@ -16,6 +16,7 @@ import { changesToReview } from './shell/fileTree'
 let dragStop: OnNodeDrag<MapNode> | undefined
 let flowNodes: MapNode[] = []
 let flowEdges: Edge[] = []
+let onFlowRender: (() => void) | undefined
 const { fitView, setCenter } = vi.hoisted(() => ({ fitView: vi.fn(async () => true), setCenter: vi.fn(async () => true) }))
 
 vi.mock('@xyflow/react', async (importOriginal) => {
@@ -27,6 +28,7 @@ vi.mock('@xyflow/react', async (importOriginal) => {
       dragStop = props.onNodeDragStop as unknown as OnNodeDrag<MapNode>
       flowNodes = props.nodes as MapNode[]
       flowEdges = props.edges ?? []
+      onFlowRender?.()
       return <actual.ReactFlow {...props} />
     }
   }
@@ -514,6 +516,20 @@ describe('a large project', () => {
     expect(sides()).toEqual(new Set(['out-left in-right']))
     expect(performance.now() - started).toBeLessThan(3000)
   })
+})
+
+it('never draws new lines with the old cards', () => {
+  render(canvas())
+  const [before, edges] = [position(GREET), flowEdges]
+  const drawn: Array<{ isOldCard: boolean; isOldLines: boolean }> = []
+  onFlowRender = () => drawn.push({ isOldCard: position(GREET) === before, isOldLines: flowEdges === edges })
+  try {
+    drag(GREET, 5000, 0)
+  } finally {
+    onFlowRender = undefined
+  }
+  expect(drawn).toContainEqual({ isOldCard: false, isOldLines: false })
+  expect(drawn).not.toContainEqual({ isOldCard: true, isOldLines: false })
 })
 
 describe('find on the map', () => {

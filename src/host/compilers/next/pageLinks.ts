@@ -9,13 +9,10 @@ import {
   fixedText,
   functionsIn,
   given,
-  jsxText,
   KEEPS_FUNCTIONS,
   MAX_SELF,
   optionsOf,
-  placed,
   truthOf,
-  UNDEFINED,
   UNKNOWN,
   type Env,
   type FunctionValue,
@@ -24,8 +21,19 @@ import {
   type TextPart,
   type Value
 } from '../../graph/values'
+import type { LoadReport } from '../../load-log'
 import { createMatcher, type Destination } from './addresses'
 import { placeOf, readNextConfig, type Place } from './config'
+import {
+  createElements,
+  isHandler,
+  nameOfFunction,
+  NO_LABEL,
+  SHOWN,
+  type Context,
+  type JsxTag,
+  type Label
+} from './elements'
 import { pagesBelow, readFlow, type Check, type MenuLink, type Step } from './flow'
 import { createGuards, eitherWhen, UNCLEAR, unreadPathOf, whenOf, type Guard, type When } from './guards'
 import { readMatcher, requestArguments } from './middleware'
@@ -41,18 +49,7 @@ type Input = {
   resolveFile: (from: string, spec: string) => string | null
   /** The project files that each file imports. */
   imports: ReadonlyMap<string, readonly string[]>
-}
-
-type Label = { text: string; from: LinkCode['labelFrom'] }
-
-/** How the code that is being read comes to run. */
-type Context = {
-  /** Whether a click or another action of the user started it, so not only the page that opens. */
-  isStarted: boolean
-  /** What the user clicked. */
-  label: Label
-  /** The submit action of a form. */
-  action: ts.Node | null
+  report?: LoadReport
 }
 
 /** The part of a layout that code stands in. An overlay is a dialog, a command palette or breadcrumbs, and no menu. */
@@ -66,6 +63,17 @@ type Around = {
   /** Whether a click or another action of the user started it. */
   isStarted: boolean
   region: Region
+  /** The function that has the link in its code. */
+  holder: ts.Node | undefined
+}
+
+/** A link of a page, with the function that has it in its code. */
+export type HeldLink = { to: string; label: string; link: LinkCode; holder: string }
+
+/** Tells functions apart also when their file is read again. */
+export function placeKey(node: ts.Node): string {
+  const source = node.getSourceFile()
+  return `${source.fileName}:${node.getStart(source)}`
 }
 
 type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, around: Around) => void
@@ -73,15 +81,8 @@ type Found = (link: LinkCode & { label: string }, address: TextPart[] | null, ar
 /** A function that Next.js runs. `isData` is set for the ones such as `getServerSideProps`. */
 type Root = { fn: FunctionValue; args: Value[] | null; isData: boolean }
 
-type JsxTag = ts.JsxOpeningLikeElement
-
 type Address = { parts: TextPart[]; at: ts.Node | null }
 
-const NO_LABEL: Label = { text: '', from: 'none' }
-/** Code that runs because a page is shown. */
-const SHOWN: Context = { isStarted: false, label: NO_LABEL, action: null }
-/** The events of what the user clicks. The text of the element says what that is. */
-const CLICKS = /^on(Click|DoubleClick|Press|Select|MouseDown|MouseUp|PointerDown|PointerUp)$/
 const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
 /** They load data for a page of the `pages` folder, and can send visitors to another page instead. */
 const DATA_FUNCTIONS = ['getServerSideProps', 'getStaticProps']
@@ -94,8 +95,6 @@ const SIDEBAR = /side[\s_-]?bar/i
 const AROUND_SIDEBAR = /(Provider|Inset|Layout|Wrapper|Trigger|Toggle|Shell|Page)$/
 /** They lead to pages too, but are not the menu. */
 const OVERLAY = /dialog|modal|palette|bread[\s_-]?crumb|command[\s_-]?(menu|bar|list|item|group)|^command$/i
-/** Elements that stand inside a line of text, so no gap belongs around them. */
-const INLINE = new Set(['a', 'abbr', 'b', 'bdi', 'code', 'em', 'i', 'kbd', 'mark', 'q', 's', 'small', 'span', 'strong', 'sub', 'sup', 'u'])
 /**
  * After so many calls for one page, functions are read without what they get. A function that is handed down through many
  * components would otherwise be read once for every way that leads to it.
@@ -106,8 +105,15 @@ const MAX_CALLS = 1000
  * Reads which page leads to which. Each page, layout and other file that Next.js shows is followed through the components
  * that it shows and the functions that they run, so a link belongs to all of the pages that have it.
  */
-export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGaps; flow: PageFlow } {
-  const { structural, files, sources, imports } = input
+export function readPageLinks(input: Input): {
+  edges: GraphEdge[]
+  gaps: LinkGaps
+  flow: PageFlow
+  /** The links of each page. */
+  held: Map<string, HeldLink[]>
+  basePath: string
+} {
+  const { structural, files, sources, imports, report } = input
   const reader = createReader(sources, input.linker, input.resolveFile)
   const config = readNextConfig(files, reader)
   const match = createMatcher(structural, files, config.basePath)
@@ -117,6 +123,7 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const checks: Check[] = []
   const steps: Step[] = []
   const menuLinks: MenuLink[] = []
+  const held = new Map<string, HeldLink[]>()
   const seen = new Set<string>()
   const isNew = (...parts: unknown[]): boolean => {
     const key = JSON.stringify(parts)
@@ -220,7 +227,10 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
   const canAnswer = filesThatOpen(sources, imports, ANSWERS)
   const canOpenOrAnswer = new Set([...canOpen, ...canAnswer])
   const read = new Set<string>()
-  for (const item of structural) {
+  for (const [index, item] of structural.entries()) {
+    if (index > 0) {
+      report?.('links', index, structural.length)
+    }
     const { id, kind, file } = item
     const isInPages = /^(src\/)?pages\//.test(file)
     const isRouteHandler = kind === 'endpoint' && !isInPages
@@ -239,7 +249,7 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
         isData: DATA_FUNCTIONS.includes(name)
       }))
     })
-    readOrigin(reader, followed, roots, (link, address, { when, isStarted, region }) => {
+    readOrigin(reader, followed, roots, (link, address, { when, isStarted, region, holder }) => {
       const matched = destinationOf(link.kind, address)
       // A layout does not know which page is open, so a link that only changes the query stays without a page there.
       const found: Destination =
@@ -248,6 +258,13 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       const to = addLink({ from: id, ...link }, found, isStarted ? 'always' : when)
       if (to === null) {
         return
+      }
+      if (kind === 'route' && holder) {
+        const { label, ...code } = link
+        const key = placeKey(holder)
+        if (isNew('held', id, to, link, key)) {
+          held.set(id, [...(held.get(id) ?? []), { to, label, link: code, holder: key }])
+        }
       }
       const isSent = link.automatic && !isStarted
       from.forEach((page) => steps.push({ from: page, to, clicks: isSent ? 0 : 1 }))
@@ -258,6 +275,8 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       }
     })
   }
+
+  report?.('links', structural.length, structural.length)
 
   for (const { id, file } of structural.filter(({ kind }) => kind === 'middleware')) {
     if (!isCode(file) || !canAnswer.has(file)) {
@@ -284,10 +303,17 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       addLink({ from: id, label: '', ...sentOn(place) }, { to: 'unreadable' }, 'unclear')
     if (!matcher.isKnown) {
       addUnread(matcher.place)
+      // The step ends here too, or its time would count for the next one.
+      report?.('middleware', addressesByPage.size, addressesByPage.size)
       continue
     }
     const found = new Map<string, Check & { pages: string[] }>()
+    let pagesRead = 0
     for (const [page, addresses] of addressesByPage) {
+      if (pagesRead > 0) {
+        report?.('middleware', pagesRead, addressesByPage.size)
+      }
+      pagesRead += 1
       if (!addresses.every(matcher.covers)) {
         continue
       }
@@ -324,12 +350,19 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       }
     }
     checks.push(...found.values())
+    report?.('middleware', addressesByPage.size, addressesByPage.size)
   }
 
   const opened = new Set(edges.flatMap(({ from, to }) => (from === to ? [] : [to])))
   const linkable = pages.filter(({ label, file }) => isLinkable(label, file))
   gaps.withoutLink = [...new Set(linkable.map(({ id }) => id))].filter((id) => !opened.has(id))
-  return { edges, gaps, flow: readFlow({ structural, edges, checks, steps, menuLinks }) }
+  return {
+    edges,
+    gaps,
+    flow: readFlow({ structural, edges, checks, steps, menuLinks }),
+    held,
+    basePath: config.basePath
+  }
 }
 
 /** Whether a link of a layout is part of its menu. Outside of a sidebar, a button that opens a page is an action. */
@@ -414,6 +447,7 @@ function readOrigin(
 ): void {
   const dataFunctions = new Set<ts.Node>(roots.flatMap(({ fn, isData }) => (isData ? [fn.node] : [])))
   const { guardsOf, guardsAfter, checksPath, endOf, isAnswer, answerIn, targetOfAnswer } = createGuards(reader, dataFunctions)
+  const { contextOf, tagOptions, attributesOf, withChildren, labelOf, isRepeated } = createElements(reader)
   /** The conditions around the code that is being read. */
   let guards: readonly Guard[] = []
   let region: Region = 'other'
@@ -798,7 +832,7 @@ function readOrigin(
     }
     const isClicked = kind === 'link' || kind === 'a' || (kind !== 'redirect' && isStarted)
     const link = { label: label.text, kind, automatic: !isClicked, labelFrom: label.from }
-    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, region }
+    const around: Around = { when: whenOf(guards), unreadPath: () => unreadPathOf(guards), isStarted, region, holder: inside.at(-1) }
     const addresses = addressesOf(target)
     if (!addresses) {
       found({ ...link, file: env.path, line: placeOf(tag).line }, null, around)
@@ -903,182 +937,6 @@ function readOrigin(
     }
   }
 
-  /** How the function in an attribute comes to run. */
-  function contextOf(name: string, tag: JsxTag, element: ts.JsxElement | null, env: Env): Context {
-    const isForm = tagOptions(tag, env).some(
-      (option) => fixedText(option) === 'form' || (option.is === 'package' && option.name === 'next/form#default')
-    )
-    if (isForm && (name === 'action' || name === 'onSubmit')) {
-      return { isStarted: true, label: element ? submitLabel(element, env) : NO_LABEL, action: tag }
-    }
-    if (name === 'formAction') {
-      return { isStarted: true, label: labelOf(tag, env), action: tag }
-    }
-    if (!isHandler(name)) {
-      return SHOWN
-    }
-    return { isStarted: true, label: CLICKS.test(name) ? labelOf(tag, env) : NO_LABEL, action: null }
-  }
-
-  function tagOptions(tag: JsxTag, env: Env): Value[] {
-    const name = tag.tagName
-    if (ts.isJsxNamespacedName(name)) {
-      return [UNKNOWN]
-    }
-    return ts.isIdentifier(name) && /^[a-z]/.test(name.text)
-      ? [{ is: 'text', parts: [name.text] }]
-      : optionsOf(reader.evaluate(name, env))
-  }
-
-  function attributesOf(tag: JsxTag, env: Env): ObjectValue {
-    const props = new Map<string, Value>()
-    let isOpen = false
-    for (const attribute of tag.attributes.properties) {
-      if (ts.isJsxSpreadAttribute(attribute)) {
-        isOpen = reader.spread(props, reader.evaluate(attribute.expression, env)) || isOpen
-        continue
-      }
-      const { initializer } = attribute
-      const name = attribute.name.getText()
-      if (!initializer) {
-        props.set(name, { is: 'plain', value: true })
-      } else if (ts.isStringLiteral(initializer)) {
-        props.set(name, { is: 'text', parts: [jsxText(initializer.text)], at: attribute })
-      } else {
-        const inner = ts.isJsxExpression(initializer) ? initializer.expression : initializer
-        const value = inner ? reader.evaluate(inner, env) : UNDEFINED
-        props.set(name, placed(value, attribute))
-      }
-    }
-    return { is: 'object', props, isOpen }
-  }
-
-  function withChildren(attributes: ObjectValue, element: ts.JsxElement, env: Env): ObjectValue {
-    const children = element.children.filter((child) => !ts.isJsxText(child) || jsxText(child.text) !== '')
-    if (children.length === 0) {
-      return attributes
-    }
-    const [only] = children
-    const single =
-      children.length === 1 && only && ts.isJsxExpression(only) && only.expression
-        ? reader.evaluate(only.expression, env)
-        : null
-    const value: Value =
-      single?.is === 'function' ? single : { is: 'jsx', node: element, env, isInside: true }
-    return { ...attributes, props: new Map([...attributes.props, ['children', value]]) }
-  }
-
-  /** What the user clicks: the text, else the accessible name, else "a row". */
-  function labelOf(tag: JsxTag, env: Env): Label {
-    const text = nameOf(tag, env)
-    if (text !== null) {
-      return { text, from: 'code' }
-    }
-    return isRow(tag, env) ? { text: 'a row', from: 'row' } : NO_LABEL
-  }
-
-  function nameOf(tag: JsxTag, env: Env): string | null {
-    const { props } = attributesOf(tag, env)
-    const element = ts.isJsxOpeningElement(tag) ? tag.parent : null
-    const inside = element ? textOfChildren(element.children, env) : textOf(props.get('children') ?? UNDEFINED)
-    const tagName = tag.tagName.getText()
-    const value = tagName === 'input' ? props.get('value') : undefined
-    const image = (): string | null => {
-      const images = element ? imagesIn(element) : []
-      const [only] = images
-      return images.length === 1 && only ? fixedText(attributesOf(only, env).props.get('alt')) : null
-    }
-    for (const text of [inside, fixedText(value), fixedText(props.get('aria-label')), fixedText(props.get('title')), image()]) {
-      const clean = text?.replace(/\s+/g, ' ').trim()
-      if (clean) {
-        return clean
-      }
-    }
-    return null
-  }
-
-  /** The text that a value shows. Null when a part of it is only known when the app runs. */
-  function textOf(value: Value): string | null {
-    switch (value.is) {
-      case 'text':
-        return fixedText(value)
-      case 'plain':
-        return typeof value.value === 'number' ? String(value.value) : ''
-      case 'list':
-        return joined(value.items.map(textOf))
-      case 'either': {
-        const texts = new Set(value.options.map(textOf))
-        return texts.size === 1 ? ([...texts][0] ?? null) : null
-      }
-      case 'jsx':
-        return textOfNode(value.node, value.env)
-      default:
-        return null
-    }
-  }
-
-  function textOfNode(node: ts.Node, env: Env): string | null {
-    if (ts.isJsxText(node)) {
-      return jsxText(node.text)
-    }
-    if (ts.isJsxExpression(node)) {
-      return node.expression ? textOf(reader.evaluate(node.expression, env)) : ''
-    }
-    if (ts.isJsxFragment(node)) {
-      return textOfChildren(node.children, env)
-    }
-    if (!ts.isJsxElement(node)) {
-      return ''
-    }
-    const name = node.openingElement.tagName.getText()
-    return name === 'svg' ? '' : textOfChildren(node.children, env)
-  }
-
-  function textOfChildren(children: readonly ts.JsxChild[], env: Env): string | null {
-    return joined(
-      children.map((child) => {
-        const text = textOfNode(child, env)
-        const tag = ts.isJsxElement(child) ? child.openingElement.tagName.getText() : null
-        return text && tag !== null && !INLINE.has(tag) ? ` ${text} ` : text
-      })
-    )
-  }
-
-  /** The label of the only button that sends a form. */
-  function submitLabel(form: ts.JsxElement, env: Env): Label {
-    const buttons = tagsIn(form).filter((tag) => {
-      const { props } = attributesOf(tag, env)
-      const name = tag.tagName.getText()
-      const type = props.get('type')
-      const isSubmit = fixedText(type) === 'submit' || (name === 'button' && type === undefined)
-      return isSubmit && !props.has('formAction')
-    })
-    const [only] = buttons
-    const text = buttons.length === 1 && only ? nameOf(only, env) : null
-    return text === null ? NO_LABEL : { text, from: 'code' }
-  }
-
-  function isRepeated(tag: JsxTag, env: Env): boolean {
-    return env.isRepeated && isResult(ts.isJsxOpeningElement(tag) ? tag.parent : tag, env.node)
-  }
-
-  /** Whether the element is a repeated table row or list item, or stands directly in or around one. */
-  function isRow(tag: JsxTag, env: Env): boolean {
-    const isOne = (item: JsxTag): boolean =>
-      /^(li|tr)$/.test(item.tagName.getText()) && isRepeated(item, env)
-    const element = ts.isJsxOpeningElement(tag) ? tag.parent : tag
-    const around = elementAround(element)
-    if (isOne(tag) || (around && isOne(around.openingElement))) {
-      return true
-    }
-    if (!ts.isJsxElement(element) || !isRepeated(tag, env)) {
-      return false
-    }
-    const children = element.children.filter((child) => !ts.isJsxText(child) || jsxText(child.text) !== '')
-    const [only] = children
-    return children.length === 1 && !!only && ts.isJsxElement(only) && /^(li|tr)$/.test(only.openingElement.tagName.getText())
-  }
-
   roots.forEach(({ fn, args }) => enter(fn, args, SHOWN))
   // Reading one can add others. The code does not show when they run.
   guards = [UNCLEAR]
@@ -1104,22 +962,6 @@ function regionOf(name: string, path = ''): Region | null {
     }
   }
   return null
-}
-
-/** The name of a function, or of the constant that it is given to, also through a call such as `memo`. */
-function nameOfFunction(node: ts.Node): string {
-  if ((ts.isFunctionDeclaration(node) || ts.isFunctionExpression(node)) && node.name) {
-    return node.name.text
-  }
-  let { parent } = node
-  while (ts.isCallExpression(parent) || ts.isParenthesizedExpression(parent)) {
-    parent = parent.parent
-  }
-  return ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : ''
-}
-
-function isHandler(name: string): boolean {
-  return /^on[A-Z]/.test(name) || /^(action|\w+Action)$/.test(name)
 }
 
 function hasLink(value: Value): boolean {
@@ -1164,69 +1006,6 @@ function addressOfObject({ props, isOpen }: ObjectValue): Address[] | null {
   }
   const addresses = addressesOf(pathname)
   return addresses && addresses.map(({ parts, at }) => ({ parts: hasQuery ? [...parts, '?'] : parts, at }))
-}
-
-/** Null when a part is not known. */
-function joined(texts: ReadonlyArray<string | null>): string | null {
-  return texts.includes(null) ? null : texts.join('')
-}
-
-/** All tags inside an element, also behind conditions and in lists. */
-function tagsIn(element: ts.JsxElement): JsxTag[] {
-  const found: JsxTag[] = []
-  const visit = (node: ts.Node): void => {
-    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
-      found.push(node)
-    }
-    ts.forEachChild(node, visit)
-  }
-  element.children.forEach(visit)
-  return found
-}
-
-function imagesIn(element: ts.JsxElement): JsxTag[] {
-  return tagsIn(element).filter((tag) => /^(img|Image)$/.test(tag.tagName.getText()))
-}
-
-/** What stands around a node without adding an element: parentheses, conditions and fragments. */
-function wrapperOf(node: ts.Node): ts.Node | null {
-  const { parent } = node
-  const isPlain =
-    ts.isParenthesizedExpression(parent) ||
-    ts.isJsxExpression(parent) ||
-    ts.isJsxFragment(parent) ||
-    (ts.isConditionalExpression(parent) && parent.condition !== node) ||
-    (ts.isBinaryExpression(parent) && parent.right === node) ||
-    (ts.isJsxElement(parent) && /^(React\.)?Fragment$/.test(parent.openingElement.tagName.getText()))
-  return isPlain ? parent : null
-}
-
-function elementAround(node: ts.Node): ts.JsxElement | null {
-  let current = node
-  for (let next = wrapperOf(current); next; next = wrapperOf(current)) {
-    current = next
-  }
-  return ts.isJsxElement(current.parent) ? current.parent : null
-}
-
-/** Whether a function gives back this element itself. */
-function isResult(element: ts.Node, fn: ts.Node): boolean {
-  let current = element
-  for (let next = wrapperOf(current); next; next = wrapperOf(current)) {
-    current = next
-  }
-  const { parent } = current
-  if (ts.isArrowFunction(parent)) {
-    return parent === fn
-  }
-  if (!ts.isReturnStatement(parent)) {
-    return false
-  }
-  let around: ts.Node = parent
-  while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
-    around = around.parent
-  }
-  return around === fn
 }
 
 /** Whether a name stands in what a `return` gives back, but not only for one of its properties. */
