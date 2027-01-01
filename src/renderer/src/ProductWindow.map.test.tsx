@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type CarbonideApi } from '../../shared/ipc'
+import { DEFAULT_SETTINGS, type AgentRunList, type AgentRunSnapshot, type CarbonideApi, type GraphSnapshot } from '../../shared/ipc'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import type { Graph } from '../../shared/graph'
 import { flowGraph, opens } from './map/flow/flow.fixtures'
@@ -47,9 +47,10 @@ beforeEach(() => {
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
 })
 
-const graphListeners = new Set<() => void>()
+const graphListeners = new Set<(snapshot: GraphSnapshot) => void>()
 let graph: Graph
 let generation = 1
+const snapshot = (): GraphSnapshot => ({ root: ROOT, generation, hostId: 'host-a', graph, unreadable: [] })
 
 function stub(runs: AgentRunSnapshot[]): CarbonideApi {
   const layout = { version: 4, canvases: {}, notices: [], writable: true }
@@ -69,8 +70,8 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     },
     start: stubStartApi(),
     graph: {
-      get: async () => ({ root: ROOT, generation, hostId: 'host-a', graph, unreadable: [] }),
-      onUpdated: (listener: () => void) => {
+      get: async () => snapshot(),
+      onUpdated: (listener: (snapshot: GraphSnapshot) => void) => {
         graphListeners.add(listener)
         return () => graphListeners.delete(listener)
       },
@@ -289,7 +290,7 @@ describe('the views of the map', () => {
     await openFlow()
     graph = flowGraph(['/', '/about', '/new'], { links: [opens('/', '/new', 'New')], paths: [['/'], ['/', '/new']] })
     generation += 1
-    await act(async () => graphListeners.forEach((listener) => listener()))
+    await act(async () => graphListeners.forEach((listener) => listener(snapshot())))
     await waitFor(() => expect(card('route:/new')).toBeInTheDocument())
     expect(view('Flow')).toBeChecked()
   })
@@ -297,7 +298,7 @@ describe('the views of the map', () => {
   const change = async (next: Graph): Promise<void> => {
     graph = next
     generation += 1
-    await act(async () => graphListeners.forEach((listener) => listener()))
+    await act(async () => graphListeners.forEach((listener) => listener(snapshot())))
   }
   const isSelected = (id: string): boolean => card(id).getAttribute('aria-pressed') === 'true'
   const pageTab = () => within(screen.getByRole('tabpanel', { name: 'Page' }))
