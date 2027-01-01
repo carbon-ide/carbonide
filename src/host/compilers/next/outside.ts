@@ -1425,7 +1425,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, isOnlyKept, isMade }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isMade }
 }
 
 /** What a function can give back. */

@@ -1548,6 +1548,26 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['gives to buttons', 'return <p>{menuOf(ids).map((item) => <button onClick={item.onSelect}>{item.label}</button>)}</p>', ['shows Rides']],
+    ['only makes after a click', 'return <button onClick={() => setItems(menuOf(ids))}>{items.length}</button>', ['shows Rides']],
+    ['gets from a hook', 'const menu = useMenu(ids); return <p>{menu.items.length}</p>', ['shows Rides']],
+    ['runs after a click', 'return <button onClick={() => { for (const item of menuOf(ids)) item.onSelect() }}>Go</button>', ['shows Rides', 'does menuOf']]
+  ])('has a part for handlers in an object that push gets only when something runs them: what a component %s', (_, code, parts) => {
+    const files = {
+      'lib/menus.ts': [
+        "import { removeRide } from './rides'",
+        "export function menuOf(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return items }",
+        "export function useMenu(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return { items } }"
+      ]
+    }
+    const [inComponent, top] = component('Rides', [
+      "import { menuOf, useMenu } from '@/lib/menus'",
+      `export function Rides({ ids }) { const [items, setItems] = useState([]); ${code} }`
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(parts)
+  })
+
+  it.each([
     ['in a for loop', 'for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['in forEach', 'ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['as a list', 'requests.push(...ids.map((id) => removeRide(id))); await Promise.all(requests)', ['shows Rides', 'does removeRide']],

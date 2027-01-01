@@ -589,7 +589,13 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
         const isObject = optionsOf(value).some(({ is }) => is === 'object')
         const wait = isObject ? 'waited' : ofCall
+        // Only an event runs `onSelect` of a menu that `push` collects.
+        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env)
+        const handlers = new Set(isCollected ? waitedIn(value, isHandler, false).map(({ node }) => node) : [])
         for (const fn of runBy(inner, env, run.when === 'event')) {
+          if (handlers.has(fn.node)) {
+            continue
+          }
           if (isKept && !(isObject && waited.has(fn.node))) {
             // Nothing runs `tasks.push(removeFirst)` when nothing runs the list, but a hook that gets it runs `{ queryFn: load }`.
             continue
@@ -934,8 +940,11 @@ function waitOfProp(name: string): Waiting {
   return isWaitedProp(name) ? 'waited' : 'no'
 }
 
-/** The functions in an argument whose result counts. `cell` in the options of a table only shows something. */
-function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
+/**
+ * The functions in an argument whose result counts. `cell` in the options of a table only shows something. `isMeant` tells
+ * which names of an object count.
+ */
+function waitedIn(value: Value, isMeant = isWaitedProp, isWaited = true, depth = 0): FunctionValue[] {
   if (depth > MAX_SELF) {
     return []
   }
@@ -945,11 +954,11 @@ function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
     case 'unknown':
       return isWaited ? [...value.holds] : []
     case 'object':
-      return [...value.props].flatMap(([name, item]) => waitedIn(item, isWaitedProp(name), depth + 1))
+      return [...value.props].flatMap(([name, item]) => waitedIn(item, isMeant, isMeant(name), depth + 1))
     case 'list':
-      return value.items.flatMap((item) => waitedIn(item, false, depth + 1))
+      return value.items.flatMap((item) => waitedIn(item, isMeant, false, depth + 1))
     case 'either':
-      return value.options.flatMap((item) => waitedIn(item, isWaited, depth + 1))
+      return value.options.flatMap((item) => waitedIn(item, isMeant, isWaited, depth + 1))
     default:
       return []
   }
