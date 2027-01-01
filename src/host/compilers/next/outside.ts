@@ -369,8 +369,13 @@ export function createOutside(
     return isListCall(callee) || (ts.isPropertyAccessExpression(callee) && isMade(callee.expression, env, steps + 1))
   }
 
-  /** `setRides` of `const [rides, setRides] = useState([])` */
+  /** `setRides` of `const [rides, setRides] = useState([])`, also when it comes from a prop or a context. */
   function isStateSetter(callee: ts.Expression, env: Env): boolean {
+    // Where the state is made is not known then, so the name has to tell. A function of the project tells it itself.
+    const isNamed = /^set[A-Z]/.test(namesOf(callee).at(-1) ?? '') && functionsIn(reader.evaluate(callee, env)).length === 0
+    if (isNamed && isHandedIn(callee, env)) {
+      return true
+    }
     const source = ts.isIdentifier(callee) ? reader.sourceOf(callee, env) : null
     if (source?.is !== 'constant' || source.path.join() !== '1') {
       return false
@@ -380,6 +385,25 @@ export function createOutside(
       ts.isCallExpression(hook) &&
       optionsOf(reader.evaluate(hook.expression, source.env)).some((option) => option.is === 'package' && option.name === 'react#useState')
     )
+  }
+
+  /** Whether a value is a parameter or a part of one, or a part of what a hook gives, as in `const { setRides } = useContext(…)`. */
+  function isHandedIn(expression: ts.Expression, env: Env, steps = 0): boolean {
+    const node = unwrap(expression)
+    if (steps > MAX_STEPS) {
+      return false
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      return isHandedIn(node.expression, env, steps + 1)
+    }
+    if (ts.isCallExpression(node)) {
+      return /^use([A-Z]|$)/.test(namesOf(node.expression).at(-1) ?? '')
+    }
+    if (!ts.isIdentifier(node)) {
+      return false
+    }
+    const source = reader.sourceOf(node, env)
+    return source.is === 'parameter' || (source.is === 'constant' && isHandedIn(source.node, source.env, steps + 1))
   }
 
   /**

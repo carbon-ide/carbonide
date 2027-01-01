@@ -357,6 +357,21 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a prop', '{ setRides }', ''],
+    ['a context', '{}', 'const { setRides } = useContext(RidesContext);']
+  ])('has no state update when the setter comes from %s', (_, props, code) => {
+    const [files, top] = component('SortButton', [
+      "import { useContext } from 'react'",
+      "import { RidesContext } from 'rides-context'",
+      "import { sortRides } from '@/lib/sort'",
+      `export const SortButton = (${props}) => { ${code} return <button onClick={() => setRides((rides) => sortRides(rides))}>Sort</button> }`
+    ])
+    const sort = { 'lib/sort.ts': ["import { orderBy } from 'lodash'", "export const sortRides = (rides) => orderBy(rides, 'date')"] }
+    const body = ['const [rides, setRides] = useState([])', 'return <SortButton setRides={setRides} />']
+    expect(read(body, { ...files, ...sort }, top).parts).toEqual(['shows SortButton'])
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")
