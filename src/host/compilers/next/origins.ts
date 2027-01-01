@@ -255,7 +255,8 @@ function resultsIn(body: ts.ConciseBody): ts.Expression[] {
   const visit = (node: ts.Node): void => {
     if (ts.isReturnStatement(node) && node.expression) {
       found.push(node.expression)
-    } else if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) {
+    } else if (!ts.isExpression(node) && !ts.isFunctionLike(node) && !ts.isClassLike(node)) {
+      // No `return` stands in an expression, and a long sum is nested too deep to go into it.
       ts.forEachChild(node, visit)
     }
   }

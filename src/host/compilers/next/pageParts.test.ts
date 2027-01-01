@@ -257,6 +257,12 @@ describe('the way of a value', () => {
     expect(gives(body)).toEqual(['getBikes gives Bike'])
   })
 
+  it('goes through a function with a very long sum', () => {
+    const total = { 'lib/total.ts': ['export function getTotal(bike) {', `  const sum = ${Array<string>(20000).fill('1').join(' + ')}`, '  return bike', '}'] }
+    const body = ['const bike = await getBike(1)', 'return <Bike total={getTotal(bike)} />']
+    expect(read(body, { ...files, ...total }, [...top, "import { getTotal } from '@/lib/total'"]).connections).toEqual(['getBike gives Bike'])
+  })
+
   it('goes through the props of a component to the next one', () => {
     const [outer, outerTop] = component('Outer', ["import { Inner } from './Inner'", 'export const Outer = ({ bike }) => <Inner name={bike.name} />'])
     const [inner] = component('Inner', ['export const Inner = ({ name }) => <button onClick={() => restart(name)}>Restart</button>'])
