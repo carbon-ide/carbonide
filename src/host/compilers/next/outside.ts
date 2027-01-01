@@ -659,7 +659,7 @@ export function createOutside(
       return false
     }
     const wait = waitOfHanded(call, callee, env)
-    return wait === 'returned entry' || (wait === 'no' && !isHandedOn(listFilledBy(call, env), env))
+    return wait === 'returned entry' || (wait === 'no' && !isHandedOn(call, env))
   }
 
   /**
@@ -683,12 +683,27 @@ export function createOutside(
   }
 
   /**
-   * Whether other code can run the functions in a list: it is no plain list, such as a queue of the project, or it stands in an
-   * object, in an array that is given back or in the arguments of a call or of `new`, as in `toast.promise(pAll(tasks))`,
-   * `new Listr(tasks)` and `return { tasks }`.
+   * Whether other code can run the functions in the list that `push` and its like fill: it is no plain list, such as a queue of
+   * the project, or it stands in an object, in an array that is given back or in the arguments of a call or of `new`, as in
+   * `toast.promise(pAll(tasks))`, `new Listr(tasks)` and `return { tasks }`.
    */
-  function isHandedOn(list: ts.VariableDeclaration | null, env: Env): boolean {
-    return !isPlainList(list, env) || usesWithCallbacks(list).some((use) => handedBy(use, env) !== null)
+  function isHandedOn(push: ts.CallExpression, env: Env): boolean {
+    return waysOf(push, env).some((handed) => handed !== null)
+  }
+
+  /** How other code gets the list that `push` and its like fill, for each use of it. */
+  function waysOf(push: ts.CallExpression, env: Env): Handed[] {
+    const list = listFilledBy(push, env)
+    if (!isPlainList(list, env)) {
+      return ['taken']
+    }
+    const names = valuesPushed(push, env).flatMap((value) => keysIn(value))
+    const methods = getsTask(push, env) ? [] : names.length > 0 ? names : null
+    return usesWithCallbacks(list).map((use) => handedBy(use, env, { known: new Map(), methods }))
+  }
+
+  function valuesPushed(push: ts.CallExpression, env: Env): Value[] {
+    return push.arguments.map((argument) => reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env))
   }
 
   /** Whether a variable starts as a list, a map or a set, and not as a queue that runs what it gets. */
@@ -731,8 +746,7 @@ export function createOutside(
 
   /** The same for the list that `push` and its like fill, but only when a call or `new` gets it here, and not the caller. */
   function isTaken(push: ts.CallExpression, env: Env): boolean {
-    const list = listFilledBy(push, env)
-    return !isPlainList(list, env) || usesWithCallbacks(list).some((use) => handedBy(use, env) === 'taken')
+    return waysOf(push, env).includes('taken')
   }
 
   /**
@@ -740,7 +754,7 @@ export function createOutside(
    * It can also have another name first, as in `const options = { items }`. `held` are the names of the properties in which the
    * value has the list, or null when they are not known. `seen` has what was found for each name, so two that use each other end.
    */
-  function handedBy(use: ts.Node, env: Env, seen: Seen = new Map(), held: Held = []): Handed {
+  function handedBy(use: ts.Node, env: Env, seen: Seen, held: Held = []): Handed {
     const { outer, isInArray, isInObject, names } = heldBy(use, held)
     if (isForState(outer, env)) {
       return null
@@ -806,14 +820,13 @@ export function createOutside(
 
   /** `handedBy` for all uses of a name. */
   function handedAs(name: ts.Node, uses: readonly ts.Node[], env: Env, seen: Seen, held: Held, of: HandedOf = handedBy): Handed {
-    const known = seen.get(name)
+    const known = seen.known.get(name)
     if (known !== undefined) {
       return known
     }
-    seen.set(name, null)
-    const all = uses.map((use) => of(use, env, seen, held))
-    const found = all.includes('taken') ? 'taken' : all.includes('returned') ? 'returned' : null
-    seen.set(name, found)
+    seen.known.set(name, null)
+    const found = firstOf(uses.map((use) => of(use, env, seen, held)))
+    seen.known.set(name, found)
     return found
   }
 
@@ -826,24 +839,43 @@ export function createOutside(
       return 'taken'
     }
     const env = reader.callOf(fn, null)
-    const named = (name: ts.Node, text: string, inner: Held): Handed =>
-      handedAs(name, usesIn(body, text), env, seen, inner, (use, _, known, names) => handedByUse(use, fn, env, known, names))
-    if (!parameter || ts.isIdentifier(parameter.name)) {
-      return parameter ? named(parameter, parameter.name.getText(), held) : null
+    return parameter ? handedByName(parameter, [body], fn, env, seen, held) : null
+  }
+
+  /**
+   * The same for the names that a parameter or a variable in such a function gives to the list, as in `({ items }) => …` and
+   * `const { items } = options`. `code` is where they are used.
+   */
+  function handedByName(
+    named: ts.ParameterDeclaration | ts.VariableDeclaration,
+    code: readonly ts.Node[],
+    fn: FunctionValue,
+    env: Env,
+    seen: Seen,
+    held: Held
+  ): Handed {
+    const of: HandedOf = (use, _, known, names) => handedByUse(use, fn, env, known, names)
+    const follow = (node: ts.Node, name: ts.Identifier, inner: Held): Handed => {
+      const uses = code.flatMap((part) => usesIn(part, name.text)).filter((use) => use !== name)
+      return handedAs(node, uses, env, seen, inner, of)
     }
-    if (ts.isArrayBindingPattern(parameter.name)) {
+    if (ts.isIdentifier(named.name)) {
+      return follow(named, named.name, held)
+    }
+    if (ts.isArrayBindingPattern(named.name)) {
       return 'taken'
     }
-    const all = parameter.name.elements.map((element): Handed => {
-      const property = (element.propertyName ?? element.name).getText()
-      const isHeld = held === null || element.dotDotDotToken !== undefined || held.includes(property)
-      if (!isHeld) {
-        return null
-      }
-      const inner = element.dotDotDotToken ? held : (held?.filter((name) => name !== property) ?? null)
-      return ts.isIdentifier(element.name) ? named(element, element.name.text, inner) : 'taken'
-    })
-    return all.includes('taken') ? 'taken' : all.includes('returned') ? 'returned' : null
+    return firstOf(
+      named.name.elements.map((element): Handed => {
+        const property = (element.propertyName ?? element.name).getText()
+        const isHeld = held === null || element.dotDotDotToken !== undefined || held.includes(property)
+        if (!isHeld) {
+          return null
+        }
+        const inner = element.dotDotDotToken ? held : (held?.filter((name) => name !== property) ?? null)
+        return ts.isIdentifier(element.name) ? follow(element, element.name, inner) : 'taken'
+      })
+    )
   }
 
   /**
@@ -876,16 +908,25 @@ export function createOutside(
       const of: HandedOf = (next, _, known, inner) => handedByUse(next, fn, env, known, inner)
       return filled && functionAround(filled) === fn.node ? handedAs(filled, usesWithCallbacks(filled), env, seen, names, of) : 'taken'
     }
-    return givesEntries(outer, env, seen) ? 'taken' : handedBy(use, env, seen, held)
+    const scope = parent.parent?.parent?.parent
+    if (ts.isVariableDeclaration(parent) && ts.isBlock(scope)) {
+      // `const shown = items.filter(isVisible)` with `return shown`
+      return handedByName(parent, scope.statements, fn, env, seen, names)
+    }
+    const mapped = mappedFrom(outer, seen.methods)
+    // `items.map((item) => ({ ...item, icon }))` has the same functions.
+    const made = mapped ? handedByUse(mapped, fn, env, seen, []) : null
+    return made ?? (givesEntries(outer, env, seen) ? 'taken' : handedBy(use, env, seen, held))
   }
 
   /** Whether a loop or a callback hands single entries of a list to other code, as in `items.forEach((item) => menu.add(item))`. */
   function givesEntries(list: ts.Node, env: Env, seen: Seen): boolean {
     const { parent } = list
-    const isGiven = (code: ts.Node, names: readonly string[]): boolean =>
-      names.some((name) =>
+    const isGiven = (code: ts.Node, entries: readonly ts.BindingName[]): boolean =>
+      entries.flatMap((entry) => namesWith(entry, seen.methods)).some((name) =>
         usesIn(code, name).some((use) => {
-          const { outer } = aroundList(use)
+          // Also `menu.add(item.title, item.onClick)`, but `track(item.title)` hands no function on.
+          const { outer } = heldBy(use, seen.methods)
           const call = outer.parent
           const isArgument = (ts.isCallExpression(call) || ts.isNewExpression(call)) && call.expression !== outer
           return isArgument && rootKind(unwrap(call.expression), env) !== 'global' && !isForState(outer, env)
@@ -893,7 +934,7 @@ export function createOutside(
       )
     if (ts.isForOfStatement(parent) && parent.expression === list) {
       const { initializer } = parent
-      return !ts.isVariableDeclarationList(initializer) || isGiven(parent.statement, initializer.declarations.flatMap(({ name }) => namesIn(name)))
+      return !ts.isVariableDeclarationList(initializer) || isGiven(parent.statement, initializer.declarations.map(({ name }) => name))
     }
     const call = parent.parent
     if (!ts.isPropertyAccessExpression(parent) || !ts.isCallExpression(call) || call.expression !== parent) {
@@ -906,9 +947,7 @@ export function createOutside(
     if (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback)) {
       return true
     }
-    // `showPackage(items.map((item) => ({ ...item, icon })))`
-    const isMade = /^(map|flatMap)$/.test(parent.name.text) && handedBy(call, env, seen) === 'taken'
-    return isMade || isGiven(callback.body, callback.parameters.flatMap(({ name }) => namesIn(name)))
+    return isGiven(callback.body, callback.parameters.map(({ name }) => name))
   }
 
   /**
@@ -1051,16 +1090,14 @@ export function createOutside(
           .map((push) => ({ push, isEntry }))
       })
     })
-    const valuesOf = (push: ts.CallExpression): Value[] =>
-      push.arguments.map((argument) => reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env))
-    const holding = pushes.filter(({ push }) => valuesOf(push).some((value) => holdsTasks(value)))
+    const holding = pushes.filter(({ push }) => valuesPushed(push, env).some((value) => holdsTasks(value)))
     const found =
       holding.length === 0
         ? null
         : {
             isTask: holding.some(({ push }) => getsTask(push, env)),
             isEntry: holding.every(({ isEntry }) => isEntry),
-            names: holding.flatMap(({ push }) => valuesOf(push)).flatMap((value) => keysIn(value))
+            names: holding.flatMap(({ push }) => valuesPushed(push, env)).flatMap((value) => keysIn(value))
           }
     tasksGiven.set(fn.node, found)
     return found
@@ -2288,8 +2325,8 @@ function entryOf(list: ts.Node): ts.Expression | null {
 
 /** How other code gets a list. Null when none does that can run its functions. */
 type Handed = 'taken' | 'returned' | null
-/** What was found for each name that a list has. */
-type Seen = Map<ts.Node, Handed>
+/** What was found for each name that a list has, and in which properties its entries have functions. */
+type Seen = { known: Map<ts.Node, Handed>; methods: Held }
 /** The names of the properties in which an object has a list. Null when they are not known, and empty for the list itself. */
 type Held = readonly string[] | null
 type HandedOf = (use: ts.Node, env: Env, seen: Seen, held: Held) => Handed
@@ -2313,6 +2350,40 @@ function heldBy(use: ts.Node, held: Held): { outer: ts.Node; names: Held; isInOb
   }
   const around = aroundList(value)
   return { ...around, isInObject: around.names.length > 0, names: names === null ? null : [...names, ...around.names] }
+}
+
+/** What counts of several uses: that other code takes the list, before that it is given back. */
+function firstOf(all: readonly Handed[]): Handed {
+  return all.includes('taken') ? 'taken' : all.includes('returned') ? 'returned' : null
+}
+
+/** The names in an entry of a list that can have its functions, as `onClick` in `({ title, onClick }) => …`. */
+function namesWith(entry: ts.BindingName, methods: Held): string[] {
+  if (!ts.isObjectBindingPattern(entry) || methods === null) {
+    return namesIn(entry)
+  }
+  return entry.elements
+    .filter(({ dotDotDotToken, propertyName, name }) => dotDotDotToken || methods.includes((propertyName ?? name).getText()))
+    .flatMap(({ name }) => namesIn(name))
+}
+
+/** The call of `map` on a list whose result still has the functions, which `items.map((item) => item.title)` has not. */
+function mappedFrom({ parent }: ts.Node, methods: Held): ts.CallExpression | null {
+  const call = parent.parent
+  if (!ts.isPropertyAccessExpression(parent) || !/^(map|flatMap)$/.test(parent.name.text) || !ts.isCallExpression(call) || !isCalled(parent)) {
+    return null
+  }
+  const callback = call.arguments[0] ? unwrap(call.arguments[0]) : null
+  if (!callback || !(ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))) {
+    return call
+  }
+  const [entry] = callback.parameters
+  const uses = entry ? namesWith(entry.name, methods).flatMap((name) => usesIn(callback.body, name)) : []
+  const hasFunctions = uses.some(({ parent: access }) => {
+    const isOther = ts.isPropertyAccessExpression(access) && methods !== null && !methods.includes(access.name.text)
+    return !isOther && !isCalled(access)
+  })
+  return hasFunctions ? call : null
 }
 
 function isCalled(callee: ts.Node): boolean {
@@ -2360,6 +2431,9 @@ function aroundList(list: ts.Node): { outer: ts.Node; names: readonly string[]; 
       outer = passedOn(same)
     } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
       names.push(parent.name.getText())
+      outer = passedOn(parent.parent)
+    } else if (ts.isSpreadAssignment(parent)) {
+      // `{ ...item, icon }` has the same properties.
       outer = passedOn(parent.parent)
     } else if (ts.isArrayLiteralExpression(parent)) {
       isInArray = true
