@@ -119,7 +119,7 @@ describe('an unchanged project', () => {
     expect(graphs[0]!.graph).toStrictEqual(full.graph)
     expect(graphs[0]!.graph).toStrictEqual(first.graph)
     expect(graphs[0]!.unreadable).toEqual(full.unreadable)
-    expect(host.getSourceHashes()).toEqual(full.hashes?.())
+    expect(await host.getSourceHashes()).toEqual(full.hashes?.())
   })
 
   it('brings its briefs as after a full read', async () => {

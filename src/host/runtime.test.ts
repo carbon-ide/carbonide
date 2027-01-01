@@ -844,7 +844,7 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     await waitFor(() => recorder.snapshots.length > 0)
 
-    const hashes = host.getSourceHashes()
+    const hashes = await host.getSourceHashes()
     expect(hashes?.files['app/page.tsx']).toEqual(expect.any(String))
     expect(JSON.stringify(recorder.snapshots[0]).includes(hashes?.files['app/page.tsx'] ?? 'missing')).toBe(
       false
@@ -854,7 +854,7 @@ describe('host graph loads', () => {
     )
 
     await host.handleRequest({ id: 'close', type: 'project.close' })
-    expect(host.getSourceHashes()).toBeNull()
+    expect(await host.getSourceHashes()).toBeNull()
   })
 
   it('publishes the graph before hashing, then hashes once without a request', async () => {
@@ -891,9 +891,9 @@ describe('host graph loads', () => {
     expect(recorder.snapshots).toHaveLength(1)
     expect(graphsAtFirstHash).toBe(1)
 
-    const hashes = host.getSourceHashes()
+    const hashes = await host.getSourceHashes()
     expect(hashes?.files['app/page.tsx']).toEqual(expect.any(String))
-    expect(host.getSourceHashes()).toBe(hashes)
+    expect(await host.getSourceHashes()).toBe(hashes)
     expect(runs).toBe(1)
   })
 
@@ -917,7 +917,7 @@ describe('host graph loads', () => {
 
     const labels = recorder.snapshots[0]?.graph.nodes.map((node) => node.label)
     expect(labels).toContain('describeTheAppPart0')
-    expect(Object.keys(host.getSourceHashes()?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
+    expect(Object.keys((await host.getSourceHashes())?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
   }, 20000)
 
   it('releases the source text after a failed reload and keeps the hashes of the kept graph', async () => {
@@ -945,7 +945,7 @@ describe('host graph loads', () => {
     await waitFor(() => heapUsed() - before < RELEASED_GROWTH, 10000)
 
     expect(recorder.snapshots).toHaveLength(1)
-    expect(Object.keys(host.getSourceHashes()?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
+    expect(Object.keys((await host.getSourceHashes())?.files ?? {})).toHaveLength(LARGE_APP_PARTS * 2 + 1)
   }, 20000)
 
   it('answers requests between the files it hashes', async () => {
@@ -995,7 +995,7 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'close', type: 'project.close' })
     const atClose = hashed[0]
     expect(atClose).toBeLessThan(PART_WAY_FILES)
-    expect(host.getSourceHashes()).toBeNull()
+    expect(await host.getSourceHashes()).toBeNull()
     await new Promise((resolve) => setTimeout(resolve, 100))
     expect(hashed).toEqual([atClose])
   })
@@ -1012,7 +1012,7 @@ describe('host graph loads', () => {
     await waitFor(() => hashed[1] === PART_WAY_FILES)
 
     expect(hashed).toEqual([oldFiles, PART_WAY_FILES])
-    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
+    expect((await host.getSourceHashes())?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', saved))
   })
 
   it('sends the parts of one page when they are asked for, and none with the graph', async () => {
@@ -1113,7 +1113,7 @@ describe('host graph loads', () => {
     const { host, root } = await openWhileHashing()
     const loaded = await loadCompiledProject(root)
 
-    const hashes = host.getSourceHashes()
+    const hashes = await host.getSourceHashes()
     expect(Object.keys(hashes?.files ?? {})).toHaveLength(PART_WAY_FILES)
     expect(hashes).toEqual(loaded.ok ? loaded.hashes?.() : null)
   })
@@ -1134,7 +1134,7 @@ describe('host graph loads', () => {
     await new Promise((resolve) => setTimeout(resolve, 50))
 
     expect(readFileSync(page, 'utf8')).not.toBe(original)
-    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', original))
+    expect((await host.getSourceHashes())?.files['app/page.tsx']).toBe(sourceHash('app/page.tsx', original))
   })
 
   it('replaces source hashes after a reload and keeps them when a reload fails', async () => {
@@ -1156,20 +1156,20 @@ describe('host graph loads', () => {
 
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     await waitFor(() => recorder.snapshots.length > 0)
-    const first = host.getSourceHashes()?.files['app/page.tsx']
+    const first = (await host.getSourceHashes())?.files['app/page.tsx']
     expect(first).toEqual(expect.any(String))
 
     writeFileSync(join(root, 'app/page.tsx'), 'export default function two() { return null }\n')
     host.notifyChanged(root, ['app/page.tsx'])
     await waitFor(() => loads > 1 && recorder.snapshots.length > 1)
-    const second = host.getSourceHashes()?.files['app/page.tsx']
+    const second = (await host.getSourceHashes())?.files['app/page.tsx']
     expect(second).toEqual(expect.any(String))
     expect(second).not.toBe(first)
 
     host.notifyChanged(root, ['app/page.tsx'])
     await waitFor(() => loads > 2)
     await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(host.getSourceHashes()?.files['app/page.tsx']).toBe(second)
+    expect((await host.getSourceHashes())?.files['app/page.tsx']).toBe(second)
   })
 
   it('does not publish an older initial graph after a newer reload fails', async () => {
