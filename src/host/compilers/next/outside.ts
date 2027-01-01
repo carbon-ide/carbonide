@@ -41,11 +41,17 @@ type Own = {
   reach: Reach
   returned: Array<{ reach: Reach; wait: Wait }>
   /**
-   * With `isKept`, the function only goes into a list that is given back, so it only runs for who runs that list. `runsKept`
-   * is set when the code around a call runs the functions in the list that it gives back.
+   * With `isKept`, the function only goes into a list that is given back, so it only runs for who runs that list. `names` are
+   * the ones that it has in the objects of the list. `runsKept` tells what the code around a call runs of the list.
    */
-  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait; isKept?: boolean; runsKept?: boolean }>
+  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait; isKept?: boolean; names?: readonly string[]; runsKept?: RunsKept }>
 }
+
+/**
+ * Which functions code runs in the list that a call gives back: all, none, or in a list of objects the ones with these names,
+ * as `run` in `menuOf(ids).map((action) => action.run())`.
+ */
+export type RunsKept = boolean | readonly string[]
 
 /** How code waits for the result of a function. With `all`, it also waits for each entry of a list, as `Promise.all` does. */
 export type Waiting = 'all' | 'waited' | 'no'
@@ -70,9 +76,12 @@ type Input = { env: Env; names: ReadonlySet<string> }
 /**
  * A search for code that runs the entries of a list. `seen` has the names that are already followed in the function that is
  * searched, and `known` what was found in each function that gets entries, so one that calls itself ends. Without `isTask`, the
- * entries are objects, which a package can also only copy.
+ * entries are objects, which a package can also only copy. With `method`, only calls of the method with this name count.
  */
-type Search = { seen: Set<ts.Node>; known: Map<string, boolean>; isTask: boolean; skipsReturned?: Skips }
+type Search = { seen: Set<ts.Node>; known: Map<string, boolean>; isTask: boolean; method?: string; skipsReturned?: Skips }
+
+/** What a function collects and gives back: functions, or objects that have functions with these names. */
+type Given = { isTask: boolean; names: readonly string[] }
 
 /**
  * When entries do not count because the caller decides. With `lists`, that is when the function only gives back a list of what
@@ -144,7 +153,7 @@ export function createOutside(
   isServerAction: (fn: FunctionValue) => boolean
 ) {
   const known = new Map<Env, Own>()
-  const tasksGiven = new Map<ts.Node, 'function' | 'object' | null>()
+  const tasksGiven = new Map<ts.Node, Given | null>()
 
   /**
    * What a call that runs no function of the project does. Null when it stays inside of the app. `runs` is set when a callback
@@ -408,7 +417,8 @@ export function createOutside(
         // `run` in `actions.push({ run: async () => { await removeRide(id) } })`.
         const wait = ofCallback(node, env, outer, runs).outer
         for (const argument of holding) {
-          for (const given of functionsIn(reader.evaluate(argument, env))) {
+          const value = reader.evaluate(argument, env)
+          for (const given of functionsIn(value)) {
             if (ts.findAncestor(given.node, (around) => around === argument)) {
               if (runsAtOnce(given.node, argument)) {
                 continue
@@ -416,7 +426,7 @@ export function createOutside(
               kept.add(given.node)
             }
             if (wait !== 'no') {
-              own.calls.push({ fn: given, args: null, wait, isKept: true })
+              own.calls.push({ fn: given, args: null, wait, isKept: true, names: keysIn(value, given) })
             }
           }
         }
@@ -487,7 +497,8 @@ export function createOutside(
       const handed = isHanded ? ofCallback(call, env, outer, runs).outer : 'no'
       const isKept = isOnlyKept(call, callee, env)
       if (isHanded && (handed !== 'no' || !isKept)) {
-        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed, isKept }))
+        const value = reader.evaluate(inner, env)
+        functionsIn(value).forEach((fn) => own.calls.push({ fn, args: null, wait: handed, isKept, names: isKept ? keysIn(value, fn) : [] }))
       }
     }
   }
@@ -704,10 +715,11 @@ export function createOutside(
 
   /**
    * How code waits for the result of a call to functions of the project. When one of them collects functions and gives the list
-   * back, as in `await pAll(tasksFor(ids))`, the code here can run them. `runsKept` tells that it does, also when nobody waits
-   * for what they give back.
+   * back, as in `await pAll(tasksFor(ids))`, the code here can run them. `runsKept` tells which ones it does, also when nobody
+   * waits for what they give back. A package can also only sort a menu, as in `return sortBy(menuOf(ids), 'label')`, so for
+   * objects it has the methods that the code calls.
    */
-  function waitOfCalled(call: CallNode, called: readonly FunctionValue[], env: Env): { wait: Wait; runsKept: boolean } {
+  function waitOfCalled(call: CallNode, called: readonly FunctionValue[], env: Env): { wait: Wait; runsKept: RunsKept } {
     const given = ts.isCallExpression(call) ? called.map(tasksGivenBy).filter((tasks) => tasks !== null) : []
     if (given.length > 0) {
       let list: ts.Node = call
@@ -717,10 +729,12 @@ export function createOutside(
       const { parent } = passedOn(list)
       const named = ts.isVariableDeclaration(parent) ? usesWithCallbacks(parent) : []
       const inCallbacks = named.filter((use) => functionAround(use) !== functionAround(call))
-      const runs = { first: list, uses: [list, ...named], inCallbacks, isTask: given.includes('function') }
+      const runs = { first: list, uses: [list, ...named], inCallbacks, isTask: given.some(({ isTask }) => isTask) }
       const found = waitOfRuns(runs, env)
+      const keptRun = (): RunsKept =>
+        runs.isTask || [...new Set(given.flatMap(({ names }) => names))].filter((method) => waitOfRuns({ ...runs, method }, env) !== 'no')
       if (found === 'returned') {
-        return { wait: 'returned tasks', runsKept: true }
+        return { wait: 'returned tasks', runsKept: keptRun() }
       }
       if (isWaiting(found)) {
         if (waitOfRuns({ ...runs, skipsReturned: 'all' }, env) !== 'no') {
@@ -729,14 +743,14 @@ export function createOutside(
         // Whoever gets `loadersFor(ids).map((load) => load())` decides whether it waits for the requests in it. For
         // `pSettle(loadersFor(ids).map((load) => load()))`, waiting for the result is enough.
         const isList = waitOfRuns({ ...runs, skipsReturned: 'lists' }, env) === 'no'
-        return { wait: isList ? 'returned list' : 'returned tasks', runsKept: true }
+        return { wait: isList ? 'returned list' : 'returned tasks', runsKept: keptRun() }
       }
     }
     return { wait: waitOfResult(call, env), runsKept: false }
   }
 
-  /** What a function collects with `push` and gives back: functions, or objects that have some. Null when it is neither. */
-  function tasksGivenBy(fn: FunctionValue): 'function' | 'object' | null {
+  /** What a function collects with `push` and gives back. Null when that has no functions. */
+  function tasksGivenBy(fn: FunctionValue): Given | null {
     const known = tasksGiven.get(fn.node)
     if (known !== undefined) {
       return known
@@ -752,10 +766,13 @@ export function createOutside(
         return calls.filter(ts.isCallExpression).filter((call) => filledBy(call) === list)
       })
     })
-    const holding = pushes.filter((push) =>
-      push.arguments.some((argument) => holdsTasks(reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env)))
-    )
-    const found = holding.length === 0 ? null : holding.some((push) => getsTask(push, env)) ? 'function' : 'object'
+    const valuesOf = (push: ts.CallExpression): Value[] =>
+      push.arguments.map((argument) => reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env))
+    const holding = pushes.filter((push) => valuesOf(push).some((value) => holdsTasks(value)))
+    const found =
+      holding.length === 0
+        ? null
+        : { isTask: holding.some((push) => getsTask(push, env)), names: holding.flatMap(valuesOf).flatMap((value) => keysIn(value)) }
     tasksGiven.set(fn.node, found)
     return found
   }
@@ -770,23 +787,33 @@ export function createOutside(
       uses,
       inCallbacks,
       isTask,
+      method,
       skipsReturned
-    }: { first?: ts.Node; uses: readonly ts.Node[]; inCallbacks: readonly ts.Node[]; isTask: boolean; skipsReturned?: Skips },
+    }: {
+      first?: ts.Node
+      uses: readonly ts.Node[]
+      inCallbacks: readonly ts.Node[]
+      isTask: boolean
+      method?: string
+      skipsReturned?: Skips
+    },
     env: Env
   ): Wait {
-    if (uses.some((use) => runsEntry(use, env, { seen: new Set(), known: new Map(), isTask, skipsReturned }))) {
+    const runs = (list: ts.Node): boolean =>
+      runsEntry(list, env, { seen: new Set(), known: new Map(), isTask, method, skipsReturned })
+    if (uses.some(runs)) {
       return 'waited'
     }
     let found: Wait = 'no'
     const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
-      const canRun = taker !== null && canRunList(taker, lists, isTask, env)
+      const canRun = taker !== null && canRunList(taker, lists, { isTask, method }, env)
       if (!taker || !(canRun || isTask)) {
         return
       }
       const outer = outermostCall(taker)
       const named = passedOn(outer).parent
       const results = [outer, ...(ts.isVariableDeclaration(named) ? usesOf(named) : [])]
-      if (results.some((result) => runsEntry(result, env, { seen: new Set(), known: new Map(), isTask, skipsReturned }))) {
+      if (results.some(runs)) {
         // `for (const batch of chunk(tasks, 5)) await Promise.all(batch.map((task) => task()))`, also with a `chunk` of the
         // project, which only cuts the list.
         found = strongest(found, 'waited')
@@ -804,16 +831,24 @@ export function createOutside(
     return found
   }
 
-  /** Whether a call runs the functions in a list that it gets. */
-  function canRunList(taker: ts.CallExpression, lists: ReadonlySet<ts.Node>, isTask: boolean, env: Env): boolean {
+  /** Whether a call runs the functions in a list that it gets. Nothing shows which `method` of the entries a package calls. */
+  function canRunList(
+    taker: ts.CallExpression,
+    lists: ReadonlySet<ts.Node>,
+    { isTask, method }: Pick<Search, 'isTask' | 'method'>,
+    env: Env
+  ): boolean {
     const callee = unwrap(taker.expression)
     if (WAITS_FOR_ALL.test(callee.getText()) || isCollecting(callee) || isStateSetter(callee, env)) {
       return false
     }
     const isOfProject = calledBy(callee, env, false).length > 0
     // A package can also run a list of jobs, as in `await runJobs(jobs)`. Whether the code waits for it tells more.
-    const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || !isOfProject }
-    return runsGiven(taker, (argument) => lists.has(argument), false, env, search) || (isOfProject && canWaitForList(taker, lists, env))
+    const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || (!isOfProject && method === undefined), method }
+    return (
+      runsGiven(taker, (argument) => lists.has(argument), false, env, search) ||
+      (isOfProject && method === undefined && canWaitForList(taker, lists, env))
+    )
   }
 
   /** Whether `push` and its like get a function, as `removal(id)` gives, and no object such as a column or a job. */
@@ -824,10 +859,24 @@ export function createOutside(
       return !last || !isObject(reader.evaluate(last, env))
     }
     // `columns.push(...fields.map((field) => ({ cell: … })))`
-    const value = reader.evaluate(last.expression, env)
-    const entries =
-      value.is === 'list' ? value.items : value.is === 'unknown' ? value.holds.map((fn) => reader.resultOf(fn, null)) : []
+    const entries = entriesIn(reader.evaluate(last.expression, env))
     return entries.length === 0 || !entries.every(isObject)
+  }
+
+  /** What stands in a list, also in one that a callback makes, as in `fields.map((field) => ({ cell: … }))`. */
+  function entriesIn(value: Value): readonly Value[] {
+    return value.is === 'list' ? value.items : value.is === 'unknown' ? value.holds.map((fn) => reader.resultOf(fn, null)) : []
+  }
+
+  /**
+   * The names of the functions in an object or in a list of objects, or only the ones of `fn`. A callback that makes the
+   * objects has the names of all.
+   */
+  function keysIn(value: Value, fn?: FunctionValue): string[] {
+    const props = [value, ...entriesIn(value)].flatMap(optionsOf).flatMap((option) => (option.is === 'object' ? [...option.props] : []))
+    const all = props.filter(([, item]) => functionsIn(item).length > 0)
+    const own = all.filter(([, item]) => functionsIn(item).some(({ node }) => node === fn?.node))
+    return (own.length > 0 ? own : all).map(([name]) => name)
   }
 
   /**
@@ -892,7 +941,9 @@ export function createOutside(
     }
     const called = isMethod ? parent : entry
     if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
-      return !isOnlyValue(called.parent, env, search.skipsReturned)
+      // `run()` of `({ run }) => run()` has the name of the method too.
+      const name = isMethod ? parent.name.text : entry.getText()
+      return (search.method === undefined || search.method === name) && !isOnlyValue(called.parent, env, search.skipsReturned)
     }
     const named = namedBy(entry)
     if (named && !search.seen.has(parent)) {
@@ -1580,9 +1631,9 @@ export function createOutside(
    * `const getBikes = () => prisma.bike.findMany()`, what it gives back counts too. Each call is read once for both.
    * With `runsKept`, the code also runs the functions in the list that it gives back.
    */
-  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting, runsKept = false): Reach {
+  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting, runsKept: RunsKept = false): Reach {
     const seen = new Set<Env>()
-    const ranKept = new Set<Env>()
+    const ranKept = new Map<Env, Set<RunsKept>>()
     /** How the results were waited for so far. `all` finds everything that `waited` does. */
     const waited = new Map<Env, Waiting>()
     const depths = new Map<ts.Node, number>()
@@ -1601,10 +1652,12 @@ export function createOutside(
         reach = joinReach(reach, own.reach)
         open.push(...own.calls.filter(({ isKept }) => !isKept))
       }
-      if (next.runsKept && !ranKept.has(env)) {
+      const ran = ranKept.get(env) ?? new Set()
+      const { runsKept: keptRun = false } = next
+      if (keptRun !== false && !ran.has(keptRun)) {
         // `async () => { await removeRide(id) }` waits itself, so it counts although nobody waits for it.
-        ranKept.add(env)
-        open.push(...own.calls.filter(({ isKept }) => isKept))
+        ranKept.set(env, ran.add(keptRun))
+        open.push(...own.calls.filter(({ isKept, names }) => isKept && runsNamed(keptRun, names ?? [])))
       }
       const before = waited.get(env)
       if (isWaiting(next.wait) && before !== 'all' && before !== next.wait) {
@@ -1621,6 +1674,11 @@ export function createOutside(
   }
 
   return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isTaken, isMade }
+}
+
+/** Whether code runs a function that has the given names in the objects of a list. */
+export function runsNamed(runsKept: RunsKept, names: readonly string[]): boolean {
+  return typeof runsKept === 'boolean' ? runsKept : names.some((name) => runsKept.includes(name))
 }
 
 /** What a function can give back. */

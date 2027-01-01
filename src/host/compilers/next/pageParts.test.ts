@@ -1665,6 +1665,40 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['gives to buttons after a package sorts them', '{sortedMenuOf(params.ids).map((action) => <button onClick={() => action.run()}>Go</button>)}', []],
+    ['sorts itself and gives to buttons', "{useMemo(() => sortBy(menuOf(params.ids), 'name'), [params.ids]).map((action) => <button onClick={() => action.run()}>Go</button>)}", []],
+    ['only reads another method of', '{labelsOf(params.ids, params.t)}', []],
+    ['only reads another method of after a click', '<button onClick={() => { labelsOf(params.ids, params.t); close() }}>Go</button>', []],
+    ['starts after a click', '<button onClick={() => { runAll(params.ids); close() }}>Go</button>', ['does runAll']],
+    ['starts with a helper after a click', '<button onClick={() => { runByHelper(params.ids); close() }}>Go</button>', ['does runByHelper']],
+    ['starts by their name after a click', '<button onClick={() => { runNamed(params.ids); close() }}>Go</button>', ['does runNamed']],
+    ['starts from a spread after a click', '<button onClick={() => { runSpread(params.ids); close() }}>Go</button>', ['does runSpread']],
+    ['starts for a package after a click', '<button onClick={() => { settleAll(params.ids); close() }}>Go</button>', ['does settleAll']]
+  ])('has a part for actions with several methods only when something runs the one that changes something: what a page %s', (_, shown, parts) => {
+    const files = {
+      'lib/menu-of.ts': [
+        "import { sortBy } from 'lodash'",
+        "import pSettle from 'p-settle'",
+        "import { removeRide } from './rides'",
+        "export function menuOf(ids) { const actions = []; for (const id of ids) actions.push({ name: id, label: (t) => t('remove'), run: async () => { await removeRide(id) } }); return actions }",
+        'const removeFirst = async () => { await removeRide(1) }',
+        'function namedOf() { const actions = []; actions.push({ run: removeFirst }); return actions }',
+        'function spreadOf(ids) { const actions = []; actions.push(...ids.map((id) => ({ run: async () => { await removeRide(id) } }))); return actions }',
+        'const start = (actions) => actions.map(({ run }) => run())',
+        "export const sortedMenuOf = (ids) => sortBy(menuOf(ids), 'name')",
+        'export const labelsOf = (ids, t) => menuOf(ids).map((action) => action.label(t))',
+        'export const runAll = (ids) => menuOf(ids).map((action) => action.run())',
+        'export const runByHelper = (ids) => start(menuOf(ids))',
+        'export const runNamed = () => namedOf().map((action) => action.run())',
+        'export const runSpread = (ids) => spreadOf(ids).map((action) => action.run())',
+        'export const settleAll = (ids) => pSettle(menuOf(ids).map((action) => action.run()))'
+      ]
+    }
+    const top = ["import { sortBy } from 'lodash'", "import { labelsOf, menuOf, runAll, runByHelper, runNamed, runSpread, settleAll, sortedMenuOf } from '@/lib/menu-of'"]
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
+  it.each([
     ['gives to buttons', '{actionsOf(params.ids).map((action) => <button onClick={() => action()}>Go</button>)}', []],
     ['only makes after a click', '<button onClick={() => { actionsOf(params.ids) }}>Go</button>', []],
     ['runs after a click', '<button onClick={async () => { for (const action of actionsOf(params.ids)) await action() }}>Go</button>', ['does actionsOf']]

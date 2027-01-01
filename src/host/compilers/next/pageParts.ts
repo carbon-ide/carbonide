@@ -40,6 +40,7 @@ import {
   WAITS_FOR_ALL,
   type CallNode,
   type Reach,
+  type RunsKept,
   type Waiting
 } from './outside'
 import { placeKey, type HeldLink } from './pageLinks'
@@ -376,7 +377,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         wait,
         runsKept = false,
         isOption = false
-      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; runsKept?: boolean; isOption?: boolean }
+      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; runsKept?: RunsKept; isOption?: boolean }
     ): void {
       // A function that is only an option for other code belongs to what is around it.
       const own = isOption && !nodeOf(fn) ? null : ownPartOf(fn)
