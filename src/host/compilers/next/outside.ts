@@ -320,9 +320,11 @@ export function createOutside(
       return
     }
     // A package runs what it gets, as `withRetry(load)` does. What is written there is already part of this code.
+    // `Promise.all(sorted)` waits for the entries of a list, also when the list is already made.
+    const isForEntries = WAITS_FOR_ALL.test(callee.getText())
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
-      if ((ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) && !isMade(inner, env)) {
+      if ((ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) && (isForEntries || !isMade(inner, env))) {
         const handed = waitFrom(waitOfHanded(call, callee, env), outer)
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
@@ -527,15 +529,16 @@ function waitOfEntries(name: string, call: ts.CallExpression): Wait {
 }
 
 /** How code waits for an entry of a list, also behind methods as in `ids.map(getRide).filter(Boolean)`. */
-function waitOfEntry(list: ts.Node, isName = false): Wait {
-  let node = list
+function waitOfEntry(list: ts.Node): Wait {
+  let node = passedOn(list)
   for (let next = sameEntriesOf(node); next; next = sameEntriesOf(node)) {
     if (next.name === 'flat') {
-      return listWait(waitOf(next.call, isName))
+      return listWait(waitOf(next.call))
     }
-    node = next.call
+    node = passedOn(next.call)
   }
-  return entryWait(waitOf(node, isName))
+  // `lists.flat()` can also stand behind the name of the list.
+  return ts.isVariableDeclaration(node.parent) ? laterWait(node.parent, 'entry') : entryWait(waitOf(node))
 }
 
 /** The call of a method on a list that gives a new list with the same promises. */
@@ -547,8 +550,8 @@ function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpres
   return ts.isCallExpression(call) && call.expression === parent ? { name: parent.name.text, call } : null
 }
 
-/** What the code does with the value of a variable later on. */
-const waitedLater = new WeakMap<ts.VariableDeclaration, Wait>()
+/** What the code does later on with the value of a variable, and with an entry of it. */
+const waitedLater = { value: new WeakMap<ts.VariableDeclaration, Wait>(), entry: new WeakMap<ts.VariableDeclaration, Wait>() }
 /** From the weakest to the strongest. */
 const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned list', 'returned', 'waited', 'all']
 
@@ -557,7 +560,7 @@ const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned list', 'return
  * several uses, the strongest counts. With `let`, a later `await query` waits for the first value or for one that was made
  * from it, as in `query = query.eq('brand', brand)`.
  */
-function laterWait(declaration: ts.VariableDeclaration): Wait {
+function laterWait(declaration: ts.VariableDeclaration, of: keyof typeof waitedLater): Wait {
   const { name, parent: list } = declaration
   if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent)) {
     return 'no'
@@ -566,13 +569,16 @@ function laterWait(declaration: ts.VariableDeclaration): Wait {
   if (ts.isSourceFile(scope)) {
     return 'no'
   }
-  let found = waitedLater.get(declaration)
+  let found = waitedLater[of].get(declaration)
   if (found === undefined) {
     found = 'no'
+    // Two variables that use each other end here.
+    waitedLater[of].set(declaration, found)
     const open: ts.Node[] = [scope]
     for (let node = open.pop(); node && found !== 'all'; node = open.pop()) {
       if (ts.isIdentifier(node)) {
-        const wait = node.text === name.text && node !== name ? waitOf(node, true) : 'no'
+        const isUse = node.text === name.text && node !== name
+        const wait = !isUse ? 'no' : of === 'entry' ? waitOfEntry(node) : waitOf(node)
         found = WAITS.indexOf(wait) > WAITS.indexOf(found) ? wait : found
       } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
         ts.forEachChild(node, (child) => {
@@ -580,61 +586,68 @@ function laterWait(declaration: ts.VariableDeclaration): Wait {
         })
       }
     }
-    waitedLater.set(declaration, found)
+    waitedLater[of].set(declaration, found)
   }
   return found
 }
 
-/**
- * What code does with the result of a call: it waits for it, also for its entries, it gives it back, or nothing of these.
- * With `isName`, it is the name of a variable, and another variable that gets its value does not count.
- */
-export function waitOf(call: ts.Node, isName = false): Wait {
-  let node = call
+/** The outermost expression that has the same value, or can have it, as `(ride as Ride) ?? null` for `ride`. */
+function passedOn(expression: ts.Node): ts.Node {
+  let node = expression
   for (;;) {
     const { parent } = node
-    if (ts.isAwaitExpression(parent)) {
-      return 'waited'
-    }
-    if (ts.isVariableDeclaration(parent)) {
-      return isName ? 'no' : laterWait(parent)
-    }
     const isBranch =
       (ts.isConditionalExpression(parent) && parent.condition !== node) || (ts.isBinaryExpression(parent) && isChoice(parent))
-    if (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isNonNullExpression(parent) || isBranch) {
-      node = parent
-      continue
+    if (!ts.isParenthesizedExpression(parent) && !ts.isAsExpression(parent) && !ts.isNonNullExpression(parent) && !isBranch) {
+      return node
     }
-    if (ts.isPropertyAccessExpression(parent)) {
-      const same = sameEntriesOf(node)
-      if (same) {
-        return listWait(waitOf(same.call, isName))
-      }
-      const isThen = /^(then|catch|finally)$/.test(parent.name.text)
-      return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
-    }
-    if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
-      // The entries of `...ids.map(getRide)` are entries of the new list.
-      return listWait(waitOf(parent.parent, isName))
-    }
-    if (ts.isArrayLiteralExpression(parent)) {
-      return waitOfEntry(parent, isName)
-    }
-    if (ts.isCallExpression(parent) && parent.expression !== node) {
-      const callee = parent.expression.getText()
-      return WAITS_FOR_ALL.test(callee) || RUNS_QUERIES.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
-    }
-    const isBody = ts.isArrowFunction(parent) && parent.body === node
-    if (!isBody && !ts.isReturnStatement(parent)) {
-      return 'no'
-    }
-    let around: ts.Node = parent
-    while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
-      around = around.parent
-    }
-    const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
-    return isAsync ? 'waited' : 'returned'
+    node = parent
   }
+}
+
+/** What code does with the result of a call: it waits for it, also for its entries, it gives it back, or nothing of these. */
+export function waitOf(call: ts.Node): Wait {
+  const node = passedOn(call)
+  const { parent } = node
+  if (ts.isAwaitExpression(parent)) {
+    return 'waited'
+  }
+  if (ts.isVariableDeclaration(parent)) {
+    return laterWait(parent, 'value')
+  }
+  if (ts.isPropertyAccessExpression(parent)) {
+    const same = sameEntriesOf(node)
+    if (same) {
+      return listWait(waitOf(same.call))
+    }
+    const isThen = /^(then|catch|finally)$/.test(parent.name.text)
+    return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
+  }
+  if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
+    // The entries of `...ids.map(getRide)` are entries of the new list.
+    return listWait(waitOf(parent.parent))
+  }
+  if (ts.isArrayLiteralExpression(parent)) {
+    return waitOfEntry(parent)
+  }
+  if (ts.isCallExpression(parent) && parent.expression !== node) {
+    if (ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === 'concat') {
+      // The entries of `rides` in `bikes.concat(rides)` are entries of the new list.
+      return listWait(waitOf(parent))
+    }
+    const callee = parent.expression.getText()
+    return WAITS_FOR_ALL.test(callee) || RUNS_QUERIES.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
+  }
+  const isBody = ts.isArrowFunction(parent) && parent.body === node
+  if (!isBody && !ts.isReturnStatement(parent)) {
+    return 'no'
+  }
+  let around: ts.Node = parent
+  while (!ts.isFunctionLike(around) && !ts.isSourceFile(around)) {
+    around = around.parent
+  }
+  const isAsync = ts.canHaveModifiers(around) && ts.getModifiers(around)?.some(({ kind }) => kind === ts.SyntaxKind.AsyncKeyword)
+  return isAsync ? 'waited' : 'returned'
 }
 
 /** Whether something uses the result of a call. A call that stands alone, also behind a condition, is only run. */

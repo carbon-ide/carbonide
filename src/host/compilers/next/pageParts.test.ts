@@ -155,7 +155,23 @@ describe('what a page reads', () => {
     ['a list that is made flat', ['const all = await Promise.all(params.groups.map((group) => group.ids.map(getRide)).flat())'], ['reads getRide']],
     ['a list that is filtered', ['const all = await Promise.all(params.ids.map(getRide).filter(Boolean))'], ['reads getRide']],
     ['a list that is kept and filtered', ['const rides = params.ids.map(getRide)', 'const all = await Promise.all(rides.filter(Boolean))'], ['reads getRide']],
-    ['a list that is spread without waiting', ['const all = [...params.dates.map(formatDate)]'], []],
+    [
+      'a list that concat gets',
+      ['const all = await Promise.all(params.bikeIds.map(getBike).concat(params.rideIds.map(getRide)))'],
+      ['reads getBike', 'reads getRide']
+    ],
+    [
+      'a list that is kept and made flat',
+      ['const lists = params.groups.map((group) => group.ids.map(getRide))', 'const all = await Promise.all(lists.flat())'],
+      ['reads getRide']
+    ],
+    [
+      'a list that is kept in a new list with a name',
+      ['const rides = params.ids.map(getRide)', 'const all = [getBike(1), ...rides]', 'await Promise.all(all)'],
+      ['reads getRide', 'reads getBike']
+    ],
+    ['a list that is kept and joined by concat without waiting', ['const days = params.dates.map(formatDate)', 'const all = [params.first].concat(days)'], []],
+    ['a list that is spread without waiting',['const all = [...params.dates.map(formatDate)]'], []],
     ['a list that is filtered without its entries', ['const load = async () => params.dates.map(formatDate).filter(Boolean)', 'const all = await load()'], []],
     ['a list that queryFn gives back',["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
     ['a list by name that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map(formatDate) } })"], []],
@@ -203,7 +219,9 @@ describe('what a page reads', () => {
     ['a list of values in Promise.all', ['const rows = await Promise.all(toRows(params.rides))'], ['reads toRows']],
     ['lists in a list', ['const rides = await getAll(params.groups)'], ['reads getAll']],
     ['a call that is waited for', ['const rides = await getSafely()'], ['reads getSafely']],
-    ['a limit for each entry', ['const rides = await getSlowly(params.ids)'], ['reads getSlowly']]
+    ['a limit for each entry', ['const rides = await getSlowly(params.ids)'], ['reads getSlowly']],
+    ['a list with a second name', ['const rides = await loadFirst(params.ids)'], ['reads loadFirst']],
+    ['a sorted list with a second name', ['const rides = await loadSorted(params.ids)'], ['reads loadSorted']]
   ])('depend on who gets what an arrow function in a function gives back: %s', (_, body, parts) => {
     const files = {
       'lib/rows.ts': [
@@ -217,10 +235,12 @@ describe('what a page reads', () => {
         'export const toRows = (rides) => rides.map((ride) => parseRide(ride))',
         'export const getAll = (groups) => Promise.all(groups.flatMap((group) => group.ids.map(getRide)))',
         'export const getSafely = () => retry(() => getRides())',
-        'export const getSlowly = (ids) => Promise.all(ids.map((id) => limit(() => getRide(id))))'
+        'export const getSlowly = (ids) => Promise.all(ids.map((id) => limit(() => getRide(id))))',
+        'export async function loadFirst(ids) { const requests = ids.map(getRide); const first = requests.slice(0, 3); return Promise.all(first) }',
+        'export async function loadSorted(ids) { const sorted = ids.map(getRide).toSorted(); return Promise.all(sorted) }'
       ]
     }
-    const top = [...RIDES_TOP, "import { useQuery } from '@tanstack/react-query'", "import { getAll, getSafely, getSlowly, toRows } from '@/lib/rows'"]
+    const top = [...RIDES_TOP, "import { useQuery } from '@tanstack/react-query'", "import { getAll, getSafely, getSlowly, loadFirst, loadSorted, toRows } from '@/lib/rows'"]
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
