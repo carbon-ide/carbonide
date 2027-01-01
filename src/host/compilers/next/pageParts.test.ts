@@ -321,6 +321,13 @@ describe('an unclear function', () => {
     expect(parts).toEqual([`unclear ${reason === 'result not used' ? 'getBike' : 'getBikes'}: ${reason}`])
   })
 
+  it('can be one of several that the page waits for without using a result', () => {
+    expect(read(['await Promise.all([getBike(1), getBikes()])', 'return <p />']).parts).toEqual([
+      'unclear getBike: result not used',
+      'unclear getBikes: result not used'
+    ])
+  })
+
   it('can be one that sends a request of a kind that the code does not show', () => {
     const files = { 'lib/send.ts': ['export const send = (options) => fetch("https://bikes.example.com", options)'] }
     const top = ["import { send } from '@/lib/send'"]

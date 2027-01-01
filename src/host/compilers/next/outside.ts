@@ -399,7 +399,14 @@ export function isResultUsed(call: ts.Node): boolean {
     }
     const isThen =
       ts.isPropertyAccessExpression(parent) && /^(then|catch|finally)$/.test(parent.name.text) && ts.isCallExpression(parent.parent)
+    // `await Promise.all([trackView(id), warmCache()])`
+    const isOfAll =
+      ts.isCallExpression(parent) &&
+      parent.expression !== node &&
+      /^Promise\.(all|allSettled|race|any)$/.test(parent.expression.getText())
     const isPassedOn =
+      isOfAll ||
+      ts.isArrayLiteralExpression(parent) ||
       ts.isParenthesizedExpression(parent) ||
       ts.isAwaitExpression(parent) ||
       (ts.isConditionalExpression(parent) && parent.condition !== node) ||
