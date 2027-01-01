@@ -609,9 +609,133 @@ describe('terminal panel', () => {
     await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
     expect(current()).toBe(front)
     expect(menu).toHaveFocus()
+    // It runs right after the menu goes. The paste arrives later.
+    let pastesInto: Element | null | undefined
+    const observer = new MutationObserver(() => {
+      if (pastesInto === undefined && !menu.isConnected) {
+        pastesInto = document.activeElement
+      }
+    })
+    observer.observe(document.body, { childList: true, subtree: true })
     await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+    observer.disconnect()
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
+    expect(pastesInto).toBe(field(front))
     expect(field(front)).toHaveFocus()
+  })
+
+  it.each([
+    ['a message', <input key="target" aria-label="Target" />],
+    ['the lines of a file', <div key="target" role="listbox" aria-label="Target" tabIndex={0} />]
+  ])('leaves the keyboard to a command of a menu that works on %s after a slow start', async (_what, target) => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        {target}
+      </>
+    )
+    await add()
+    const answer = openLate()
+    const element = screen.getByLabelText('Target')
+    element.focus()
+    // This leaves the keyboard where it is, as the View menu does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    answer()
+    await waitFor(() => expect(current()).toBe('shell 2'))
+    await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+    expect(element).toHaveFocus()
+  })
+
+  it('leaves selected text to Copy in a menu after a slow start', async () => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'copy', title: 'Copy' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <p>npm test</p>
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    // A click on text leaves nothing with the keyboard.
+    await user.click(screen.getByText('npm test'))
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    // Every `focus()` clears the selection in jsdom, but not in a browser. So it comes last, and no mouse moves to Copy.
+    document.getSelection()?.selectAllChildren(screen.getByText('npm test'))
+    answer()
+    await waitFor(() => expect(current()).toBe('shell 2'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    expect(document.body).toHaveFocus()
+    expect(document.getSelection()?.toString()).toBe('npm test')
+  })
+
+  it('comes to the front under an open menu after a slow start when the person clicked a file', async () => {
+    render(
+      <>
+        <MenuBar menus={[{ label: 'Edit', items: [{ id: 'paste', title: 'Paste' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <button type="button">cart.ts</button>
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    await user.click(screen.getByRole('button', { name: 'cart.ts' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+  })
+
+  it.each([
+    ['leaves the keyboard in the list that a command chosen with a key went to', 'key', true],
+    ['leaves the keyboard in the list that a command chosen with the mouse went to', 'mouse', true],
+    ['takes the keyboard when the palette only closed again', 'key', false]
+  ])('%s after a slow start', async (_what, by, moves) => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <button type="button">cart.ts, changed</button>
+        <CommandPalette open={open} items={[{ id: 'changes', title: 'Go to changes' }]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    const answer = openLate()
+    await add()
+    rerender(view(true))
+    await (by === 'key' ? user.keyboard('changes') : user.click(screen.getByRole('option', { name: 'Go to changes' })))
+    rerender(view(false))
+    const file = screen.getByRole('button', { name: 'cart.ts, changed' })
+    if (moves) {
+      file.focus()
+    } else {
+      expect(screen.getByRole('button', { name: 'New terminal' })).toHaveFocus()
+    }
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(moves ? file : field('shell')).toHaveFocus()
+  })
+
+  it('leaves the keyboard alone when the new terminal ended before the dialog over it closes', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    // This leaves the keyboard where it is, so the dialog gives it back there.
+    fireEvent.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    answer()
+    await waitFor(() => expect(current()).toBe('shell 2'))
+    stub.emit({ type: 'exit', id: 'late', code: 0 })
+    expect(names()).toEqual(['shell'])
+    await user.click(cancel)
+    expect(screen.getByRole('button', { name: 'New terminal' })).toHaveFocus()
   })
 
   it.each([
@@ -733,7 +857,10 @@ describe('terminal panel', () => {
     expect(cancel).toHaveFocus()
   })
 
-  it('comes to the front under an open palette after a slow start when the person went on to a file', async () => {
+  it.each([
+    ['a file', 'treeitem', 'cart.ts'],
+    ['a button of the panel', 'button', 'Close shell']
+  ])('comes to the front under an open palette after a slow start when the person went on to %s', async (_what, role, name) => {
     const view = (open: boolean): ReactElement => (
       <>
         <Panel />
@@ -749,9 +876,9 @@ describe('terminal panel', () => {
     await add()
     await user.click(field('shell'))
     await user.keyboard('ls')
-    const file = screen.getByRole('treeitem', { name: 'cart.ts' })
-    await user.click(file)
-    fireEvent.keyDown(file, { key: 'k', code: 'KeyK', ctrlKey: true })
+    const next = screen.getByRole(role, { name })
+    next.focus()
+    fireEvent.keyDown(next, { key: 'k', code: 'KeyK', ctrlKey: true })
     rerender(view(true))
     expect(screen.getByRole('searchbox', { name: 'Search commands' })).toHaveFocus()
     answer()
