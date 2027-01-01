@@ -1443,6 +1443,29 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(['shows Rides', 'does removeRide'])
   })
 
+  it.each([
+    ['only the state gets', "setMenu({ title: 'Rides', items })", ['shows Rides']],
+    ['only the state gets, without an object', 'setMenu(items)', ['shows Rides']],
+    ['only the console gets', 'console.log({ items })', ['shows Rides']],
+    ['a package gets', 'runMenu({ items })', ['shows Rides', 'does removeRide']],
+    ['a package gets in groups', 'const groups = []; groups.push({ items }); runMenu(groups)', ['shows Rides', 'does removeRide']]
+  ])('has functions in a list in an object when other code can run them: one that %s', (_, code, parts) => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import { runMenu } from 'run-menu'",
+      'export function Rides({ ids }) {',
+      '  const [menu, setMenu] = useState(null)',
+      '  function openMenu() {',
+      '    const items = []',
+      "    for (const id of ids) items.push({ label: 'Remove', run: async () => { await removeRide(id) } })",
+      `    ${code}`,
+      '  }',
+      '  return <button onClick={openMenu}>Menu</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [

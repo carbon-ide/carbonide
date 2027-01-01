@@ -622,14 +622,20 @@ export function createOutside(
       for (let same = listBehind(node); same; same = listBehind(node)) {
         node = passedOn(same)
       }
+      let isInObject = false
+      while (ts.isPropertyAssignment(node.parent) || ts.isShorthandPropertyAssignment(node.parent)) {
+        isInObject = true
+        node = passedOn(node.parent.parent)
+      }
       const argument = ts.isSpreadElement(node.parent) ? node.parent : node
       const { parent } = argument
       if (ts.isCallExpression(parent) && parent.expression !== argument) {
-        // `console.log(tasks)`, `setTasks(tasks)` and `others.push(...tasks)` run none of them.
+        // `console.log(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens with the list in
+        // `groups.push({ tasks })` is not known.
         const taker = unwrap(parent.expression)
-        return rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && !onlyKeeps(taker, env)
+        return rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && (isInObject || !onlyKeeps(taker, env))
       }
-      return ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)
+      return isInObject
     })
   }
 
