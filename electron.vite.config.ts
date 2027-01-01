@@ -1,8 +1,8 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import type { Plugin } from 'vite'
+import { bundledPackagesPlugin } from './scripts/dist/bundled-packages'
 
 function launchTokenPlugin(): Plugin {
   return {
@@ -29,28 +29,6 @@ function launchTokenPlugin(): Plugin {
   }
 }
 
-/** Lists the packages whose code went into this part of `out/`, for the license notices and the check of the downloads. */
-function bundledPackagesPlugin(part: string): Plugin {
-  return {
-    name: 'carbonide-bundled-packages',
-    apply: 'build',
-    writeBundle() {
-      const folders = new Set<string>()
-      for (const id of this.getModuleIds()) {
-        // With the outer folder for a package inside of another one. What stays outside of the bundle has no path here.
-        const folder = /^\0?(.*[\\/]node_modules[\\/](?:@[^\\/]+[\\/])?[^\\/]+)[\\/]/.exec(id)?.[1]
-        if (folder) {
-          folders.add(relative(__dirname, folder).replaceAll('\\', '/'))
-        }
-      }
-      mkdirSync(BUNDLED_FOLDER, { recursive: true })
-      writeFileSync(join(BUNDLED_FOLDER, `${part}.json`), `${JSON.stringify([...folders].sort(), null, 2)}\n`)
-    }
-  }
-}
-
-const BUNDLED_FOLDER = resolve('out/bundled')
-
 export default defineConfig({
   main: {
     build: {
@@ -58,10 +36,10 @@ export default defineConfig({
       // platform binaries next to its own files.
       externalizeDeps: { include: ['@anthropic-ai/claude-agent-sdk', '@cursor/sdk'] }
     },
-    plugins: [bundledPackagesPlugin('main')]
+    plugins: [bundledPackagesPlugin('main', __dirname)]
   },
   preload: {
-    plugins: [bundledPackagesPlugin('preload')]
+    plugins: [bundledPackagesPlugin('preload', __dirname)]
   },
   renderer: {
     build: {
@@ -73,6 +51,6 @@ export default defineConfig({
         '@renderer': resolve('src/renderer/src')
       }
     },
-    plugins: [react(), launchTokenPlugin(), bundledPackagesPlugin('renderer')]
+    plugins: [react(), launchTokenPlugin(), bundledPackagesPlugin('renderer', __dirname)]
   }
 })

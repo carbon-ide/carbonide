@@ -17,6 +17,7 @@
   },
   "include": [
     "electron.vite.config.ts",
+    "scripts/dist/bundled-packages.ts",
     "vitest.config.ts",
     "vitest.setup.ts",
     "src/main/**/*",
