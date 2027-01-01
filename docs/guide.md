@@ -351,6 +351,25 @@ Each open lists and reads the files and compares their contents with those of th
 
 After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
 
+### Memory
+
+Every 5 minutes, the same terminal says how much memory Carbonide uses, so a leak is seen before a crash:
+
+```
+[memory] 612 MB: window 310, background process 240, other 62. 15 MB more than after the map was loaded
+```
+
+- **What is counted.** The physical memory of all processes of Carbonide itself. `window` is the page of the window. `background process` is the host, which reads the project and talks to the agents. `other` is the main process and the helpers of Electron, for example for graphics and the network. Claude, Codex, Cursor and programs in the built-in terminal are not counted. Memory that processes share is counted in each of them, so the system can show a lower sum.
+- **What it is compared with.** The memory 10 to 20 seconds after the map of the open project was loaded, so that the window had time to draw it. Before that, the line has no comparison. Opening another project starts a new one.
+- **A missing number.** What the system does not give is left out of the line, of the sum and of the comparison.
+
+The memory is measured every 10 seconds. A line that starts with `[memory] Warning:` comes as soon as a measurement shows one of these:
+
+- **More than 2 GB.** Carbonide uses 2,048 MB or more.
+- **Twice as much.** Carbonide uses at least twice as much as after the map was loaded, and at least 500 MB more.
+
+The same warning comes again only when the memory doubled once more, or when it fell more than 10% below the limit and then reached the limit again. `src/main/memory-log.ts` has the times and the limits.
+
 ## Project layout
 
 - `src/main` — Electron main process: window, dialogs, persistence, personal layouts, IPC broker
@@ -364,7 +383,7 @@ After a change of a file there is one line. A line that starts with `[window]` s
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-When the host stops without being asked to, Carbonide starts a new one and says so in the console, with the exit code and the last error line. The time, the exit code and the last 64 KB that the host printed go into a file in the `logs` folder of Carbonide's app data. The newest 10 of these files are kept. They stay on this computer.
+When the host stops without being asked to, Carbonide starts a new one and says so in the console, with the exit code and the last error line. The time, the exit code, the last 12 [memory lines](#memory) and the last 64 KB that the host printed go into a file in the `logs` folder of Carbonide's app data. The newest 10 of these files are kept. They stay on this computer.
 
 The font and the sizes live in `src/renderer/src/tokens.css`, which `src/renderer/src/styles.css` imports. Every color comes from the theme: `src/shared/themes.ts` names the colors and holds the built-in themes, and each name is a CSS variable, for example `text.muted` is `--color-text-muted`. Do not write a fixed color into a component. A test checks that.
 
