@@ -54,7 +54,7 @@ The notes of each release say whether its files are signed. The system warns abo
 
 - **macOS.** Open the `.dmg` and drag Carbonide to Applications. Open it once and close the warning. Then open **System Settings > Privacy & Security**, scroll down to the message about Carbonide, choose **Open Anyway**, and confirm.
 - **Windows.** Open the installer. When **Windows protected your PC** shows, choose **More info**, then **Run anyway**. If Smart App Control is on, it can block the installer without this choice.
-- **Linux.** There is no warning. For the AppImage, run `chmod +x Carbonide-*.AppImage`, then open it. For the package, run `sudo apt install ./Carbonide-*.deb`.
+- **Linux.** There is no warning. On Debian and Ubuntu, use the package: run `sudo apt install ./Carbonide-*.deb`. On other systems, run `chmod +x Carbonide-*.AppImage`, then open it. Where the system restricts user namespaces, such as on Ubuntu 24.04, the AppImage runs without the sandbox of Chromium.
 
 ## Quick start
 
