@@ -1566,6 +1566,12 @@ describe('what a page does', () => {
     ['only the state gets from a function that gives it back', 'setMenu(visible(items))', ['shows Rides']],
     ['only the state gets with other entries', 'setMenu(menu.concat(items))', ['shows Rides']],
     ['only the state gets in another order', "setMenu(['Remove'].map((title) => items.find((item) => item.title === title)))", ['shows Rides']],
+    ['a package gets from an async function that gives it back', 'showContextMenu(await visibleLater(items))(event)', ['shows Rides', 'does removeRide']],
+    ['only the state gets from an async function that gives it back', 'setMenu(await visibleLater(items))', ['shows Rides']],
+    ['the code runs after a function gives it back', 'for (const item of visible(items)) await item.METHOD()', ['shows Rides', 'does removeRide']],
+    ['the code runs in batches of a function', 'for (const batch of batchesOf(items, 5)) await Promise.all(batch.map((item) => item.METHOD()))', ['shows Rides', 'does removeRide']],
+    ['only the state gets in batches of a function', 'setMenu(batchesOf(items, 5))', ['shows Rides']],
+    ['a list of the file gets', 'enqueue(items)', ['shows Rides', 'does removeRide']],
     ['only the state gets after a package sorts it', "setMenu(sortBy(items, 'title'))", ['shows Rides']],
     ['a package gets after another one sorts it', "showContextMenu(sortBy(items, 'title'))(event)", ['shows Rides', 'does removeRide']],
     ['only the state gets after an assignment', 'let entries = []; entries = entries.concat(items); setMenu(entries)', ['shows Rides']],
@@ -1587,6 +1593,10 @@ describe('what a page does', () => {
         "import { sortBy } from 'lodash'",
         "import { ContextMenu, openMenuOf, useContextMenu } from 'menus'",
         'const visible = (items) => items.filter((item) => item.title)',
+        'const visibleLater = async (items) => items.filter((item) => item.title)',
+        'const batchesOf = (list, size) => { const batches = []; for (let start = 0; start < list.length; start += size) batches.push(list.slice(start, start + size)); return batches }',
+        'const waiting = []',
+        'const enqueue = (items) => { waiting.push(...items) }',
         'export function Rides({ ids }) {',
         '  const [menu, setMenu] = useState([])',
         '  const [state, dispatch] = useReducer((before, action) => action, null)',
@@ -1595,10 +1605,10 @@ describe('what a page does', () => {
         '  const showOptions = (options) => { document.title = options.title; setMenu(options.items) }',
         '  const openPackage = ({ items }) => { openMenuOf(items) }',
         '  const openEach = (items) => { items.forEach((item) => openMenuOf(item)) }',
-        '  function openMenu(event) {',
+        '  async function openMenu(event) {',
         '    const items = []',
         `    for (const id of ids) items.push({ title: 'Remove', ${name}: async () => { await removeRide(id) } })`,
-        `    ${code}`,
+        `    ${code.replace('METHOD', name)}`,
         '  }',
         '  return <button onContextMenu={openMenu}>Menu</button>',
         '}'
@@ -1982,6 +1992,31 @@ describe('what a page does', () => {
     expect(partsWith('const job = jobOf(params.ids, 1)', 'return <button onClick={() => job.run()}>Go</button>')).toEqual([])
     expect(partsWith('const job = jobOf(params.ids, 1)', 'const run = () => job.run()', 'return <button onClick={run}>Go</button>')).toEqual([])
     expect(partsWith('return <button onClick={() => { console.log(jobOf(params.ids, 1).name) }}>Go</button>')).toEqual([])
+  })
+
+  it.each([
+    ['a loop after a helper', 'for (const job of enabled(jobs)) await job.run()', ['does removeAll']],
+    ['a loop after an async helper', 'for (const job of await enabledLater(jobs)) await job.run()', ['does removeAll']],
+    ['a loop over batches of a helper', 'for (const batch of batchesOf(jobs, 5)) await Promise.all(batch.map((job) => job.run()))', ['does removeAll']],
+    ['a helper after another helper', 'await runEnabled(jobs)', ['does removeAll']],
+    ['a list of the file that another function runs', 'enqueue(jobs)', ['does removeAll']],
+    ['nothing after a helper', 'console.log(enabled(jobs).length)', []]
+  ])('has a part for jobs that a helper gets before %s', (_, code, parts) => {
+    const files = {
+      'lib/enabled.ts': [
+        "import { removeRide } from './rides'",
+        'const waiting = []',
+        'const enabled = (jobs) => jobs.filter((job) => job.isEnabled)',
+        'const enabledLater = async (jobs) => jobs.filter((job) => job.isEnabled)',
+        'const batchesOf = (list, size) => { const batches = []; for (let start = 0; start < list.length; start += size) batches.push(list.slice(start, start + size)); return batches }',
+        'const runEnabled = async (jobs) => { for (const job of enabled(jobs)) await job.run() }',
+        'const enqueue = (jobs) => { waiting.push(...jobs) }',
+        'export async function runWaiting() { for (const job of waiting) await job.run() }',
+        `export async function removeAll(ids) { const jobs = []; for (const id of ids) jobs.push({ isEnabled: true, run: async () => { await removeRide(id) } }); ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/enabled'"]).parts).toEqual(parts)
   })
 
   it.each([

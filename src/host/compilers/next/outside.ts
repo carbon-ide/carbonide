@@ -774,8 +774,17 @@ export function createOutside(
       if (inside.includes('taken') || !inside.includes('returned')) {
         return inside.includes('taken') ? 'taken' : null
       }
-      // `setMenu(visible(items))`
-      return isForState(passedOn(parent), env) ? null : (handedBy(parent, env, seen, null) ?? (isGivenBack(parent) ? 'returned' : null))
+      let result: ts.Node = parent
+      while (ts.isAwaitExpression(passedOn(result).parent)) {
+        result = passedOn(result).parent
+      }
+      if (isForState(passedOn(result), env)) {
+        // `setMenu(visible(items))`
+        return null
+      }
+      // `for (const job of enabled(jobs)) await job.run()` runs them here.
+      const isRun = runsItem(result, env, { seen: new Set(), known: new Map(), isTask: false })
+      return isRun ? 'taken' : (handedBy(result, env, seen, null) ?? (isGivenBack(result) ? 'returned' : null))
     }
     if (ts.isVariableDeclaration(parent) && handedAs(parent, usesWithCallbacks(parent), env, seen, names) === 'taken') {
       // `const shown = items.filter(isVisible)` with `showContextMenu(shown)(event)`
@@ -842,7 +851,7 @@ export function createOutside(
    * other code can run them then.
    */
   function handedByUse(use: ts.Node, fn: FunctionValue, env: Env, seen: Seen, held: Held): Handed {
-    const { outer } = heldBy(use, held)
+    const { outer, names } = heldBy(use, held)
     const { parent } = outer
     if (isForState(outer, env)) {
       return null
@@ -860,6 +869,12 @@ export function createOutside(
     if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === outer) {
       // `menuRef.current = items` only keeps the list.
       return ts.isPropertyAccessExpression(parent.left) && parent.left.name.text === 'current' ? null : 'taken'
+    }
+    if (ts.isCallExpression(parent) && parent.expression !== outer && onlyKeeps(unwrap(parent.expression), env)) {
+      // `chunks.push(list.slice(start, end))` with `return chunks`. Other code can run a list that stands outside of the helper.
+      const filled = filledBy(parent)
+      const of: HandedOf = (next, _, known, inner) => handedByUse(next, fn, env, known, inner)
+      return filled && functionAround(filled) === fn.node ? handedAs(filled, usesWithCallbacks(filled), env, seen, names, of) : 'taken'
     }
     return givesEntries(outer, env, seen) ? 'taken' : handedBy(use, env, seen, held)
   }
