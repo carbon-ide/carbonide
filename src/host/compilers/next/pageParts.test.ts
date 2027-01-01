@@ -227,6 +227,16 @@ describe('what a page does', () => {
     expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['does removeRide'])
   })
 
+  it.each([
+    ['by name', 'params.ids.forEach(removeRide)', 'does removeRide'],
+    ['in an arrow function', 'params.ids.forEach((id) => removeRide(id))', 'does removeRide'],
+    ['in a function of the project', 'removeAll(params.ids)', 'does removeAll']
+  ])('has a function that runs for each entry of a list: %s', (_, code, part) => {
+    const files = { 'lib/all.ts': ["import { removeRide } from './rides'", 'export function removeAll(ids) { ids.forEach(removeRide) }'] }
+    const body = [`const remove = () => { ${code}; close() }`, 'return <button onClick={remove}>Remove</button>']
+    expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { removeAll } from '@/lib/all'"]).parts).toEqual([part])
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")
