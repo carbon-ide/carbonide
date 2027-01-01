@@ -228,6 +228,36 @@ export function nameOfFunction(node: ts.Node): string {
   return ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name) ? parent.name.text : ''
 }
 
+/**
+ * The name of a function in an object that is a constant of a file, such as `getAll` in `const bikeApi = { getAll: … }`.
+ * Objects in lists and in calls are not meant, because their functions are options for other code.
+ */
+export function nameInObject(node: ts.Node): string {
+  let property = node
+  while (ts.isParenthesizedExpression(property.parent) || ts.isAsExpression(property.parent)) {
+    property = property.parent
+  }
+  property = ts.isMethodDeclaration(property) ? property : property.parent
+  if (!ts.isMethodDeclaration(property) && !ts.isPropertyAssignment(property)) {
+    return ''
+  }
+  const { name } = property
+  let around: ts.Node = property.parent
+  while (
+    ts.isObjectLiteralExpression(around) ||
+    ts.isPropertyAssignment(around) ||
+    ts.isParenthesizedExpression(around) ||
+    ts.isAsExpression(around) ||
+    ts.isSatisfiesExpression(around)
+  ) {
+    around = around.parent
+  }
+  const isOfFile = ts.isVariableDeclaration(around)
+    ? ts.isVariableStatement(around.parent.parent) && ts.isSourceFile(around.parent.parent.parent)
+    : ts.isExportAssignment(around)
+  return isOfFile && (ts.isIdentifier(name) || ts.isStringLiteral(name)) ? name.text : ''
+}
+
 export function isHandler(name: string): boolean {
   return /^on[A-Z]/.test(name) || /^(action|\w+Action)$/.test(name)
 }

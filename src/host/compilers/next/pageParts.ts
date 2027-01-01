@@ -27,7 +27,7 @@ import {
 import type { PagePartsSource } from '../types'
 import { createRouteMatcher } from './addresses'
 import { placeOf, type Place } from './config'
-import { createElements, isHandler, nameOfFunction, NO_LABEL, type JsxTag, type Label } from './elements'
+import { createElements, isHandler, nameInObject, nameOfFunction, NO_LABEL, type JsxTag, type Label } from './elements'
 import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
 import {
   createOutside,
@@ -282,12 +282,10 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       reader,
       (callee, env) => outside.calledBy(callee, env, false),
       (fn, call, env) => {
-        const node = nodeOf(fn)
-        if (isHelper(fn, node)) {
-          return null
-        }
-        const isPart = isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), waitOf(call)))
-        return isPart ? (node?.id ?? null) : null
+        const own = ownPartOf(fn)
+        const isPart =
+          own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), waitOf(call))))
+        return isPart ? own.id : null
       }
     )
     const roots = functionsIn(reader.exported(pageFile, 'default'))
@@ -347,6 +345,23 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       return !isServerAction(fn) && (isInner || pageNodes.has(fn.node) || /^use[A-Z\d]/.test(node.label) || isComponentName(node.label))
     }
 
+    /**
+     * What a function is called when it can be a part. Null when it only belongs to what is around it. One in an object,
+     * such as `bikeApi.getAll`, has no node, but it stands on its own too.
+     */
+    function ownPartOf(fn: FunctionValue): Pick<Candidate, 'id' | 'node' | 'name' | 'file' | 'line'> | null {
+      const node = nodeOf(fn)
+      const place = placeOf(fn.node)
+      if (node) {
+        const { file, line } = node.code ? { file: node.file ?? place.file, line: node.code.line } : place
+        return isHelper(fn, node) ? null : { id: node.id, node, name: nameOf(node), file, line }
+      }
+      const name = nameInObject(fn.node)
+      // `queryFn` and `onClick` in an object are for the code that gets the object.
+      const isOwn = name !== '' && !isWaitedName(name) && !isComponentName(name) && !/^use[A-Z\d]/.test(name)
+      return isOwn ? { id: idWithoutNode(fn.node), node, name, ...place } : null
+    }
+
     function runFunction(
       fn: FunctionValue,
       values: readonly Value[] | null,
@@ -354,20 +369,19 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       run: Run,
       { at, node: atNode, isGiven = false, isUsed, isWaited }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; isWaited: boolean }
     ): void {
-      const node = nodeOf(fn)
+      const own = ownPartOf(fn)
       const isAction = isServerAction(fn)
       const before = within
-      if (!isHelper(fn, node) && node) {
+      if (own) {
         const reach = isAction ? null : outside.reachOf(fn, values && [...values], isWaited ? 'waited' : 'no')
         // What a part calls is not listed again, but a server action always is a part of its own.
         const isPart = isAction ? !before?.isServerAction : !before && reach !== null && reachesOut(reach)
         if (isPart) {
-          const { file, line } = node.code ? { file: node.file ?? at.file, line: node.code.line } : at
-          const part = addCandidate({ id: node.id, node, name: nameOf(node), file, line, isServerAction: isAction }, reach)
+          const part = addCandidate({ ...own, isServerAction: isAction }, reach)
           note(part, run, { at, node: atNode, isGiven, isUsed })
           within = part
         } else if (!before) {
-          helpers.add(node.id)
+          helpers.add(own.id)
         }
       }
       enter(fn, values, origins, { ...run, isWaited })
@@ -592,7 +606,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       for (const fn of callbacks) {
         const isWaited = !isList || isWaitedIn(call, run)
         const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited }
-        if (nodeOf(fn) && !isHelper(fn, nodeOf(fn))) {
+        if (ownPartOf(fn)) {
           runFunction(fn, null, [entry], run, how)
         } else {
           for (const args of known ?? [null]) {
@@ -638,9 +652,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const place = placeOf(fn)
         const part = addCandidate(
           {
-            id: node?.id ?? `event:${placeKey(fn)}`,
+            id: node?.id ?? idWithoutNode(fn),
             node,
-            name: node ? nameOf(node) : nameOfFunction(fn) || run.attribute || 'function',
+            name: node ? nameOf(node) : nameOfFunction(fn) || nameInObject(fn) || run.attribute || 'function',
             file: node?.file ?? place.file,
             line: node?.code?.line ?? place.line,
             isServerAction: false
@@ -867,6 +881,11 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     }
     return false
   }
+}
+
+/** The id of a part that the graph has no node for. */
+function idWithoutNode(fn: ts.Node): string {
+  return `event:${placeKey(fn)}`
 }
 
 /** Whether code waits for the result of a call, also when a function gives it back to code that waits for the function. */

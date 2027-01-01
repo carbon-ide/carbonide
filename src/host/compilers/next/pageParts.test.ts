@@ -225,6 +225,45 @@ describe('what a page does', () => {
   })
 })
 
+describe('the functions in an object of a file', () => {
+  const api = {
+    'lib/api.ts': [
+      "import { PrismaClient } from '@prisma/client'",
+      'const prisma = new PrismaClient()',
+      'export const bikeApi = {',
+      '  getAll: async () => prisma.bike.findMany(),',
+      '  async getOne(id) { return prisma.bike.findUnique({ where: { id } }) },',
+      "  remove: (id) => fetch(`https://bikes.example.com/${id}`, { method: 'DELETE' }),",
+      '  short: (text) => text.slice(0, 9)',
+      '}',
+      "export const bikesQuery = { queryKey: ['bikes'], queryFn: () => bikeApi.getAll() }"
+    ]
+  }
+  const apiTop = ["import { bikeApi, bikesQuery } from '@/lib/api'"]
+
+  it('are parts of their own that a page reads', () => {
+    const [files, top] = component('Bike', ['export const Bike = ({ bikes }) => <p>{bikes.length}</p>'])
+    const body = ['const bikes = await bikeApi.getAll()', 'const bike = await bikeApi.getOne(1)', 'return <><Bike bikes={bikes} />{bikeApi.short(bike.name)}</>']
+    expect(read(body, { ...files, ...api }, [...top, ...apiTop])).toEqual({
+      parts: ['reads getAll', 'reads getOne', 'shows Bike'],
+      connections: ['getAll gives Bike'],
+      smaller: '0 components, 1 functions'
+    })
+  })
+
+  it('are parts of their own that a click runs', () => {
+    const [files, top] = component('Bike', [...apiTop, 'export const Bike = ({ id }) => <button onClick={() => bikeApi.remove(id)}>Remove</button>'])
+    const result = read(['return <Bike id={1} />'], { ...files, ...api }, top)
+    expect(result.parts).toEqual(['shows Bike', 'does remove'])
+    expect(result.connections).toEqual(['Bike runs remove "Remove"'])
+  })
+
+  it('are no parts when they are options for other code', () => {
+    const body = ['const { data } = useQuery(bikesQuery)', 'return <p>{data.length}</p>']
+    expect(read(body, api, [...apiTop, "import { useQuery } from '@tanstack/react-query'"]).parts).toEqual(['unclear getAll: handed over'])
+  })
+})
+
 describe('an action that is handed over as a prop', () => {
   it('belongs to the component that runs it', () => {
     const [files, top] = component('BikeForm', ['export function BikeForm({ onSave }) { return <form action={onSave}><button>Save</button></form> }'])
