@@ -305,6 +305,30 @@ describe('terminal panel', () => {
     expect(screen.getByRole('textbox', { name: 'Message' })).toHaveFocus()
   })
 
+  it.each([
+    ['radio', 'text'],
+    ['checkbox', 'text'],
+    ['radio', 'button'],
+    ['checkbox', 'button']
+  ])('takes the keyboard after a slow start when the person clicked a %s on its %s', async (type, where) => {
+    const answer = openLate()
+    render(
+      <>
+        <Panel />
+        <label>
+          <input type={type} />
+          <span>Files</span>
+        </label>
+      </>
+    )
+    await add()
+    await user.click(where === 'text' ? screen.getByText('Files') : screen.getByLabelText('Files'))
+    expect(screen.getByLabelText('Files')).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it("leaves the keyboard after a slow start in an agent's page", async () => {
     const answer = openLate()
     render(

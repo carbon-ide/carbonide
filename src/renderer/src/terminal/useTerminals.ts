@@ -65,6 +65,10 @@ function freeNumber(entries: TerminalEntry[]): number {
 /** Pressed alone, these type nothing. Alt and Cmd are also the start of a switch to another window. */
 const MODIFIERS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
 
+/** What the person can go on typing in. A radio button and a checkbox take no text. */
+const TAKES_TEXT =
+  'input:not([type="radio"]):not([type="checkbox"]), textarea, select, iframe, [contenteditable]:not([contenteditable="false"])'
+
 const NOT_STARTED = 'The terminal could not be started.'
 
 /** The terminals of the open project. `notice` gets the reason when one could not be closed. */
@@ -248,7 +252,7 @@ export function useTerminals(
         }
       }
       const onPress = ({ target }: MouseEvent): void => {
-        const field = target instanceof Element ? target.closest('input, textarea, [contenteditable]') : null
+        const field = target instanceof Element ? target.closest(TAKES_TEXT) : null
         if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
@@ -302,7 +306,7 @@ export function useTerminals(
         if (!staysInOther) {
           setActiveId(id)
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
-          const moved = focused !== askedFrom.current && focused?.matches('input, textarea, select, iframe')
+          const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
           if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved)) {
             askFocus()
           }
