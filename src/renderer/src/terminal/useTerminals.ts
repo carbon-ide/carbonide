@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
 import type { Theme } from '../../../shared/themes'
-import { isInTerminal, mayTakeKeyboard } from './keys'
+import { isInTerminal, keyOwner, mayTakeKeyboard } from './keys'
 import { createScreen, type FindResult, type TerminalScreen } from './screen'
 
 export type TerminalEntry = {
@@ -240,13 +240,19 @@ export function useTerminals(
       setStarting(true)
       setProblem(null)
       // The start can wait for a full read, and the person can be typing somewhere else by then.
-      const onKey = ({ key, target, repeat }: KeyboardEvent): void => {
+      const onKey = (event: KeyboardEvent): void => {
+        const { key, target, repeat } = event
         // A key that is still held down can be the one that asked for the terminal.
         if (repeat || MODIFIERS.has(key)) {
           return
         }
         if (isInTerminal(target)) {
-          typedInTerminal.current = true
+          const shown = current.current.find((entry) => entry.id === latest.current.activeId)
+          const owner = keyOwner(event, { platform: api.platform, selected: shown?.selected ?? false })
+          // Copy, Find and the keys of the window type nothing. Cmd+V does, although the system menu gets it.
+          if (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v')) {
+            typedInTerminal.current = true
+          }
         } else if (target instanceof Element && !mayTakeKeyboard(target)) {
           wentElsewhere.current = true
         }

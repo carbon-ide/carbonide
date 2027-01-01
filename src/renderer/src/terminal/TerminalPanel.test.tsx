@@ -392,6 +392,25 @@ describe('terminal panel', () => {
     expect(field('shell 2')).toHaveFocus()
   })
 
+  it.each([
+    ['comes to the front', 'only copied from', 'linux', { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }, 'shell 2'],
+    ['comes to the front', 'only copied from', 'darwin', { key: 'c', code: 'KeyC', metaKey: true }, 'shell 2'],
+    ['stays in the list', 'pasted in', 'linux', { key: 'V', code: 'KeyV', ctrlKey: true, shiftKey: true }, 'shell'],
+    ['stays in the list', 'pasted in', 'darwin', { key: 'v', code: 'KeyV', metaKey: true }, 'shell']
+  ])('%s after a slow start when the person %s the other terminal on %s', async (_what, _did, platform, key, front) => {
+    api = { ...api, platform } as CarbonideApi
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    fireEvent.keyDown(field('shell'), key)
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe(front)
+    expect(field(front)).toHaveFocus()
+  })
+
   it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
     render(<Panel />)
     await add()
