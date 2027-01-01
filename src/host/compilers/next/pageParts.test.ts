@@ -867,7 +867,7 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
-  it.each(['copyDays', 'copyArrowDays', 'keepDays', 'keepArrowDays', 'keepShort'])(
+  it.each(['copyDays', 'copyArrowDays', 'keepDays', 'keepArrowDays', 'keepShort', 'keepFiltered'])(
     'has no formatter of a list that goes through a package or stands in an object: %s',
     (name) => {
       const files = {
@@ -878,7 +878,8 @@ describe('what a page does', () => {
           "export function copyArrowDays(dates) { navigator.clipboard.writeText(uniq(dates.map((date) => formatDate(date))).join(', ')) }",
           "export function keepDays(dates, city) { localStorage.setItem('days', JSON.stringify({ city, days: dates.map(formatDate) })) }",
           "export function keepArrowDays(dates, city) { localStorage.setItem('days', JSON.stringify({ city, days: dates.map((date) => formatDate(date)) })) }",
-          "export function keepShort(dates) { const days = dates.map(formatDate); localStorage.setItem('days', JSON.stringify({ days })) }"
+          "export function keepShort(dates) { const days = dates.map(formatDate); localStorage.setItem('days', JSON.stringify({ days })) }",
+          "export function keepFiltered(dates, city) { localStorage.setItem('days', JSON.stringify({ ...city, days: dates.map(formatDate) })) }"
         ]
       }
       const body = [`return <button onClick={() => ${name}(params.dates)}>Go</button>`]
@@ -892,7 +893,7 @@ describe('what a page does', () => {
     expect(read(body, RIDES, top).parts).toEqual([])
   })
 
-  it.each(['removeTasks', 'removeShort', 'removeJobs', 'removeUnique'])(
+  it.each(['removeTasks', 'removeShort', 'removeJobs', 'removeUnique', 'removeNamed', 'removeMixed'])(
     'has a change whose functions a package gets in an object or through another package: %s',
     (name) => {
       const files = {
@@ -903,13 +904,29 @@ describe('what a page does', () => {
           'export async function removeTasks(ids) { const options = { tasks: ids.map((id) => () => removeRide(id)) }; await run(options) }',
           'export async function removeShort(ids) { const tasks = ids.map((id) => () => removeRide(id)); const options = { tasks }; await run(options) }',
           'export async function removeJobs(ids) { const options = { jobs: ids.map((id) => ({ start: () => removeRide(id) })) }; await run(options) }',
-          'export async function removeUnique(ids) { await run(uniq(ids.map((id) => () => removeRide(id)))) }'
+          'export async function removeUnique(ids) { await run(uniq(ids.map((id) => () => removeRide(id)))) }',
+          'const removal = (id) => () => removeRide(id)',
+          'export async function removeNamed(ids) { const options = { tasks: ids.map(removal) }; await run(options) }',
+          'export async function removeMixed(ids) { const tasks = uniq(ids.map((id) => () => removeRide(id))); await run(tasks) }'
         ]
       }
-      const body = [`return <button onClick={() => ${name}(params.ids)}>Go</button>`]
+      const body = [`return <button onClick={() => { ${name}(params.ids); close() }}>Go</button>`]
       expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/run'`]).parts).toEqual([`does ${name}`])
     }
   )
+
+  it('has a function in the objects that a fixed list makes for a hook', () => {
+    const files = { 'lib/query.ts': ["import { getRide } from './rides'", 'export const rideQuery = (city) => ({ queryKey: [city], queryFn: () => getRide(city) })'] }
+    const top = ["import { useQueries } from '@tanstack/react-query'", "import { rideQuery } from '@/lib/query'", "const CITIES = ['Bern', 'Basel']"]
+    const body = ['const rides = useQueries({ queries: CITIES.map((city) => rideQuery(city)) })', 'return <p>{rides.length}</p>']
+    expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(['unclear getRide: handed over'])
+  })
+
+  it('has a function that a spread brings into an object with a formatted list', () => {
+    const top = [...RIDES_TOP, "import { retry } from 'again'"]
+    const body = ['const rides = await retry({ ...{ load: getRides }, days: params.dates.map(formatDate) })', 'return <p>{rides.length}</p>']
+    expect(read(body, RIDES, top).parts).toContain('reads getRides')
+  })
 
   it('has a function that a package wraps for another package', () => {
     const top = [...RIDES_TOP, "import { retry, wrap } from 'again'"]
