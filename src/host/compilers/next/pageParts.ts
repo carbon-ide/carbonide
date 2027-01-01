@@ -284,10 +284,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     const { originOf, inCall } = createOrigins(
       reader,
       (callee, env) => outside.calledBy(callee, env, false),
-      (fn, call, env) => {
+      (fn, call, env, wait) => {
         const own = ownPartOf(fn)
-        // A value that a function gives back reaches a component here, so someone waits for it.
-        const wait = waitFrom(waitOf(call), 'all')
         const isPart = own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), wait)))
         return isPart ? own.id : null
       }

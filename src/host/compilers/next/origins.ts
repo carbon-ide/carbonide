@@ -1,7 +1,7 @@
 import * as ts from 'typescript'
 import { unwrap } from '../../graph/uses'
 import { optionsOf, type Env, type FunctionValue, type Reader } from '../../graph/values'
-import { isChoice } from './outside'
+import { isChoice, waitFrom, waitOf, type Waiting } from './outside'
 
 /** The functions that a value comes from. `props` tells it for each entry, when they come from different ones. */
 export type Origin = { from: ReadonlySet<string>; props: ReadonlyMap<string, Origin> | null }
@@ -50,17 +50,18 @@ function ofProps(props: Map<string, Origin>, from: Iterable<string> = []): Origi
  * Follows a value back to the functions that gave it, through constants, properties, parameters and lists. Code that works
  * out something new, such as `bikes.length > 0`, and variables that change end the way.
  *
- * `sourceOfCall` gives the id of the function whose result counts, or null when the way goes on through the function.
+ * `sourceOfCall` gives the id of the function whose result counts, or null when the way goes on through the function. It gets
+ * how the code waits for that result.
  */
 export function createOrigins(
   reader: Reader,
   calledBy: (callee: ts.Expression, env: Env) => FunctionValue[],
-  sourceOfCall: (fn: FunctionValue, call: ts.CallExpression, env: Env) => string | null
+  sourceOfCall: (fn: FunctionValue, call: ts.CallExpression, env: Env, wait: Waiting) => string | null
 ) {
   /** Where the parameters of each call that is being read come from. */
   const frames = new Map<Env, Map<string, Origin>>()
-  /** The calls whose result is being followed. */
-  const running = new Set<Env>()
+  /** The calls whose result is being followed, with how the code waits for it. */
+  const running = new Map<Env, Waiting>()
   let steps = 0
 
   /** Runs code that is inside a call, with what its parameters come from. */
@@ -180,14 +181,17 @@ export function createOrigins(
     const callee = unwrap(call.expression)
     const [first] = call.arguments
     const called = calledBy(callee, env)
+    const wait = waitFrom(waitOf(call), running.get(env) ?? 'no')
     if (called.length > 0) {
       const args = call.arguments.map((argument) =>
         ts.isSpreadElement(argument) ? NOWHERE : trace(argument, env, depth + 1)
       )
       return union(
         called.map((fn) => {
-          const id = sourceOfCall(fn, call, env)
-          return id === null ? resultOf(fn, reader.argumentsOf(call, env), args, depth) : { from: new Set([id]), props: null }
+          const id = sourceOfCall(fn, call, env, wait)
+          return id === null
+            ? resultOf(fn, reader.argumentsOf(call, env), args, wait, depth)
+            : { from: new Set([id]), props: null }
         })
       )
     }
@@ -200,7 +204,7 @@ export function createOrigins(
     }
     const callback = first && ts.isExpression(first) ? reader.evaluate(first, env) : null
     if (packages.includes('react#useMemo') && callback?.is === 'function') {
-      return resultOf(callback, [], [], depth)
+      return resultOf(callback, [], [], wait, depth)
     }
     if (!ts.isPropertyAccessExpression(callee)) {
       return NOWHERE
@@ -214,7 +218,7 @@ export function createOrigins(
     }
     const target = trace(callee.expression, env, depth + 1)
     if (name === 'then' && callback?.is === 'function') {
-      return resultOf(callback, null, [target], depth)
+      return resultOf(callback, null, [target], 'waited', depth)
     }
     if (name === 'catch' || name === 'finally') {
       return target
@@ -227,6 +231,7 @@ export function createOrigins(
     fn: FunctionValue,
     args: Parameters<Reader['callOf']>[1],
     origins: readonly Origin[],
+    wait: Waiting,
     depth: number
   ): Origin {
     const env = reader.callOf(fn, args)
@@ -235,7 +240,7 @@ export function createOrigins(
     if (!body || running.has(env)) {
       return NOWHERE
     }
-    running.add(env)
+    running.set(env, wait)
     const result = inCall(env, origins, () =>
       union(resultsIn(body).map((expression) => trace(expression, env, depth + 1)))
     )

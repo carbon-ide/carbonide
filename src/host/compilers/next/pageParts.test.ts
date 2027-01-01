@@ -512,6 +512,23 @@ describe('the way of a value', () => {
     expect(read(body, { ...files, ...RIDES }, [...top, ...RIDES_TOP]).connections).toEqual(['getRide gives Bike'])
   })
 
+  it.each([
+    ['in useMemo', ['const rides = use(getRides())', 'const sorted = useMemo(() => sortRides(rides), [rides])', 'return <Bike rides={sorted} />']],
+    ['in a hook', ['const rides = useSorted()', 'return <Bike rides={rides} />']]
+  ])('goes through a function that only works with values: %s', (_, body) => {
+    const sort = {
+      'lib/sort.ts': [
+        "import { compareAsc } from 'date-fns'",
+        "import { use } from 'react'",
+        "import { getRides } from './rides'",
+        'export const sortRides = (rides) => [...rides].sort((a, b) => compareAsc(a.date, b.date))',
+        'export function useSorted() { const rides = use(getRides()); return sortRides(rides) }'
+      ]
+    }
+    const names = [...top, ...RIDES_TOP, "import { use } from 'react'", "import { sortRides, useSorted } from '@/lib/sort'"]
+    expect(read(body, { ...files, ...RIDES, ...sort }, names).connections).toEqual(['getRides gives Bike'])
+  })
+
   it('tells the results of several functions apart', () => {
     const body = ['const [bike, bikes] = await Promise.all([getBike(1), getBikes()])', 'return <><p>{bike.name}</p><Bike all={bikes} /></>']
     expect(gives(body)).toEqual(['getBikes gives Bike'])
