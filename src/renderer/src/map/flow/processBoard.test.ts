@@ -495,6 +495,37 @@ describe('what makes a page work', () => {
     expect(linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Save order')))).toContain('POST /api/shop > OrderLine (changes)')
   })
 
+  describe('with a server action that is used everywhere', () => {
+    const audit = uses('calls', 'audit', 'lib/audit.ts')
+    const actions = [codeNode('lib/audit.ts', 'audit'), ...['a', 'b', 'c', 'd', 'e'].map((name) => codeNode(`lib/${name}.ts`, name, [audit]))]
+    for (const { code } of actions) {
+      code!.serverAction = true
+    }
+
+    it('counts what it does with a model only for the action itself', () => {
+      const graph = graphWith([
+        codeNode('app/shop/page.tsx', 'ShopPage', [uses('shows', 'Form', 'components/Form.tsx')]),
+        codeNode('components/Form.tsx', 'Form', [uses('passes', 'submit', 'components/Form.tsx')]),
+        codeNode('components/Form.tsx', 'submit', [audit], { exported: false, parent: 'fn:components/Form.tsx::Form:0' }),
+        ...actions
+      ])
+      graph.data = { ...SHOP_DATA, uses: [{ from: 'fn:lib/audit.ts::audit:0', model: 'Order', kind: 'changes', line: 4 }] }
+      const lines = linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Submit')))
+      expect(lines).toContain('Audit > Order (changes)')
+      expect(lines).not.toContain('Submit > Order (changes)')
+    })
+
+    it('shows it when a component between the page and its screen asks for it', () => {
+      const graph = graphWith([
+        codeNode('app/shop/page.tsx', 'ShopPage', [uses('shows', 'Frame', 'components/Frame.tsx')]),
+        codeNode('components/Frame.tsx', 'Frame', [uses('passes', 'audit', 'lib/audit.ts'), uses('shows', 'Form', 'components/Form.tsx')]),
+        codeNode('components/Form.tsx', 'Form'),
+        ...actions
+      ])
+      expect(cardsOf(boardOf(graph, SHOP))).toContain('Audit | Server')
+    })
+  })
+
   it('makes room for the code of a card', () => {
     const graph = graphWith(shopCode())
     const id = idOf(boardOf(graph, SHOP), 'Save order')
