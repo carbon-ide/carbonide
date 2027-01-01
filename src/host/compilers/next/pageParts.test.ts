@@ -1500,6 +1500,51 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a function of a package gets', 'showContextMenu(items)(event)', ['shows Rides', 'does removeRide']],
+    ['a runner of a package gets', 'const runner = createRunner(items); await runner.start()', ['shows Rides', 'does removeRide']],
+    ['a class of a package gets', 'new ContextMenu(items).show(event)', ['shows Rides', 'does removeRide']],
+    ['a class of a package gets in an object', 'new ContextMenu({ items }).show(event)', ['shows Rides', 'does removeRide']],
+    ['only the state gets', 'setMenu(items)', ['shows Rides']]
+  ])('has handlers in a list when other code can run them: one that %s', (_, code, parts) => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import { ContextMenu, createRunner, useContextMenu } from 'menus'",
+      'export function Rides({ ids }) {',
+      '  const [menu, setMenu] = useState(null)',
+      '  const { showContextMenu } = useContextMenu()',
+      '  async function openMenu(event) {',
+      '    const items = []',
+      "    for (const id of ids) items.push({ key: id, title: 'Remove', onClick: async () => { await removeRide(id) } })",
+      `    ${code}`,
+      '  }',
+      '  return <button onContextMenu={openMenu}>Menu</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
+  it('has a handler in an object that a hook pushes to something that is no plain list', () => {
+    const [inComponent, top] = component('Rides', [
+      "import { useRemoval } from '@/lib/use-removal'",
+      'export function Rides({ id }) { const ask = useRemoval(id); return <button onClick={() => ask()}>Remove</button> }'
+    ])
+    const files = {
+      'lib/use-removal.ts': [
+        "import { useContext } from 'react'",
+        "import { Dialogs } from './dialogs'",
+        "import { removeRide } from './rides'",
+        'const useDialogs = () => useContext(Dialogs)',
+        'export function useRemoval(id) {',
+        '  const dialogs = useDialogs()',
+        "  return () => { dialogs.push({ title: 'Remove?', onConfirm: () => removeRide(id) }) }",
+        '}'
+      ],
+      'lib/dialogs.ts': ["import { createContext } from 'react'", 'export const Dialogs = createContext(null)']
+    }
+    expect(read(['return <Rides id={params.id} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(['shows Rides', 'does removeRide'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [

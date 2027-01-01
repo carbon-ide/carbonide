@@ -620,31 +620,38 @@ export function createOutside(
    * `new Listr(tasks)` and `return { tasks }`.
    */
   function isHandedOn(list: ts.VariableDeclaration | null, env: Env): boolean {
-    const start = list?.initializer ? unwrap(list.initializer).getText() : ''
-    if (!list || !/^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(start)) {
-      return true
+    return !isPlainList(list) || usesWithCallbacks(list).some((use) => handedBy(use, env) !== null)
+  }
+
+  /** The same for the list that `push` and its like fill, but only when a call or `new` gets it here, and not the caller. */
+  function isTaken(push: ts.CallExpression, env: Env): boolean {
+    const list = listFilledBy(push, env)
+    return !isPlainList(list) || usesWithCallbacks(list).some((use) => handedBy(use, env) === 'taken')
+  }
+
+  /** How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array. */
+  function handedBy(use: ts.Node, env: Env): 'taken' | 'returned' | null {
+    let node = passedOn(use)
+    for (let same = listBehind(node); same; same = listBehind(node)) {
+      node = passedOn(same)
     }
-    return usesWithCallbacks(list).some((use) => {
-      let node = passedOn(use)
-      for (let same = listBehind(node); same; same = listBehind(node)) {
-        node = passedOn(same)
-      }
-      let isInObject = false
-      while (ts.isPropertyAssignment(node.parent) || ts.isShorthandPropertyAssignment(node.parent)) {
-        isInObject = true
-        node = passedOn(node.parent.parent)
-      }
-      const argument = ts.isSpreadElement(node.parent) ? node.parent : node
-      const { parent } = argument
-      if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== argument) {
-        // `console.log(tasks)`, `new Set(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens
-        // with the list in `groups.push({ tasks })` is not known.
-        const taker = unwrap(parent.expression)
-        return rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && (isInObject || !onlyKeeps(taker, env))
-      }
-      // `return [tasks, ids.length]`
-      return isInObject || (ts.isArrayLiteralExpression(parent) && !ts.isSpreadElement(argument) && isGivenBack(parent))
-    })
+    let isInObject = false
+    while (ts.isPropertyAssignment(node.parent) || ts.isShorthandPropertyAssignment(node.parent)) {
+      isInObject = true
+      node = passedOn(node.parent.parent)
+    }
+    const argument = ts.isSpreadElement(node.parent) ? node.parent : node
+    const { parent } = argument
+    if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== argument) {
+      // `console.log(tasks)`, `new Set(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens
+      // with the list in `groups.push({ tasks })` is not known.
+      const taker = unwrap(parent.expression)
+      const canRun = rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && (isInObject || !onlyKeeps(taker, env))
+      return canRun ? 'taken' : null
+    }
+    // `return [tasks, ids.length]`
+    const isReturned = isInObject || (ts.isArrayLiteralExpression(parent) && !ts.isSpreadElement(argument) && isGivenBack(parent))
+    return isReturned ? 'returned' : null
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */
@@ -1525,7 +1532,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isMade }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isTaken, isMade }
 }
 
 /** What a function can give back. */
@@ -1735,6 +1742,12 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
       .flatMap(({ declarationList }) => [...declarationList.declarations])
       .find(({ name }) => ts.isIdentifier(name) && name.text === list.text) ?? null
   )
+}
+
+/** Whether a variable starts as a list, a map or a set, and not as a queue that runs what it gets. */
+function isPlainList(list: ts.VariableDeclaration | null): list is ts.VariableDeclaration {
+  const start = list?.initializer ? unwrap(list.initializer).getText() : ''
+  return /^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(start)
 }
 
 /** What gives the same entries of a list, as `tasks.slice(0, 3)`, `tasks.splice(0, 3)`, `jobs.sort(byOrder)` and `[...tasks]`. */

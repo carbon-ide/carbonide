@@ -589,8 +589,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
         const isObject = optionsOf(value).some(({ is }) => is === 'object')
         const wait = isObject ? 'waited' : ofCall
-        // Only an event runs `onSelect` of a menu that `push` collects.
-        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env)
+        // Only an event runs `onSelect` of a menu that `push` collects, unless other code gets the list, as in `showMenu(items)`.
+        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env) && !outside.isTaken(call, env)
         const handlers = new Set(isCollected ? waitedIn(value, isHandler, false).map(({ node }) => node) : [])
         for (const fn of runBy(inner, env, run.when === 'event')) {
           if (handlers.has(fn.node)) {
