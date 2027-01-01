@@ -904,6 +904,30 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
+  it('leaves the keyboard in the list that a command went to after the window was minimized', async () => {
+    const goToChanges = (): void => screen.getByRole('button', { name: 'cart.ts, changed' }).focus()
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={goToChanges} />
+        <Panel />
+        <button type="button">cart.ts, changed</button>
+        <button type="button">Minimize</button>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Go to changes' }))
+    const file = screen.getByRole('button', { name: 'cart.ts, changed' })
+    // The press moves no keyboard, and the file gets its focus event again when the window comes back.
+    fireEvent.mouseDown(screen.getByRole('button', { name: 'Minimize' }))
+    fireEvent.blur(window)
+    fireEvent.focusIn(file)
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(file).toHaveFocus()
+  })
+
   it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
     const view = (open: boolean): ReactElement => (
       <>

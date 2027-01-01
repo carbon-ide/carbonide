@@ -352,9 +352,14 @@ export function useTerminals(
           lastField.current = target
         }
       }
+      // When the person comes back to the window, what had the keyboard gets a focus event again, and not from a click.
+      const onLeave = (): void => {
+        clickedLast.current = false
+      }
       window.addEventListener('keydown', onKey, true)
       window.addEventListener('mousedown', onPress, true)
       window.addEventListener('focusin', onFocus, true)
+      window.addEventListener('blur', onLeave)
       /** The person is busy in the terminal on screen: they type in it, search it, or are asked about a paste in it. */
       const usesOther = (): boolean => {
         const { activeId: shownId, pasting: asked } = latest.current
@@ -467,6 +472,7 @@ export function useTerminals(
           window.removeEventListener('keydown', onKey, true)
           window.removeEventListener('mousedown', onPress, true)
           window.removeEventListener('focusin', onFocus, true)
+          window.removeEventListener('blur', onLeave)
           isStarting.current = false
           early.current = []
           setStarting(false)
