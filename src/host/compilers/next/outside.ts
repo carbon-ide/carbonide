@@ -126,6 +126,8 @@ const ONLY_ASKS = /^(filter|find|findIndex|findLast|some|every|sort|toSorted)$/
 const MAKES_LIST = /^(map|flatMap|from)$/
 /** Methods of lists that give a new list with the same promises in it. */
 const SAME_ENTRIES = /^(filter|slice|concat|reverse|toReversed|flat)$/
+/** Methods that always give a new list. */
+const GIVES_LIST = /^(map|flatMap|filter|slice|concat|toSorted|toReversed|toSpliced|flat)$/
 /** Calls that run their callback for what it does, also when something uses what they give back, such as a timer. */
 const RUNS_FOR_EFFECT =
   /^(forEach|then|catch|finally|setTimeout|setInterval|setImmediate|queueMicrotask|requestIdleCallback|requestAnimationFrame)$/
@@ -670,13 +672,50 @@ export function createOutside(
    * `new Listr(tasks)` and `return { tasks }`.
    */
   function isHandedOn(list: ts.VariableDeclaration | null, env: Env): boolean {
-    return !isPlainList(list) || usesWithCallbacks(list).some((use) => handedBy(use, env) !== null)
+    return !isPlainList(list, env) || usesWithCallbacks(list).some((use) => handedBy(use, env) !== null)
+  }
+
+  /** Whether a variable starts as a list, a map or a set, and not as a queue that runs what it gets. */
+  function isPlainList(list: ts.VariableDeclaration | null, env: Env): list is ts.VariableDeclaration {
+    return list?.initializer !== undefined && makesPlainList(list.initializer, env)
+  }
+
+  /** Whether a value is a new list, also one that a method of a list or a function of the project gives. */
+  function makesPlainList(expression: ts.Expression, env: Env, steps = 0): boolean {
+    const node = unwrap(expression)
+    const areAll = (items: readonly ts.Expression[], inner: Env): boolean =>
+      items.length > 0 && items.every((item) => makesPlainList(item, inner, steps + 1))
+    if (steps > MAX_STEPS) {
+      return false
+    }
+    if (ts.isAwaitExpression(node)) {
+      return areAll([node.expression], env)
+    }
+    if (ts.isConditionalExpression(node)) {
+      return areAll([node.whenTrue, node.whenFalse], env)
+    }
+    if (ts.isIdentifier(node)) {
+      const made = variableOf(node, env)?.initializer
+      return made !== undefined && areAll([made], env)
+    }
+    if (/^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(node.getText())) {
+      return true
+    }
+    if (!ts.isCallExpression(node)) {
+      return false
+    }
+    const callee = unwrap(node.expression)
+    if (ts.isPropertyAccessExpression(callee) && GIVES_LIST.test(callee.name.text)) {
+      return true
+    }
+    const called = calledBy(callee, env, false)
+    return called.length > 0 && called.every((fn) => areAll(fn.node.body ? resultsIn(fn.node.body) : [], reader.callOf(fn, null)))
   }
 
   /** The same for the list that `push` and its like fill, but only when a call or `new` gets it here, and not the caller. */
   function isTaken(push: ts.CallExpression, env: Env): boolean {
     const list = listFilledBy(push, env)
-    return !isPlainList(list) || usesWithCallbacks(list).some((use) => handedBy(use, env) === 'taken')
+    return !isPlainList(list, env) || usesWithCallbacks(list).some((use) => handedBy(use, env) === 'taken')
   }
 
   /** How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array. */
@@ -1927,12 +1966,6 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
       .flatMap(({ declarationList }) => [...declarationList.declarations])
       .find(({ name }) => ts.isIdentifier(name) && name.text === list.text) ?? null
   )
-}
-
-/** Whether a variable starts as a list, a map or a set, and not as a queue that runs what it gets. */
-function isPlainList(list: ts.VariableDeclaration | null): list is ts.VariableDeclaration {
-  const start = list?.initializer ? unwrap(list.initializer).getText() : ''
-  return /^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(start)
 }
 
 /** What gives the same entries of a list, as `tasks.slice(0, 3)`, `tasks.splice(0, 3)`, `jobs.sort(byOrder)` and `[...tasks]`. */

@@ -1560,6 +1560,39 @@ describe('what a page does', () => {
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['map makes', "ids.map((id) => ({ key: id, title: 'Open' }))", 'setMenu(items)', ['shows Rides']],
+    ['filter makes', "menu.filter((item) => item.key !== 'all')", 'setMenu(items)', ['shows Rides']],
+    ['a function of the project makes', 'itemsOf(ids)', 'setMenu(items)', ['shows Rides']],
+    ['a function of the project collects', 'collectedOf(ids)', 'setMenu(items)', ['shows Rides']],
+    ['map makes for a package', "ids.map((id) => ({ key: id, title: 'Open' }))", 'showContextMenu(items)(event)', ['shows Rides', 'does removeRide']],
+    ['a function of the project does not make itself', 'openDialogs()', '', ['shows Rides', 'does removeRide']]
+  ])('has a handler that push adds to a list only when other code can run it: one that %s', (_, made, code, parts) => {
+    const files = {
+      'lib/items.ts': [
+        'export const itemsOf = (ids) => ids.map((id) => ({ key: id }))',
+        'export function collectedOf(ids) { const found = []; for (const id of ids) found.push({ key: id }); return found }',
+        'export const openDialogs = () => window.dialogs'
+      ]
+    }
+    const [inComponent, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import { useContextMenu } from 'menus'",
+      "import { collectedOf, itemsOf, openDialogs } from '@/lib/items'",
+      'export function Rides({ ids }) {',
+      '  const [menu, setMenu] = useState([])',
+      '  const { showContextMenu } = useContextMenu()',
+      '  function openMenu(event) {',
+      `    const items = ${made}`,
+      "    items.push({ key: 'all', title: 'Remove', onClick: async () => { await removeRide(ids[0]) } })",
+      `    ${code}`,
+      '  }',
+      '  return <button onContextMenu={openMenu}>Menu</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(parts)
+  })
+
   it('has a handler in an object that a hook pushes to something that is no plain list', () => {
     const [inComponent, top] = component('Rides', [
       "import { useRemoval } from '@/lib/use-removal'",
