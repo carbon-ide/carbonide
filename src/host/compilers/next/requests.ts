@@ -167,6 +167,29 @@ function propertyOf(node: ts.Node, isWanted: (name: string) => boolean): ts.Expr
   return found
 }
 
+/** The file with the code of a cloud function, as its resource file names it. Null when that is not clear. */
+function entryOf(resource: ts.SourceFile, name: string): string | null {
+  const declaration = resource.statements
+    .flatMap((statement) => (ts.isVariableStatement(statement) ? [...statement.declarationList.declarations] : []))
+    .find((own) => nameOf(own.name) === name)
+  const call = declaration?.initializer
+  if (!call || !ts.isCallExpression(call) || calledName(call.expression) !== 'defineFunction') {
+    return null
+  }
+  const options = call.arguments[0]
+  if (!options) {
+    return './handler.ts'
+  }
+  if (!ts.isObjectLiteralExpression(options)) {
+    return null
+  }
+  const entry = options.properties.find((own) => own.name && nameOf(own.name) === 'entry')
+  if (!entry) {
+    return options.properties.some(ts.isSpreadAssignment) ? null : './handler.ts'
+  }
+  return ts.isPropertyAssignment(entry) && ts.isStringLiteralLike(entry.initializer) ? entry.initializer.text : null
+}
+
 export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile }: Input): RemoteUse[] {
   const known = new Set(files)
   const { sourceOf, around, topLevel } = code
@@ -244,10 +267,12 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       if (resource === null || !/\bdefineFunction\s*\(/.test(sources.get(resource) ?? '')) {
         continue
       }
-      const entry = propertyOf(sourceOf(resource), (name) => name === 'entry')
-      const path = posix.join(posix.dirname(resource), entry && ts.isStringLiteralLike(entry) ? entry.text : './handler.ts')
-      if (known.has(path)) {
-        names.elements.forEach(({ name }) => handlers.set(name.text, path))
+      for (const { name, propertyName } of names.elements) {
+        const entry = entryOf(sourceOf(resource), (propertyName ?? name).text)
+        const path = entry === null ? null : posix.join(posix.dirname(resource), entry)
+        if (path !== null && known.has(path)) {
+          handlers.set(name.text, path)
+        }
       }
     }
     const LAMBDA = /^backend\.(\w+)\.resources\.lambda\b/

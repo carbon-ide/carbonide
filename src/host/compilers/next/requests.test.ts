@@ -175,6 +175,26 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysOf(graphOf(AMPLIFY))).toEqual(WAYS)
   })
 
+  it('tells the functions of one resource file apart', () => {
+    const files = (entry: string): Record<string, string[]> => ({
+      'amplify/jobs/resource.ts': [
+        "export const createOrder = defineFunction({ entry: './create.ts' })",
+        `export const sendMail = defineFunction({ entry: ${entry} })`
+      ],
+      'amplify/jobs/create.ts': ['export const handler = async () => {}'],
+      'amplify/jobs/mail.ts': ['export const handler = async () => {}'],
+      'amplify/jobs/handler.ts': ['export const handler = async () => {}'],
+      'amplify/backend.ts': [
+        "import { createOrder, sendMail as mail } from './jobs/resource'",
+        'const backend = defineBackend({ createOrder, mail })',
+        'backend.addOutput({ custom: { mailName: backend.mail.resources.lambda.functionName } })'
+      ],
+      'lib/mail.ts': ['export async function send() { await client.send(new InvokeCommand({ FunctionName: outputs.custom.mailName })) }']
+    })
+    expect(waysOf(graphOf(files("'./mail.ts'")))).toEqual(['send requests handler -> amplify/jobs/mail.ts handler'])
+    expect(waysOf(graphOf(files('path')))).toEqual([])
+  })
+
   it('gives the same ways when the files come in another order', () => {
     expect(waysOf(graphOf(Object.fromEntries(Object.entries(AMPLIFY).reverse())))).toEqual(WAYS)
   })
