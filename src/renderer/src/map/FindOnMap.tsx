@@ -6,8 +6,8 @@ import type { ProjectFiles } from './files'
 import { folderLabel } from './folders'
 import { textOf } from './heads'
 
-/** A card of a folder that is on the map, or a file that can also be inside one. */
-export type Found = { type: 'folder' | 'file'; id: string; label: string }
+/** A card of a folder or a page that is on the map, or a file that can also be inside a folder. */
+export type Found = { type: 'folder' | 'file' | 'page'; id: string; label: string }
 
 /** The folders on the map first, then every file whose path or head has the text. */
 export function findOnMap(query: string, folders: FolderCard[], project: ProjectFiles): Found[] {
@@ -26,13 +26,14 @@ export function findOnMap(query: string, folders: FolderCard[], project: Project
 
 /** Finds a card by its name. Enter goes to the next one, also into a folder. */
 export function FindOnMap({
-  folders,
-  project,
+  search,
+  placeholder,
   onFind,
   onClose
 }: {
-  folders: FolderCard[]
-  project: ProjectFiles
+  /** What has the text, in order. It stays the same function while the map does. */
+  search: (query: string) => Found[]
+  placeholder: string
   onFind: (found: Found) => void
   /** With `focus`, the card that was found last takes the keyboard. */
   onClose: (focus: boolean) => void
@@ -42,7 +43,7 @@ export function FindOnMap({
   const [current, setCurrent] = useState<Found | null>(null)
   const field = useRef<HTMLDivElement>(null)
   const button = useRef<HTMLSpanElement>(null)
-  const matches = useMemo(() => findOnMap(query, folders, project), [folders, project, query])
+  const matches = useMemo(() => search(query), [query, search])
   const at = matches.findIndex(({ type, id }) => type === current?.type && id === current.id)
 
   useEffect(() => {
@@ -90,7 +91,7 @@ export function FindOnMap({
     <div className="map-find" ref={field} role="search">
       <SearchField
         label="Find on the map"
-        placeholder="Find a file"
+        placeholder={placeholder}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value)
