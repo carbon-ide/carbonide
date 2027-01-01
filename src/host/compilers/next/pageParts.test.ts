@@ -791,12 +791,22 @@ describe('what a page does', () => {
     ['selectAll', []],
     ['clearMap', []],
     ['clearGroups', []],
-    ['addBike', ['does addBike']]
+    ['clearStored', []],
+    ['selectIn', []],
+    ['addBike', ['does addBike']],
+    ['addGlobal', ['does addGlobal']]
   ])('has a change in a callback that is given back only when no parameter hands out what changes: %s', (name, parts) => {
     const files = {
       'lib/grid.ts': [
         "import { drizzle } from 'drizzle-orm/postgres-js'",
+        "import { create } from 'zustand'",
         "const db = drizzle('')",
+        'const useMapStore = create(() => ({ map: null }))',
+        'const store = globalThis',
+        'const kept = store.db',
+        'export const clearStored = () => useMapStore.getState().map.eachLayer((layer) => layer.remove())',
+        'export function selectIn(grid) { const { api } = grid.current; return api.forEachNode((node) => node.setSelected(true)) }',
+        'export const addGlobal = (bike) => kept.transaction((tx) => tx.insert(bikes).values(bike))',
         'export const selectAll = (api) => api.forEachNode((node) => node.setSelected(true))',
         'export const clearMap = (map) => map.eachLayer((layer) => layer.remove())',
         'export const clearGroups = (map) => map.eachGroup((group) => group.eachLayer((layer) => layer.remove()))',

@@ -168,7 +168,7 @@ export function createOutside(
       }
       // Whoever waits for `(bike) => db.transaction((tx) => tx.insert(…))` waits for the change. `node` in
       // `(api) => api.forEachNode((node) => node.setSelected(true))` stays inside of the app, like `api` itself.
-      return giver && !isOfParameter(giver.expression, env) ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
+      return giver && !staysInside(giver.expression, env) ? { reach: SENDS, route: null, isReturned: true, isOfCallback: true } : null
     }
     if (LOCAL.test(from)) {
       return null
@@ -262,17 +262,30 @@ export function createOutside(
   }
 
   /**
-   * Whether an expression starts with a parameter or a global, or with what a call on one of these hands to its callback, as
-   * `group` in `map.eachGroup((group) => group.eachLayer(…))`.
+   * Whether an expression starts with something that stays inside of the app: a parameter, a global, a store, or what a call
+   * on one of these hands to its callback, as `group` in `map.eachGroup((group) => group.eachLayer(…))`.
    */
-  function isOfParameter(expression: ts.Expression, env: Env): boolean {
-    for (let current = expression; ; ) {
-      const kind = rootKind(current, env)
-      const giver = kind === 'other' ? giverOf(rootOf(current)) : null
-      if (!giver) {
-        return kind === 'parameter' || kind === 'global'
+  function staysInside(expression: ts.Expression, env: Env, steps = 0): boolean {
+    const root = rootOf(expression)
+    if (!ts.isIdentifier(root) || steps > MAX_STEPS) {
+      return false
+    }
+    const source = reader.sourceOf(root, env)
+    switch (source.is) {
+      case 'constant':
+        // `const { api } = grid.current`
+        return staysInside(source.node, source.env, steps + 1)
+      case 'package':
+        return LOCAL.test(source.name)
+      case 'other': {
+        const giver = giverOf(root)
+        return giver !== null && staysInside(giver.expression, env, steps + 1)
       }
-      current = giver.expression
+      case 'global':
+        // Projects keep the client of their database in `globalThis`.
+        return !/^(globalThis|global)$/.test(root.text)
+      default:
+        return source.is === 'parameter'
     }
   }
 
