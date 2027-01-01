@@ -323,8 +323,10 @@ export function useTerminals(
         }
         // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A button that
         // takes the keyboard sends one. A button of the window leaves it where it is, so an earlier click still counts.
+        // The options of a select are next to its button, and a press on one leaves the keyboard on that button.
         const focused = document.activeElement
-        if (focused?.contains(target)) {
+        const holder = focused?.closest('.ui-select') ?? focused
+        if (holder?.contains(target)) {
           clicked.current = focused
         } else if (!target.closest('button')) {
           clicked.current = null

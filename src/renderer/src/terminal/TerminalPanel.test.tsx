@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { CARBONIDE_DARK } from '../../../shared/themes'
 import { stubFrameApi } from '../shell/frame.fixtures'
-import { CommandPalette, MenuBar } from '../ui'
+import { CommandPalette, MenuBar, Select } from '../ui'
 import { stubDisplay, stubTerminalApi } from './terminal.fixtures'
 import { TerminalPanel } from './TerminalPanel'
 import { useTerminals } from './useTerminals'
@@ -959,6 +959,57 @@ describe('terminal panel', () => {
     answer()
     await waitFor(() => expect(names()).toEqual(['shell']))
     expect(field('shell')).toHaveFocus()
+  })
+
+  it('takes the keyboard from a select after one of its options was clicked', async () => {
+    const options = [
+      { value: 'a', label: 'Model A' },
+      { value: 'b', label: 'Model B' }
+    ]
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={vi.fn()} />
+        <Panel />
+        <Select label="Model" value="a" options={options} />
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    const model = screen.getByRole('combobox', { name: 'Model' })
+    await user.click(model)
+    await user.click(screen.getByRole('option', { name: 'Model B' }))
+    expect(model).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
+  it('leaves the keyboard in a file that a command went to after a click on it and then on the map', async () => {
+    const goToChanges = (): void => screen.getByRole('button', { name: 'cart.ts, changed' }).focus()
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={goToChanges} />
+        <Panel />
+        <button type="button">cart.ts, changed</button>
+        <p>Map</p>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    const file = screen.getByRole('button', { name: 'cart.ts, changed' })
+    await user.click(file)
+    await user.click(screen.getByText('Map'))
+    expect(document.body).toHaveFocus()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Go to changes' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    expect(file).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(file).toHaveFocus()
   })
 
   it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
