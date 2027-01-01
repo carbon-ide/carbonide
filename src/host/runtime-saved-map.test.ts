@@ -147,6 +147,39 @@ describe('an unchanged project', () => {
     expect(graphs).toHaveLength(1)
   })
 
+  it('gives no parts of newer code for the saved map, but reads in full first', async () => {
+    await openFirst()
+    const { graphs, ask } = await open()
+    // The watcher has not told about this file yet.
+    mkdirSync(join(root, 'app/added'))
+    write('app/added/page.tsx', 'export default function Added() { return null }\n')
+    const page = 'route:/added'
+    const [first, second] = await Promise.all([
+      ask({ id: 'parts', type: 'graph.parts', page }),
+      ask({ id: 'again', type: 'graph.parts', page })
+    ])
+    expect(graphs).toHaveLength(3)
+    expect(graphs[1]).toEqual({ ...graphs[0], outdated: true })
+    expect(graphs[2]).not.toHaveProperty('outdated')
+    expect(has(graphs[2], page)).toBe(true)
+    const answer = { generation: graphs[2]!.generation, parts: { page, isRead: true } }
+    expect(first).toMatchObject({ answer })
+    expect(second).toMatchObject({ answer })
+  })
+
+  it('has no parts when the code changed and the full read fails', async () => {
+    await openFirst()
+    const { ask, failures, graphs } = await open({
+      load: async (path, report, reuse) =>
+        reuse ? loadProject(path, report, reuse) : { ok: false, error: 'The project graph could not be loaded.' }
+    })
+    write('lib/added.ts', 'export const added = 1\n')
+    expect(await ask({ id: 'parts', type: 'graph.parts', page: 'route:/' })).toMatchObject({ answer: null })
+    expect(failures).toHaveLength(1)
+    expect(graphs.at(-1)).toMatchObject({ outdated: true })
+    expect(await ask({ id: 'graph', type: 'graph.get' })).toMatchObject({ snapshot: { outdated: true } })
+  })
+
   it('reads in full again once a file changes while it is open', async () => {
     await openFirst()
     const { host, graphs, mapEvents } = await open()

@@ -342,6 +342,27 @@ describe('the thread of the app', () => {
     expect(lines.some((line) => line.includes('saved map'))).toBe(true)
   })
 
+  it('tells that the code changed after the saved map was opened, and reads in full before it gives parts', async () => {
+    const root = makeDepot()
+    const { graphs, maps, ask, open } = start({ path: join(built, 'out/real.mjs') })
+    await open(root)
+    await vi.waitFor(() => expect(readdirSync(maps.folder).filter((name) => name.endsWith('.db'))).toHaveLength(1), 15_000)
+    await ask({ id: 'close', type: 'project.close' })
+    await open(root)
+    expect(graphs).toHaveLength(2)
+    expect(graphs[1]).not.toHaveProperty('outdated')
+
+    // The watcher has not told about this file yet.
+    mkdirSync(join(root, 'app/added'))
+    writeFileSync(join(root, 'app/added/page.tsx'), 'export default function Added() { return null }\n')
+    const page = 'route:/added'
+    const answer = await ask({ id: 'parts', type: 'graph.parts', page })
+    expect(graphs).toHaveLength(4)
+    expect(graphs[2]).toEqual({ ...graphs[1], outdated: true })
+    expect(graphs[3]).not.toHaveProperty('outdated')
+    expect(answer).toMatchObject({ answer: { generation: graphs[3]!.generation, parts: { page, isRead: true } } })
+  })
+
   it('passes on why a map could not be saved', async () => {
     const root = makeDepot()
     const folder = join(mkdtempSync(join(tmpdir(), 'carbonide-thread-maps-')), 'maps')

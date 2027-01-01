@@ -2,7 +2,7 @@ import { getHeapStatistics } from 'node:v8'
 import { Worker } from 'node:worker_threads'
 import type { PageParts } from '../shared/graph'
 import type { SourceHashes } from './graph/sourceHash'
-import { receiveGraph, type FromMapThread, type MapThreadData, type ToMapThread } from './map-messages'
+import { receiveGraph, type FromMapThread, type MapAnswer, type MapThreadData, type ToMapThread } from './map-messages'
 import type { MapLoadOptions, MapLoadResult, MapRest, MapWork } from './map-work'
 import { StoppedError } from './turns'
 
@@ -43,7 +43,7 @@ export function createMapThread(options: MapThreadOptions): MapWork {
 
   function startThread() {
     const loads = new Map<number, RunningLoad>()
-    const answers = new Map<number, (answer: PageParts | SourceHashes | null) => void>()
+    const answers = new Map<number, (answer: MapAnswer) => void>()
     let heardAt = performance.now()
     let hasEnded = false
     const worker = new Worker(options.path, {
@@ -106,7 +106,7 @@ export function createMapThread(options: MapThreadOptions): MapWork {
     }
 
     function restOf(load: number): MapRest {
-      const ask = (question: Ask): Promise<PageParts | SourceHashes | null> =>
+      const ask = (question: Ask): Promise<MapAnswer> =>
         new Promise((resolve) => {
           if (hasEnded) {
             resolve(null)
@@ -116,11 +116,11 @@ export function createMapThread(options: MapThreadOptions): MapWork {
           answers.set(call, resolve)
           send({ type: 'ask', load, call, ...question })
         })
-      let reading: Promise<void> | null = null
+      let reading: Promise<boolean> | null = null
       return {
         show: () => send({ type: 'show', load }),
         drop: () => send({ type: 'drop', load }),
-        readParts: () => (reading ??= ask({ about: 'read' }).then(() => undefined)),
+        readParts: () => (reading ??= ask({ about: 'read' }).then((isStale) => isStale === true)),
         parts: (page) => ask({ about: 'parts', page }) as Promise<PageParts | null>,
         hashes: () => ask({ about: 'hashes' }) as Promise<SourceHashes | null>
       }

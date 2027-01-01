@@ -155,9 +155,10 @@ function whenQuiet(ms: number, end: () => void): QuietTimer {
 
 /**
  * `partsRead` ends when all pages are read, or when a newer graph or a closed project ended the work. It is null until the
- * work starts. `isSaved` is set for a saved map, whose parts first need all of the code to be read and parsed.
+ * work starts, and gives whether the map is stale. `isSaved` is set for a saved map, whose parts first need all of the
+ * code to be read and parsed.
  */
-type PublishedMap = { rest: MapRest; hasParts: boolean; isSaved: boolean; partsRead: Promise<void> | null }
+type PublishedMap = { rest: MapRest; hasParts: boolean; isSaved: boolean; partsRead: Promise<boolean> | null }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -477,7 +478,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
           return null
         }
         current.partsRead ??= current.rest.readParts()
-        await current.partsRead
+        const isStale = await current.partsRead
+        if (published === current && isStale) {
+          // A file changed after the saved map was opened, so the map needs a full read as well.
+          if (graphSnapshot === snapshot) {
+            graphSnapshot = { ...snapshot, outdated: true }
+            // The full read can fail, and then the window has to know that its map is an old one.
+            send({ type: HOST_MESSAGE.event, event: { type: 'graph.updated', payload: graphSnapshot } })
+          }
+          continue
+        }
         const parts = await current.rest.parts(page)
         if (published === current) {
           return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }

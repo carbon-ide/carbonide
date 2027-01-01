@@ -19,10 +19,13 @@ export type ToMapThread =
 
 type SentLoad = Omit<Extract<MapLoadResult, { ok: true }>, 'graph' | 'rest'> & { graph: SentGraph }
 
+/** The answer to a question. For `read`, it is whether the map is stale. */
+export type MapAnswer = PageParts | SourceHashes | boolean | null
+
 export type FromMapThread =
   | { type: 'progress'; load: number; step: LoadStep; done: number; total: number }
   | { type: 'loaded'; load: number; result: SentLoad | Extract<MapLoadResult, { ok: false }> }
-  | { type: 'answer'; call: number; answer: PageParts | SourceHashes | null }
+  | { type: 'answer'; call: number; answer: MapAnswer }
   | { type: 'unsaved'; root: string; reason: string }
 
 /** A graph without its nodes and edges. Those wait in `port`, in `pieces` messages. */
@@ -112,14 +115,13 @@ export function serveMapWork(port: MessagePort, work: MapWork): void {
     sendGraph(graph, (sent) => send({ type: 'loaded', load: id, result: { ...facts, graph: sent } }, [sent.port]))
   }
 
-  async function answer(message: Extract<ToMapThread, { type: 'ask' }>): Promise<PageParts | SourceHashes | null> {
+  async function answer(message: Extract<ToMapThread, { type: 'ask' }>): Promise<MapAnswer> {
     const rest = loaded.get(message.load)
     if (!rest) {
       return null
     }
     if (message.about === 'read') {
-      await rest.readParts()
-      return null
+      return rest.readParts()
     }
     return message.about === 'parts' ? rest.parts(message.page) : rest.hashes()
   }

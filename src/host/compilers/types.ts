@@ -21,6 +21,8 @@ export type PagePartsSource = {
   readNext: () => boolean
   /** The parts of a page, once all pages are read. Null when there is no such page. */
   of: (page: string) => PageParts | null
+  /** For a saved map: whether the code changed before its parts were read. Then it has no parts, and the map is old. */
+  isStale?: () => boolean
 }
 
 /**

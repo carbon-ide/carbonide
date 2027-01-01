@@ -58,7 +58,7 @@ export function createMatcher(
     }
     const { path, hasQuery } = splitQuery(parts)
     let segments = segmentsOf(path)
-    if (segments.some((segment) => segment.length === 1 && (segment[0] === '.' || segment[0] === '..'))) {
+    if (segments.some(isStep)) {
       return UNREADABLE
     }
     const address = `/${segments.map((segment) => segment.map((part) => part ?? '*').join('')).join('/')}`
@@ -109,6 +109,9 @@ export function createRouteMatcher(
       return null
     }
     const segments = segmentsOf(splitQuery(parts).path)
+    if (segments.some(isStep)) {
+      return null
+    }
     if (base.some((name, index) => segments[index]?.length !== 1 || segments[index][0] !== name)) {
       return null
     }
@@ -158,6 +161,11 @@ function segmentsOf(path: readonly TextPart[]): Segment[] {
     })
   }
   return segments.filter((segment) => segment.length > 0)
+}
+
+/** Whether a segment only leads to another one: `/api/..` is `/`, and no value of `/api/[id]`. */
+function isStep(segment: Segment): boolean {
+  return segment.length === 1 && (segment[0] === '.' || segment[0] === '..')
 }
 
 /** `/report.pdf` is a file when no page has that address. */

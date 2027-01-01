@@ -25,8 +25,11 @@ export type MapRest = {
    */
   show: () => void
   drop: () => void
-  /** Reads all pages. It also ends when another map is shown or the project is closed. */
-  readParts: () => Promise<void>
+  /**
+   * Reads all pages. It also ends when another map is shown or the project is closed. Gives true when the code changed
+   * after a saved map was opened. Then the map is old and has no parts.
+   */
+  readParts: () => Promise<boolean>
   /** The parts of a page once all pages are read, or null. */
   parts: (page: string) => Promise<PageParts | null>
   /** The hashes of the source text, or null when another map is shown by now. */
@@ -119,7 +122,7 @@ export function createMapWork({ load, compilers, maps }: {
     const self = {}
     const isShown = (): boolean => shown === self
     let parts = loaded.parts ?? null
-    let reading: Promise<void> | null = null
+    let reading: Promise<boolean> | null = null
     let pending = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     let hashed: SourceHashes | null = null
     /** Only until the map is shown or dropped. */
@@ -150,7 +153,7 @@ export function createMapWork({ load, compilers, maps }: {
     }
 
     /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
-    function readInBackground(): Promise<void> {
+    function readInBackground(): Promise<boolean> {
       return new Promise((resolve) => {
         function takeTurn(): void {
           const turnEnd = performance.now() + HASH_TURN_MS
@@ -169,7 +172,7 @@ export function createMapWork({ load, compilers, maps }: {
               return
             }
           }
-          resolve()
+          resolve(parts?.isStale?.() ?? false)
         }
         inBackground(isShown, takeTurn)
       })

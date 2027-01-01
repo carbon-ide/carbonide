@@ -87,6 +87,12 @@ The map has two views, **Flow** and **Files**, and the switch is above it. A pro
 - **No link found.** Pages without a known way from the start stand apart. Those with a link from somewhere else are under **No way from the start found**, and error pages are under **Needs no link**. Something that Carbonide cannot read can still lead to the others.
 - **Page tab.** For a selected page, the bottom panel says step by step how you get there, which other links lead to it, and where its own links lead. Choose a page to select it on the map, or the button next to a link to open its line in the code. Without a selected page, the panel lists the pages without a link or without a way from the start, and the links that could not be read or that lead to no page. Choose one to open the file at that line.
 
+The parts of a page are what its code clearly shows:
+
+- **Listed.** The components that the page shows, and the functions of the project that load or change something. The code has to call a function directly, wait for it with `await`, `then` or `Promise.all` (with a list or a direct `map`), or run it from an event in JSX. Calls through other functions of the project count too.
+- **Unclear.** A function is marked as unclear, with a reason, when the code runs it but does not show what it is for, or when a hook or an element of a package gets it, as in `useQuery({ queryFn: getBikes })`.
+- **Left out.** Functions whose run depends on other code: collected in a list first, handed to another function of a package, run in batches, or started without anything that waits for their result. A missing part is better than a wrong one.
+
 **Files** shows every file:
 
 - **Cards.** Each file is a card with its route, method or function, its file name and its brief. The lines have only right angles and show which files use each other. A line to a changed file has an arrow and another color.
