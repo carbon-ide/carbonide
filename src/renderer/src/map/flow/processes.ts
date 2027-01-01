@@ -122,10 +122,13 @@ export function codeIndex(graph: Graph): CodeIndex {
     )
   )
   const uses = new Map<string, Link[]>()
+  const endpointFiles = new Set(graph.nodes.flatMap(({ kind, file }) => (kind === 'endpoint' ? [file] : [])))
   for (const node of graph.nodes) {
     const { id, code } = node
     // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
-    if (node.label === 'handler' && remote.has(id) &&code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
+    // The function of an endpoint can have the same name, but it does one thing.
+    const isEntry = node.label === 'handler' && remote.has(id) && !endpointFiles.has(node.file)
+    if (isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
       continue
     }
     const links = new Map<string, Link>()
@@ -507,11 +510,15 @@ function spaced(name: string): string {
 }
 
 /** A name for a function that says what it is for, as far as its code does. */
-export function readableName({ nodes, graph }: CodeIndex, id: string): string {
+export function readableName({ nodes, graph, topLevel }: CodeIndex, id: string): string {
   const node = nodes.get(id)!
-  const endpoint = /^[A-Z]+$/.test(node.label) && graph.nodes.find(({ kind, file }) => kind === 'endpoint' && file === node.file)
+  const isMethod = /^[A-Z]+$/.test(node.label)
+  // An endpoint in the `pages` folder is one function with any name. Its file can export others, such as a helper.
+  const exported = PAGES_FOLDER.test(node.file ?? '') ? (topLevel.get(node.file!) ?? []).filter(({ code }) => code?.exported) : []
+  const isWhole = exported.includes(node) && (exported.length === 1 || node.label === 'handler' || node.label === 'default')
+  const endpoint = (isMethod || isWhole) && graph.nodes.find(({ kind, file }) => kind === 'endpoint' && file === node.file)
   if (endpoint) {
-    return `${node.label} ${endpoint.label}`
+    return isWhole ? endpoint.label : `${node.label} ${endpoint.label}`
   }
   if (node.label === 'handler' && node.file) {
     const folder = node.file.split('/').at(-2)

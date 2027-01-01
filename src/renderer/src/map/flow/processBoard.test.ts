@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { Graph, GraphNode } from '../../../../shared/graph'
+import { fileNode } from '../map.fixtures'
 import { codeNode, flowGraph, SHOP_DATA, shopCode, uses } from './flow.fixtures'
 import { buildInside, type PartBoard } from './processBoard'
-import { codeIndex } from './processes'
+import { codeIndex, readableName } from './processes'
 
 const SHOP = 'route:/shop'
 const SAVE = 'fn:components/Panel.tsx::saveOrder:0'
@@ -233,6 +234,29 @@ describe('what makes a page work', () => {
     const functionsOf = (name: string): string[] => cardsOf(boardOf(graph, idOf(page, name))).slice(1)
     expect(functionsOf('Ping')).toEqual(['Ping | Screen · Panel.tsx', 'Data | Server · handler.ts'])
     expect(functionsOf('Move all')).toContain('Move | Server · handler.ts | 3 functions')
+  })
+
+  it('shows what an endpoint in pages/api does, and names it by its address', () => {
+    const file = 'pages/api/bikes/index.ts'
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const action = codeNode('lib/actions.ts', 'createBike')
+    action.code!.serverAction = true
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'save', [uses('requests', 'handler', file)], inPanel),
+      codeNode('components/Panel.tsx', 'submit', [uses('calls', 'createBike', 'lib/actions.ts')], inPanel),
+      fileNode('endpoint:/api/bikes', 'endpoint', file, '/api/bikes'),
+      codeNode(file, 'handler', [uses('calls', 'createBike', 'lib/actions.ts'), uses('calls', 'notifyStaff', file)]),
+      codeNode(file, 'notifyStaff', [], { exported: false }),
+      action
+    ])
+    const index = codeIndex(graph)
+    expect(index.uses.get(`fn:${file}::handler:0`)?.map(({ to }) => to)).toEqual(['fn:lib/actions.ts::createBike:0', `fn:${file}::notifyStaff:0`])
+    expect(readableName(index, `fn:${file}::handler:0`)).toBe('/api/bikes')
+    expect(readableName(index, `fn:${file}::notifyStaff:0`)).toBe('Notify staff')
+    const process = boardOf(graph, idOf(boardOf(graph, SHOP), 'Save'))
+    expect(cardsOf(process)).toContain('/api/bikes | Server · index.ts | 2 functions')
   })
 
   it('shows every call of the open function, also to one that another function calls too', () => {
