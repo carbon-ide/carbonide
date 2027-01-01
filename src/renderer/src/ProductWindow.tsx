@@ -368,9 +368,12 @@ export function ProductWindow(): ReactElement {
     setAgentRuns(runs)
   }, [])
 
+  /** Another tab can cover the map, which is loaded behind it. */
+  const mapOnScreen = mapShown && tab === MAP_TAB
+
   useEffect(() => {
     // The map can arrive before the window knows which project is open, and waits for that.
-    if (!api || !mapShown) {
+    if (!api || !mapOnScreen) {
       return undefined
     }
     // The browser paints after the first frame, so the second one comes when the map is on the screen.
@@ -378,7 +381,7 @@ export function ProductWindow(): ReactElement {
       frame = requestAnimationFrame(() => api.graph.drawn())
     })
     return () => cancelAnimationFrame(frame)
-  }, [api, graph, mapShown])
+  }, [api, graph, mapOnScreen])
 
   /** Shows the map of the host, or `known` when the window has it already. */
   const loadGraph = useCallback(

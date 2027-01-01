@@ -2602,6 +2602,23 @@ describe('ProductWindow', () => {
     await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledOnce())
   })
 
+  it('does not say that the map is drawn while a file covers it', async () => {
+    localStorage.setItem('carbonide.tabs:/tmp/mini-next', JSON.stringify({ open: ['app/page.tsx'], active: 'app/page.tsx' }))
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages', hidden: true })).not.toBeVisible()
+    const frame = (): Promise<unknown> => new Promise((resolve) => requestAnimationFrame(resolve))
+    for (let count = 0; count < 4; count += 1) {
+      await act(frame)
+    }
+    expect(screen.getByRole('tab', { name: /page\.tsx/ })).toHaveAttribute('aria-selected', 'true')
+    expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
+
+    await user.click(screen.getByRole('tab', { name: 'map' }))
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledOnce())
+  })
+
   it('keeps the map while another project is still opening', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     render(<ProductWindow />)
