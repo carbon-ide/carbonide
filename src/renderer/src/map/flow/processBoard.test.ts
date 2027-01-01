@@ -216,6 +216,17 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`))).toContain('Toggle | /shop · Screen | 1 function')
   })
 
+  it('opens a model that only the screen itself uses, with the page on its map', () => {
+    const graph = graphWith(shopCode())
+    const todo = { name: 'Todo', file: 'amplify/data/resource.ts', line: 3, doc: null, fields: [] }
+    graph.data = { models: [todo], uses: [{ from: 'fn:components/Panel.tsx::Panel:0', model: 'Todo', kind: 'reads', line: 5 }] }
+    const page = boardOf(graph, SHOP)
+    const model = boardOf(graph, idOf(page, 'Todo'))
+    expect(model.areas.map(({ label }) => label)).toEqual(['Only read by · 1'])
+    expect(cardsOf(model)).toEqual(['Todo | Open resource.ts', `/shop | Page | ${page.cards.length - 1} parts`])
+    expect(idOf(model, '/shop')).toBe(SHOP)
+  })
+
   it('leaves out what the entry of a cloud function hands out, but not what one action asks of another', () => {
     const file = 'amplify/data/handler.ts'
     const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }

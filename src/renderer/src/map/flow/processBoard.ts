@@ -345,15 +345,20 @@ function placeInBoxes(open: Item, groups: ReadonlyArray<{ label: string; items: 
   return { areas, cards, lines }
 }
 
+/** With a size, the card opens the map of the page. Without one, it opens the file. */
+function pagePart(index: CodeIndex, page: string, size: string): Part {
+  const { label, doc, file } = index.nodes.get(page)!
+  const detail = size === '' ? `Open ${baseName(file!)}` : 'Page'
+  return { name: label, text: doc, detail, size, briefId: page, file: file!, line: null, type: 'brief', codeId: null, fields: [] }
+}
+
 function pageBoard(index: CodeIndex, shown: Shown, page: string, { processes, ways, screen }: PageProcesses): PartBoard {
-  const node = index.nodes.get(page)!
-  const file = node.file!
-  const open = { id: page, part: { name: node.label, text: node.doc, detail: `Open ${baseName(file)}`, size: '', briefId: page, file, line: null, type: 'brief' as const, codeId: null, fields: [] } }
+  const open = { id: page, part: pagePart(index, page, '') }
   const items = processes.map((process) => ({ id: processId(page, process.key), part: processPart(index, process) }))
   const byId = ways.map(({ from, to, isJob }) => ({ from: processId(page, from), to: processId(page, to), isJob }))
   // What a component uses outside of its functions, as in `useEffect`, is in no process.
   const models = modelItems(index, page, [{ id: page, functions: screen }])
-  return { name: node.label, ...place(open, [...items, ...models.items], [...byId, ...models.ways], shown) }
+  return { name: open.part.name, ...place(open, [...items, ...models.items], [...byId, ...models.ways], shown) }
 }
 
 function processBoard(index: CodeIndex, shown: Shown, page: string, process: Process): PartBoard {
@@ -428,7 +433,15 @@ function modelBoard(index: CodeIndex, shown: Shown, page: string, model: DataMod
   const found = new Map<string, { page: string; process: Process; addresses: string[]; changes: boolean }>()
   const pages = index.graph.nodes.filter(({ kind }) => kind === 'route').sort((a, b) => (a.label < b.label ? -1 : 1))
   for (const own of pages) {
-    for (const process of pageProcesses(index, own.id).processes) {
+    const { processes, screen } = pageProcesses(index, own.id)
+    // What the page or its component uses itself is in no process, so the page stands for it.
+    const onScreen = modelsOf(index, screen)
+    const ownKinds = new Map(onScreen).get(model.name)
+    if (ownKinds) {
+      const part = pagePart(index, own.id, countText(processes.length + onScreen.length, 'part'))
+      ;(ownKinds.has('changes') ? changing : reading).push({ id: own.id, part })
+    }
+    for (const process of processes) {
       const kinds = new Map(modelsOf(index, process.steps.flatMap(({ functions }) => functions))).get(model.name)
       if (!kinds || process.isRest) {
         continue
