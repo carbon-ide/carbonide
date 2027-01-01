@@ -32,18 +32,14 @@ import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
 import {
   createOutside,
   isResultUsed,
-  isUnusedIn,
+  isWaitedIn,
   joinReach,
   namesOf,
   reachesOut,
   rootOf,
-  runsNamed,
-  waitFrom,
-  WAITS_FOR_ALL,
+  waitOf,
   type CallNode,
-  type Reach,
-  type RunsKept,
-  type Waiting
+  type Reach
 } from './outside'
 import { placeKey, type HeldLink } from './pageLinks'
 import { groupOf, isBuildingBlock, isListed, isShownInstead, type FunctionFacts, type RunTime } from './partRules'
@@ -70,12 +66,8 @@ type Run = {
   attribute: string
   /** Set when a component of the project got the function and never showed when it runs it. */
   isLost: boolean
-  /** How the result of the function is waited for. It counts for the calls that the function only gives back. */
-  wait: Waiting
-  /** What the code around runs of the list that the function gives back. */
-  runsKept?: RunsKept
-  /** Set when nothing uses what the function gives back, as for `openMenu(event)` alone. */
-  isUnused?: boolean
+  /** Whether code waits for the result of the function. It counts for the calls that the function only gives back. */
+  isWaited: boolean
 }
 
 type Shown = {
@@ -108,10 +100,7 @@ type Level = { shown: Shown; at: Place }
 /** What a page has before the other pages are known. */
 type ReadPage = Extract<PageParts, { isRead: true }>
 
-const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false, wait: 'no' }
-/** Hooks that run what they get at once. */
-const RUNS_NOW = new Set(['react#useMemo', 'react#useState', 'react#useReducer'])
-const RUNS_LATER = new Set(['react#useEffect', 'react#useLayoutEffect', 'react#useInsertionEffect', 'next/server#after'])
+const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false, isWaited: false }
 /** After so many calls for one page, functions are read without what they get. */
 const MAX_CALLS = 2000
 
@@ -288,10 +277,10 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
 
     const { originOf, inCall } = createOrigins(
       reader,
-      (callee, env) => outside.calledBy(callee, env, false),
-      (fn, call, env, wait) => {
+      outside.calledBy,
+      (fn, args, isWaited) => {
         const own = ownPartOf(fn)
-        const isPart = own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), wait)))
+        const isPart = own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, args, isWaited)))
         return isPart ? own.id : null
       }
     )
@@ -301,7 +290,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     for (const { fn, levels: around, attribute, at, isOption } of handed) {
       if (!ran.has(fn.node)) {
         levels = around
-        const how = { at, isUsed: true, wait: waitOfProp(attribute), isOption }
+        const how = { at, isUsed: true, isWaited: isWaitedProp(attribute), isOption }
         runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, how)
       }
     }
@@ -337,7 +326,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const around = levels.map(({ shown: { id } }) => id).join(' ')
       const from = isLate ? '' : JSON.stringify(origins.map(describe))
       const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
-      const key = [id, run.when, run.label.text, run.isLost, run.wait, String(run.runsKept ?? false), run.isUnused === true, isLate ? owner : around, within?.id, from].join('\0')
+      const key = [id, run.when, run.label.text, run.isLost, run.isWaited, isLate ? owner : around, within?.id, from].join('\0')
       if (visited.has(key)) {
         return
       }
@@ -380,18 +369,14 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         node: atNode,
         isGiven = false,
         isUsed,
-        wait,
-        runsKept = false,
-        isUnused = false,
+        isWaited,
         isOption = false
       }: {
         at: Place
         node?: ts.Node
         isGiven?: boolean
         isUsed: boolean
-        wait: Waiting
-        runsKept?: RunsKept
-        isUnused?: boolean
+        isWaited: boolean
         isOption?: boolean
       }
     ): void {
@@ -400,7 +385,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isAction = isServerAction(fn)
       const before = within
       if (own) {
-        const reach = isAction ? null : outside.reachOf(fn, values && [...values], wait, runsKept)
+        const reach = isAction ? null : outside.reachOf(fn, values && [...values], isWaited)
         // What a part calls is not listed again, but a server action always is a part of its own.
         const isPart = isAction ? !before?.isServerAction : !before && reach !== null && reachesOut(reach)
         if (isPart) {
@@ -411,7 +396,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           helpers.add(own.id)
         }
       }
-      enter(fn, values, origins, { ...run, wait, runsKept, isUnused })
+      enter(fn, values, origins, { ...run, isWaited })
       within = before
     }
 
@@ -504,6 +489,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         return
       }
       if (ts.isPropertyAccessExpression(node)) {
+        // `views.main` of `const views = { main: <Main /> }`
+        visitFileJsx(node, env, run)
         go(node.expression)
         return
       }
@@ -540,7 +527,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     }
 
     /** JSX that stands in a constant of a file is shown where the constant is used. */
-    function visitFileJsx(name: ts.Identifier, env: Env, run: Run): void {
+    function visitFileJsx(name: ts.Identifier | ts.PropertyAccessExpression, env: Env, run: Run): void {
       for (const option of optionsOf(reader.evaluate(name, env))) {
         const key = option.is === 'jsx' ? `jsx ${reader.keyOf(option)} ${levels.map(({ shown: { id } }) => id).join(' ')}` : ''
         if (option.is === 'jsx' && ts.isSourceFile(option.env.node) && !option.isInside && !visited.has(key)) {
@@ -561,129 +548,89 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         visit(callee, env, run)
       }
       call.arguments.forEach((argument) => visit(argument, env, run))
-      if (ts.isPropertyAccessExpression(callee) && visitMethod(call, callee, env, run)) {
-        return
-      }
-      const called = outside.calledBy(callee, env, run.when === 'event')
+      const called = outside.calledBy(callee, env)
       if (called.length > 0) {
         const args = reader.argumentsOf(call, env)
         const origins = call.arguments.map((argument) => (ts.isSpreadElement(argument) ? NOWHERE : originOf(argument, env)))
-        const place = placeOf(call)
-        const { wait, runsKept } = outside.waitOfCalled(call, called, env)
-        for (const fn of called) {
-          runFunction(fn, args, origins, run, {
-            at: place,
-            node: call,
-            isGiven: isGiven(callee, env),
-            isUsed: isResultUsed(call),
-            wait: waitFrom(wait, run.wait),
-            runsKept,
-            isUnused: isUnusedIn(call, run.isUnused === true)
-          })
+        const how = {
+          at: placeOf(call),
+          node: call,
+          isGiven: isGiven(callee, env),
+          isUsed: isResultUsed(call),
+          isWaited: isWaitedIn(waitOf(call), run.isWaited)
         }
+        called.forEach((fn) => runFunction(fn, args, origins, run, how))
         return
       }
-      visitDirect(call, env, run)
-      runArguments(call, callee, env, run)
-    }
-
-    /** What a package or an unknown function does with the functions that it gets. */
-    function runArguments(call: ts.CallExpression, callee: ts.Expression, env: Env, run: Run): void {
-      const names = optionsOf(reader.evaluate(callee, env)).flatMap((option) => (option.is === 'package' ? [option.name] : []))
-      if (names.some((name) => KEEPS_FUNCTIONS.has(name)) || WAITS_FOR_ALL.test(callee.getText())) {
-        return
-      }
-      const last = namesOf(callee).at(-1) ?? ''
-      const isNow = names.some((name) => RUNS_NOW.has(name))
-      const isLater = names.some((name) => RUNS_LATER.has(name))
-      const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
-      const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
-      // A hook runs them when it needs them, so its own result says nothing about theirs.
-      const ofHanded = isHook || isLater ? 'waited' : outside.waitOfHanded(call, callee, env)
-      const ofCall = waitFrom(ofHanded, run.wait)
-      // While the page is made, no event has run yet. With `return sortBy(items, 'label')`, the caller decides, but
-      // `openMenu(event)` alone uses nothing of `return showMenu(items, event)`.
-      const canBeTaken = (ofHanded === 'no' || run.isUnused === true) && run.when !== 'made'
-      if (ofCall === 'no' && outside.isInKept(call, env)) {
-        return
-      }
-      const isKept = ofCall === 'no' && outside.isOnlyKept(call, callee, env)
-      for (const argument of call.arguments) {
-        const inner = ts.isSpreadElement(argument) ? argument.expression : argument
-        const value = reader.evaluate(inner, env)
-        const options = optionsIn(value)
-        // `uniq(dates.map(formatDate))` gets a list that is already made.
-        const waited = new Set(outside.isMade(inner, env) ? [] : waitedIn(value).map(({ node }) => node))
-        // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
-        const isObject = optionsOf(value).some(({ is }) => is === 'object')
-        const wait = isObject ? 'waited' : ofCall
-        // Only an event runs `onSelect` of a menu that `push` collects, unless other code gets the list, as in `showMenu(items)`.
-        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env) && !(canBeTaken && outside.isTaken(call, env))
-        const handlers = new Set(isCollected ? waitedIn(value, isHandler, false).map(({ node }) => node) : [])
-        for (const fn of runBy(inner, env, run.when === 'event')) {
-          // `tasksFor()[0]()` runs what `tasksFor` puts into the list that it gives back.
-          const isRun = ofHanded === 'returned entry' && runsNamed(run.runsKept ?? false, outside.keysIn(value, fn))
-          // With `for (const job of jobsFor()) job.onSelect()`, the code runs no other method.
-          const isPartly = ofHanded === 'returned entry' && typeof run.runsKept === 'object' && run.runsKept.length > 0
-          if ((handlers.has(fn.node) || isPartly) && !isRun) {
-            continue
-          }
-          if (isKept && !isRun && !(isObject && waited.has(fn.node))) {
-            // Nothing runs `tasks.push(removeFirst)` when nothing runs the list, but a hook that gets it runs `{ queryFn: load }`.
-            continue
-          }
-          // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
-          runFunction(fn, null, [], next, {
-            at: placeOf(inner),
-            node: inner,
-            isGiven: isGiven(inner, env),
-            isUsed: true,
-            wait: waited.has(fn.node) ? wait : 'no',
-            isOption: options.has(fn)
-          })
-        }
+      if (!runCallbacks(call, callee, env, run)) {
+        visitDirect(call, env, run)
+        keepForHook(call, callee, env)
       }
     }
 
-    /** Runs the callback of a list or a promise with what it gets. */
-    function visitMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression, env: Env, run: Run): boolean {
-      const name = callee.name.text
-      const [first] = call.arguments
-      if (name === 'bind' && reader.evaluate(callee.expression, env).is === 'function') {
-        return true
-      }
-      if (!first || !/^(map|flatMap|forEach|filter|find|some|every|then|catch|finally)$/.test(name)) {
+    /** Runs the callbacks of a list, a promise, a timer, React or Next.js. False when the call has none. */
+    function runCallbacks(call: ts.CallExpression, callee: ts.Expression, env: Env, run: Run): boolean {
+      const handed = outside.callbacksOf(call, env)
+      const callbacks =
+        handed?.callbacks.flatMap((node, index) => outside.calledBy(node, env).map((fn) => ({ fn, node, index }))) ?? []
+      if (!handed || callbacks.length === 0) {
         return false
       }
-      const callbacks = runBy(first, env, run.when === 'event')
-      if (callbacks.length === 0) {
-        return false
-      }
-      const isList = !/^(then|catch|finally)$/.test(name)
-      const from = name === 'catch' || name === 'finally' ? NOWHERE : originOf(callee.expression, env)
-      const entry: Origin = isList ? { from: allFrom(from), props: null } : from
-      const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
-      // `ids.forEach((id) => tasks.push(…))` can fill a list that the function around it gives back, so its caller decides.
-      const isForCaller = name === 'forEach' && run.wait === 'all'
-      const wait = isForCaller ? 'all' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
-      for (const fn of callbacks) {
-        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait, isUnused: run.isUnused }
-        if (ownPartOf(fn)) {
-          runFunction(fn, null, [entry], run, how)
+      const { by } = handed
+      const isWaited = isWaitedIn(handed.wait, run.isWaited)
+      const method = ts.isPropertyAccessExpression(callee) ? callee : null
+      const name = method?.name.text ?? ''
+      // `sort` and `reduce` give their callback more than one entry.
+      const hasEntry = by === 'list' && !/^(sort|toSorted|reduce|reduceRight)$/.test(name)
+      const from = method && (hasEntry || name === 'then') ? originOf(method.expression, env) : NOWHERE
+      const known = method && hasEntry ? reader.entryArguments(reader.evaluate(method.expression, env)) : null
+      const next: Run = by === 'later' ? { ...MADE, when: 'later' } : run
+      for (const { fn, node, index } of callbacks) {
+        // The second callback of `then` gets the error.
+        const origins = [index > 0 ? NOWHERE : hasEntry ? { from: allFrom(from), props: null } : from]
+        if (by !== 'list' || ownPartOf(fn)) {
+          runFunction(fn, null, origins, next, { at: placeOf(node), node, isGiven: isGiven(node, env), isUsed: true, isWaited })
         } else {
           for (const args of known ?? [null]) {
-            enter(fn, args, [entry], { ...run, wait }, isList)
+            enter(fn, args, origins, { ...next, isWaited }, true)
           }
         }
       }
       return true
     }
 
+    /**
+     * A hook of a package, such as `useQuery({ queryFn: load })`, keeps the functions that it gets, and the code does not show
+     * when it runs them. For every other call of a package, the functions are left out.
+     */
+    function keepForHook(call: ts.CallExpression, callee: ts.Expression, env: Env): void {
+      const hook = namesOf(callee).at(-1) ?? ''
+      const packages = optionsOf(reader.evaluate(callee, env)).flatMap((option) => (option.is === 'package' ? [option.name] : []))
+      if (!/^use[A-Z]/.test(hook) || packages.some((name) => KEEPS_FUNCTIONS.has(name))) {
+        return
+      }
+      for (const argument of call.arguments) {
+        const node = ts.isSpreadElement(argument) ? argument.expression : argument
+        const value = reader.evaluate(node, env)
+        const options = optionsIn(value)
+        for (const { fn, isWaited } of clearlyIn(value)) {
+          runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute: hook }, {
+            at: placeOf(node),
+            node,
+            isGiven: isGiven(node, env),
+            isUsed: true,
+            isWaited,
+            isOption: options.has(fn)
+          })
+        }
+      }
+    }
+
     /** What the code of a component or of a function in it gets or changes itself, without a function of the project. */
     function visitDirect(call: CallNode, env: Env, run: Run): void {
       const direct = within ? null : outside.directOf(call, env)
-      // `setIds((ids) => ids.delete(id))` looks like a change in a transaction. Only `reachOf` knows who waits for it.
-      if (!direct || direct.isOfCallback) {
+      // `ids.forEach((id) => axios.delete(id))` only gives something back, and nothing waits for it.
+      if (!direct || (direct.isReturned && !run.isWaited)) {
         return
       }
       const how = { at: placeOf(call), node: call, isGiven: false, isUsed: ts.isCallExpression(call) ? isResultUsed(call) : true }
@@ -777,7 +724,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const at = placeOf(attribute ?? tag)
         const isGivenHere = inner ? isGiven(inner, env) : true
         const options = optionsIn(value)
-        for (const fn of inner ? runBy(inner, env, isHandler(name)) : functionsIn(value)) {
+        for (const { fn } of clearlyIn(value)) {
           const isOption = options.has(fn)
           if (isOfProject) {
             handed.push({ fn, levels, attribute: name, at, isOption })
@@ -788,9 +735,14 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: attribute ?? tag,
             isGiven: isGivenHere,
             isUsed: true,
-            wait: waitOfProp(name),
+            isWaited: isWaitedProp(name),
             isOption
           })
+        }
+        // `onSubmit={handleSubmit(save)}` gives `save` to a package, and the code does not show when that runs it.
+        for (const fn of inner && isHandler(name) ? heldByCall(inner, env) : []) {
+          const lost: Run = { ...MADE, when: 'unknown', attribute: name, isLost: true }
+          runFunction(fn, null, [], lost, { at, node: attribute ?? tag, isGiven: isGivenHere, isUsed: true, isWaited: true })
         }
       }
       for (const attribute of tag.attributes.properties) {
@@ -808,26 +760,23 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         visit(child, env, run)
         const inner = ts.isJsxExpression(child) && child.expression ? unwrap(child.expression) : null
         const isValue = inner && !ts.isCallExpression(inner) && !ts.isJsxElement(inner) && !ts.isJsxSelfClosingElement(inner)
-        for (const fn of isValue ? runBy(inner, env, false) : []) {
+        for (const { fn } of isValue ? clearlyIn(reader.evaluate(inner, env)) : []) {
           if (isOfProject) {
             handed.push({ fn, levels, attribute: 'children', at: placeOf(child), isOption: false })
           } else {
-            enter(fn, null, [], { ...run, wait: 'no' })
+            enter(fn, null, [], { ...run, isWaited: false })
           }
         }
       }
     }
 
-    /**
-     * The functions that run when a value is handed over. `data` of `useQuery({ queryFn: load })` is not `load`, and
-     * `form.reset` is not the function that `useForm` got.
-     */
-    function runBy(expression: ts.Expression, env: Env, isEvent: boolean): readonly FunctionValue[] {
+    /** The functions that a call got which made a handler, also when the handler has a name of its own. */
+    function heldByCall(expression: ts.Expression, env: Env): readonly FunctionValue[] {
       const inner = unwrap(expression)
-      const isName = ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)
-      return isName && reader.evaluate(inner, env).is === 'unknown'
-        ? outside.calledBy(inner, env, isEvent)
-        : functionsIn(reader.evaluate(inner, env))
+      const source = ts.isIdentifier(inner) ? reader.sourceOf(inner, env) : null
+      const made = source?.is === 'constant' && source.path.length === 0 ? unwrap(source.node) : inner
+      const value = reader.evaluate(inner, env)
+      return ts.isCallExpression(made) && value.is === 'unknown' ? [...value.holds] : []
     }
 
     /** When an element runs a function that it gets. */
@@ -968,29 +917,23 @@ function isWaitedProp(name: string): boolean {
   return isWaitedName(name) || /^(load|fetch|search)(?![a-z])/.test(name)
 }
 
-function waitOfProp(name: string): Waiting {
-  return isWaitedProp(name) ? 'waited' : 'no'
-}
-
 /**
- * The functions in an argument whose result counts. `cell` in the options of a table only shows something. `isMeant` tells
- * which names of an object count.
+ * The functions that stand in a value, and whether their result counts. `cell` in the options of a table only shows something.
+ * What an unknown value was made with does not count: `data` of `useQuery({ queryFn: load })` is not `load`.
  */
-function waitedIn(value: Value, isMeant = isWaitedProp, isWaited = true, depth = 0): FunctionValue[] {
+function clearlyIn(value: Value, isWaited = true, depth = 0): Array<{ fn: FunctionValue; isWaited: boolean }> {
   if (depth > MAX_SELF) {
     return []
   }
   switch (value.is) {
     case 'function':
-      return isWaited ? [value] : []
-    case 'unknown':
-      return isWaited ? [...value.holds] : []
+      return [{ fn: value, isWaited }]
     case 'object':
-      return [...value.props].flatMap(([name, item]) => waitedIn(item, isMeant, isMeant(name), depth + 1))
+      return [...value.props].flatMap(([name, item]) => clearlyIn(item, isWaitedProp(name), depth + 1))
     case 'list':
-      return value.items.flatMap((item) => waitedIn(item, isMeant, false, depth + 1))
+      return value.items.flatMap((item) => clearlyIn(item, false, depth + 1))
     case 'either':
-      return value.options.flatMap((item) => waitedIn(item, isMeant, isWaited, depth + 1))
+      return value.options.flatMap((item) => clearlyIn(item, isWaited, depth + 1))
     default:
       return []
   }

@@ -1,7 +1,7 @@
 import * as ts from 'typescript'
 import { unwrap } from '../../graph/uses'
-import { optionsOf, type Env, type FunctionValue, type Reader } from '../../graph/values'
-import { isChoice, resultsIn, waitFrom, waitOf, type Waiting } from './outside'
+import { optionsOf, type Env, type FunctionValue, type Reader, type Value } from '../../graph/values'
+import { isChoice, isWaitedIn, resultsIn, waitOf, waitOfEntries } from './outside'
 
 /** The functions that a value comes from. `props` tells it for each entry, when they come from different ones. */
 export type Origin = { from: ReadonlySet<string>; props: ReadonlyMap<string, Origin> | null }
@@ -51,17 +51,17 @@ function ofProps(props: Map<string, Origin>, from: Iterable<string> = []): Origi
  * out something new, such as `bikes.length > 0`, and variables that change end the way.
  *
  * `sourceOfCall` gives the id of the function whose result counts, or null when the way goes on through the function. It gets
- * how the code waits for that result.
+ * the arguments when they are known, and whether the code waits for that result.
  */
 export function createOrigins(
   reader: Reader,
   calledBy: (callee: ts.Expression, env: Env) => FunctionValue[],
-  sourceOfCall: (fn: FunctionValue, call: ts.CallExpression, env: Env, wait: Waiting) => string | null
+  sourceOfCall: (fn: FunctionValue, args: Value[] | null, isWaited: boolean) => string | null
 ) {
   /** Where the parameters of each call that is being read come from. */
   const frames = new Map<Env, Map<string, Origin>>()
-  /** The calls whose result is being followed, with how the code waits for it. */
-  const running = new Map<Env, Waiting>()
+  /** The calls whose result is being followed, with whether the code waits for it. */
+  const running = new Map<Env, boolean>()
   let steps = 0
 
   /** Runs code that is inside a call, with what its parameters come from. */
@@ -181,19 +181,12 @@ export function createOrigins(
     const callee = unwrap(call.expression)
     const [first] = call.arguments
     const called = calledBy(callee, env)
-    const wait = waitFrom(waitOf(call), running.get(env) ?? 'no')
+    const isWaited = isWaitedIn(waitOf(call), running.get(env) ?? false)
     if (called.length > 0) {
       const args = call.arguments.map((argument) =>
         ts.isSpreadElement(argument) ? NOWHERE : trace(argument, env, depth + 1)
       )
-      return union(
-        called.map((fn) => {
-          const id = sourceOfCall(fn, call, env, wait)
-          return id === null
-            ? resultOf(fn, reader.argumentsOf(call, env), args, wait, depth)
-            : { from: new Set([id]), props: null }
-        })
-      )
+      return union(called.map((fn) => givenBy(fn, reader.argumentsOf(call, env), args, isWaited, depth)))
     }
     const packages = optionsOf(reader.evaluate(callee, env)).flatMap((option) => (option.is === 'package' ? [option.name] : []))
     if (first && packages.some((name) => GIVES_FIRST.has(name))) {
@@ -204,7 +197,7 @@ export function createOrigins(
     }
     const callback = first && ts.isExpression(first) ? reader.evaluate(first, env) : null
     if (packages.includes('react#useMemo') && callback?.is === 'function') {
-      return resultOf(callback, [], [], wait, depth)
+      return resultOf(callback, [], [], isWaited, depth)
     }
     if (!ts.isPropertyAccessExpression(callee)) {
       return NOWHERE
@@ -218,20 +211,39 @@ export function createOrigins(
     }
     const target = trace(callee.expression, env, depth + 1)
     if (name === 'then' && callback?.is === 'function') {
-      return resultOf(callback, null, [target], 'waited', depth)
+      return resultOf(callback, null, [target], true, depth)
     }
     if (name === 'catch' || name === 'finally') {
       return target
     }
+    if (first && /^(map|flatMap)$/.test(name)) {
+      // `ids.map(getPrice)` has the prices, and `bikes.map((bike) => <Row bike={bike} />)` still has the bikes.
+      const isEntryWaited = isWaitedIn(waitOfEntries(call), running.get(env) ?? false)
+      const entries = calledBy(first, env).map((fn) => givenBy(fn, null, [whole(target)], isEntryWaited, depth))
+      const made = whole(union(entries))
+      return made.from.size > 0 ? made : whole(target)
+    }
     return whole(target)
+  }
+
+  /** Where the result of a function comes from: the function itself when it is a source, else what it gives back. */
+  function givenBy(
+    fn: FunctionValue,
+    args: Value[] | null,
+    origins: readonly Origin[],
+    isWaited: boolean,
+    depth: number
+  ): Origin {
+    const id = sourceOfCall(fn, args, isWaited)
+    return id === null ? resultOf(fn, args, origins, isWaited, depth) : { from: new Set([id]), props: null }
   }
 
   /** What a function gives back, when it is no source itself. */
   function resultOf(
     fn: FunctionValue,
-    args: Parameters<Reader['callOf']>[1],
+    args: Value[] | null,
     origins: readonly Origin[],
-    wait: Waiting,
+    isWaited: boolean,
     depth: number
   ): Origin {
     const env = reader.callOf(fn, args)
@@ -240,7 +252,7 @@ export function createOrigins(
     if (!body || running.has(env)) {
       return NOWHERE
     }
-    running.set(env, wait)
+    running.set(env, isWaited)
     const result = inCall(env, origins, () =>
       union(resultsIn(body).map((expression) => trace(expression, env, depth + 1)))
     )
