@@ -1442,6 +1442,7 @@ describe('what a page does', () => {
     ['a class of the project', 'const tasks = []', 'new TaskRunner(tasks).start()', ['does removeAll']],
     ['only a set', 'const tasks = []', 'console.log(new Set(tasks).size)', []],
     ['only the console', 'const tasks = []', 'console.log(tasks)', []],
+    ['only a state setter', 'const tasks = []', 'setTasks(tasks)', []],
     ['only another list', 'const tasks = []', 'const others = []; others.push(...tasks); return others', []]
   ])('has functions with await in push when other code can run them: %s', (_, made, code, parts) => {
     const files = {
@@ -1452,10 +1453,10 @@ describe('what a page does', () => {
         "import { Listr } from 'listr2'",
         'class TaskQueue { push(task) { task() } }',
         'class TaskRunner { constructor(tasks) { this.tasks = tasks } start() { this.tasks.forEach((task) => task()) } }',
-        `export function removeAll(ids) { ${made}; for (const id of ids) tasks.push(async () => { await removeRide(id) }); ${code} }`
+        `export function removeAll(ids, setTasks) { ${made}; for (const id of ids) tasks.push(async () => { await removeRide(id) }); ${code} }`
       ]
     }
-    const body = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
+    const body = ['return <button onClick={() => removeAll(params.ids, params.setTasks)}>Go</button>']
     expect(read(body, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/handed'"]).parts).toEqual(parts)
   })
 
@@ -1580,7 +1581,9 @@ describe('what a page does', () => {
     ['gives to buttons', '{menuOf(params.ids).map((action) => <button onClick={() => action.run()}>Go</button>)}', []],
     ['only makes after a click', '<button onClick={() => { menuOf(params.ids) }}>Go</button>', []],
     ['runs after a click', '<button onClick={() => { for (const action of menuOf(params.ids)) action.run() }}>Go</button>', ['does menuOf']],
-    ['makes with a request next to them', '{(await loadedMenuOf(params.ids)).length}', ['reads loadedMenuOf']],
+    ['runs by its name after a click', '<button onClick={() => { for (const action of namedMenuOf()) action.run() }}>Go</button>', ['does namedMenuOf']],
+    ['only makes by its name after a click', '<button onClick={() => { namedMenuOf() }}>Go</button>', []],
+    ['makes with a request next to them','{(await loadedMenuOf(params.ids)).length}', ['reads loadedMenuOf']],
     ['makes as columns in forEach', '{columnsOf(params.fields).length}', []],
     ['makes with a request that a package repeats', '{(await retriedMenuOf(params.ids)).length}', ['reads retriedMenuOf']],
     ['makes with a list of requests', '{(await groupsOf(params.groups)).length}', ['reads groupsOf']],
@@ -1591,6 +1594,8 @@ describe('what a page does', () => {
       'lib/menus.ts': [
         "import pRetry from 'p-retry'",
         "import { formatDate, getRide, removeRide } from './rides'",
+        'const removeFirst = async () => { await removeRide(1) }',
+        'export function namedMenuOf() { const actions = []; actions.push({ run: removeFirst }); return actions }',
         'export async function retriedMenuOf(ids) { const rides = []; for (const id of ids) rides.push({ id, ride: await pRetry(() => getRide(id)) }); return rides }',
         'export async function groupsOf(groups) { const found = []; for (const group of groups) found.push({ name: group.name, rides: await Promise.all(group.ids.map((id) => getRide(id))) }); return found }',
         'export async function removeAll(ids) { const results = []; for (const id of ids) results.push({ id, result: await pRetry(() => removeRide(id)) }); return results }',
@@ -1600,7 +1605,7 @@ describe('what a page does', () => {
         'export function columnsOf(fields) { const columns = []; fields.forEach((field) => { columns.push({ id: field, cell: (row) => formatDate(row[field]) }) }); return columns }'
       ]
     }
-    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { columnsOf, groupsOf, loadedMenuOf, menuOf, nestedMenuOf, removeAll, retriedMenuOf } from '@/lib/menus'"]).parts).toEqual(parts)
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { columnsOf, groupsOf, loadedMenuOf, menuOf, namedMenuOf, nestedMenuOf, removeAll, retriedMenuOf } from '@/lib/menus'"]).parts).toEqual(parts)
   })
 
   it.each([
