@@ -118,6 +118,24 @@ describe('what a page reads', () => {
     expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { labels } from '@/lib/labels'"]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a list that the page waits for', ['const rides = await Promise.all(params.ids.map((id) => getRide(id)))'], ['reads getRide']],
+    ['then', ['const ride = await getBike(1).then((bike) => getRide(bike.ride))'], ['reads getBike', 'reads getRide']],
+    ['queryFn', ["const { data } = useQuery({ queryKey: ['rides'], queryFn: () => getRides() })"], ['unclear getRides: handed over']],
+    ['mutationFn', ['const { data } = useMutation({ mutationFn: (id) => removeRide(id) })'], ['unclear removeRide: handed over']],
+    ['another list', ['const dates = params.dates.map((date) => formatDate(date))'], []],
+    ['useMemo', ['const date = useMemo(() => formatDate(params.date), [])'], []],
+    ['a table', ["const table = useReactTable({ columns: [{ cell: ({ date }) => formatDate(date) }, { cell: formatDate }] })"], []]
+  ])('depend on who gets what an arrow function gives back: %s', (_, body, parts) => {
+    const top = [...RIDES_TOP, "import { useMutation, useQuery } from '@tanstack/react-query'", "import { useReactTable } from '@tanstack/react-table'"]
+    expect(read([...body, 'return <p />'], RIDES, top).parts).toEqual(parts)
+  })
+
+  it('are no formatters that an element gets', () => {
+    const body = ['return <><Chart format={(date) => formatDate(date)} /><Chart format={formatDate} /></>']
+    expect(read(body, RIDES, [...RIDES_TOP, "import { Chart } from 'charts'"]).parts).toEqual([])
+  })
+
   it('are also found when a package keeps their result', () => {
     const files = { 'lib/kept.ts': ["import { unstable_cache } from 'next/cache'", "import { sql } from './db'", 'export const getKept = unstable_cache(async () => sql`select id from bikes`)'] }
     const result = read(['const kept = await getKept()', 'return <p>{kept.length}</p>'], files, ["import { getKept } from '@/lib/kept'"])
@@ -173,6 +191,15 @@ describe('what a page does', () => {
     const files = { 'lib/run.ts': ["import { createClient } from 'client'", 'const client = createClient()', `export const run = async () => ${call}`] }
     const body = ['return <button onClick={async () => console.log(await run())}>Run</button>']
     expect(read(body, files, ["import { run } from '@/lib/run'"]).parts).toEqual([part])
+  })
+
+  it.each([
+    ['by name', 'onClick={removeRide}'],
+    ['in an arrow function', 'onClick={() => removeRide(1)}'],
+    ['through another function', 'onClick={() => remove()}']
+  ])('has a function that gives back the promise of a package: %s', (_, attribute) => {
+    const body = ['const remove = () => removeRide(1)', `return <button ${attribute}>Remove</button>`]
+    expect(read(body, RIDES, RIDES_TOP).parts).toEqual(['does removeRide'])
   })
 
   it('has a function that is both read and run from an event only once', () => {

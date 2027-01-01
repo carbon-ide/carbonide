@@ -66,6 +66,8 @@ type Run = {
   attribute: string
   /** Set when a component of the project got the function and never showed when it runs it. */
   isLost: boolean
+  /** Whether the result of the function counts, so a call that it only gives back counts as waited for. */
+  isWaited: boolean
 }
 
 type Shown = {
@@ -98,7 +100,7 @@ type Level = { shown: Shown; at: Place }
 /** What a page has before the other pages are known. */
 type ReadPage = Extract<PageParts, { isRead: true }>
 
-const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false }
+const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false, isWaited: false }
 /** Hooks that run what they get at once. */
 const RUNS_NOW = new Set(['react#useMemo', 'react#useState', 'react#useReducer'])
 const RUNS_LATER = new Set(['react#useEffect', 'react#useLayoutEffect', 'react#useInsertionEffect', 'next/server#after'])
@@ -294,7 +296,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     for (const { fn, levels: around, attribute, at } of handed) {
       if (!ran.has(fn.node)) {
         levels = around
-        runFunction(fn, null, [], { when: 'unknown', label: NO_LABEL, attribute, isLost: true }, { at, isUsed: true, isWaited: true })
+        runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, { at, isUsed: true, isWaited: isWaitedName(attribute) })
       }
     }
     return { shown, candidates, connections, owned, helpers }
@@ -329,7 +331,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const around = levels.map(({ shown: { id } }) => id).join(' ')
       const from = isLate ? '' : JSON.stringify(origins.map(describe))
       const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
-      const key = [id, run.when, run.label.text, run.isLost, isLate ? owner : around, within?.id, from].join('\0')
+      const key = [id, run.when, run.label.text, run.isLost, run.isWaited, isLate ? owner : around, within?.id, from].join('\0')
       if (visited.has(key)) {
         return
       }
@@ -368,7 +370,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           helpers.add(node.id)
         }
       }
-      enter(fn, values, origins, run)
+      enter(fn, values, origins, { ...run, isWaited })
       within = before
     }
 
@@ -532,7 +534,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: call,
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
-            isWaited: waitOf(call) === 'waited'
+            isWaited: isWaitedIn(call, run)
           })
         }
         return
@@ -552,8 +554,10 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isLater = names.some((name) => RUNS_LATER.has(name))
       const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
+      const isOfCall = isNow || LIST_METHODS.test(last)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
+        const waited = new Set(isOfCall ? [] : waitedIn(reader.evaluate(inner, env)).map(({ node }) => node))
         for (const fn of runBy(inner, env, run.when === 'event')) {
           // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
           runFunction(fn, null, [], next, {
@@ -561,7 +565,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: inner,
             isGiven: isGiven(inner, env),
             isUsed: true,
-            isWaited: !LIST_METHODS.test(last) || waitOf(call) === 'waited'
+            isWaited: isOfCall ? isWaitedIn(call, run) : waited.has(fn.node)
           })
         }
       }
@@ -586,13 +590,13 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const entry: Origin = isList ? { from: allFrom(from), props: null } : from
       const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
       for (const fn of callbacks) {
-        const isWaited = !isList || waitOf(call) === 'waited'
+        const isWaited = !isList || isWaitedIn(call, run)
         const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited }
         if (nodeOf(fn) && !isHelper(fn, nodeOf(fn))) {
           runFunction(fn, null, [entry], run, how)
         } else {
           for (const args of known ?? [null]) {
-            enter(fn, args, [entry], run, isList)
+            enter(fn, args, [entry], { ...run, isWaited }, isList)
           }
         }
       }
@@ -705,7 +709,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: attribute ?? tag,
             isGiven: isGivenHere,
             isUsed: true,
-            isWaited: true
+            isWaited: isWaitedName(name)
           })
         }
       }
@@ -728,7 +732,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           if (isOfProject) {
             handed.push({ fn, levels, attribute: 'children', at: placeOf(child) })
           } else {
-            enter(fn, null, [], run)
+            enter(fn, null, [], { ...run, isWaited: false })
           }
         }
       }
@@ -750,7 +754,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     function runOf(name: string, fn: FunctionValue, tag: JsxTag, element: ts.JsxElement | null, env: Env): Run {
       if (isHandler(name)) {
         const { label } = elements.contextOf(name, tag, element, env)
-        return { when: 'event', label, attribute: name, isLost: false }
+        return { ...MADE, when: 'event', label, attribute: name }
       }
       if (name === 'ref') {
         return { ...MADE, when: 'later', attribute: name }
@@ -862,6 +866,38 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       current = source?.is === 'constant' ? source : null
     }
     return false
+  }
+}
+
+/** Whether code waits for the result of a call, also when a function gives it back to code that waits for the function. */
+function isWaitedIn(call: ts.CallExpression, { isWaited }: Run): boolean {
+  const wait = waitOf(call)
+  return wait === 'waited' || (wait === 'returned' && isWaited)
+}
+
+/** Whether the result of a function with this name counts: an event, or one that loads or sends for a package. */
+function isWaitedName(name: string): boolean {
+  return isHandler(name) || /^(queryFn|mutationFn|fetcher)$/.test(name)
+}
+
+/** The functions in an argument whose result counts. `cell` in the options of a table only shows something. */
+function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
+  if (depth > MAX_SELF) {
+    return []
+  }
+  switch (value.is) {
+    case 'function':
+      return isWaited ? [value] : []
+    case 'unknown':
+      return isWaited ? [...value.holds] : []
+    case 'object':
+      return [...value.props].flatMap(([name, item]) => waitedIn(item, isWaitedName(name), depth + 1))
+    case 'list':
+      return value.items.flatMap((item) => waitedIn(item, false, depth + 1))
+    case 'either':
+      return value.options.flatMap((item) => waitedIn(item, isWaited, depth + 1))
+    default:
+      return []
   }
 }
 
