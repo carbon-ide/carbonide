@@ -589,6 +589,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const ofCall = waitFrom(ofHanded, run.wait)
       // While the page is made, no event has run yet. With `return sortBy(items, 'label')`, the caller decides.
       const canBeTaken = ofHanded === 'no' && run.when !== 'made'
+      if (ofCall === 'no' && outside.isInKept(call, env)) {
+        return
+      }
       const isKept = ofCall === 'no' && outside.isOnlyKept(call, callee, env)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument

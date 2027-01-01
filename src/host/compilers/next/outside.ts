@@ -458,12 +458,22 @@ export function createOutside(
             continue
           }
           // `map` runs its callback at once, but what that gives back can have functions for later, also behind a condition.
-          const isForNow = isListCall(call.expression) && !holdsTasks(reader.evaluate(call, env))
+          const isForNow = isListCall(call.expression) && !holdsLater(reader.evaluate(call, env), around)
           if (isForNow || isWaiting(ofCallback(call, env, outer, runs).outer)) {
             return true
           }
         }
         return false
+      }
+
+      /**
+       * Whether a list has functions for later. In `{ run: debounce(() => removeRide(id), 300) }` and `{ run, ...options }`, the
+       * value is not known, but the callback that makes the object has the function in it.
+       */
+      function holdsLater(list: Value, callback: ts.Node): boolean {
+        const objects = entriesIn(list).flatMap(optionsOf).filter(({ is }) => is === 'object')
+        const isInside = (fn: ts.Node): boolean => fn !== callback && ts.findAncestor(fn, (around) => around === callback) !== undefined
+        return holdsTasks(list) || objects.flatMap(functionsIn).some(({ node: fn }) => isInside(fn) && !runsAtOnce(fn, callback))
       }
     }
   }
@@ -636,6 +646,22 @@ export function createOutside(
     }
     const wait = waitOfHanded(call, callee, env)
     return wait === 'returned entry' || (wait === 'no' && !isHandedOn(listFilledBy(call, env), env))
+  }
+
+  /**
+   * Whether a call only makes a function for an object in such a list, as in
+   * `menu.push({ run: debounce(() => removeRide(id), 300) })`.
+   */
+  function isInKept(call: ts.CallExpression, env: Env): boolean {
+    let isInObject = false
+    for (let node: ts.Node = call; !ts.isStatement(node.parent) && !ts.isSourceFile(node.parent); node = node.parent) {
+      const { parent } = node
+      isInObject ||= ts.isPropertyAssignment(parent)
+      if (isInObject && ts.isCallExpression(parent) && parent.expression !== node && isOnlyKept(parent, unwrap(parent.expression), env)) {
+        return true
+      }
+    }
+    return false
   }
 
   /**
@@ -1686,7 +1712,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isTaken, isMade, keysIn }
+  return { directOf, calledBy, reachOf, waitOfHanded, waitOfCalled, onlyKeeps, isOnlyKept, isInKept, isTaken, isMade, keysIn }
 }
 
 /** Whether code runs a function that has the given names in the objects of a list. */
