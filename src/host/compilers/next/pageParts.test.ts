@@ -1326,6 +1326,7 @@ describe('what a page does', () => {
     ['filters that filter gets by their name', 'let shown = params.rides; for (const matches of filtersOf(params)) shown = shown.filter(matches)', '{shown.length}', []],
     ['filters that reduce applies', 'const shown = filtersOf(params).reduce((rides, matches) => rides.filter(matches), params.rides)', '{shown.length}', []],
     ['cells of columns', 'const columns = columnsOf(params.fields)', '{columns.map((column) => column.cell(params.ride))}', []],
+    ['cells that push gets', 'const cells = []; for (const column of columnsOf(params.fields)) cells.push(column.cell(params.ride))', "{cells.join(', ')}", []],
     ['cells in rows', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => columns.map((column) => column.cell(ride)))', '{rows.length}', []],
     ['cells that a function gives back', 'const cells = cellsOf(params.ride, params.fields)', '{cells.length}', []],
     ['requests that a function gives back', 'const rides = await Promise.all(startAll(params.ids))', '{rides.length}', ['reads startAll']],
