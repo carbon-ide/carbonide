@@ -400,6 +400,9 @@ export function createOutside(
         for (const argument of holding) {
           for (const given of functionsIn(reader.evaluate(argument, env))) {
             if (ts.findAncestor(given.node, (around) => around === argument)) {
+              if (runsAtOnce(given.node, argument)) {
+                continue
+              }
               kept.add(given.node)
             }
             if (wait !== 'no') {
@@ -411,6 +414,28 @@ export function createOutside(
       ts.forEachChild(node, (child) => {
         open.push({ node: child, ...(written.some((argument) => argument === child) ? inner : { outer, runs }) })
       })
+
+      /**
+       * Whether a call in what `push` gets runs a function right here, as in `{ ride: await pRetry(() => getRide(id)) }`. The
+       * call in `{ run: debounce(() => removeRide(id), 300) }` only makes another function.
+       */
+      function runsAtOnce(fn: ts.Node, argument: ts.Node): boolean {
+        for (let around = fn; around !== argument; around = around.parent) {
+          const call = around.parent
+          if (around !== fn && ts.isFunctionLike(around)) {
+            return false
+          }
+          if (!ts.isCallExpression(call) || around === call.expression) {
+            continue
+          }
+          // `map` runs its callback at once, but what that gives back can have functions for later.
+          const isForLater = callbackResults(call).some((result) => isFunctionLiteral(result) || ts.isObjectLiteralExpression(result))
+          if (isWaiting(ofCallback(call, env, outer, runs).outer) || (isListCall(call.expression) && !isForLater)) {
+            return true
+          }
+        }
+        return false
+      }
     }
   }
 
