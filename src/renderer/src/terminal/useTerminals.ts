@@ -132,6 +132,8 @@ export function useTerminals(
   const isStarting = useRef(false)
   /** The person went on in another field since they last asked for a new terminal. */
   const wentElsewhere = useRef(false)
+  /** The person used a dialog or a menu since then, so a command in it can have moved the keyboard. */
+  const usedOverlay = useRef(false)
   /** The terminals that the person typed in since they last asked for a new one. */
   const typedIn = useRef(new Set<string>())
   /** What had the keyboard when the person last asked for a new terminal. */
@@ -252,6 +254,7 @@ export function useTerminals(
     (replaces?: TerminalEntry): void => {
       // Asking again during a start also asks for the keyboard again.
       wentElsewhere.current = false
+      usedOverlay.current = false
       typedIn.current.clear()
       askedFrom.current = document.activeElement
       lastField.current = document.activeElement
@@ -275,7 +278,9 @@ export function useTerminals(
           if (shown && (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v'))) {
             typedIn.current.add(shown.id)
           }
-        } else if (target instanceof Element && !isInOverlay(target)) {
+        } else if (target instanceof Element && isInOverlay(target)) {
+          usedOverlay.current = true
+        } else if (target instanceof Element) {
           // A dialog that opens next gives the keyboard back here, also to a file or the map, and not to the terminal.
           lastField.current = target
           if (!mayTakeKeyboard(target)) {
@@ -284,8 +289,13 @@ export function useTerminals(
         }
       }
       const onPress = ({ target }: MouseEvent): void => {
-        const field = target instanceof Element ? target.closest(TAKES_TEXT) : null
-        if (field && !isInOverlay(field) && !mayTakeKeyboard(field)) {
+        if (!(target instanceof Element)) {
+          return
+        }
+        const field = target.closest(TAKES_TEXT)
+        if (isInOverlay(target)) {
+          usedOverlay.current = true
+        } else if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
       }
@@ -366,7 +376,8 @@ export function useTerminals(
           setActiveId(id)
           const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
-          const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
+          // A command of a menu or the palette can have moved it to a list too.
+          const moved = focused !== askedFrom.current && (usedOverlay.current || focused?.matches(TAKES_TEXT))
           const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
           if (takesKeyboard) {
             askFocus()
