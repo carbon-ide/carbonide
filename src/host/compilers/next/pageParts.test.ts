@@ -1480,6 +1480,15 @@ describe('what a page does', () => {
   it.each([
     ['only the state gets', "setMenu({ title: 'Rides', items })", ['shows Rides']],
     ['only the state gets, without an object', 'setMenu(items)', ['shows Rides']],
+    ['only the state gets from a callback', 'setMenu((menu) => ({ ...menu, items }))', ['shows Rides']],
+    ['only the state gets from a callback with return', 'setMenu((menu) => { return { ...menu, items } })', ['shows Rides']],
+    ['only the state gets in an array', "setMenu([...menu, { title: 'Rides', items }])", ['shows Rides']],
+    ['only the state gets in an array from a callback', 'setMenu((groups) => [...groups, items])', ['shows Rides']],
+    ['only the state gets in groups', "const groups = []; groups.push({ title: 'Rides', items }); setMenu(groups)", ['shows Rides']],
+    ['only the state gets by the name of the object', 'const next = { items }; setMenu(next)', ['shows Rides']],
+    ['the state and a package get in groups', 'const groups = []; groups.push({ items }); setMenu(groups); runMenu(groups)', ['shows Rides', 'does removeRide']],
+    ['a package gets in an array', "runMenu([{ title: 'Rides', items }])", ['shows Rides', 'does removeRide']],
+    ['a package gets in the callback of a setter', 'setMenu(() => { runMenu({ items }); return null })', ['shows Rides', 'does removeRide']],
     ['only the console gets', 'console.log({ items })', ['shows Rides']],
     ['a package gets', 'runMenu({ items })', ['shows Rides', 'does removeRide']],
     ['a package gets in groups', 'const groups = []; groups.push({ items }); runMenu(groups)', ['shows Rides', 'does removeRide']]

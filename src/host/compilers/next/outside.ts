@@ -631,27 +631,46 @@ export function createOutside(
 
   /** How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array. */
   function handedBy(use: ts.Node, env: Env): 'taken' | 'returned' | null {
-    let node = passedOn(use)
-    for (let same = listBehind(node); same; same = listBehind(node)) {
-      node = passedOn(same)
+    const { outer, isInObject, isInArray } = aroundList(use)
+    if (isForState(outer, env)) {
+      return null
     }
-    let isInObject = false
-    while (ts.isPropertyAssignment(node.parent) || ts.isShorthandPropertyAssignment(node.parent)) {
-      isInObject = true
-      node = passedOn(node.parent.parent)
-    }
-    const argument = ts.isSpreadElement(node.parent) ? node.parent : node
-    const { parent } = argument
-    if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== argument) {
-      // `console.log(tasks)`, `new Set(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens
-      // with the list in `groups.push({ tasks })` is not known.
+    const { parent } = outer
+    if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== outer) {
+      // `console.log(tasks)`, `new Set(tasks)` and `others.push(...tasks)` run none of them, and `useMemo(make, [tasks])` only
+      // compares the list. `groups.push({ tasks })` hands them on, unless only the state gets `groups`.
       const taker = unwrap(parent.expression)
-      const canRun = rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && (isInObject || !onlyKeeps(taker, env))
-      return canRun ? 'taken' : null
+      if (rootKind(taker, env) === 'global' || isDependency(outer)) {
+        return null
+      }
+      const isKept = onlyKeeps(taker, env) && (!isInObject || isOnlyForState(filledBy(parent), env))
+      return isKept ? null : 'taken'
+    }
+    if (isInObject) {
+      // `const menu = { tasks }` with `setMenu(menu)`
+      return ts.isVariableDeclaration(parent) && isOnlyForState(parent, env) ? null : 'returned'
     }
     // `return [tasks, ids.length]`
-    const isReturned = isInObject || (ts.isArrayLiteralExpression(parent) && !ts.isSpreadElement(argument) && isGivenBack(parent))
-    return isReturned ? 'returned' : null
+    return isInArray && isGivenBack(outer) ? 'returned' : null
+  }
+
+  /**
+   * Whether only the state or the console gets a value, as `menu` in `setMenu(menu)` and what the callback gives back in
+   * `setMenu((menu) => ({ ...menu, items }))`.
+   */
+  function isForState(value: ts.Node, env: Env): boolean {
+    const taker = isGivenBack(value) ? passedOn(functionAround(value)).parent : value.parent
+    if (!ts.isCallExpression(taker) || taker.expression === value) {
+      return false
+    }
+    const callee = unwrap(taker.expression)
+    return isStateSetter(callee, env) || (taker === value.parent && /^console\./.test(callee.getText()))
+  }
+
+  /** The same for all uses of a variable, without the calls of `push` and its like that fill it. */
+  function isOnlyForState(variable: ts.VariableDeclaration | null, env: Env): boolean {
+    const uses = variable ? usesWithCallbacks(variable).filter((use) => filledBy(use.parent.parent) !== variable) : []
+    return uses.length > 0 && uses.every((use) => isForState(aroundList(use).outer, env))
   }
 
   /** `filledBy`, also for a list that the file keeps outside of its functions. */
@@ -1763,6 +1782,35 @@ function listBehind(list: ts.Node): ts.Expression | null {
   const isSame =
     ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice|sort|toSorted)$/.test(parent.name.text)
   return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
+}
+
+/** The outermost object, array or `...` that has the entries of a list, or the list itself, as `{ items }` for `items`. */
+function aroundList(list: ts.Node): { outer: ts.Node; isInObject: boolean; isInArray: boolean } {
+  let outer = passedOn(list)
+  let isInObject = false
+  let isInArray = false
+  for (;;) {
+    const { parent } = outer
+    const same = listBehind(outer)
+    if (same) {
+      outer = passedOn(same)
+    } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
+      isInObject = true
+      outer = passedOn(parent.parent)
+    } else if (ts.isArrayLiteralExpression(parent)) {
+      isInArray = true
+      outer = passedOn(parent)
+    } else {
+      return { outer: ts.isSpreadElement(parent) ? parent : outer, isInObject, isInArray }
+    }
+  }
+}
+
+/** Whether a value is the list of what a hook compares, as `[rides]` in `useMemo(() => rides.map(cellsFor), [rides])`. */
+function isDependency(value: ts.Node): boolean {
+  const { parent } = value
+  const isOfHook = ts.isCallExpression(parent) && /^use[A-Z]/.test(namesOf(parent.expression).at(-1) ?? '')
+  return isOfHook && ts.isArrayLiteralExpression(value) && parent.arguments.length > 1 && parent.arguments.at(-1) === value
 }
 
 /** The names that get a value, as in `const task = tasks.shift()` and `task = tasks.shift()`, and the code that can use them. */
