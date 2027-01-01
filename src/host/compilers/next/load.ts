@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { isMissingError, probeContainedFile, readContainedFile } from '../../contained-file'
 import { inventory, isCode, isStyle } from '../../graph/discover'
 import { createSourceHasher } from '../../graph/sourceHash'
+import type { LoadReport } from '../../load-log'
 import type { LoadResult } from '../types'
 import { assemble } from './assemble'
 import { inspectNextProject } from './project'
@@ -13,18 +14,22 @@ export type LoadProjectResult = LoadResult
 /** Largest stylesheet or MDX file, in bytes, that a load reads into memory. */
 const TEXT_FILE_LIMIT = 1024 * 1024
 
-export async function loadProject(root: string): Promise<LoadProjectResult> {
+export async function loadProject(root: string, report: LoadReport = () => undefined): Promise<LoadProjectResult> {
   const check = inspectNextProject(root)
   if (!check.ok) {
     return { ok: false, error: check.error, code: check.code }
   }
   try {
     const listed = inventory(root)
+    report('list', listed.files.length, listed.files.length)
     const unreadable = new Set(listed.unreadable)
     const files: string[] = []
     const sources: Array<[string, string]> = []
     const texts: Array<[string, string]> = []
-    for (const path of listed.files) {
+    for (const [index, path] of listed.files.entries()) {
+      if (index > 0) {
+        report('read', index, listed.files.length)
+      }
       const full = join(root, path)
       if (!isCode(path)) {
         const read = isTextFile(path)
@@ -56,7 +61,8 @@ export async function loadProject(root: string): Promise<LoadProjectResult> {
       texts.push([path, read.text])
     }
     const tsconfig = readConfig(root, unreadable)
-    const graph = assemble(files, sources, tsconfig, texts)
+    report('read', listed.files.length, listed.files.length)
+    const graph = assemble(files, sources, tsconfig, texts, report)
     return {
       ok: true,
       graph,

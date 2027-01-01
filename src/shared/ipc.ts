@@ -1,7 +1,7 @@
 import { APP_NAME } from './shell'
 import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
-import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
-import { isGraphSnapshot, isLayoutPositions } from './graph'
+import type { GraphSnapshot, GraphVersion, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
+import { isGraphSnapshot, isGraphVersion, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
   AgentRunList,
@@ -144,6 +144,7 @@ export const IPC_CHANNELS = {
   graphGet: 'carbonide:graph:get',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  graphDrawn: 'carbonide:graph:drawn',
   briefsGet: 'carbonide:briefs:get',
   briefsConfirm: 'carbonide:briefs:confirm',
   briefsUpdated: 'carbonide:briefs:updated',
@@ -250,6 +251,8 @@ export const IPC_CHANNELS = {
 export type HeartbeatPayload = {
   at: number
   count: number
+  /** The map that the host has, so the window only asks for one that it does not show yet. Null without a map. */
+  graph?: GraphVersion | null
 }
 
 export type ProjectSnapshot = {
@@ -445,6 +448,8 @@ export type CarbonideApi = {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
+    /** Says that a new map is on the screen. */
+    drawn: () => void
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
@@ -735,7 +740,8 @@ export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
     Number.isFinite(payload.at) &&
     typeof payload.count === 'number' &&
     Number.isInteger(payload.count) &&
-    payload.count >= 0
+    payload.count >= 0 &&
+    (payload.graph === undefined || payload.graph === null || isGraphVersion(payload.graph))
   )
 }
 

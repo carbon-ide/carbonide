@@ -1,4 +1,5 @@
 import type { Graph } from '../../shared/graph'
+import type { LoadReport } from '../load-log'
 import type { SourceHashes } from '../graph/sourceHash'
 
 export const DETECT_CODE = {
@@ -29,5 +30,5 @@ export type LoadResult =
 export interface GraphCompiler {
   id: string
   detect(root: string): Promise<DetectResult>
-  load(root: string): Promise<LoadResult>
+  load(root: string, report?: LoadReport): Promise<LoadResult>
 }

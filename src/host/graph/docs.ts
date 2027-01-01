@@ -275,16 +275,16 @@ function descriptionOf(body: string): string {
 }
 
 const BANNER_RULE = String.raw`[-=*#~_/\u2500-\u257f]`
+// Built once, because `stripBanner` runs several times for every line of a comment.
+const BANNER_START = new RegExp(String.raw`^\s*${BANNER_RULE}{2,}\s+`, 'u')
+const BANNER_END = new RegExp(String.raw`\s+${BANNER_RULE}{2,}\s*$`, 'u')
+const LONG_BANNER_END = new RegExp(String.raw`\s+${BANNER_RULE}{4,}\s*$`, 'u')
 
 function stripBanner(raw: string): string {
   const line = raw.replace(/\s+/g, ' ')
-  const start = new RegExp(String.raw`^\s*${BANNER_RULE}{2,}\s+`, 'u')
-  const started = start.test(line)
-  const title = line.replace(start, '')
-  const end = started
-    ? new RegExp(String.raw`\s+${BANNER_RULE}{2,}\s*$`, 'u')
-    : new RegExp(String.raw`\s+${BANNER_RULE}{4,}\s*$`, 'u')
-  return title.replace(end, '')
+  const title = line.replace(BANNER_START, '')
+  // The start pattern always matches some text, so a shorter title means the line opened with a rule.
+  return title.replace(title === line ? LONG_BANNER_END : BANNER_END, '')
 }
 
 function descriptionTag(body: string): string | null {
@@ -332,7 +332,7 @@ export function shouldSkipComment(body: string): boolean {
   }
   return (
     (isLicenseComment(text) && !describesMoreThanLicense(body)) ||
-    (opensLegalBlock(body) && licenseLineIn(body) !== null)
+    (LICENSE_WORD.test(body) && opensLegalBlock(body) && licenseLineIn(body) !== null)
   )
 }
 

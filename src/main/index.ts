@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -23,7 +23,9 @@ import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
 import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
+import { createMapLog } from './map-log'
 import { createNewProjects } from './new-projects'
+import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
 import { askInTurn, createQuit } from './quit'
 import { createRunningPrograms } from './running-programs'
@@ -131,9 +133,12 @@ app.on('second-instance', () => {
   void ready.then(reopenWindow)
 })
 
+const mapLog = createMapLog((line) => console.log(line))
+
 const host = createHostRuntime({
   processTree,
   logsDir: join(app.getPath('userData'), 'logs'),
+  onOutput: mapLog.follow,
   fork: (tag) =>
     forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
@@ -244,11 +249,11 @@ function createWindow(): void {
     mainWindow?.show()
   })
 
-  const { webContents } = mainWindow
-  mainWindow.on('maximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, true))
-  mainWindow.on('unmaximize', () => webContents.send(IPC_CHANNELS.frameMaximizedEvent, false))
-
   const window = mainWindow
+  const { webContents } = window
+  window.on('maximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, true))
+  window.on('unmaximize', () => sendToPage(window, IPC_CHANNELS.frameMaximizedEvent, false))
+
   mainWindow.on('close', (event) => {
     runningPrograms.onClose(event, window)
     if (mainWindow && !event.defaultPrevented) {
@@ -257,8 +262,18 @@ function createWindow(): void {
   })
 
   // A reloaded or crashed page starts with an empty chat too. The first load has nothing to stop.
-  webContents.on('did-navigate', pageGone)
-  webContents.on('render-process-gone', pageGone)
+  let isLoaded = false
+  webContents.on('did-navigate', () => {
+    if (isLoaded) {
+      console.log('[window] The page of the window was loaded again.')
+    }
+    isLoaded = true
+    pageGone()
+  })
+  webContents.on('render-process-gone', (_event, details) => {
+    console.error(pageEndLine(details))
+    pageGone()
+  })
   mainWindow.on('closed', () => {
     mainWindow = null
     pageGone()
@@ -320,8 +335,10 @@ void ready.then(() => {
     tests.filesChanged(event.root, event.paths)
   })
   host.onGraphUpdated((snapshot) => {
+    mapLog.sent()
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
   })
+  ipcMain.on(IPC_CHANNELS.graphDrawn, mapLog.drawn)
   host.onGraphFailed((event) => {
     broadcastToWindows(IPC_CHANNELS.graphFailed, event)
   })

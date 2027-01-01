@@ -1,0 +1,49 @@
+import { PassThrough } from 'node:stream'
+import { describe, expect, it } from 'vitest'
+import { createMapLog } from './map-log'
+
+function setup() {
+  const lines: string[] = []
+  const clock = { now: 0 }
+  const output = new PassThrough()
+  const log = createMapLog((line) => lines.push(line), () => clock.now)
+  log.follow(output)
+  return { lines, clock, output, log }
+}
+
+describe('createMapLog', () => {
+  it('passes on whole lines about the map, and nothing else', () => {
+    const { lines, output } = setup()
+    output.write('[map] Opening sh')
+    output.write('op\nsecret of an agent\n[map] Listed')
+    expect(lines).toEqual(['[map] Opening shop'])
+    output.write(' the files\n')
+    expect(lines).toEqual(['[map] Opening shop', '[map] Listed the files'])
+  })
+
+  it('keeps a character that arrives in two parts', () => {
+    const { lines, output } = setup()
+    const bytes = Buffer.from('[map] Opening café\n')
+    const middle = bytes.indexOf(0xc3) + 1
+    output.write(bytes.subarray(0, middle))
+    output.write(bytes.subarray(middle))
+    expect(lines).toEqual(['[map] Opening café'])
+  })
+
+  it('says once how long the window needed for the first map', () => {
+    const { lines, clock, output, log } = setup()
+    log.drawn()
+    output.write('[map] Opening shop\n')
+    log.sent()
+    clock.now = 1240
+    log.drawn()
+    log.drawn()
+    log.sent()
+    log.drawn()
+    expect(lines).toEqual(['[map] Opening shop', '[map] Shown in the window 1.2 s later'])
+  })
+
+  it('needs no output', () => {
+    expect(() => createMapLog(() => undefined).follow(null)).not.toThrow()
+  })
+})
