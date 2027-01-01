@@ -707,6 +707,55 @@ describe('terminal panel', () => {
     expect(cancel).toHaveFocus()
   })
 
+  it('comes to the front under an open palette after a slow start when the person went on to a file', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <div tabIndex={0} role="treeitem" aria-selected={false}>
+          cart.ts
+        </div>
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    const file = screen.getByRole('treeitem', { name: 'cart.ts' })
+    await user.click(file)
+    fireEvent.keyDown(file, { key: 'k', code: 'KeyK', ctrlKey: true })
+    rerender(view(true))
+    expect(screen.getByRole('searchbox', { name: 'Search commands' })).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+  })
+
+  it('comes to the front after a slow start from an open search when the person only typed in the palette', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    await add()
+    pressFind()
+    const answer = openLate()
+    // This leaves the keyboard in the search, as the View menu does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    rerender(view(true))
+    const search = screen.getByRole('searchbox', { name: 'Search commands' })
+    await user.type(search, 'thread')
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+    expect(search).toHaveFocus()
+    expect(search).toHaveValue('thread')
+  })
+
   it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
     render(<Panel />)
     await add()

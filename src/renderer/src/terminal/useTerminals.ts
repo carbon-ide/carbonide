@@ -121,7 +121,7 @@ export function useTerminals(
   const typedIn = useRef(new Set<string>())
   /** What had the keyboard when the person last asked for a new terminal. */
   const askedFrom = useRef<Element | null>(null)
-  /** The terminal or field that had the keyboard last since then, also while a dialog or a menu has it now. */
+  /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
   const lastField = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
@@ -260,13 +260,17 @@ export function useTerminals(
           if (shown && (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v'))) {
             typedIn.current.add(shown.id)
           }
-        } else if (target instanceof Element && !mayTakeKeyboard(target)) {
-          wentElsewhere.current = true
+        } else if (target instanceof Element && !isInOverlay(target)) {
+          // A dialog that opens next gives the keyboard back here, also to a file or the map, and not to the terminal.
+          lastField.current = target
+          if (!mayTakeKeyboard(target)) {
+            wentElsewhere.current = true
+          }
         }
       }
       const onPress = ({ target }: MouseEvent): void => {
         const field = target instanceof Element ? target.closest(TAKES_TEXT) : null
-        if (field && !mayTakeKeyboard(field)) {
+        if (field && !isInOverlay(field) && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
         }
       }
