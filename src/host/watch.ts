@@ -24,7 +24,16 @@ export function watchProject(
   onError?: (error: Error) => void
 ): ProjectWatcher {
   const startedAt = Date.now()
+  /** Files that were removed, and folders that came into the project, while old files can still be reported. */
   const removed = new Set<string>()
+  const arrived = new Set<string>()
+  let isStarting = true
+  const startTimer = setTimeout(() => {
+    isStarting = false
+    removed.clear()
+    arrived.clear()
+  }, START_MS)
+  startTimer.unref()
   /** The changed files, with whether each one is new since the last report. */
   const pending = new Map<string, boolean>()
   let timer: ReturnType<typeof setTimeout> | null = null
@@ -104,11 +113,21 @@ export function watchProject(
 
   // In a large project, the watcher can report an old file as added right after its start. A new graph for that would
   // read the whole project a second time.
+  const isOld = (stats: Stats | undefined): boolean =>
+    stats !== undefined && Math.max(stats.ctimeMs, stats.mtimeMs) < startedAt - TIME_MARGIN_MS
   const wasThere = (filePath: string, stats: Stats | undefined): boolean =>
-    stats !== undefined &&
-    Date.now() - startedAt < START_MS &&
+    isStarting &&
+    isOld(stats) &&
     !removed.has(filePath) &&
-    Math.max(stats.ctimeMs, stats.mtimeMs) < startedAt - TIME_MARGIN_MS
+    !foldersOf(root, filePath).some((folder) => arrived.has(folder))
+
+  // Moving a folder changes its own times, but not the ones of the files in it. The folder is reported before them.
+  watcher.on('addDir', (folderPath, stats) => {
+    const folder = projectRelativePath(root, folderPath)
+    if (isStarting && folder && !isOld(stats)) {
+      arrived.add(folder)
+    }
+  })
 
   watcher.on('add', (filePath, stats) => {
     if (!wasThere(filePath, stats)) {
@@ -117,7 +136,9 @@ export function watchProject(
   })
   watcher.on('change', (filePath) => enqueue(filePath))
   watcher.on('unlink', (filePath) => {
-    removed.add(filePath)
+    if (isStarting) {
+      removed.add(filePath)
+    }
     enqueue(filePath)
   })
 
@@ -125,6 +146,7 @@ export function watchProject(
     ready,
     failed: () => failed,
     close: async () => {
+      clearTimeout(startTimer)
       if (timer) {
         clearTimeout(timer)
         timer = null

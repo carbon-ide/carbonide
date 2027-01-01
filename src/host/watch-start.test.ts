@@ -57,6 +57,18 @@ describe('files that the watcher reports as added', () => {
     expect(onChange).toHaveBeenCalledTimes(2)
   })
 
+  it('reports the old files of a folder that was moved into the project', () => {
+    const { events, onChange, page } = setup()
+    const moved = join(ROOT, 'lib', 'deep', 'a.ts')
+    events.emit('addDir', join(ROOT, 'app'), at(START - 60_000))
+    events.emit('addDir', join(ROOT, 'lib'), { ctimeMs: START + 5, mtimeMs: START - 60_000 })
+    events.emit('addDir', join(ROOT, 'lib', 'deep'), at(START - 60_000))
+    events.emit('add', page, at(START - 60_000))
+    events.emit('add', moved, at(START - 60_000))
+    vi.advanceTimersByTime(100)
+    expect(onChange).toHaveBeenCalledExactlyOnceWith([moved])
+  })
+
   it('always reports a change', () => {
     const { events, onChange, page } = setup()
     events.emit('change', page, at(START - 60_000))
