@@ -89,8 +89,11 @@ type Search = {
   skipsReturned?: Skips
 }
 
-/** What a function collects and gives back: functions, or objects that have functions with these names. */
-type Given = { isTask: boolean; names: readonly string[] }
+/**
+ * What a function collects and gives back: functions, or objects that have functions with these names. With `isEntry`, it only
+ * gives back one of them.
+ */
+type Given = { isTask: boolean; isEntry: boolean; names: readonly string[] }
 
 /**
  * When entries do not count because the caller decides. With `lists`, that is when the function only gives back a list of what
@@ -725,11 +728,6 @@ export function createOutside(
    */
   function handedBy(use: ts.Node, env: Env, seen: Seen = new Map(), held: Held = []): Handed {
     const { outer, isInArray, isInObject, names } = heldBy(use, held)
-    const entry = entryOf(outer)
-    if (entry && isGivenBack(entry)) {
-      // `return jobs.find((job) => job.name === name)`
-      return 'returned'
-    }
     if (isForState(outer, env)) {
       return null
     }
@@ -919,7 +917,29 @@ export function createOutside(
     const inCallbacks = uses.filter((use) => filled && functionAround(use) !== functionAround(filled))
     const [first] = push.arguments
     const found = waitOfRuns({ first, uses, inCallbacks, isTask: getsTask(push, env) }, env)
-    return found === 'no' && uses.some((use) => !inCallbacks.includes(use) && isGivenBack(lastOf(use))) ? 'returned entry' : found
+    return found === 'no' && filled && uses.some((use) => isForCaller(use, filled)) ? 'returned entry' : found
+  }
+
+  /**
+   * Whether the function that has a list gives it back or one entry of it, as in `return jobs.sort(byOrder)` and
+   * `return jobs.find((job) => job.name === name)`, also by another name. So whoever calls the function decides.
+   */
+  function isForCaller(use: ts.Node, filled: ts.VariableDeclaration, seen = new Set<ts.Node>()): boolean {
+    const list = lastOf(use)
+    const entry = entryOf(list)
+    const value = passedOn(entry ?? list)
+    if (ts.isVariableDeclaration(value.parent) && !seen.has(value.parent)) {
+      seen.add(value.parent)
+      return usesWithCallbacks(value.parent).some((next) => isForCaller(next, filled, seen))
+    }
+    if (!isGivenBack(value)) {
+      return false
+    }
+    const around = functionAround(value)
+    const taker = passedOn(around).parent
+    // `return order.map((name) => jobs.find((job) => job.name === name))` gives back a list with the entries.
+    const isInList = ts.isCallExpression(taker) && namesOf(taker.expression).at(-1) === 'map'
+    return around === functionAround(filled) || (isInList && isForCaller(taker, filled, seen))
   }
 
   /**
@@ -936,9 +956,11 @@ export function createOutside(
         list = passedOn(list).parent
       }
       const { parent } = passedOn(list)
-      const named = ts.isVariableDeclaration(parent) ? usesWithCallbacks(parent) : []
+      const isEntry = given.every((tasks) => tasks.isEntry)
+      // The search for an entry follows its name itself, without the functions that elements get.
+      const named = ts.isVariableDeclaration(parent) && !isEntry ? usesWithCallbacks(parent) : []
       const inCallbacks = named.filter((use) => functionAround(use) !== functionAround(call))
-      const runs = { first: list, uses: [list, ...named], inCallbacks, isTask: given.some(({ isTask }) => isTask) }
+      const runs = { first: list, uses: [list, ...named], inCallbacks, isEntry, isTask: given.some(({ isTask }) => isTask) }
       const found = waitOfRuns(runs, env)
       const starts = (method?: string): boolean => waitOfRuns({ ...runs, method, isStart: true }, env) !== 'no'
       const keptRun = (): RunsKept =>
@@ -974,21 +996,63 @@ export function createOutside(
     const env = reader.callOf(fn, null)
     const pushes = (fn.node.body ? resultsIn(fn.node.body) : []).flatMap((result) => {
       // `return jobs.sort(byOrder)` gives back `jobs`.
-      const lists = [...new Set(startsOf(result).map((start) => variableOf(start, env)))]
-      return lists.flatMap((list) => {
-        const calls = (list ? usesWithCallbacks(list) : []).map((use) => use.parent.parent)
-        return calls.filter(ts.isCallExpression).filter((call) => filledBy(call) === list)
+      const lists = new Map(listsGivenBy(result, env).map(({ list, isEntry }) => [list, isEntry]))
+      return [...lists].flatMap(([list, isEntry]) => {
+        const calls = usesWithCallbacks(list).map((use) => use.parent.parent)
+        return calls
+          .filter(ts.isCallExpression)
+          .filter((call) => filledBy(call) === list)
+          .map((push) => ({ push, isEntry }))
       })
     })
     const valuesOf = (push: ts.CallExpression): Value[] =>
       push.arguments.map((argument) => reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env))
-    const holding = pushes.filter((push) => valuesOf(push).some((value) => holdsTasks(value)))
+    const holding = pushes.filter(({ push }) => valuesOf(push).some((value) => holdsTasks(value)))
     const found =
       holding.length === 0
         ? null
-        : { isTask: holding.some((push) => getsTask(push, env)), names: holding.flatMap(valuesOf).flatMap((value) => keysIn(value)) }
+        : {
+            isTask: holding.some(({ push }) => getsTask(push, env)),
+            isEntry: holding.every(({ isEntry }) => isEntry),
+            names: holding.flatMap(({ push }) => valuesOf(push)).flatMap((value) => keysIn(value))
+          }
     tasksGiven.set(fn.node, found)
     return found
+  }
+
+  /** The other way round for `isForCaller`: the lists that a result comes from. With `isEntry`, it is one entry of the list. */
+  function listsGivenBy(result: ts.Expression, env: Env, steps = 0): Array<{ list: ts.VariableDeclaration; isEntry: boolean }> {
+    const node = unwrap(result)
+    const allOf = (items: readonly ts.Expression[]): ReturnType<typeof listsGivenBy> =>
+      items.flatMap((item) => listsGivenBy(item, env, steps + 1))
+    if (steps > MAX_STEPS) {
+      return []
+    }
+    if (ts.isAwaitExpression(node)) {
+      return allOf([node.expression])
+    }
+    if (ts.isConditionalExpression(node)) {
+      return allOf([node.whenTrue, node.whenFalse])
+    }
+    if (ts.isBinaryExpression(node) && isChoice(node)) {
+      return allOf([node.left, node.right])
+    }
+    const callee = ts.isCallExpression(node) ? unwrap(node.expression) : null
+    const receiver = ts.isElementAccessExpression(node) ? node.expression : callee && ts.isPropertyAccessExpression(callee) ? callee.expression : null
+    if (receiver && entryOf(passedOn(receiver)) === node) {
+      return allOf([receiver]).map(({ list }) => ({ list, isEntry: true }))
+    }
+    if (ts.isCallExpression(node) && callee && namesOf(callee).at(-1) === 'map') {
+      const callback = node.arguments[0] ? unwrap(node.arguments[0]) : null
+      const isWritten = callback && (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback))
+      const inner = isWritten ? allOf(resultsIn(callback.body)) : []
+      return inner.filter(({ isEntry }) => isEntry).map(({ list }) => ({ list, isEntry: false }))
+    }
+    return startsOf(node).flatMap((start) => {
+      const list = variableOf(start, env)
+      // `const sorted = jobs.sort(byOrder)` with `return sorted`
+      return list ? [{ list, isEntry: false }, ...(list.initializer ? allOf([list.initializer]) : [])] : []
+    })
   }
 
   /**
@@ -1000,6 +1064,7 @@ export function createOutside(
       first,
       uses,
       inCallbacks,
+      isEntry = false,
       isTask,
       method,
       isStart,
@@ -1008,17 +1073,18 @@ export function createOutside(
       first?: ts.Node
       uses: readonly ts.Node[]
       inCallbacks: readonly ts.Node[]
+      isEntry?: boolean
     } & Omit<Search, 'seen' | 'known'>,
     env: Env
   ): Wait {
     const runs = (list: ts.Node): boolean =>
-      runsEntry(list, env, { seen: new Set(), known: new Map(), isTask, method, isStart, skipsReturned })
+      (isEntry ? runsItem : runsEntry)(list, env, { seen: new Set(), known: new Map(), isTask, method, isStart, skipsReturned })
     if (uses.some(runs)) {
       return 'waited'
     }
     let found: Wait = 'no'
     const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
-      const canRun = taker !== null && canRunList(taker, lists, { isTask, method, isStart }, env)
+      const canRun = taker !== null && canRunList(taker, lists, isEntry, { isTask, method, isStart }, env)
       if (!taker || !(canRun || isTask)) {
         return
       }
@@ -1043,10 +1109,14 @@ export function createOutside(
     return found
   }
 
-  /** Whether a call runs the functions in a list that it gets. Nothing shows which `method` of the entries a package calls. */
+  /**
+   * Whether a call runs the functions in a list that it gets, or with `isEntry` the one entry. Nothing shows which `method` of
+   * the entries a package calls.
+   */
   function canRunList(
     taker: ts.CallExpression,
     lists: ReadonlySet<ts.Node>,
+    isEntry: boolean,
     { isTask, method, isStart }: Pick<Search, 'isTask' | 'method' | 'isStart'>,
     env: Env
   ): boolean {
@@ -1058,7 +1128,7 @@ export function createOutside(
     // A package can also run a list of jobs, as in `await runJobs(jobs)`. Whether the code waits for it tells more.
     const search: Search = { seen: new Set(), known: new Map(), isTask: isTask || (!isOfProject && method === undefined), method, isStart }
     return (
-      runsGiven(taker, (argument) => lists.has(argument), false, env, search) ||
+      runsGiven(taker, (argument) => lists.has(argument), isEntry, env, search) ||
       (isOfProject && method === undefined && canWaitForList(taker, lists, env))
     )
   }
@@ -2147,9 +2217,13 @@ function startsOf(expression: ts.Expression): ts.Expression[] {
   return list && listBehind(list) === node ? startsOf(list) : []
 }
 
-/** The call that gives one entry of a list, as `jobs.find((job) => job.name === name)`. */
-function entryOf({ parent }: ts.Node): ts.CallExpression | null {
-  const isEntry = ts.isPropertyAccessExpression(parent) && /^(find|findLast|shift|pop|at)$/.test(parent.name.text)
+/** What gives one entry of a list, as `jobs.find((job) => job.name === name)`, `jobs[0]` and `jobs.get(name)` of a map. */
+function entryOf(list: ts.Node): ts.Expression | null {
+  const { parent } = list
+  if (ts.isElementAccessExpression(parent) && parent.expression === list) {
+    return parent
+  }
+  const isEntry = ts.isPropertyAccessExpression(parent) && /^(find|findLast|shift|pop|at|get)$/.test(parent.name.text)
   return isEntry && ts.isCallExpression(parent.parent) && parent.parent.expression === parent ? parent.parent : null
 }
 

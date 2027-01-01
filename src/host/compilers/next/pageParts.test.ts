@@ -1893,18 +1893,43 @@ describe('what a page does', () => {
     ['slice', 'jobs.slice(0, 3)'],
     ['filter', 'jobs.filter((job) => job.order > 0)'],
     ['a copy', '[...jobs]'],
-    ['a sorted copy', '[...jobs].sort((left, right) => left.order - right.order)']
-  ])('has a part for jobs that a helper gives back after %s only when something runs them', (_, result) => {
+    ['a sorted copy', '[...jobs].sort((left, right) => left.order - right.order)'],
+    ['a sorted copy with a name', 'sorted', 'const sorted = [...jobs].sort((left, right) => left.order - right.order)'],
+    ['find in another order', '[2, 1].map((order) => jobs.find((job) => job.order === order))']
+  ])('has a part for jobs that a helper gives back after %s only when something runs them', (_, result, before = '') => {
     const files = {
       'lib/jobs-for.ts': [
         "import { removeRide } from './rides'",
-        `export function jobsFor(ids) { const jobs = []; for (const id of ids) jobs.push({ order: id, run: async () => { await removeRide(id) } }); return ${result} }`
+        `export function jobsFor(ids) { const jobs = []; for (const id of ids) jobs.push({ order: id, run: async () => { await removeRide(id) } }); ${before}; return ${result} }`
       ]
     }
     const partsWith = (click: string) =>
       read([`return <button onClick={async () => { ${click} }}>Go</button>`], { ...RIDES, ...files }, ["import { jobsFor } from '@/lib/jobs-for'"]).parts
     expect(partsWith('for (const job of jobsFor(params.ids)) await job.run()')).toEqual(['does jobsFor'])
     expect(partsWith('jobsFor(params.ids)')).toEqual([])
+  })
+
+  it.each([
+    ['find', 'const jobs = []', 'jobs.push(JOB)', 'return jobs.find((job) => job.name === name)'],
+    ['find, with a name', 'const jobs = []', 'jobs.push(JOB)', "const job = jobs.find((item) => item.name === name); if (!job) throw new Error('No job'); return job"],
+    ['its place', 'const jobs = []', 'jobs.push(JOB)', 'return jobs[0]'],
+    ['get of a map', 'const jobs = new Map()', 'jobs.set(id, JOB)', 'return jobs.get(name)']
+  ])('has a part for one job that a helper gives back with %s only when something runs it', (_, made, filling, result) => {
+    const job = '{ name: id, run: async () => { await removeRide(id) } }'
+    const files = {
+      'lib/job-of.ts': [
+        "import { removeRide } from './rides'",
+        `export function jobOf(ids, name) { ${made}; for (const id of ids) ${filling.replace('JOB', job)}; ${result} }`,
+        'export const runJob = (item) => item.run()'
+      ]
+    }
+    const partsWith = (...body: string[]) => read(body, { ...RIDES, ...files }, ["import { jobOf, runJob } from '@/lib/job-of'"]).parts
+    for (const click of ['await jobOf(params.ids, 1).run()', 'const job = jobOf(params.ids, 1); await job.run()', 'jobOf(params.ids, 1)?.run(); close()', 'await runJob(jobOf(params.ids, 1))']) {
+      expect(partsWith(`return <button onClick={async () => { ${click} }}>Go</button>`)).toEqual(['does jobOf'])
+    }
+    expect(partsWith('const job = jobOf(params.ids, 1)', 'return <button onClick={() => job.run()}>Go</button>')).toEqual([])
+    expect(partsWith('const job = jobOf(params.ids, 1)', 'const run = () => job.run()', 'return <button onClick={run}>Go</button>')).toEqual([])
+    expect(partsWith('return <button onClick={() => { console.log(jobOf(params.ids, 1).name) }}>Go</button>')).toEqual([])
   })
 
   it('has a part for a job that a helper finds and gives back, but not for a column', () => {
