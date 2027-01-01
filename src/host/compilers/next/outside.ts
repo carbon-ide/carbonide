@@ -632,6 +632,11 @@ export function createOutside(
   /** How other code gets a list that can run its functions: a call or `new` takes it, or it is given back in an object or array. */
   function handedBy(use: ts.Node, env: Env): 'taken' | 'returned' | null {
     const { outer, isInObject, isInArray } = aroundList(use)
+    const entry = entryOf(outer)
+    if (entry && isGivenBack(entry)) {
+      // `return jobs.find((job) => job.name === name)`
+      return 'returned'
+    }
     if (isForState(outer, env)) {
       return null
     }
@@ -690,7 +695,7 @@ export function createOutside(
     const inCallbacks = uses.filter((use) => filled && functionAround(use) !== functionAround(filled))
     const [first] = push.arguments
     const found = waitOfRuns({ first, uses, inCallbacks, isTask: getsTask(push, env) }, env)
-    return found === 'no' && uses.some((use) => !inCallbacks.includes(use) && isGivenBack(use)) ? 'returned entry' : found
+    return found === 'no' && uses.some((use) => !inCallbacks.includes(use) && isGivenBack(lastOf(use))) ? 'returned entry' : found
   }
 
   /**
@@ -734,9 +739,12 @@ export function createOutside(
     tasksGiven.set(fn.node, null)
     const env = reader.callOf(fn, null)
     const pushes = (fn.node.body ? resultsIn(fn.node.body) : []).flatMap((result) => {
-      const list = variableOf(unwrap(result), env)
-      const calls = (list ? usesWithCallbacks(list) : []).map((use) => use.parent.parent)
-      return calls.filter(ts.isCallExpression).filter((call) => filledBy(call) === list)
+      // `return jobs.sort(byOrder)` gives back `jobs`.
+      const lists = [...new Set(startsOf(result).map((start) => variableOf(start, env)))]
+      return lists.flatMap((list) => {
+        const calls = (list ? usesWithCallbacks(list) : []).map((use) => use.parent.parent)
+        return calls.filter(ts.isCallExpression).filter((call) => filledBy(call) === list)
+      })
     })
     const holding = pushes.filter((push) =>
       push.arguments.some((argument) => holdsTasks(reader.evaluate(ts.isSpreadElement(argument) ? argument.expression : argument, env)))
@@ -821,10 +829,7 @@ export function createOutside(
    * `jobs.map((job) => job.run())` and `tasks.map((task) => limit(task))`.
    */
   function runsEntry(list: ts.Node, env: Env, search: Search): boolean {
-    let node = passedOn(list)
-    for (let same = listBehind(node); same; same = listBehind(node)) {
-      node = passedOn(same)
-    }
+    const node = lastOf(list)
     const { parent } = node
     if (ts.isForOfStatement(parent) && parent.expression === node && ts.isVariableDeclarationList(parent.initializer)) {
       const names = parent.initializer.declarations.flatMap(({ name }) => namesIn(name))
@@ -1782,6 +1787,36 @@ function listBehind(list: ts.Node): ts.Expression | null {
   const isSame =
     ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice|sort|toSorted)$/.test(parent.name.text)
   return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
+}
+
+/** The outermost expression with the entries of a list, as `jobs.sort(byOrder)` for `jobs`. */
+function lastOf(list: ts.Node): ts.Node {
+  let node = passedOn(list)
+  for (let same = listBehind(node); same; same = listBehind(node)) {
+    node = passedOn(same)
+  }
+  return node
+}
+
+/** The other way round: the lists whose entries an expression has, as `jobs` for `jobs.sort(byOrder)` and `[...jobs]`. */
+function startsOf(expression: ts.Expression): ts.Expression[] {
+  const node = unwrap(expression)
+  if (ts.isArrayLiteralExpression(node)) {
+    return node.elements.flatMap((item) => (ts.isSpreadElement(item) ? startsOf(item.expression) : []))
+  }
+  if (!ts.isCallExpression(node)) {
+    return [node]
+  }
+  const callee = unwrap(node.expression)
+  const isCopy = callee.getText() === 'Array.from'
+  const list = isCopy ? node.arguments[0] : ts.isPropertyAccessExpression(callee) ? callee.expression : undefined
+  return list && listBehind(list) === node ? startsOf(list) : []
+}
+
+/** The call that gives one entry of a list, as `jobs.find((job) => job.name === name)`. */
+function entryOf({ parent }: ts.Node): ts.CallExpression | null {
+  const isEntry = ts.isPropertyAccessExpression(parent) && /^(find|findLast|shift|pop|at)$/.test(parent.name.text)
+  return isEntry && ts.isCallExpression(parent.parent) && parent.parent.expression === parent ? parent.parent : null
 }
 
 /** The outermost object, array or `...` that has the entries of a list, or the list itself, as `{ items }` for `items`. */

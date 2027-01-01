@@ -1687,6 +1687,38 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['sort', 'jobs.sort((left, right) => left.order - right.order)'],
+    ['toSorted', 'jobs.toSorted((left, right) => left.order - right.order)'],
+    ['slice', 'jobs.slice(0, 3)'],
+    ['filter', 'jobs.filter((job) => job.order > 0)'],
+    ['a copy', '[...jobs]'],
+    ['a sorted copy', '[...jobs].sort((left, right) => left.order - right.order)']
+  ])('has a part for jobs that a helper gives back after %s only when something runs them', (_, result) => {
+    const files = {
+      'lib/jobs-for.ts': [
+        "import { removeRide } from './rides'",
+        `export function jobsFor(ids) { const jobs = []; for (const id of ids) jobs.push({ order: id, run: async () => { await removeRide(id) } }); return ${result} }`
+      ]
+    }
+    const partsWith = (click: string) =>
+      read([`return <button onClick={async () => { ${click} }}>Go</button>`], { ...RIDES, ...files }, ["import { jobsFor } from '@/lib/jobs-for'"]).parts
+    expect(partsWith('for (const job of jobsFor(params.ids)) await job.run()')).toEqual(['does jobsFor'])
+    expect(partsWith('jobsFor(params.ids)')).toEqual([])
+  })
+
+  it('has a part for a job that a helper finds and gives back, but not for a column', () => {
+    const files = {
+      'lib/found.ts': [
+        "import { formatDate, removeRide } from './rides'",
+        'export function jobOf(ids, name) { const jobs = []; for (const id of ids) jobs.push({ name: id, run: async () => { await removeRide(id) } }); return jobs.find((job) => job.name === name) }',
+        'export function columnOf(fields, id) { const columns = []; for (const field of fields) columns.push({ id: field, cell: (row) => formatDate(row[field]) }); return columns.find((column) => column.id === id) }'
+      ]
+    }
+    const body = ["const column = columnOf(params.fields, 'day')", 'return <button onClick={async () => { await jobOf(params.ids, 1).run() }}>{column.cell(params.ride)}</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { columnOf, jobOf } from '@/lib/found'"]).parts).toEqual(['does jobOf'])
+  })
+
+  it.each([
     ['gives to buttons', 'return <p>{menuOf(ids).map((item) => <button onClick={item.onSelect}>{item.label}</button>)}</p>', ['shows Rides']],
     ['only makes after a click', 'return <button onClick={() => setItems(menuOf(ids))}>{items.length}</button>', ['shows Rides']],
     ['gets from a hook', 'const menu = useMenu(ids); return <p>{menu.items.length}</p>', ['shows Rides']],
