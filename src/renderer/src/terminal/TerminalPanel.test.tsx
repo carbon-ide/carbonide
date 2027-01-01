@@ -870,6 +870,40 @@ describe('terminal panel', () => {
     expect(command ? screen.getByRole('button', { name: 'cart.ts, changed' }) : field('shell')).toHaveFocus()
   })
 
+  it.each([
+    ['a click gave it to', 'cart.ts', null],
+    ['a command went to and that was clicked then', 'Line of cart.ts', 'Go to file']
+  ])('takes the keyboard after a menu closes from the tab of a file that %s', async (_what, target, command) => {
+    const openFile = (): void => screen.getByLabelText('Tab of cart.ts').focus()
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'file', title: 'Go to file' }] }]} onSelect={openFile} />
+        <Panel />
+        <button type="button" onClick={openFile}>
+          cart.ts
+        </button>
+        <section tabIndex={-1} aria-label="Tab of cart.ts">
+          <p>Line of cart.ts</p>
+        </section>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    if (command) {
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: command }))
+    }
+    await user.click(screen.getByText(target))
+    expect(screen.getByLabelText('Tab of cart.ts')).toHaveFocus()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('Tab of cart.ts')).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('takes the keyboard after a slow start from a folder that was clicked after the palette', async () => {
     const view = (open: boolean): ReactElement => (
       <>

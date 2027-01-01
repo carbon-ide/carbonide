@@ -144,8 +144,8 @@ export function useTerminals(
   /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
   const lastField = useRef<Element | null>(null)
   /**
-   * The button that the person clicked last since then, or what that click moved the keyboard to. Without a key there, it
-   * does not need the keyboard.
+   * The button that the person clicked last since then, or what that click gave the keyboard to, as the tab of a file.
+   * Without a key there, it does not need the keyboard.
    */
   const clicked = useRef<Element | null>(null)
   /** That click is the last thing that the person did, so it is what moves the keyboard next, and not a command. */
@@ -321,7 +321,9 @@ export function useTerminals(
           }
           return
         }
-        clicked.current = target.closest('button')
+        // A click inside what already has the keyboard, as on another line of a file, sends no focus event.
+        const focused = document.activeElement
+        clicked.current = target.closest('button') ?? (focused?.contains(target) ? focused : null)
         clickedLast.current = true
         if (field && !mayTakeKeyboard(field)) {
           wentElsewhere.current = true
@@ -424,7 +426,7 @@ export function useTerminals(
           // A command of a menu or the palette can have moved it to a list too.
           const moved =
             focused !== askedFrom.current &&
-            (focused?.matches(TAKES_TEXT) || (usedOverlay.current && !isIdleButton(focused)))
+            (focused?.matches(TAKES_TEXT) || (usedOverlay.current && focused !== clicked.current))
           const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
           if (takesKeyboard) {
             askFocus()
