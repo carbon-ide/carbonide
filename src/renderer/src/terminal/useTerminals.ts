@@ -69,7 +69,9 @@ const MODIFIERS = new Set(['Alt', 'AltGraph', 'Control', 'Meta', 'Shift'])
 const TAKES_TEXT =
   'input:not([type="radio"]):not([type="checkbox"]), textarea, select, iframe, [contenteditable]:not([contenteditable="false"])'
 
-const NOT_STARTED = 'The terminal could not be started.'
+const isInDialog = (focused: Element | null): boolean => focused?.closest('[aria-modal="true"]') != null
+
+const NOT_STARTED ='The terminal could not be started.'
 
 /** The terminals of the open project. `notice` gets the reason when one could not be closed. */
 export function useTerminals(
@@ -276,7 +278,9 @@ export function useTerminals(
         // The search can also have had the keyboard before, and then only typing in it counts.
         const searches =
           focused?.closest('.terminal-find') != null && (wentElsewhere.current || focused !== askedFrom.current)
-        return asked !== null || searches || (typedIn.current.has(shownId) && isInTerminal(focused) && runs)
+        // A dialog gives the keyboard back when it closes, so the terminal under it has to stay on screen.
+        const types = typedIn.current.has(shownId) && (isInTerminal(focused) || isInDialog(focused))
+        return asked !== null || searches || (types && runs)
       }
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
@@ -329,8 +333,7 @@ export function useTerminals(
           const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
           const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
-          const inDialog = focused?.closest('[aria-modal="true"]') != null
-          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || inDialog)) {
+          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInDialog(focused))) {
             askFocus()
           }
         }

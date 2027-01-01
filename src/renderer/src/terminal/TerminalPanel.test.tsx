@@ -478,6 +478,23 @@ describe('terminal panel', () => {
     expect(cancel).toHaveFocus()
   })
 
+  it('keeps the terminal that the person typed in under an open dialog after a slow start of another one', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(cancel).toHaveFocus()
+  })
+
   it('takes the place of an ended terminal after a slow start, also when the person typed in that one', async () => {
     render(<Panel />)
     await add()
