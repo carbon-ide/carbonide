@@ -36,6 +36,7 @@ import {
   namesOf,
   reachesOut,
   rootOf,
+  runsNamed,
   waitFrom,
   WAITS_FOR_ALL,
   type CallNode,
@@ -70,6 +71,8 @@ type Run = {
   isLost: boolean
   /** How the result of the function is waited for. It counts for the calls that the function only gives back. */
   wait: Waiting
+  /** What the code around runs of the list that the function gives back. */
+  runsKept?: RunsKept
 }
 
 type Shown = {
@@ -331,7 +334,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const around = levels.map(({ shown: { id } }) => id).join(' ')
       const from = isLate ? '' : JSON.stringify(origins.map(describe))
       const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
-      const key = [id, run.when, run.label.text, run.isLost, run.wait, isLate ? owner : around, within?.id, from].join('\0')
+      const key = [id, run.when, run.label.text, run.isLost, run.wait, String(run.runsKept ?? false), isLate ? owner : around, within?.id, from].join('\0')
       if (visited.has(key)) {
         return
       }
@@ -395,7 +398,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           helpers.add(own.id)
         }
       }
-      enter(fn, values, origins, { ...run, wait })
+      enter(fn, values, origins, { ...run, wait, runsKept })
       within = before
     }
 
@@ -600,10 +603,12 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env) && !(canBeTaken && outside.isTaken(call, env))
         const handlers = new Set(isCollected ? waitedIn(value, isHandler, false).map(({ node }) => node) : [])
         for (const fn of runBy(inner, env, run.when === 'event')) {
-          if (handlers.has(fn.node)) {
+          // `tasksFor()[0]()` runs what `tasksFor` puts into the list that it gives back.
+          const isRun = ofHanded === 'returned entry' && runsNamed(run.runsKept ?? false, outside.keysIn(value, fn))
+          if (handlers.has(fn.node) && !isRun) {
             continue
           }
-          if (isKept && !(isObject && waited.has(fn.node))) {
+          if (isKept && !isRun && !(isObject && waited.has(fn.node))) {
             // Nothing runs `tasks.push(removeFirst)` when nothing runs the list, but a hook that gets it runs `{ queryFn: load }`.
             continue
           }
