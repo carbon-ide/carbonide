@@ -294,7 +294,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     for (const { fn, levels: around, attribute, at, isOption } of handed) {
       if (!ran.has(fn.node)) {
         levels = around
-        const how = { at, isUsed: true, isWaited: isWaitedName(attribute), isOption }
+        const how = { at, isUsed: true, isWaited: isWaitedProp(attribute), isOption }
         runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, how)
       }
     }
@@ -737,7 +737,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: attribute ?? tag,
             isGiven: isGivenHere,
             isUsed: true,
-            isWaited: isWaitedName(name),
+            isWaited: isWaitedProp(name),
             isOption
           })
         }
@@ -914,6 +914,15 @@ function isWaitedName(name: string): boolean {
   return isHandler(name) || /^(queryFn|mutationFn|fetcher)$/.test(name)
 }
 
+/**
+ * Whether the result of a function counts that is given to a prop or an option with this name, such as `loadOptions`. This
+ * is not for the names of functions themselves, because `bikeApi.loadAll` is a part of its own. `loader` of an image only
+ * gives an address.
+ */
+function isWaitedProp(name: string): boolean {
+  return isWaitedName(name) || /^(load|fetch|search)(?![a-z])/.test(name)
+}
+
 /** The functions in an argument whose result counts. `cell` in the options of a table only shows something. */
 function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
   if (depth > MAX_SELF) {
@@ -925,7 +934,7 @@ function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
     case 'unknown':
       return isWaited ? [...value.holds] : []
     case 'object':
-      return [...value.props].flatMap(([name, item]) => waitedIn(item, isWaitedName(name), depth + 1))
+      return [...value.props].flatMap(([name, item]) => waitedIn(item, isWaitedProp(name), depth + 1))
     case 'list':
       return value.items.flatMap((item) => waitedIn(item, false, depth + 1))
     case 'either':

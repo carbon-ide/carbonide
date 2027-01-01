@@ -136,6 +136,17 @@ describe('what a page reads', () => {
     expect(read(body, RIDES, [...RIDES_TOP, "import { Chart } from 'charts'"]).parts).toEqual([])
   })
 
+  it.each([
+    ['an element of a package', ['return <AsyncSelect loadOptions={getRide} />'], ['unclear getRide: handed over']],
+    ['a component that does not show when it runs them', ['return <Picker loadOptions={(id) => getRide(id)} />'], ['shows Picker', 'unclear getRide: handed over']],
+    ['a hook', ['const list = useAsyncList({ load: () => getRides() })', 'return <p>{list.length}</p>'], ['unclear getRides: handed over']],
+    ['an image', ['return <AsyncSelect loader={formatDate} />'], []]
+  ])('are unclear when a name says that they load: %s', (_, body, parts) => {
+    const [files, top] = component('Picker', ['export const Picker = ({ loadOptions }) => <p>Pick</p>'])
+    const names = [...top, ...RIDES_TOP, "import AsyncSelect from 'react-select/async'", "import { useAsyncList } from 'react-stately'"]
+    expect(read(body, { ...RIDES, ...files }, names).parts).toEqual(parts)
+  })
+
   it('are also found when a package keeps their result', () => {
     const files = { 'lib/kept.ts': ["import { unstable_cache } from 'next/cache'", "import { sql } from './db'", 'export const getKept = unstable_cache(async () => sql`select id from bikes`)'] }
     const result = read(['const kept = await getKept()', 'return <p>{kept.length}</p>'], files, ["import { getKept } from '@/lib/kept'"])
