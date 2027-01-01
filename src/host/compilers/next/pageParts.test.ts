@@ -224,6 +224,31 @@ describe('what a page reads', () => {
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a flat list', ['const rides = await Promise.all(requestsOf(params.groups))'], ['reads requestsOf']],
+    ['a list that is made flat', ['const rides = await Promise.all(flatOf(params.groups))'], ['reads flatOf']],
+    ['a flat list of pairs', ['const rides = await Promise.all(pairsOf(params.groups))'], ['reads pairsOf']],
+    ['a flat list without Promise.all', ['const rides = await requestsOf(params.groups)'], []],
+    ['a sliced list', ['const top = await Promise.all(topOf(params.ids))'], ['reads topOf']],
+    ['a sliced list in then', ['const top = await getRides().then((rides) => sortRides(rides).slice(0, 3))'], ['reads getRides']],
+    ['a list that is spread in then', ['const all = await getRides().then((rides) => [params.first, ...sortRides(rides)])'], ['reads getRides']],
+    ['a sliced text in then', ['const day = await getRide(1).then((ride) => formatDate(ride.date).slice(0, 3))'], ['reads getRide']]
+  ])('depend on who waits for the entries of a list that is given back: %s', (_, body, parts) => {
+    const files = {
+      'lib/lists.ts': [
+        "import { orderBy } from 'lodash'",
+        "import { getRide } from './rides'",
+        'export const requestsOf = (groups) => groups.flatMap((group) => group.ids.map(getRide))',
+        'export const flatOf = (groups) => groups.map((group) => group.ids.map(getRide)).flat()',
+        'export const pairsOf = (groups) => groups.flatMap((group) => [getRide(group.a), getRide(group.b)])',
+        'export const topOf = (ids) => ids.map(getRide).slice(0, 3)',
+        "export const sortRides = (rides) => orderBy(rides, 'date')"
+      ]
+    }
+    const top = [...RIDES_TOP, "import { flatOf, pairsOf, requestsOf, sortRides, topOf } from '@/lib/lists'"]
+    expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
   it('are no formatters that an element gets', () => {
     const body = ['return <><Chart format={(date) => formatDate(date)} /><Chart format={formatDate} /></>']
     expect(read(body, RIDES, [...RIDES_TOP, "import { Chart } from 'charts'"]).parts).toEqual([])

@@ -40,8 +40,11 @@ type Own = {
 /** How code waits for the result of a function. With `all`, it also waits for each entry of a list, as `Promise.all` does. */
 export type Waiting = 'all' | 'waited' | 'no'
 
-/** What code does with a result. `returned entry` is one in a list that is given back, as in `return ids.map(getBike)`. */
-type Wait = Waiting | 'returned' | 'returned entry'
+/**
+ * What code does with a result. `returned entry` is one in a list that is given back, as in `return ids.map(getBike)`.
+ * `returned list` is a list whose entries go into another list that is given back, as in `return rides.slice(0, 3)`.
+ */
+type Wait = Waiting | 'returned' | 'returned entry' | 'returned list'
 
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
@@ -481,14 +484,24 @@ export function waitFrom(wait: Wait, outer: Wait): Wait {
   if (wait === 'returned') {
     return outer
   }
-  return wait === 'returned entry' ? entryWait(outer) : wait
+  return wait === 'returned entry' ? entryWait(outer) : wait === 'returned list' ? listWait(outer) : wait
 }
 
 /** How code waits for the entries of a list. Only `Promise.all` and its like do that, an `await` of the list does not. */
 function entryWait(list: Waiting): Waiting
 function entryWait(list: Wait): Wait
 function entryWait(list: Wait): Wait {
-  return list === 'all' ? 'waited' : list === 'returned' ? 'returned entry' : 'no'
+  return list === 'all' ? 'waited' : list === 'returned' || list === 'returned list' ? 'returned entry' : 'no'
+}
+
+/**
+ * How code waits for a list whose entries go into a new list, when `list` tells how it waits for the new one. An `await` of
+ * the new list does not wait for the promises in it.
+ */
+function listWait(list: Waiting): Waiting
+function listWait(list: Wait): Wait
+function listWait(list: Wait): Wait {
+  return list === 'all' ? 'all' : list === 'returned' || list === 'returned list' ? 'returned list' : 'no'
 }
 
 /** Whether a call only makes a list with the functions that it gets, such as `ids.map(…)` and `Array.from(ids, …)`. */
@@ -503,7 +516,8 @@ function waitOfEntries(name: string, call: ts.CallExpression): Wait {
     case 'from':
       return waitOfEntry(call)
     case 'flatMap':
-      return waitOfFlat(waitOf(call))
+      // The callback gives back a promise or a list of them.
+      return listWait(waitOf(call))
     case 'reduce':
     case 'reduceRight':
       return waitOf(call)
@@ -517,16 +531,11 @@ function waitOfEntry(list: ts.Node, isName = false): Wait {
   let node = list
   for (let next = sameEntriesOf(node); next; next = sameEntriesOf(node)) {
     if (next.name === 'flat') {
-      return waitOfFlat(waitOf(next.call, isName))
+      return listWait(waitOf(next.call, isName))
     }
     node = next.call
   }
   return entryWait(waitOf(node, isName))
-}
-
-/** The same for what goes into a flat list. It can be a promise or a list of them. */
-function waitOfFlat(list: Wait): Wait {
-  return list === 'all' ? 'all' : entryWait(list)
 }
 
 /** The call of a method on a list that gives a new list with the same promises. */
@@ -541,7 +550,7 @@ function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpres
 /** What the code does with the value of a variable later on. */
 const waitedLater = new WeakMap<ts.VariableDeclaration, Wait>()
 /** From the weakest to the strongest. */
-const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned', 'waited', 'all']
+const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned list', 'returned', 'waited', 'all']
 
 /**
  * What a function does with a variable that it made before, as in `const bikes = getBikes()` and then `await bikes`. Of
@@ -599,17 +608,14 @@ export function waitOf(call: ts.Node, isName = false): Wait {
     if (ts.isPropertyAccessExpression(parent)) {
       const same = sameEntriesOf(node)
       if (same) {
-        // An `await` of the new list does not wait for the promises in it.
-        const wait = waitOf(same.call, isName)
-        return wait === 'waited' ? 'no' : wait
+        return listWait(waitOf(same.call, isName))
       }
       const isThen = /^(then|catch|finally)$/.test(parent.name.text)
       return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
     }
     if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
       // The entries of `...ids.map(getRide)` are entries of the new list.
-      const wait = waitOf(parent.parent, isName)
-      return wait === 'waited' ? 'no' : wait
+      return listWait(waitOf(parent.parent, isName))
     }
     if (ts.isArrayLiteralExpression(parent)) {
       return waitOfEntry(parent, isName)
