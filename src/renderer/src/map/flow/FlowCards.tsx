@@ -72,7 +72,7 @@ const HeadingView = memo(function HeadingView({ data }: NodeProps<HeadingFlowNod
 
 const BarView = memo(function BarView({ data }: NodeProps<BarFlowNode>): ReactElement {
   return (
-    <div className="flow-bar">
+    <div className="flow-bar" title={data.name}>
       <span>{data.name}</span>
     </div>
   )

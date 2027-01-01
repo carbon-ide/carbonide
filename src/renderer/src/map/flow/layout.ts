@@ -166,17 +166,19 @@ export function buildFlow(map: PageMap): FlowBoard {
       if (end > row) {
         breaks.set(end, 'band')
       }
+      const bandStart = end
       end = placeBand(band, end, columns, rows)
+      // A menu that ends in this band keeps the rows that its name needs, before the next band begins.
+      for (const menu of map.menus) {
+        const own = menu.pages.filter((id) => columns.get(id) === 1)
+        const at = own.flatMap((id) => rows.get(id) ?? [])
+        if (at.length === own.length && Math.max(...at) >= bandStart) {
+          end = Math.max(end, Math.min(...at) + rowsForName(menu) + 1)
+        }
+      }
     }
     starts.forEach(({ id }, index) => rows.set(id, row + index))
     end = Math.max(end, row + starts.length)
-    for (const menu of map.menus) {
-      const last = Math.max(...menu.pages.map((id) => (columns.get(id) === 1 ? rows.get(id)! : -1)))
-      const first = Math.min(...menu.pages.map((id) => (columns.get(id) === 1 ? (rows.get(id) ?? Infinity) : Infinity)))
-      if (last >= row) {
-        end = Math.max(end, first + rowsForName(menu) + 1)
-      }
-    }
     section.rows = end - row
     row = end
   }
@@ -192,11 +194,13 @@ export function buildFlow(map: PageMap): FlowBoard {
     }
     const at = own.map((id) => rows.get(id)!)
     const [first, last] = [Math.min(...at), Math.max(...at)]
+    // The bar ends before the next page of the column that is not in the menu, also when its name does not fit then.
+    const below = [...rows].flatMap(([id, other]) => (other > last && columns.get(id) === 1 ? [other] : []))
     return [
       {
         id: `bar:${menu.id}`,
         first,
-        last: Math.max(last, first + rowsForName(menu)),
+        last: Math.max(last, Math.min(first + rowsForName(menu), ...below.map((other) => other - 1))),
         pages: menu.pages.filter((id) => columns.get(id) === 1 || columns.get(id) === 0)
       }
     ]

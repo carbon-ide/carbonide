@@ -4745,6 +4745,9 @@ body,
 }
 
 .flow-bar span {
+  max-height: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
