@@ -7,12 +7,22 @@ import {
   ReactFlowProvider,
   useNodesInitialized,
   useReactFlow,
-  useViewport,
   type NodeChangeset,
   type NodeMouseHandler,
   type OnNodeDrag
 } from '@xyflow/react'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode
+} from 'react'
 import { MAX_REQUEST_FILES, allBriefsWait, briefRequest, type BriefRequest } from '../../shared/brief-request'
 import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
@@ -30,10 +40,11 @@ import {
 } from './map/board'
 import { diffKey, useFileDiffs } from './map/fileDiffs'
 import { ownBrief, projectFiles, withChanged } from './map/files'
-import { FindOnMap, type Found } from './map/FindOnMap'
+import { FindOnMap, findOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, placeOfFiles, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
 import { countShifts, edgeTypes, linkRoutes, linkSides, type LinkFlowEdge } from './map/MapLinks'
+import { ZoomButton } from './map/ZoomButton'
 import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
@@ -87,6 +98,8 @@ type GraphCanvasProps = {
   layoutEpoch?: number
   /** False while another tab covers the map. */
   visible?: boolean
+  /** The choice between this view and the pages. */
+  viewSwitch?: ReactNode
   /** The files with a change to review, by path. */
   changes?: FileChanges
   review?: RunControls
@@ -198,23 +211,6 @@ function overviewClass(node: MapNode): string {
   return isChanged ? 'map-overview__card map-overview__card--changed' : 'map-overview__card'
 }
 
-/** On its own, because the zoom changes all the time while the map moves. */
-function ZoomButton({ onFit }: { onFit: () => void }): ReactElement {
-  const percent = `${Math.round(useViewport().zoom * 100)}%`
-  return (
-    <Button
-      kind="ghost"
-      size="small"
-      className="map-zoom"
-      aria-label={`Zoom ${percent}. Show the whole map`}
-      title="Show the whole map"
-      onClick={onFit}
-    >
-      {percent}
-    </Button>
-  )
-}
-
 function FilterChoice({
   filter,
   hasChange,
@@ -252,6 +248,7 @@ function GraphCanvasInner({
   layout,
   layoutEpoch = 0,
   visible = true,
+  viewSwitch,
   changes = NO_CHANGES,
   review = NO_REVIEW,
   workspace,
@@ -707,6 +704,7 @@ function GraphCanvasInner({
 
   const isFolders = board.cards[0]?.type === 'folder'
   const folderCards = useMemo(() => board.cards.filter((card): card is FolderCard => card.type === 'folder'), [board])
+  const search = useCallback((query: string) => findOnMap(query, folderCards, project), [folderCards, project])
   const trail = scopeTrail(scope)
   const isWhole = scopeId(scope) === ''
   const crumbs = [
@@ -744,9 +742,10 @@ function GraphCanvasInner({
         {briefActions && pending ? (
           <BriefButtons actions={briefActions} pending={pending} settled={briefs?.settled === true} />
         ) : null}
+        {viewSwitch}
         <FindOnMap
-          folders={folderCards}
-          project={project}
+          search={search}
+          placeholder="Find a file"
           onFind={goToFound}
           onClose={(focus) => {
             const [found] = foundIds

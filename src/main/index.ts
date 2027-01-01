@@ -348,7 +348,7 @@ app.whenReady().then(() => {
   const newProjects = createNewProjects({
     userDataDir,
     home: app.getPath('home'),
-    samplePath: join(app.getAppPath(), 'fixtures/mini-next')
+    samplePath: join(app.getAppPath(), 'fixtures/bike-depot')
   })
   cancelNewProject = newProjects.cancel
   const context: IpcContext = {

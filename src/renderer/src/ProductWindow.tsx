@@ -30,6 +30,11 @@ import { FileTab } from './files/FileTab'
 import { fileLabels, fileTab, moveTab, pathOfTab, readOpenFiles, saveOpenFiles } from './files/openFiles'
 import { GraphCanvas, type BriefActions } from './GraphCanvas'
 import { countText, projectFiles, withChanged } from './map/files'
+import { FlowCanvas } from './map/flow/FlowCanvas'
+import { MapSwitch } from './map/flow/MapSwitch'
+import { PagePanel } from './map/flow/PagePanel'
+import { pageNodes } from './map/flow/pages'
+import { defaultMapView, readMapView, saveMapView, type MapView } from './map/flow/view'
 import { HiddenRunMessage, RunReview, type RunMessage } from './RunReview'
 import type { RunAction, RunControls } from './runRules'
 import { SearchPanel } from './search/SearchPanel'
@@ -149,7 +154,8 @@ export function ProductWindow(): ReactElement {
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>('files')
   /** A new count moves the focus into the view of the sidebar that a command asked for. */
   const [sidebarFocus, setSidebarFocus] = useState<{ tab: SidebarTab; count: number }>({ tab: 'files', count: 0 })
-  const [bottomTab, setBottomTab] = useState<ConsoleTab>('terminal')
+  /** Null until the user or a command chooses one. */
+  const [wantedBottomTab, setBottomTab] = useState<ConsoleTab | null>(null)
   // `fromGitCheck` marks the git error of a skills check, the only error that goes away when git works again.
   const [shownError, setShownError] = useState<{ text: string; fromGitCheck: boolean } | null>(null)
   const error = shownError?.text ?? null
@@ -167,6 +173,11 @@ export function ProductWindow(): ReactElement {
   const [fileFocus, setFileFocus] = useState<{ path: string; count: number } | null>(null)
   /** The line that a test failed at, or that a search found. It stays the same object until another one is chosen. */
   const [lineTarget, setLineTarget] = useState<{ path: string; line: number } | null>(null)
+  /** The view of the map in the open project. It stays when pages come or go, so the map does not change under the user. */
+  const [wantedView, setWantedView] = useState<{ root: string; view: MapView } | null>(null)
+  const switchTakesFocus = useRef(false)
+  /** The page that the panel leads to. */
+  const [pageTarget, setPageTarget] = useState<{ page: string } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string; runId?: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
   const [reveal, setReveal] = useState<{ files: string[] } | null>(null)
@@ -233,6 +244,27 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
+  const pageCount = useMemo(() => (mapShown ? pageNodes(graph.graph).length : 0), [graph, mapShown])
+  // A project without any code yet has no map, so its view is chosen with its first files.
+  if (mapShown && graph.graph.nodes.length > 0 && wantedView?.root !== graph.root) {
+    setWantedView({ root: graph.root, view: readMapView(graph.root) ?? defaultMapView(pageCount) })
+    setPageTarget(null)
+  }
+  const mapView: MapView = pageCount > 0 && wantedView?.root === graph?.root ? (wantedView?.view ?? 'files') : 'files'
+  const flowShown = mapView === 'flow'
+  /** Files have a card only in this view. Going there for one is not a choice of the user, so it is not remembered. */
+  const showFiles = useCallback(
+    (): void => setWantedView((current) => current && { ...current, view: 'files' }),
+    []
+  )
+  const chooseView = (view: MapView): void => {
+    if (graph) {
+      setWantedView({ root: graph.root, view })
+      saveMapView(graph.root, view)
+    }
+  }
+  const bottomTab: ConsoleTab =
+    wantedBottomTab === null ? (flowShown ? 'page' : 'terminal') : wantedBottomTab === 'page' && !flowShown ? 'terminal' : wantedBottomTab
   const skillsRoot = mapShown ? projectRoot : null
   const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
@@ -524,10 +556,12 @@ export function ProductWindow(): ReactElement {
   )
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
+    showFiles()
     setMapTarget({ path })
-  }, [])
+  }, [showFiles])
   const showRunOnMap = (files: string[]): void => {
     setTab(MAP_TAB)
+    showFiles()
     setReveal({ files })
   }
   const closeTab = (id: string): void => {
@@ -708,6 +742,8 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(null)
       setBranch(null)
       setTab(MAP_TAB)
+      // The same project opens again in its saved view, and not in the one that a file needed.
+      setWantedView(null)
       pushLine(`Closed ${root ?? 'the lost project'}`)
       if (result.warning) {
         pushLine(result.warning)
@@ -1377,6 +1413,7 @@ export function ProductWindow(): ReactElement {
   const openChange = (path: string, runId: string): void => {
     if (mapFiles?.has(path)) {
       setTab(MAP_TAB)
+      showFiles()
       setMapTarget({ path, runId })
     } else {
       openFile(path, runId)
@@ -1454,26 +1491,63 @@ export function ProductWindow(): ReactElement {
       <EmptyState title="Still loading" description="The last project can take a while to open." />
     ) : null
   const waitingBriefs = useMemo(() => briefsToReview(runBriefs.current, agentRuns, projectRoot), [agentRuns, projectRoot])
+  const hasPages = pageCount > 0
+  /** One for each view. They stay the same while a reply arrives, or the maps would be drawn again for each word. */
+  const latestChooseView = useRef(chooseView)
+  latestChooseView.current = chooseView
+  const [flowSwitch, filesSwitch] = useMemo(
+    () =>
+      (['flow', 'files'] as const).map((own) => (
+        <MapSwitch
+          key={own}
+          view={mapView}
+          shown={mapView === own}
+          hasPages={hasPages}
+          takesFocus={switchTakesFocus}
+          onChange={(view) => latestChooseView.current(view)}
+        />
+      )),
+    [hasPages, mapView]
+  )
   const map = projectRoot ? (
     mapShown && graph.graph.nodes.length === 0 ? (
       <EmptyState title="No files yet" description="The map shows the project as soon as it has code." />
     ) : mapShown ? (
-      <GraphCanvas
-        snapshot={graph}
-        briefs={shownBriefs}
-        waitingBriefs={waitingBriefs}
-        briefActions={briefActions}
-        layout={layout}
-        layoutEpoch={layoutEpoch}
-        visible={tab === MAP_TAB}
-        changes={changes}
-        review={review}
-        workspace={api?.workspace}
-        target={mapTarget}
-        reveal={reveal}
-        onOpenFile={openFile}
-        onLayoutChange={saveLayout}
-      />
+      // Both stay, so each one is where the user left it when it comes back.
+      <>
+        {hasPages ? (
+          <div className="map-view" hidden={!flowShown}>
+            <FlowCanvas
+              key={graph.root}
+              snapshot={graph}
+              briefs={shownBriefs}
+              visible={tab === MAP_TAB && flowShown}
+              viewSwitch={flowSwitch}
+              target={pageTarget}
+              onOpenFile={openFile}
+            />
+          </div>
+        ) : null}
+        <div className="map-view" hidden={flowShown}>
+          <GraphCanvas
+            snapshot={graph}
+            briefs={shownBriefs}
+            waitingBriefs={waitingBriefs}
+            briefActions={briefActions}
+            layout={layout}
+            layoutEpoch={layoutEpoch}
+            visible={tab === MAP_TAB && !flowShown}
+            viewSwitch={filesSwitch}
+            changes={changes}
+            review={review}
+            workspace={api?.workspace}
+            target={mapTarget}
+            reveal={reveal}
+            onOpenFile={openFile}
+            onLayoutChange={saveLayout}
+          />
+        </div>
+      </>
     ) : (
       <EmptyState
         title={graphLoading ? 'Loading map' : 'Map unavailable'}
@@ -1767,6 +1841,24 @@ export function ProductWindow(): ReactElement {
               emptyLabel="No output yet."
               tab={bottomTab}
               onTabChange={setBottomTab}
+              page={
+                flowShown && shownGraph ? (
+                  <PagePanel
+                    graph={shownGraph}
+                    onShowPage={(page) => {
+                      setTab(MAP_TAB)
+                      setPageTarget({ page })
+                    }}
+                    onOpenLine={openLine}
+                    onShowFiles={() => {
+                      setTab(MAP_TAB)
+                      // This tab goes away with the view, and its button with it.
+                      switchTakesFocus.current = true
+                      chooseView('files')
+                    }}
+                  />
+                ) : undefined
+              }
               terminal={{
                 panel: (
                   <TerminalPanel

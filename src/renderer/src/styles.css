@@ -4673,6 +4673,197 @@ body,
   display: none;
 }
 
+.map-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.map-view[hidden] {
+  display: none;
+}
+
+.page-card__head {
+  height: 32px;
+}
+
+.page-card__body {
+  padding: 5px 11px 0;
+}
+
+/* Each line keeps its place, so an empty brief does not move the names of the other files. */
+.page-card__line {
+  height: 16px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--color-text-muted);
+  font-size: 11px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flow-area {
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+}
+
+.flow-area__label {
+  position: absolute;
+  top: 8px;
+  left: 14px;
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+
+.flow-heading {
+  color: var(--color-text-muted);
+  font-size: 11.5px;
+}
+
+.flow-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--color-map-wire);
+  border-radius: 8px;
+  background: var(--color-raised-background);
+  color: var(--color-text);
+  font-size: 11.5px;
+  cursor: default;
+}
+
+.flow-bar span {
+  max-height: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
+
+.graph-canvas .flow-link--automatic .react-flow__edge-path {
+  stroke-dasharray: 5 4;
+}
+
+/* Above every line, so none runs through the words. */
+.flow-link__label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  background: var(--color-map-background);
+  color: var(--color-text-muted);
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  line-height: 16px;
+  text-align: center;
+  white-space: nowrap;
+  pointer-events: all;
+}
+
+.ui-console__page {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.page-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px 24px;
+  padding: 10px 14px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.page-panel section {
+  min-width: 0;
+}
+
+.page-panel h3 {
+  margin: 0 0 5px;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.page-panel ul + h3 {
+  margin-top: 10px;
+}
+
+.page-panel .page-panel__open {
+  color: var(--color-needs-you);
+}
+
+.page-panel p {
+  margin: 0 0 5px;
+  color: var(--color-text-muted);
+}
+
+.page-panel ul {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin: 0 0 5px;
+  padding: 0;
+  list-style: none;
+}
+
+.page-panel__link {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-function);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.page-panel__link:hover {
+  text-decoration: underline;
+}
+
+.page-panel__place {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 2px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.page-panel__place:hover {
+  background: var(--color-raised-background);
+}
+
+.page-panel__address {
+  display: block;
+  color: var(--color-text-muted);
+}
+
+.page-panel__link:focus-visible,
+.page-panel__place:focus-visible {
+  outline: 1px solid var(--color-function);
+}
+
 .product-shell .ui-empty-state {
   width: auto;
   background: transparent;
