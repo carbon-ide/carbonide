@@ -3,9 +3,17 @@ import type { GraphNode } from '../../../shared/graph'
 
 export type CodeNode = GraphNode & { file: string; code: NonNullable<GraphNode['code']> }
 
-export function visit(node: ts.Node, see: (node: ts.Node) => void): void {
-  see(node)
-  node.forEachChild((child) => visit(child, see))
+/** In the order of the code. A long sum is nested as deep as it is long, too deep to visit one part inside the other. */
+export function visit(root: ts.Node, see: (node: ts.Node) => void): void {
+  const waiting = [root]
+  for (let node = waiting.pop(); node; node = waiting.pop()) {
+    see(node)
+    const children: ts.Node[] = []
+    node.forEachChild((child) => void children.push(child))
+    for (const child of children.reverse()) {
+      waiting.push(child)
+    }
+  }
 }
 
 export function nameOf(node: ts.Node): string | null {

@@ -52,6 +52,11 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('reads a file with a very long sum', () => {
+    const sum = Array<string>(20000).fill('1').join(' + ')
+    expect(calling("await fetch('/api/bikes')", `return ${sum}`)).toEqual(['call requests GET /api/bikes -> app/api/bikes/route.ts GET'])
+  })
+
   it('links nothing that is not clear', () => {
     expect(
       calling(
