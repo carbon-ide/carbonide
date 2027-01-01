@@ -242,6 +242,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let pendingHashes: PendingHashes | null = null
   /** The parts of the pages of the published graph. */
   let publishedParts: PublishedParts | null = null
+  /** How many requests wait for the parts of a page. */
+  let partsRequests = 0
   /** What waits until a full read replaces an outdated map. */
   const graphWaiters = new Set<() => void>()
   let briefIndex: BriefIndex | null = null
@@ -542,33 +544,39 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   /**
    * Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. An outdated map has
-   * no parts, so the answer waits for the full read that replaces it.
+   * no parts, so the answer waits for the full read that replaces it. Until the answer, the next read for a change waits
+   * for the parts of the current map.
    */
   async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
-    while (graphSnapshot) {
-      const snapshot: GraphSnapshot = graphSnapshot
-      if (snapshot.outdated) {
-        const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
-        refreshOutdated(REFRESH_DELAY_MS)
-        await settled
-        if (graphSnapshot === snapshot) {
-          // The full read failed.
+    partsRequests += 1
+    try {
+      while (graphSnapshot) {
+        const snapshot: GraphSnapshot = graphSnapshot
+        if (snapshot.outdated) {
+          const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
+          refreshOutdated(REFRESH_DELAY_MS)
+          await settled
+          if (graphSnapshot === snapshot) {
+            // The full read failed.
+            return null
+          }
+          continue
+        }
+        const current: PublishedParts | null = publishedParts
+        if (!current) {
           return null
         }
-        continue
+        current.read ??= readPartsInBackground(current.source)
+        await current.read
+        if (publishedParts === current) {
+          const parts = current.source.of(page)
+          return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
+        }
       }
-      const current: PublishedParts | null = publishedParts
-      if (!current) {
-        return null
-      }
-      current.read ??= readPartsInBackground(current.source)
-      await current.read
-      if (publishedParts === current) {
-        const parts = current.source.of(page)
-        return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
-      }
+      return null
+    } finally {
+      partsRequests -= 1
     }
-    return null
   }
 
   /** Tells what waits for a full read that the graph was replaced or closed, or that the read failed. */
@@ -824,16 +832,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function runReloadLoop(root: string, owner: number): Promise<void> {
     while (reloadQueued && currentRoot === root && watchSeq === owner) {
+      if (partsRequests > 0 && publishedParts?.read) {
+        // The next read would replace this map, and the work for its parts would start again.
+        await publishedParts.read
+        if (currentRoot !== root || watchSeq !== owner) {
+          return
+        }
+      }
       reloadQueued = false
       const controller = new AbortController()
       changeLoad = controller
-      const isShown = await publishGraph(root, true, { timeoutMs: reloadTimeoutMs, controller })
+      await publishGraph(root, true, { timeoutMs: reloadTimeoutMs, controller })
       if (changeLoad === controller) {
         changeLoad = null
-      }
-      if (isShown && reloadQueued) {
-        // The next read would start at once, and the parts of this map would never get their turn.
-        await publishedParts?.read
       }
     }
   }

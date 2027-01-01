@@ -148,7 +148,7 @@ describe('a large project that is read again', () => {
 
   it('lets go of older maps while files keep changing faster than a read takes', async () => {
     const root = makeProject(1)
-    /** The hashes of each read, which hold its source text until they are done. */
+    /** The hashes and the parts of each read, which hold its source text until they are done. */
     const kept: Array<WeakRef<object>> = []
     const { host, graphs } = start(root, {
       // No read is stopped, because background work can get its turn while a stopped read ends.
@@ -156,11 +156,10 @@ describe('a large project that is read again', () => {
       load: async (path, report, _reuse, options) => {
         await new Promise((resolve) => setTimeout(resolve, 100))
         const loaded = await loadProject(path, report, undefined, options)
-        if (loaded.ok && loaded.hashes) {
-          kept.push(new WeakRef(loaded.hashes))
+        if (loaded.ok && loaded.hashes && loaded.parts) {
+          kept.push(new WeakRef(loaded.hashes), new WeakRef(loaded.parts))
         }
-        // The next read waits for the parts. Without them there is no pause in which the hashes get their turn.
-        return loaded.ok ? { ...loaded, parts: undefined } : loaded
+        return loaded
       }
     })
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
@@ -168,9 +167,9 @@ describe('a large project that is read again', () => {
     try {
       await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(5), 10_000)
       heapUsed()
-      expect(kept.length).toBeGreaterThan(5)
-      // The map on screen, and one that was just read.
-      expect(kept.filter((hashes) => hashes.deref()).length).toBeLessThanOrEqual(2)
+      expect(kept.length).toBeGreaterThan(10)
+      // Two for the map on screen, and two for one that was just read.
+      expect(kept.filter((work) => work.deref()).length).toBeLessThanOrEqual(4)
     } finally {
       clearInterval(saving)
     }
@@ -187,6 +186,41 @@ describe('a large project that is read again', () => {
     })
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 20)
+    try {
+      await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(1), 10_000)
+      const page = graphs[0]!.graph.nodes.find(({ id }) => id.startsWith('route:'))!.id
+      void host.handleRequest({ id: 'parts', type: 'graph.parts', page })
+      await vi.waitFor(() => expect(answers.at(-1)?.id).toBe('parts'), 5000)
+      expect(answers.at(-1)).toMatchObject({ type: 'graph.parts', answer: { root, parts: expect.anything() } })
+    } finally {
+      clearInterval(saving)
+    }
+  })
+
+  it('answers with the parts of a page when each change comes shortly after a fast read', async () => {
+    const root = makeProject(1)
+    const { host, graphs, answers } = start(root, {
+      load: async (path, report, _reuse, options) => {
+        const loaded = await loadProject(path, report, undefined, options)
+        if (!loaded.ok || !loaded.parts) {
+          return loaded
+        }
+        const parts = loaded.parts
+        let turns = 0
+        /** Takes half a second for all pages, which is longer than the time between two changes. */
+        const readNext = (): boolean => {
+          const end = performance.now() + 50
+          while (performance.now() < end) {
+            // Keeps the process busy, as parsing does.
+          }
+          turns += 1
+          return turns < 10 || parts.readNext()
+        }
+        return { ...loaded, parts: { ...parts, readNext } }
+      }
+    })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 300)
     try {
       await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(1), 10_000)
       const page = graphs[0]!.graph.nodes.find(({ id }) => id.startsWith('route:'))!.id

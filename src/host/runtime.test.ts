@@ -1045,7 +1045,7 @@ describe('host graph loads', () => {
     expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
   })
 
-  it('answers with the parts of the newer graph when a save comes while the pages are read', async () => {
+  it('answers with the parts of the newer graph when its read has started before the request', async () => {
     const root = writeAppWithParts()
     let loads = 0
     const host = createHostRuntime({
@@ -1062,8 +1062,8 @@ describe('host graph loads', () => {
     host.attachPort(recorder.port)
 
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
-    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
     host.notifyChanged(root, ['app/page.tsx'])
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
     await waitFor(() => recorder.responses.at(-1)?.id === 'parts')
     expect(recorder.responses.at(-1)).toMatchObject({ answer: { generation: 2, parts: { isRead: true } } })
   })
