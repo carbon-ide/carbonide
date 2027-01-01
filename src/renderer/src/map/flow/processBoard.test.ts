@@ -145,6 +145,24 @@ describe('what makes a page work', () => {
     ])
   })
 
+  it('shows what a server page loads on the server, also when the page shows several components', () => {
+    const graphOf = (badge: string): Graph => {
+      const graph = graphWith([
+        codeNode('app/shop/page.tsx', 'ShopPage', [
+          uses('calls', 'loadStats', 'lib/stats.ts'),
+          uses('shows', 'Stats', 'components/Stats.tsx'),
+          uses('shows', 'Rides', 'components/Rides.tsx')
+        ]),
+        codeNode('lib/stats.ts', 'loadStats'),
+        codeNode('components/Stats.tsx', 'Stats'),
+        codeNode('components/Rides.tsx', 'Rides')
+      ])
+      return { ...graph, nodes: graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: [badge] } : node)) }
+    }
+    expect(cardsOf(boardOf(graphOf('server'), SHOP))).toEqual(['/shop | Open page.tsx', 'Load stats | Server', 'Smaller parts | Screen | 2 parts'])
+    expect(cardsOf(boardOf(graphOf('client'), SHOP))).toEqual(['/shop | Open page.tsx', 'Smaller parts | Screen | 3 parts'])
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()

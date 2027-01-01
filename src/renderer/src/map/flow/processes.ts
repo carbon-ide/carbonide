@@ -183,12 +183,13 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
     return known
   }
   const file = index.nodes.get(page)?.file
-  const found = file ? findProcesses(index, entriesOf(index, file)) : { processes: [], ways: [] }
+  const isServer = index.nodes.get(page)?.badges.includes('server') === true
+  const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [] }
   index.pages.set(page, found)
   return found
 }
 
-function findProcesses(index: CodeIndex, pageFunctions: string[]): PageProcesses {
+function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: boolean): PageProcesses {
   const { nodes, children, everyday } = index
   // Most pages only check who is there, load something and show one component. That component is the screen.
   const around = new Set(pageFunctions)
@@ -198,17 +199,19 @@ function findProcesses(index: CodeIndex, pageFunctions: string[]): PageProcesses
     const links = hub.flatMap((id) => linksOf(index, id)).filter(({ to }) => !around.has(to))
     const shown = [...new Set(links.filter(({ kind }) => kind === 'shows').map(({ to }) => to))]
     const own = hub.flatMap((id) => children.get(id) ?? [])
-    if (own.length > 0 || shown.length !== 1) {
-      break
-    }
+    const isScreen = own.length > 0 || shown.length !== 1
     // What a page calls itself counts, also when many other pages call it, such as a check of who is signed in.
     const isPage = hub === pageFunctions
-    for (const id of hub) {
+    // A page can be the screen itself and still run on the server, when it shows several components.
+    for (const id of isScreen && !(isPage && isServer) ? [] : hub) {
       for (const { kind, to } of nodes.get(id)?.code?.uses ?? []) {
         if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (isPage || !everyday.has(to))) {
           beforeScreen.add(to)
         }
       }
+    }
+    if (isScreen) {
+      break
     }
     hub = shown
     around.add(shown[0]!)
