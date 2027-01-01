@@ -229,7 +229,7 @@ describe('the page tab', () => {
     graph.linkGaps!.noPage = [{ ...gap, file: 'lib/go.ts', line: 7, address: '/gone' }]
     const { onShowPage, onOpenLine, onShowFiles } = panel(graph)
     expect(screen.getByRole('heading', { name: '5 pages' })).toBeInTheDocument()
-    expect(screen.getByText('Every linked page is within 1 click of the start.')).toBeInTheDocument()
+    expect(screen.getByText('Every page with a way from the start is within 1 click of it.')).toBeInTheDocument()
     expect(screen.getByText(/Links between features show only when a page is selected/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '/old' }))
     fireEvent.click(screen.getByRole('button', { name: 'components/Menu.tsx:48' }))
@@ -243,9 +243,10 @@ describe('the page tab', () => {
   })
 
   it('lists pages with a link but no way from the start on their own, and no error pages', () => {
-    const graph = flowGraph(['/', '/404', '/admin', '/admin/users'], {
-      links: [opens('/admin', '/admin/users')],
-      paths: [['/']]
+    const graph = flowGraph(['/', '/404', '/admin', '/admin/users', '/shop'], {
+      links: [opens('/', '/shop'), opens('/admin', '/admin/users')],
+      paths: [['/'], ['/', '/shop']],
+      clicks: { '/shop': 1 }
     })
     graph.linkGaps!.withoutLink = ['route:/admin']
     panel(graph)
@@ -253,6 +254,19 @@ describe('the page tab', () => {
     expect(listBelow('No way from the start found')).toBe('/admin/users')
     expect(listBelow('No link found')).toBe('/admin')
     expect(screen.queryByText('/404')).not.toBeInTheDocument()
+    // The linked page without a way is not among those that the sentence counts.
+    expect(screen.getByText('Every page with a way from the start is within 1 click of it.')).toBeInTheDocument()
+  })
+
+  it('says when you are sent on without a click', () => {
+    panel(
+      flowGraph(['/', '/shop'], {
+        links: [opens('/', '/shop', '', { automatic: true })],
+        paths: [['/'], ['/', '/shop']],
+        clicks: { '/shop': 0 }
+      })
+    )
+    expect(screen.getByText('You are sent to every page with a way from the start without a click.')).toBeInTheDocument()
   })
 
   it('says in one line when there is nothing to list', () => {

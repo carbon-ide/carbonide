@@ -48,8 +48,8 @@ export function PagePanel({
           {mostClicks === null
             ? 'No links from the start to another page were found.'
             : mostClicks === 0
-              ? 'You are sent to the linked pages without a click.'
-              : `Every linked page is within ${countText(mostClicks, 'click')} of the start.`}
+              ? 'You are sent to every page with a way from the start without a click.'
+              : `Every page with a way from the start is within ${countText(mostClicks, 'click')} of it.`}
         </p>
         {apiRoutes > 0 ? (
           <p>
