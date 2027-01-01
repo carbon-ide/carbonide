@@ -1565,6 +1565,7 @@ describe('what a page does', () => {
     ['only the state gets from a function that gets an object', "showOptions({ title: 'Rides', items })", ['shows Rides']],
     ['only the state gets from a function that gives it back', 'setMenu(visible(items))', ['shows Rides']],
     ['only the state gets with other entries', 'setMenu(menu.concat(items))', ['shows Rides']],
+    ['only the state gets in another order', "setMenu(['Remove'].map((title) => items.find((item) => item.title === title)))", ['shows Rides']],
     ['only a reducer gets', "dispatch({ type: 'open', items })", ['shows Rides']],
     ['only the state gets in groups that code counts', "const groups = []; groups.push({ title: 'Rides', items }); if (groups.length > 0) setMenu(groups)", ['shows Rides']],
     ['a package gets from a function', 'openPackage({ items })', ['shows Rides', 'does removeRide']],
@@ -1952,6 +1953,28 @@ describe('what a page does', () => {
     expect(partsWith('const job = jobOf(params.ids, 1)', 'return <button onClick={() => job.run()}>Go</button>')).toEqual([])
     expect(partsWith('const job = jobOf(params.ids, 1)', 'const run = () => job.run()', 'return <button onClick={run}>Go</button>')).toEqual([])
     expect(partsWith('return <button onClick={() => { console.log(jobOf(params.ids, 1).name) }}>Go</button>')).toEqual([])
+  })
+
+  it.each([
+    ['of the helper', 'await runByName(params.ids, params.names)', ['does runByName']],
+    ['of the file', 'addJob(params.id); await jobOf(params.id).run()', ['does addJob']]
+  ])('has a part for a job that an inner function finds in a list %s', (_, click, parts) => {
+    const files = {
+      'lib/named-jobs.ts': [
+        "import { removeRide } from './rides'",
+        'const waiting = []',
+        'export const addJob = (id) => { waiting.push({ name: id, run: async () => { await removeRide(id) } }) }',
+        'export const jobOf = (name) => waiting.find((job) => job.name === name)',
+        'export async function runByName(ids, names) {',
+        '  const jobs = []',
+        '  for (const id of ids) jobs.push({ name: id, run: async () => { await removeRide(id) } })',
+        '  const named = (name) => jobs.find((job) => job.name === name)',
+        '  for (const name of names) await named(name)?.run()',
+        '}'
+      ]
+    }
+    const body = [`return <button onClick={async () => { ${click} }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, ["import { addJob, jobOf, runByName } from '@/lib/named-jobs'"]).parts).toEqual(parts)
   })
 
   it('has a part for a job that a helper finds and gives back, but not for a column', () => {

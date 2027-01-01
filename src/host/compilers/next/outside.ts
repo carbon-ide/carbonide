@@ -740,6 +740,14 @@ export function createOutside(
     if (isForState(outer, env)) {
       return null
     }
+    const entry = entryOf(outer)
+    if (entry && isGivenBack(entry)) {
+      // Who calls `const jobOf = (name) => jobs.find((job) => job.name === name)` can run the job, but not when only the state
+      // gets `order.map((name) => items.find((item) => item.name === name))`.
+      const taker = passedOn(functionAround(entry)).parent
+      const isListed = ts.isCallExpression(taker) && isListCall(taker.expression)
+      return isListed && isForState(passedOn(taker), env) ? null : 'returned'
+    }
     const { parent } = outer
     if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== outer) {
       // `console.log(tasks)`, `new Set(tasks)` and `others.push(...tasks)` run none of them, and `useMemo(make, [tasks])` only
