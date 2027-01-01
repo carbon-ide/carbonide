@@ -52,10 +52,10 @@ const pressFind = (): boolean =>
   fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
 
 /** The next terminal only opens once the returned function is called. */
-const openLate = (): (() => void) => {
+const openLate = (id = 'late'): (() => void) => {
   let answer: (start: { ok: true; id: string }) => void = () => undefined
   stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
-  return () => answer({ ok: true, id: 'late' })
+  return () => answer({ ok: true, id })
 }
 
 beforeEach(() => {
@@ -605,10 +605,14 @@ describe('terminal panel', () => {
     await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
     const menu = screen.getByRole('menu', { name: 'Edit' })
     expect(menu).toHaveFocus()
+    // The pointer moves the keyboard on inside the menu.
+    const paste = screen.getByRole('menuitem', { name: 'Paste' })
+    await user.hover(paste)
+    expect(paste).toHaveFocus()
     answer()
     await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
     expect(current()).toBe(front)
-    expect(menu).toHaveFocus()
+    expect(paste).toHaveFocus()
     // It runs right after the menu goes. The paste arrives later.
     let pastesInto: Element | null | undefined
     const observer = new MutationObserver(() => {
@@ -617,7 +621,7 @@ describe('terminal panel', () => {
       }
     })
     observer.observe(document.body, { childList: true, subtree: true })
-    await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+    await user.click(paste)
     observer.disconnect()
     expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
     expect(pastesInto).toBe(field(front))
@@ -775,6 +779,50 @@ describe('terminal panel', () => {
     answer()
     await waitFor(() => expect(names()).toEqual(['shell']))
     expect(moves ? file : field('shell')).toHaveFocus()
+  })
+
+  it('leaves the keyboard in the list that a command of an open menu goes to after a slow start', async () => {
+    const goToChanges = (): void => screen.getByRole('button', { name: 'cart.ts, changed' }).focus()
+    render(
+      <>
+        <MenuBar menus={[{ label: 'View', items: [{ id: 'changes', title: 'Go to changes' }] }]} onSelect={goToChanges} />
+        <Panel />
+        <button type="button">cart.ts, changed</button>
+      </>
+    )
+    const answer = openLate()
+    await add()
+    await user.click(screen.getByRole('menuitem', { name: 'View' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    await user.click(screen.getByRole('menuitem', { name: 'Go to changes' }))
+    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    expect(screen.getByRole('button', { name: 'cart.ts, changed' })).toHaveFocus()
+  })
+
+  it('forgets after a slow start that the palette was used during it', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <input type="checkbox" aria-label="Wrap lines" />
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    const first = openLate('first')
+    await add()
+    rerender(view(true))
+    await user.keyboard('a')
+    rerender(view(false))
+    first()
+    await waitFor(() => expect(field('shell')).toHaveFocus())
+
+    const second = openLate('second')
+    await add()
+    await user.click(screen.getByRole('checkbox', { name: 'Wrap lines' }))
+    second()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(field('shell 2')).toHaveFocus()
   })
 
   it.each(['after', 'before'])(
