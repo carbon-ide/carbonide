@@ -1,5 +1,5 @@
 import { PassThrough } from 'node:stream'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createMapLog } from './map-log'
 
 function setup() {
@@ -57,6 +57,16 @@ describe('createMapLog', () => {
     log.drawn('/depot')
     log.drawn('/depot')
     expect(lines).toEqual(['[map] Opening shop', '[map] Opening depot', '[map] Shown in the window 2.0 s later'])
+  })
+
+  it('says when a project is being opened', () => {
+    const onOpening = vi.fn()
+    const output = new PassThrough()
+    createMapLog(() => undefined, undefined, onOpening).follow(output)
+    output.write('[map] Read shop again in 1.0 s\n')
+    expect(onOpening).not.toHaveBeenCalled()
+    output.write('[map] Opening shop\n[map] Listed the files\n')
+    expect(onOpening).toHaveBeenCalledTimes(1)
   })
 
   it('needs no output', () => {
