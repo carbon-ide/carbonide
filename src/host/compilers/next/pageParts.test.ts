@@ -1548,6 +1548,24 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['find gives', "await jobs.find((job) => job.name === 'remove')?.run()", ['does runJobs']],
+    ['find gives, with a name', "const job = jobs.find((item) => item.name === 'remove'); await job.run()", ['does runJobs']],
+    ['find gives for its name', "console.log(jobs.find((job) => job.name === 'remove')?.name)", []],
+    ['sort gives', 'for (const job of jobs.sort((left, right) => left.order - right.order)) await job.run()', ['does runJobs']],
+    ['toSorted gives', 'await Promise.all(jobs.toSorted((left, right) => left.order - right.order).map((job) => job.run()))', ['does runJobs']],
+    ['sort gives for their names', 'console.log(jobs.sort((left, right) => left.order - right.order).map((job) => job.name))', []]
+  ])('has functions in an object that push gets only when code runs what %s', (_, code, parts) => {
+    const files = {
+      'lib/jobs.ts': [
+        "import { removeRide } from './rides'",
+        `export async function runJobs(id) { const jobs = []; jobs.push({ name: 'remove', order: 1, run: async () => { await removeRide(id) } }); ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={() => runJobs(params.id)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { runJobs } from '@/lib/jobs'"]).parts).toEqual(parts)
+  })
+
+  it.each([
     ['gives to buttons', 'return <p>{menuOf(ids).map((item) => <button onClick={item.onSelect}>{item.label}</button>)}</p>', ['shows Rides']],
     ['only makes after a click', 'return <button onClick={() => setItems(menuOf(ids))}>{items.length}</button>', ['shows Rides']],
     ['gets from a hook', 'const menu = useMenu(ids); return <p>{menu.items.length}</p>', ['shows Rides']],

@@ -802,6 +802,10 @@ export function createOutside(
     if (call.expression === parent && /^(shift|pop|at|get)$/.test(parent.name.text)) {
       return runsItem(call, env, search)
     }
+    if (call.expression === parent && /^(find|findLast)$/.test(parent.name.text) && runsItem(call, env, search)) {
+      // `jobs.find((job) => job.name === name)?.run()`. Its callback can run the entries too.
+      return true
+    }
     const [first] = call.arguments
     if (!first || (!isListCall(parent) && parent.name.text !== 'forEach')) {
       return false
@@ -1637,7 +1641,7 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
   )
 }
 
-/** What gives the same entries of a list, as `tasks.slice(0, 3)`, `tasks.splice(0, 3)`, `jobs.values()` and `[...tasks]`. */
+/** What gives the same entries of a list, as `tasks.slice(0, 3)`, `tasks.splice(0, 3)`, `jobs.sort(byOrder)` and `[...tasks]`. */
 function listBehind(list: ts.Node): ts.Expression | null {
   const { parent } = list
   if (ts.isSpreadElement(parent) && ts.isArrayLiteralExpression(parent.parent)) {
@@ -1648,7 +1652,7 @@ function listBehind(list: ts.Node): ts.Expression | null {
     return parent.arguments.length === 1 && parent.arguments[0] === list ? parent : null
   }
   const isSame =
-    ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice)$/.test(parent.name.text)
+    ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice|sort|toSorted)$/.test(parent.name.text)
   return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
 }
 
