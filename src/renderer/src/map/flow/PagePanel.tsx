@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, type ReactElement } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, type ReactElement } from 'react'
 import type { Graph } from '../../../../shared/graph'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { countText, projectFiles } from '../files'
@@ -43,6 +43,15 @@ export function PagePanel({
     keepFocus()
     onSelect(id)
   }
+
+  // A change of the project can take away the button with the focus, for example when its link moves to another line.
+  // The button is already gone when the effect runs, so the focus is read before the update.
+  const hadFocus = panel.current?.contains(document.activeElement) ?? false
+  useLayoutEffect(() => {
+    if (hadFocus && document.activeElement === document.body) {
+      keepFocus()
+    }
+  })
   return (
     <div
       className="page-panel"
@@ -56,7 +65,6 @@ export function PagePanel({
     >
       {selection ? (
         <PageFacts
-          panel={panel}
           selection={selection}
           project={project}
           briefs={briefs}

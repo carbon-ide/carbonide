@@ -361,6 +361,30 @@ describe('the views of the map', () => {
     expect(isInside ? document.querySelector('.page-panel') : focused).toHaveFocus()
   })
 
+  it.each([
+    ['of the selected page', 'route:/shop', 'Open components/Sidebar.tsx:5', 'Open components/Sidebar.tsx:6'],
+    ['that could not be read', null, 'lib/go.ts:5', 'lib/go.ts:6']
+  ])('keep the keyboard in the page tab when a link %s moves to another line', async (_name, page, before, after) => {
+    const at = (line: number): Graph => {
+      const next = flowGraph(['/', '/shop'], {
+        links: [opens('/', '/shop', 'Shop', { file: 'components/Sidebar.tsx', line })],
+        paths: [['/'], ['/', '/shop']]
+      })
+      next.linkGaps!.unreadable = [
+        { from: 'route:/', label: '', kind: 'push', automatic: false, labelFrom: 'none', file: 'lib/go.ts', line }
+      ]
+      return next
+    }
+    await openFlow(at(5))
+    if (page) {
+      await openCard(page)
+    }
+    act(() => pageTab().getByRole('button', { name: before }).focus())
+    await change(at(6))
+    await waitFor(() => expect(pageTab().getByRole('button', { name: after })).toBeInTheDocument())
+    expect(document.querySelector('.page-panel')).toHaveFocus()
+  })
+
   it('start without a selected page in another project', async () => {
     const user = await openFlow(shop())
     await openCard('route:/')
