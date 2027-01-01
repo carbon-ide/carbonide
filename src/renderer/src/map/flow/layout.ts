@@ -24,6 +24,10 @@ const APART_GAP: Size = { width: 24, height: 16 }
 const BOX_PADDING = 16
 const BOX_LABEL = 30
 const HEADING_HEIGHT = 24
+/** The labels of areas and bars have 11.5px letters in a font where each one has the same width. */
+const LETTER_WIDTH = 6.9
+/** With the space at both sides of the label. */
+const labelRoom = (label: string): number => label.length * LETTER_WIDTH + 28
 
 /** Pages with the same areas around them. Its rows are below each other, and the bands of features stand in them. */
 type Section = { key: string; bands: FlowPage[][]; starts: FlowPage[]; rows: number }
@@ -96,7 +100,7 @@ function placeBand(band: FlowPage[], first: number, columns: ReadonlyMap<string,
 
 /** How many rows a bar needs for its name. */
 function rowsForName(menu: FlowMenu): number {
-  return Math.ceil((menu.name.length * 6.6) / (PAGE_SIZE.height + 16))
+  return Math.ceil((menu.name.length * LETTER_WIDTH) / (PAGE_SIZE.height + 16))
 }
 
 function headingsFor(count: number, hasMenu: boolean, menus: FlowMenu[]): string[] {
@@ -255,7 +259,7 @@ export function buildFlow(map: PageMap): FlowBoard {
       id: `area:${section.key}`,
       label: labelOf(section.key),
       position: { x: left, y: top },
-      size: { width: right - left, height: bottom - top }
+      size: { width: Math.max(right - left, labelRoom(labelOf(section.key))), height: bottom - top }
     })
   }
 
@@ -300,7 +304,7 @@ export function buildFlow(map: PageMap): FlowBoard {
           label,
           position: { x: 0, y },
           size: {
-            width: Math.max(label.length * 6.6 + 24, across * (PAGE_SIZE.width + APART_GAP.width)),
+            width: Math.max(labelRoom(label), across * (PAGE_SIZE.width + APART_GAP.width)),
             height: bottom - y
           }
         })

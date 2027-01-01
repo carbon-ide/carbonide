@@ -94,6 +94,13 @@ function problemsOf(board: FlowBoard): string[] {
   return wrong
 }
 
+function expectHeadingsOnTop(board: FlowBoard): void {
+  for (const { page, position } of board.cards.filter(({ page }) => page.path !== null)) {
+    const heading = board.headings.find((entry) => entry.id.match(/^heading:\d+$/) && entry.position.x === position.x)
+    expect(heading!.position.y, page.address).toBeLessThan(position.y)
+  }
+}
+
 describe('the pages of bike-depot', () => {
   it('stand in columns by their distance', () => {
     const map = readPages(depot)
@@ -284,6 +291,68 @@ describe('other projects', () => {
     const box = areaOf(board.areas[0]!)
     expect(isInside(areaOf(card(board, '/')), box)).toBe(true)
     expect(meets(areaOf(card(board, '/login')), box)).toBe(false)
+    expectHeadingsOnTop(board)
+  })
+
+  it('have the heading right above a start without other pages', () => {
+    const board = flowOf(flowGraph(['/', '/a'], { paths: [['/']] }))
+    expectHeadingsOnTop(board)
+    expect(card(board, '/').position.y - board.headings[0]!.position.y).toBe(40)
+  })
+
+  it('keep the headings below the label of an area with the whole start', () => {
+    const board = flowOf(
+      flowGraph(['/', '/team'], {
+        links: [opens('/', '/team', 'Team')],
+        paths: [['/'], ['/', '/team']],
+        areas: [{ name: '(app)', signInNeeded: true, to: '/login', pages: ['/', '/team'] }]
+      })
+    )
+    expectHeadingsOnTop(board)
+    expect(board.headings[0]!.position.y - board.areas[0]!.position.y).toBe(30)
+  })
+
+  it('leave room for the label of a narrow area', () => {
+    const board = flowOf(
+      flowGraph(['/', '/login', '/dashboard', '/lost'], {
+        links: [opens('/login', '/dashboard', 'Sign in')],
+        paths: [['/'], ['/login'], ['/login', '/dashboard']],
+        areas: [{ name: '(app)', signInNeeded: true, to: '/login', pages: ['/dashboard', '/lost'] }]
+      })
+    )
+    expectClean(board)
+    expect(board.areas).toHaveLength(2)
+    for (const { label, size } of board.areas) {
+      // A letter is 6.9 pixels wide, and the label starts 14 pixels from the border.
+      expect(size.width).toBeGreaterThanOrEqual(label.length * 6.9 + 28)
+    }
+  })
+
+  it('have no bar beside a page that is not in its menu', () => {
+    // `/bikes/new` is in the same band as `/bikes`, so there is no room below it for the name of its menu.
+    for (const extra of [[], ['/bikes/new']]) {
+      const inSidebar = ['/bikes', ...extra, '/riders', '/settings', '/team']
+      const graph = flowGraph(['/', ...inSidebar], {
+        links: [opens('/', '/bikes', 'Start')],
+        paths: [['/'], ...inSidebar.map((page) => ['/', page])],
+        menus: [
+          { name: 'sidebar', pages: inSidebar },
+          { name: 'menu in the layout', pages: ['/bikes'] }
+        ]
+      })
+      const board = flowOf(graph)
+      expectClean(board)
+      expect(board.bars).toHaveLength(2)
+      for (const bar of board.bars) {
+        const own = graph.pageFlow!.menus.find(({ layout }) => bar.id === `bar:${layout}`)!.pages
+        const { top, bottom } = areaOf(bar)
+        const beside = board.cards.filter((entry) => entry.id !== 'route:/' && areaOf(entry).top < bottom && areaOf(entry).bottom > top)
+        expect(beside.map(({ id }) => id)).toEqual(own)
+      }
+      const nested = board.bars.find(({ name }) => name === 'menu in the layout')!
+      // The whole name has room where the next band can move down.
+      expect(nested.size.height >= nested.name.length * 6.9).toBe(extra.length === 0)
+    }
   })
 
   it('stay clean with many links in every direction', () => {
