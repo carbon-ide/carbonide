@@ -130,13 +130,17 @@ export function codeIndex(graph: Graph): CodeIndex {
   )
   const uses = new Map<string, Link[]>()
   const endpointFiles = new Set(graph.nodes.flatMap(({ kind, file }) => (kind === 'endpoint' ? [file] : [])))
+  // The function of an endpoint can have the same name, but it does one thing.
+  const isHandler = ({ label, file }: GraphNode): boolean => label === 'handler' && !endpointFiles.has(file)
+  /** What several cloud functions call says nothing about one of them. */
+  const isShared = (to: string): boolean => [...(users.get(to)?.functions ?? [])].filter((from) => isHandler(nodes.get(from)!)).length > 1
   for (const node of graph.nodes) {
     const { id, code } = node
     // The entry of a cloud function that hands out work can do many things. Each belongs to the request that asks for it.
-    // The function of an endpoint can have the same name, but it does one thing.
-    const isEntry = node.label === 'handler' && remote.has(id) && !endpointFiles.has(node.file)
+    const isEntry = isHandler(node) && remote.has(id)
     // A tool that a request leads to says nothing about the other handlers that call it.
-    const isHandedOut = (to: string | null): boolean => to !== null && to !== id && remote.has(to) && !everyday.has(to)
+    const isHandedOut = (to: string | null): boolean =>
+      to !== null && to !== id && remote.has(to) && !everyday.has(to) && !isShared(to)
     const handsOut = isEntry && code?.uses.some(({ kind, to }) => kind === 'calls' && isHandedOut(to)) === true
     const links = new Map<string, Link>()
     for (const child of handsOut ? [] : (children.get(id) ?? [])) {

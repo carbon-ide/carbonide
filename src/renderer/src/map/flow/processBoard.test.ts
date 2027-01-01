@@ -331,6 +331,25 @@ describe('what makes a page work', () => {
     expect(functionsOf('Move')).toContain('Respond | Server · http.ts')
   })
 
+  it('keeps the work of a cloud function that shares a helper with only one other, also when a request leads to the helper', () => {
+    const shared = 'amplify/shared/http.ts'
+    const respond = uses('calls', 'respond', shared)
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const graph = graphWith([
+      ...shopCode().slice(0, 1),
+      codeNode('components/Panel.tsx', 'Panel'),
+      codeNode('components/Panel.tsx', 'move', [uses('requests', 'handler', 'amplify/a/handler.ts'), uses('requests', 'respond', shared)], inPanel),
+      codeNode('components/Panel.tsx', 'pay', [uses('requests', 'handler', 'amplify/b/handler.ts')], inPanel),
+      codeNode(shared, 'respond'),
+      codeNode('lib/charge.ts', 'charge'),
+      codeNode('amplify/a/handler.ts', 'handler', [respond]),
+      codeNode('amplify/b/handler.ts', 'handler', [respond, uses('calls', 'charge', 'lib/charge.ts')])
+    ])
+    const ofPay = codeIndex(graph).uses.get('fn:amplify/b/handler.ts::handler:0')
+    expect(ofPay?.map(({ to }) => to)).toEqual(['fn:amplify/shared/http.ts::respond:0', 'fn:lib/charge.ts::charge:0'])
+    expect(cardsOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Pay'))).join()).toMatch(/B \| Server · handler\.ts \| \d functions/)
+  })
+
   it('shows what an endpoint in pages/api does, and names it by its address', () => {
     const file = 'pages/api/bikes/index.ts'
     const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
