@@ -63,7 +63,8 @@ describe('notices', () => {
 
   it('knows which licenses allow handing out a package', () => {
     expect(['MIT', '(MIT OR GPL-3.0)', 'MIT AND ISC'].map(isAllowed)).toEqual([true, true, true])
-    expect(['GPL-3.0', 'MIT AND GPL-3.0', 'SEE LICENSE IN README.md', undefined].map(isAllowed)).toEqual([false, false, false, false])
+    const refused = ['GPL-3.0', 'MIT AND GPL-3.0', '(MIT OR Apache-2.0) AND GPL-3.0', 'SEE LICENSE IN README.md', undefined]
+    expect(refused.filter(isAllowed)).toEqual([])
   })
 
   it('has the text of each license once', () => {

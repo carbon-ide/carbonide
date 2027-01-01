@@ -24,12 +24,15 @@ const SAME_LICENSE = [
 ]
 const LICENSE_FILE =/^(?:licen[cs]e|copying|notice|thirdpartynotice)/i
 
-/** Whether an SPDX expression leaves a choice that is allowed. */
+/** Whether an SPDX expression leaves a choice that is allowed. One with both AND and OR is refused, so a person looks at it. */
 export function isAllowed(expression) {
   if (typeof expression !== 'string') {
     return false
   }
   const plain = expression.replace(/[()]/g, ' ')
+  if (/\sAND\s/.test(plain) && /\sOR\s/.test(plain)) {
+    return false
+  }
   return plain.split(/\s+OR\s+/).some((choice) => choice.split(/\s+AND\s+/).every((name) => ALLOWED.has(name.trim())))
 }
 
