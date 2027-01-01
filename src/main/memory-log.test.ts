@@ -93,6 +93,22 @@ describe('the regular line', () => {
     expect(lines).toEqual([expect.stringContaining('100 MB more than')])
   })
 
+  it('comes with the next measurement when the one that it was due with has no number', () => {
+    const { lines, set, pass } = setup()
+    set(300, 200, 50)
+    pass(MEASURES_PER_LINE - 1)
+    set(null, null, null)
+    pass()
+    expect(lines).toEqual([])
+    set(300, 200, 50)
+    pass()
+    expect(lines).toHaveLength(1)
+    pass(MEASURES_PER_LINE - 1)
+    expect(lines).toHaveLength(1)
+    pass()
+    expect(lines).toHaveLength(2)
+  })
+
   it('measures once in 10 seconds, also when it is started twice, and not after the stop', () => {
     const { measure, log } = setup()
     log.start()

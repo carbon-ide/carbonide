@@ -128,6 +128,7 @@ export function createMemoryLog(write: (line: string) => void, measure: () => Pr
   const high = createAlarm()
   const grown = createAlarm()
   let timer: ReturnType<typeof setInterval> | undefined
+  /** The measurements since the last regular line, also those that failed. */
   let measures = 0
   let isOpening = false
   /** How many measurements are left until the one that later ones are compared with. */
@@ -186,7 +187,9 @@ export function createMemoryLog(write: (line: string) => void, measure: () => Pr
     if (change && grownMb && grown.isDue(change.now, grownMb, now.incomplete)) {
       put(`Warning: Carbonide uses at least twice as much memory as after the map was loaded. ${text}`)
     }
-    if (measures % MEASURES_PER_LINE === 0) {
+    // After a failed measurement the line is still due.
+    if (measures >= MEASURES_PER_LINE) {
+      measures = 0
       put(text)
     }
   }
