@@ -1339,7 +1339,9 @@ describe('what a page does', () => {
     ['requests of a named function', 'const loaders = loadersFor(params.ids); const start = () => loaders.map((load) => load()); const rides = await Promise.all(start())', '{rides.length}', ['reads loadersFor']],
     ['requests of a named function that map gets', 'const loaders = loadersFor(params.ids); const start = (place) => loaders[place](); const rides = await Promise.all(params.places.map(start))', '{rides.length}', ['reads loadersFor']],
     ['requests in useMemo', 'const loaders = loadersFor(params.ids); const requests = useMemo(() => loaders.map((load) => load()), [loaders]); const rides = await Promise.all(requests)', '{rides.length}', ['reads loadersFor']],
-    ['cells that a package gets first','', '{compactCellsOf(params.ride, params.fields)}', []],
+    ['requests of a named function for a cache', "const loaders = loadersFor(params.ids); const load = () => pSettle(loaders.map((start) => start())); const rides = await unstable_cache(load, ['rides'])()", '{rides.length}', ['reads loadersFor']],
+    ['requests of a named function for a hook', "const loaders = loadersFor(params.ids); const load = () => pSettle(loaders.map((start) => start())); const { data } = useSWR('rides', load)", '{data.length}', ['reads loadersFor']],
+    ['cells that a package gets first','','{compactCellsOf(params.ride, params.fields)}', []],
     ['cells that a function collects for a package', '', '{pushedCompactCellsOf(params.ride, params.fields)}', []],
     ['cells in rows that a package gets first', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => compact(columns.map((column) => column.cell(ride))))', '{rows.length}', []],
     ['requests that a package gets first', 'const rides = await settleAll(params.ids)', '{rides.length}', ['reads settleAll']],
@@ -1397,7 +1399,7 @@ describe('what a page does', () => {
       ]
     }
     const names = files['lib/collected.ts'].flatMap((line) => /^export (?:const|function) (\w+)/.exec(line)?.[1] ?? [])
-    const top = ["import { chunk, compact, debounce } from 'lodash'", "import pSettle from 'p-settle'", `import { ${names.join(', ')} } from '@/lib/collected'`]
+    const top = ["import { chunk, compact, debounce } from 'lodash'", "import pSettle from 'p-settle'", "import useSWR from 'swr'", "import { unstable_cache } from 'next/cache'", `import { ${names.join(', ')} } from '@/lib/collected'`]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

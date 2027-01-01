@@ -1001,10 +1001,18 @@ export function createOutside(
     if (!ts.isFunctionDeclaration(holder) && !ts.isVariableDeclaration(holder)) {
       return []
     }
-    // `rides.map(cellsFor)` gives the results in a list.
-    const takers = usesWithCallbacks(holder, true).map((use) => passedOn(use).parent)
-    const calls = takers.filter(ts.isCallExpression)
-    return calls.length === takers.length ? calls : []
+    const calls = usesWithCallbacks(holder, true).map((use) => {
+      const given = passedOn(use)
+      const { parent } = given
+      if (!ts.isCallExpression(parent)) {
+        return null
+      }
+      // `rides.map(cellsFor)` gives the results in a list. A package runs the function itself, as in `useSWR('rides', load)`.
+      const callee = unwrap(parent.expression)
+      return parent.expression === given || isListCall(callee) || isMemo(callee, env) ? parent : null
+    })
+    const known = calls.filter((call) => call !== null)
+    return known.length === calls.length ? known : []
   }
 
   /**
