@@ -7,12 +7,22 @@ import {
   ReactFlowProvider,
   useNodesInitialized,
   useReactFlow,
-  useViewport,
   type NodeChangeset,
   type NodeMouseHandler,
   type OnNodeDrag
 } from '@xyflow/react'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactElement,
+  type ReactNode
+} from 'react'
 import { MAX_REQUEST_FILES, allBriefsWait, briefRequest, type BriefRequest } from '../../shared/brief-request'
 import type { NodeBrief } from '../../shared/briefs'
 import type { BriefSnapshot, GraphSnapshot, LayoutFile, LayoutPositions } from '../../shared/ipc'
@@ -30,14 +40,16 @@ import {
 } from './map/board'
 import { diffKey, useFileDiffs } from './map/fileDiffs'
 import { ownBrief, projectFiles, withChanged } from './map/files'
-import { FindOnMap, type Found } from './map/FindOnMap'
+import { FindOnMap, findOnMap, type Found } from './map/FindOnMap'
 import { foldersIn, isInScope, placeOfFiles, scopeId, scopeOfFile, scopeTrail, WHOLE_PROJECT, type Scope } from './map/folders'
 import { MapContext, nodeTypes, openHeight, OWN_CONTROL, type MapNode, type MapState } from './map/MapCards'
 import { countShifts, edgeTypes, linkRoutes, linkSides, type LinkFlowEdge } from './map/MapLinks'
+import { ZoomButton } from './map/ZoomButton'
 import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView'
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
 import { Breadcrumbs, Button, EmptyState } from './ui'
+import { OWN_ESCAPE } from './ui/overlay'
 import '@xyflow/react/dist/style.css'
 
 /** Changed files past this number start closed, so a large change does not fill the map. */
@@ -87,6 +99,8 @@ type GraphCanvasProps = {
   layoutEpoch?: number
   /** False while another tab covers the map. */
   visible?: boolean
+  /** The choice between this view and the pages. */
+  viewSwitch?: ReactNode
   /** The files with a change to review, by path. */
   changes?: FileChanges
   review?: RunControls
@@ -142,6 +156,24 @@ function flowNodes(board: Board, openPaths: ReadonlySet<string>): MapNode[] {
   ]
 }
 
+/** Whether the node of a file would look the same and stand at the same place. */
+function isSameFile(left: MapNode, right: MapNode): boolean {
+  return (
+    left.type === 'file' &&
+    right.type === 'file' &&
+    left.position.x === right.position.x &&
+    left.position.y === right.position.y &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.measured?.width === right.measured?.width &&
+    left.measured?.height === right.measured?.height &&
+    left.zIndex === right.zIndex &&
+    left.data.open === right.data.open &&
+    left.data.card.file === right.data.card.file &&
+    left.data.card.changed === right.data.card.changed
+  )
+}
+
 function flowEdges(board: Board): LinkFlowEdge[] {
   const cards = new Map(board.cards.map((card) => [card.id, card]))
   const isFolders = board.cards[0]?.type === 'folder'
@@ -171,21 +203,13 @@ function flowEdges(board: Board): LinkFlowEdge[] {
   })
 }
 
-/** On its own, because the zoom changes all the time while the map moves. */
-function ZoomButton({ onFit }: { onFit: () => void }): ReactElement {
-  const percent = `${Math.round(useViewport().zoom * 100)}%`
-  return (
-    <Button
-      kind="ghost"
-      size="small"
-      className="map-zoom"
-      aria-label={`Zoom ${percent}. Show the whole map`}
-      title="Show the whole map"
-      onClick={onFit}
-    >
-      {percent}
-    </Button>
-  )
+/** One function for all renders, because the overview draws every card again for a new one. */
+function overviewClass(node: MapNode): string {
+  if (node.type === 'label') {
+    return 'map-overview__label'
+  }
+  const isChanged = node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0
+  return isChanged ? 'map-overview__card map-overview__card--changed' : 'map-overview__card'
 }
 
 function FilterChoice({
@@ -225,6 +249,7 @@ function GraphCanvasInner({
   layout,
   layoutEpoch = 0,
   visible = true,
+  viewSwitch,
   changes = NO_CHANGES,
   review = NO_REVIEW,
   workspace,
@@ -328,16 +353,23 @@ function GraphCanvasInner({
 
   const [nodes, setNodes] = useState<MapNode[]>(() => flowNodes(board, openPaths))
   const edges = useMemo(() => flowEdges(board), [board])
-  useEffect(() => {
+  // Not in an effect, because the map would then draw every line twice: first with the old places of the cards.
+  const [shown, setShown] = useState({ board, openPaths })
+  if (shown.board !== board || shown.openPaths !== openPaths) {
+    setShown({ board, openPaths })
     setNodes((current) => {
-      // A card under the pointer stays there when something else changes.
-      const dragged = new Map(current.filter(({ dragging }) => dragging).map((node) => [node.id, node]))
+      const known = new Map(current.map((node) => [node.id, node]))
       return flowNodes(board, openPaths).map((node) => {
-        const held = dragged.get(node.id)
-        return held ? { ...node, position: held.position, dragging: true } : node
+        const old = known.get(node.id)
+        // A card under the pointer stays there when something else changes.
+        if (old?.dragging) {
+          return { ...node, position: old.position, dragging: true }
+        }
+        // The map works through every node that is a new object, so a card that did not change keeps its own.
+        return old && isSameFile(old, node) ? old : node
       })
     })
-  }, [board, openPaths])
+  }
 
   /** The user moved the view, so it no longer follows the size of the map. */
   const isMoved = useRef(false)
@@ -673,6 +705,7 @@ function GraphCanvasInner({
 
   const isFolders = board.cards[0]?.type === 'folder'
   const folderCards = useMemo(() => board.cards.filter((card): card is FolderCard => card.type === 'folder'), [board])
+  const search = useCallback((query: string) => findOnMap(query, folderCards, project), [folderCards, project])
   const trail = scopeTrail(scope)
   const isWhole = scopeId(scope) === ''
   const crumbs = [
@@ -690,7 +723,8 @@ function GraphCanvasInner({
   }, [isGone, openScope, project, scope])
 
   return (
-    <div className="graph-canvas">
+    // A click anywhere on the map gives it the keyboard, and Escape then stops no agent.
+    <div className="graph-canvas" tabIndex={-1} {...OWN_ESCAPE}>
       <div className="graph-canvas__crumbs">
         <Breadcrumbs items={crumbs} />
         {canReset ? (
@@ -710,9 +744,10 @@ function GraphCanvasInner({
         {briefActions && pending ? (
           <BriefButtons actions={briefActions} pending={pending} settled={briefs?.settled === true} />
         ) : null}
+        {viewSwitch}
         <FindOnMap
-          folders={folderCards}
-          project={project}
+          search={search}
+          placeholder="Find a file"
           onFind={goToFound}
           onClose={(focus) => {
             const [found] = foundIds
@@ -765,13 +800,7 @@ function GraphCanvasInner({
                 zoomable
                 style={OVERVIEW}
                 nodeBorderRadius={10}
-                nodeClassName={(node) =>
-                  node.type === 'label'
-                    ? 'map-overview__label'
-                    : (node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0)
-                      ? 'map-overview__card map-overview__card--changed'
-                      : 'map-overview__card'
-                }
+                nodeClassName={overviewClass}
               />
             ) : null}
           </ReactFlow>

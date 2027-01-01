@@ -47,7 +47,15 @@ export type CodexConnection = {
   closeAndWait: () => Promise<boolean>
 }
 
-export class CodexMissingError extends Error {}
+export class CodexMissingError extends Error {
+  constructor(
+    message: string,
+    /** The system refused to start Codex, so it can be installed all the same. */
+    readonly blocked: boolean
+  ) {
+    super(message)
+  }
+}
 
 export class CodexRpcError extends Error {
   constructor(
@@ -276,7 +284,7 @@ export async function connectCodex(
   child.on('error', (error: NodeJS.ErrnoException) => {
     exited(
       isMissingCommand(error)
-        ? new CodexMissingError(missingHint('codex', isBlockedCommand(error)))
+        ? new CodexMissingError(missingHint('codex', isBlockedCommand(error)), isBlockedCommand(error))
         : new Error('Codex could not be started.')
     )
   })

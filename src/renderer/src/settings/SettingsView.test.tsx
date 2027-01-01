@@ -6,6 +6,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS, type CarbonideApi } from '../../../shared/ipc'
+import { ADDED, stubAgentsApi } from '../agents.fixtures'
 import { stubChatApi } from '../chat.fixtures'
 import { KELP, stubThemeApi, themeState } from '../theme.fixtures'
 import { SettingsView, type SettingsViewProps } from './SettingsView'
@@ -50,6 +51,17 @@ describe('SettingsView', () => {
     expect(screen.getByRole('button', { name: 'Threads' })).toHaveAttribute('aria-current', 'true')
     expect(screen.getByRole('heading', { name: 'Threads' })).toBeVisible()
     expect(screen.queryByRole('heading', { name: 'Appearance' })).not.toBeInTheDocument()
+  })
+
+  it('asks the agents only when their section is shown', async () => {
+    const chat = stubChatApi().api
+    const { api: agents } = stubAgentsApi({ claude: ADDED })
+    const { user } = show({ api: { theme: stubThemeApi().api, mcp: {}, chat, agents } as unknown as CarbonideApi })
+    await waitFor(() => expect(agents.list).toHaveBeenCalled())
+    expect(chat.options).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Agents' }))
+    expect(await screen.findByRole('button', { name: 'Remove Claude Code' })).toBeInTheDocument()
+    expect(chat.options).toHaveBeenCalled()
   })
 
   it('has the permissions of an open project', () => {

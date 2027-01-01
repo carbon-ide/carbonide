@@ -245,8 +245,8 @@ export function buildBoard(input: BoardInput): Board {
 export type Direction = 'left' | 'right' | 'up' | 'down'
 
 /** The closest card in a direction. A card that is more to the side than ahead does not count. */
-export function nextCard(cards: Card[], from: string, direction: Direction): string | null {
-  const middle = ({ position, size }: Card): Spot => ({
+export function nextCard(cards: Array<Omit<Placed, 'moved'>>, from: string, direction: Direction): string | null {
+  const middle = ({ position, size }: Omit<Placed, 'moved'>): Spot => ({
     x: position.x + size.width / 2,
     y: position.y + size.height / 2
   })

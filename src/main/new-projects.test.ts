@@ -38,7 +38,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }
 })
 
-const samplePath = join(dirname(fileURLToPath(import.meta.url)), '../../fixtures/mini-next')
+const samplePath = join(dirname(fileURLToPath(import.meta.url)), '../../fixtures/bike-depot')
 const ADDRESS = 'https://example.com/owner/shop.git'
 
 let dir: string
@@ -212,7 +212,7 @@ describe('a new project', () => {
 describe('the sample project', () => {
   it('is a copy, and a second one gets a folder of its own', async () => {
     const before = readFileSync(join(samplePath, 'package.json'), 'utf8')
-    const path = join(projects, 'mini-next')
+    const path = join(projects, 'bike-depot')
     expect(await make().sample()).toEqual({ ok: true, path })
     expect(readdirSync(path, { recursive: true }).sort()).toEqual(readdirSync(samplePath, { recursive: true }).sort())
     writeFileSync(join(path, 'package.json'), 'changed')

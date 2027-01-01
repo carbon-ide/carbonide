@@ -1,7 +1,7 @@
 import { APP_NAME } from './shell'
 import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
-import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
-import { isGraphSnapshot, isLayoutPositions } from './graph'
+import type { GraphSnapshot, GraphVersion, LayoutFile, LayoutLoad, LayoutPositions, PagePartsAnswer } from './graph'
+import { isGraphSnapshot, isGraphVersion, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
   AgentRunList,
@@ -19,7 +19,8 @@ import type {
   AdapterStartRequest,
   AdapterUsageWindow,
   PermissionDecision,
-  PermissionMode
+  PermissionMode,
+  VendorProvider
 } from './adapters'
 import {
   isAdapterControl,
@@ -30,7 +31,8 @@ import {
   isAdapterProvider,
   isAdapterTurnOptions,
   isPermissionDecision,
-  isPermissionMode
+  isPermissionMode,
+  isVendorProvider
 } from './adapters'
 
 import { DEFAULT_APPEARANCE, parseAppearance, type AppearanceSettings } from './appearance'
@@ -70,6 +72,7 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import type { AgentResult, AgentsApi } from './agents'
 import type { StartApi } from './start'
 import {
   DEFAULT_TERMINAL_PREFERENCES,
@@ -139,8 +142,10 @@ export const IPC_CHANNELS = {
   projectGet: 'carbonide:project:get',
   projectChanged: 'carbonide:project:changed',
   graphGet: 'carbonide:graph:get',
+  graphParts: 'carbonide:graph:parts',
   graphUpdated: 'carbonide:graph:updated',
   graphFailed: 'carbonide:graph:failed',
+  graphDrawn: 'carbonide:graph:drawn',
   briefsGet: 'carbonide:briefs:get',
   briefsConfirm: 'carbonide:briefs:confirm',
   briefsUpdated: 'carbonide:briefs:updated',
@@ -158,6 +163,15 @@ export const IPC_CHANNELS = {
   startCloneProgress: 'carbonide:start:clone-progress',
   startSample: 'carbonide:start:sample',
   startOpenDropped: 'carbonide:start:open-dropped',
+  agentsList: 'carbonide:agents:list',
+  agentsOffer: 'carbonide:agents:offer',
+  agentsAdd: 'carbonide:agents:add',
+  agentsCancel: 'carbonide:agents:cancel',
+  agentsRemove: 'carbonide:agents:remove',
+  agentsSignIn: 'carbonide:agents:sign-in',
+  agentsCancelSignIn: 'carbonide:agents:cancel-sign-in',
+  agentsTerms: 'carbonide:agents:terms',
+  agentsUpdated: 'carbonide:agents:updated',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
   themeCurrent: 'carbonide:theme:current',
@@ -238,6 +252,8 @@ export const IPC_CHANNELS = {
 export type HeartbeatPayload = {
   at: number
   count: number
+  /** The map that the host has, so the window only asks for one that it does not show yet. Null without a map. */
+  graph?: GraphVersion | null
 }
 
 export type ProjectSnapshot = {
@@ -427,10 +443,16 @@ export type CarbonideApi = {
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
   }
   start: StartApi
+  /** Adds and removes Claude, Codex and Cursor. */
+  agents: AgentsApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
+    /** The parts of one page, by its id in the graph. Null when the open project has no such page. */
+    parts: (page: string) => Promise<PagePartsAnswer | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
+    /** Says that the map of the project at `root` is on the screen. */
+    drawn: (root: string) => void
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>
@@ -499,6 +521,7 @@ export type HostRequest =
   | { id: string; type: 'project.get' }
   | { id: string; type: 'project.close' }
   | { id: string; type: 'graph.get' }
+  | { id: string; type: 'graph.parts'; page: string }
   | { id: string; type: 'briefs.get' }
   | { id: string; type: 'briefs.confirm'; root: string; node: string; line: string; revision: number; hostId: string }
   | ({ id: string } & SkillsHostRequest)
@@ -515,6 +538,8 @@ export type HostRequest =
       discardToken?: string
     }
   | { id: string; type: 'chat.options' }
+  | { id: string; type: 'chat.sign-in'; provider: VendorProvider }
+  | { id: string; type: 'chat.cancel-sign-in'; provider: VendorProvider }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
@@ -567,6 +592,7 @@ export type HostResponse =
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }
+  | { id: string; type: 'graph.parts'; answer: PagePartsAnswer | null }
   | { id: string; type: 'briefs.state'; snapshot: BriefSnapshot | null }
   | { id: string; type: 'briefs.confirmed'; result: BriefConfirmResult }
   | { id: string; type: 'skills.state'; state: SkillsState | SkillsRefusal | null }
@@ -595,6 +621,7 @@ export type HostResponse =
   | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'chat.signed-in'; result: AgentResult }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
@@ -718,7 +745,8 @@ export function isHeartbeatPayload(value: unknown): value is HeartbeatPayload {
     Number.isFinite(payload.at) &&
     typeof payload.count === 'number' &&
     Number.isInteger(payload.count) &&
-    payload.count >= 0
+    payload.count >= 0 &&
+    (payload.graph === undefined || payload.graph === null || isGraphVersion(payload.graph))
   )
 }
 
@@ -773,6 +801,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   const request = value as HostRequest
   return (
     request.type === 'chat.options' ||
+    ((request.type === 'chat.sign-in' || request.type === 'chat.cancel-sign-in') && isVendorProvider(request.provider)) ||
     (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||

@@ -1,11 +1,44 @@
+import { writeSync } from 'node:fs'
+import { basename } from 'node:path'
 import { HOST_MESSAGE } from '../shared/ipc'
+import { MAP_LOG } from '../shared/map-log'
 import { agentLeftovers, onAgentProcesses } from './adapters/agent-process'
+import { plainLine } from './load-log'
+import { createMapStore } from './map-store'
 import { HOST_TAG, processTree, startOf, type ProcessRoot } from './process-tree'
 import { createHostRuntime, type HostPort } from './runtime'
 import { LEFT_REPORT_MS, SHUTDOWN_CANCEL_MS, SHUTDOWN_END_MS } from './stop-times'
 
 const runsDir = process.env.CARBONIDE_AGENT_RUNS_DIR
-const runtime = createHostRuntime(runsDir ? { runsDir } : {})
+/** Written at once, because a load keeps this process busy until it is done. The main process shows it. */
+function log(line: string): void {
+  try {
+    writeSync(process.stdout.fd, `${line}\n`)
+  } catch {
+    // Without a reader the line has nowhere to go.
+  }
+}
+
+const mapsDir = process.env.CARBONIDE_MAPS_DIR
+const mapsVersion = process.env.CARBONIDE_MAPS_VERSION
+/** The projects whose map could not be saved. The reason is written once, and not after each change of a file. */
+const unsaved = new Set<string>()
+const maps =
+  mapsDir && mapsVersion
+    ? createMapStore({
+        folder: mapsDir,
+        version: mapsVersion,
+        onError: (root, reason) => {
+          if (!unsaved.has(root)) {
+            unsaved.add(root)
+            const line = `${MAP_LOG} The map of ${basename(root)} could not be saved, so the next open parses the code again: ${reason}`
+            log(plainLine(line))
+          }
+        }
+      })
+    : undefined
+
+const runtime = createHostRuntime({ ...(runsDir ? { runsDir } : {}), log, maps })
 const hostTag = process.env[HOST_TAG]
 const self: ProcessRoot = { pid: process.pid, startedAt: Date.now() - process.uptime() * 1000 }
 

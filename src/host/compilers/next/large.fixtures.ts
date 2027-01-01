@@ -1,3 +1,57 @@
+/** A made-up project where each page has five files: itself, what it reads, two components and its actions. */
+export function largeProjectWithParts(pages: number): Array<[string, string]> {
+  const files: Array<[string, string]> = [
+    ['lib/db.ts', "import postgres from 'postgres'\nexport const sql = postgres('')"],
+    ['components/ui/button.tsx', 'export const Button = ({ onClick, children }) => <button onClick={onClick}>{children}</button>'],
+    ['components/chart.tsx', 'export const RideChart = ({ days }) => <div>{days.map((day) => <span key={day}>{day}</span>)}</div>']
+  ]
+  for (let index = 0; index < pages; index += 1) {
+    const next = (index + 1) % pages
+    files.push(
+      [
+        `app/bike-${index}/[id]/page.tsx`,
+        `import { RideChart } from '../../../components/chart'
+import { Header${index} } from '../../../components/bike-${index}/header'
+import { Actions${index} } from '../../../components/bike-${index}/actions'
+import { getBike${index}, getRides${index} } from '../../../lib/bike-${index}'
+export default async function Page({ params }) {
+  const { id } = await params
+  const [bike, rides] = await Promise.all([getBike${index}(id), getRides${index}(id)])
+  return <main><Header${index} bike={bike} /><RideChart days={rides} /><Actions${index} id={id} name={bike.name} /></main>
+}`
+      ],
+      [
+        `lib/bike-${index}.ts`,
+        `import { sql } from './db'
+export async function getBike${index}(id) { const [bike] = await sql\`select * from bikes where id = \${id}\`; return bike ?? null }
+export async function getRides${index}(id) { return sql\`select * from rides where bike = \${id}\` }`
+      ],
+      [
+        `components/bike-${index}/header.tsx`,
+        `import Link from 'next/link'
+export function Header${index}({ bike }) { return <header><h1>{bike.name}</h1><Link href={\`/bike-${next}/\${bike.next}\`}>Next</Link></header> }`
+      ],
+      [
+        `components/bike-${index}/actions.tsx`,
+        `'use client'
+import { rename${index}, restart${index} } from '../../app/bike-${index}/[id]/actions'
+import { Button } from '../ui/button'
+export function Actions${index}({ id, name }) {
+  return <section><Button onClick={() => restart${index}(id)}>Restart</Button><form action={rename${index}}><input name="name" defaultValue={name} /><button>Rename</button></form></section>
+}`
+      ],
+      [
+        `app/bike-${index}/[id]/actions.ts`,
+        `'use server'
+import { sql } from '../../../lib/db'
+export async function restart${index}(id) { await sql\`insert into restarts (bike) values (\${id})\` }
+export async function rename${index}(form) { await sql\`update bikes set name = \${form.get('name')}\` }`
+      ]
+    )
+  }
+  return files
+}
+
 /** A made-up project with many pages that share their menu, their helpers and one `middleware`, as large projects do. */
 export function largeProject(pages: number): Array<[string, string]> {
   const names = Array.from({ length: pages }, (_, index) => `area-${index % 10}/page-${index}`)

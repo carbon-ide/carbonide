@@ -28,13 +28,13 @@ import {
   type SubagentStatus
 } from '../../shared/adapters'
 import { isRecord, type McpCall } from '../../shared/mcp-apps'
-import { resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
+import { loadClaudeSdk, resolveClaudeBinary, type ClaudeBinary } from './claude-binary'
 import { createPromptInput, extraInstructions, userMessage } from './claude-input'
 import { CLAUDE_CANCEL_GRACE_MS } from '../stop-times'
 import { claudeProcess, type ClaudeProcess } from './claude-process'
 import { toolResults } from './claude-results'
 import { projectRestrictions } from './claude-rules'
-import { detectVendorLogin, envForVendor, runVendorCommand } from './login'
+import { detectVendorLogin, envForVendor, runVendorCommand, runVendorSignIn } from './login'
 import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterSessionContext,
@@ -318,7 +318,7 @@ export function createClaudeAdapter(
   } = {}
 ): AgentAdapter {
   const env = options.env ?? process.env
-  const loadSdk = options.loadSdk ?? (() => import('@anthropic-ai/claude-agent-sdk'))
+  const loadSdk = options.loadSdk ?? loadClaudeSdk
   const resolveBinary = options.resolveBinary ?? resolveClaudeBinary
   const cancelGraceMs = options.cancelGraceMs ?? CLAUDE_CANCEL_GRACE_MS
   const suggestionWaitMs = options.suggestionWaitMs ?? SUGGESTION_WAIT_MS
@@ -331,6 +331,14 @@ export function createClaudeAdapter(
 
   function login(): ReturnType<NonNullable<AgentAdapter['login']>> {
     return detectVendorLogin('claude', { env, run: options.run, command: resolveBinary(env)?.path })
+  }
+
+  async function signIn(signal: AbortSignal): Promise<void> {
+    const binary = resolveBinary(env)
+    if (!binary) {
+      throw new Error(INSTALL_HINT)
+    }
+    await runVendorSignIn('claude', binary.path, { env, run: options.run, signal })
   }
 
   function processOptions(): Options {
@@ -1153,6 +1161,7 @@ export function createClaudeAdapter(
     capabilities: () => capabilities,
     prepare,
     login,
+    signIn,
     usageLimits,
     contextWindow,
     start: (context) => {

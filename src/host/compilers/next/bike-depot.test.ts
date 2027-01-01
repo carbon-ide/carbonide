@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { GraphNode } from '../../../shared/graph'
 import { inventory } from '../../graph/discover'
 import { loadProject } from './load'
+import { readAll } from './parts.fixtures'
 
 const fixturesDir = join(dirname(fileURLToPath(import.meta.url)), '../../../../fixtures')
 const root = join(fixturesDir, 'bike-depot')
@@ -32,8 +33,8 @@ type Expected = {
   apiRoutes: Array<{ route: string; method: string; file: string }>
   pageParts: Array<{
     page: string
-    parts: Array<{ name: string; group: string; file: string; line: number }>
-    connections: Array<{ from: string; to?: string; toPage?: string; file: string; line: number }>
+    parts: Array<{ name: string; group: string; file: string; line: number; alsoOnPages?: string[] }>
+    connections: Array<{ from: string; to?: string; toPage?: string; label?: string | null; file: string; line: number }>
     notConnections: Array<{ from: string; to: string; file: string; line: number }>
   }>
 }
@@ -286,6 +287,60 @@ describe('the parts of the pages of bike-depot', () => {
       }
     }
   )
+})
+
+describe('the read parts of the pages of bike-depot', () => {
+  async function read(page: string) {
+    const { parts } = await loadGraph()
+    const result = parts && readAll(parts).of(`route:${page}`)
+    if (!result?.isRead) {
+      throw new Error(`${page} has no parts`)
+    }
+    return result
+  }
+
+  it.each(expected.pageParts.map((item) => [item.page, item] as const))(
+    'are exactly the expected ones of %s',
+    async (page, { parts, connections }) => {
+      const result = await read(page)
+      const place = ({ file, line }: { file: string; line: number }): string => `${file}:${line}`
+      expect(
+        result.parts.map((part) => `${part.group} ${part.name} at ${place(part)}, also on ${part.alsoOn.join()}`).sort()
+      ).toEqual(
+        parts
+          .map((part) => `${part.group} ${part.name} at ${place(part)}, also on ${(part.alsoOnPages ?? []).map((url) => `route:${url}`).join()}`)
+          .sort()
+      )
+
+      const names = new Map(result.parts.map(({ id, name }) => [id, name]))
+      const said = (from: string, to: string, label: string | null | undefined, at: { file: string; line: number }): string =>
+        `${from} -> ${to} ${JSON.stringify(label ?? null)} at ${place(at)}`
+      expect(
+        result.connections
+          .map((item) =>
+            said(names.get(item.from) ?? '', names.get(item.to) ?? item.to, item.labelFrom === 'code' ? item.label : null, item)
+          )
+          .sort()
+      ).toEqual(
+        connections.map((item) => said(item.from, item.to ?? `route:${item.toPage}`, item.label, item)).sort()
+      )
+    }
+  )
+
+  it('are read for every other page too', async () => {
+    const named = async (page: string): Promise<string[]> => (await read(page)).parts.map(({ group, name }) => `${group} ${name}`)
+    expect(await named('/')).toEqual(['reads getUser'])
+    expect(await named('/help')).toEqual([])
+    expect(await named('/login')).toEqual(['shows LoginForm', 'does signIn', 'shown instead error.tsx'])
+    expect(await named('/bikes/new')).toEqual(['shows NewBikeForm', 'does createBike'])
+    expect(await named('/stations')).toEqual([
+      'reads getStations',
+      'reads getNotices',
+      'shows Notices',
+      'shows StationTable',
+      'shown instead loading.tsx'
+    ])
+  })
 })
 
 describe('the expected results of bike-depot', () => {
