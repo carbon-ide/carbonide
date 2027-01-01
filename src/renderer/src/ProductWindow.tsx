@@ -728,6 +728,8 @@ export function ProductWindow(): ReactElement {
       setProjectFolder(null)
       setBranch(null)
       setTab(MAP_TAB)
+      // The same project opens again in its saved view, and not in the one that a file needed.
+      setWantedView(null)
       pushLine(`Closed ${root ?? 'the lost project'}`)
       if (result.warning) {
         pushLine(result.warning)

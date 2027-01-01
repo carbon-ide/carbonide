@@ -295,6 +295,33 @@ describe('the views of the map', () => {
     await openFlow()
     expect(view('Flow')).toBeChecked()
   })
+
+  it('come back as they were chosen when the project is closed and opened again in the same window', async () => {
+    const user = await openFlow()
+    const { project, graph: graphApi } = window.carbonide
+    const [whenOpen, graphWhenOpen] = [project.get, graphApi.get]
+    project.close = vi.fn(async () => {
+      project.get = async () => ({ root: null })
+      graphApi.get = async () => null
+      return { ok: true as const }
+    })
+    project.open = vi.fn(async () => {
+      project.get = whenOpen
+      graphApi.get = graphWhenOpen
+      return { ok: true as const, root: ROOT }
+    })
+    await openCard('route:/about')
+    await user.click(screen.getByRole('button', { name: 'Show on map' }))
+    expect(view('Files')).toBeChecked()
+    // The card takes the focus a moment later, which would take it from the palette.
+    await waitFor(() => expect(card('app/about/page.tsx')).toHaveFocus())
+
+    await user.keyboard('{Control>}k{/Control}Close project{Enter}')
+    await waitFor(() => expect(document.querySelector('[data-card]')).not.toBeInTheDocument())
+    await user.keyboard('{Control>}k{/Control}Open project{Enter}')
+    await waitFor(() => expect(document.querySelector('[data-card]')).toBeInTheDocument())
+    expect(view('Flow')).toBeChecked()
+  })
 })
 
 it('attaches the chosen lines to the message in chat', async () => {
