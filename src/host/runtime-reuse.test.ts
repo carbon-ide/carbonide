@@ -172,6 +172,28 @@ describe('a large project that is read again', () => {
     }
   })
 
+  it('answers with the parts of a page while files keep changing faster than a read takes', async () => {
+    const root = makeProject(1)
+    const { host, graphs, answers } = start(root, {
+      maxStaleMs: 0,
+      load: async (path, report, _reuse, options) => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        return loadProject(path, report, undefined, options)
+      }
+    })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 20)
+    try {
+      await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(1), 10_000)
+      const page = graphs[0]!.graph.nodes.find(({ id }) => id.startsWith('route:'))!.id
+      void host.handleRequest({ id: 'parts', type: 'graph.parts', page })
+      await vi.waitFor(() => expect(answers.at(-1)?.id).toBe('parts'), 5000)
+      expect(answers.at(-1)).toMatchObject({ type: 'graph.parts', answer: { root, parts: expect.anything() } })
+    } finally {
+      clearInterval(saving)
+    }
+  })
+
   it('parses only what changed when it opens again', async () => {
     const root = makeProject(60)
     const first = start(root)

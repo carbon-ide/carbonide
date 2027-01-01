@@ -827,9 +827,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       reloadQueued = false
       const controller = new AbortController()
       changeLoad = controller
-      await publishGraph(root, true, { timeoutMs: reloadTimeoutMs, controller })
+      const isShown = await publishGraph(root, true, { timeoutMs: reloadTimeoutMs, controller })
       if (changeLoad === controller) {
         changeLoad = null
+      }
+      if (isShown && reloadQueued) {
+        // The next read would start at once, and the parts of this map would never get their turn.
+        await publishedParts?.read
       }
     }
   }
