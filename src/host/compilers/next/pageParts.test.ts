@@ -141,6 +141,17 @@ describe('what a page does', () => {
     expect(read(body, files, ["import { save } from '@/lib/save'"]).parts).toEqual([part])
   })
 
+  it.each([
+    ['client.post.list.query()', 'unclear run: only reads after an event'],
+    ['client.post.create.mutate(1)', 'does run'],
+    ['client.post.create(1)', 'does run'],
+    ['client.insert(1).values(2)', 'does run']
+  ])('depends on the methods that are called, not on the name of a model: %s', (call, part) => {
+    const files = { 'lib/run.ts': ["import { createClient } from 'client'", 'const client = createClient()', `export const run = async () => ${call}`] }
+    const body = ['return <button onClick={async () => console.log(await run())}>Run</button>']
+    expect(read(body, files, ["import { run } from '@/lib/run'"]).parts).toEqual([part])
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")

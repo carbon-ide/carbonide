@@ -105,8 +105,10 @@ export function createOutside(
       return { reach: isChange ? SENDS : LOADS, route: null, isReturned: false }
     }
     // The name before the first dot is only what the project calls it. `await createClient()` changes nothing.
-    const methods = names.length > 1 ? names.slice(1) : names.filter((name) => !name.startsWith('create'))
-    const isChange = methods.some((name) => CHANGES.test(name))
+    const isChange =
+      names.length > 1
+        ? methodsIn(callee).some((name) => CHANGES.test(name) || /^mutate(Async)?$/.test(name))
+        : names.some((name) => !name.startsWith('create') && CHANGES.test(name))
     if (from === null) {
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee)
       return isMethod && isChange && wait === 'waited' ? { reach: SENDS, route: null, isReturned: false } : null
@@ -446,6 +448,31 @@ export function namesOf(expression: ts.Expression): string[] {
     } else {
       return ts.isIdentifier(node) ? [node.text, ...names] : names
     }
+  }
+}
+
+/**
+ * The methods that a chain calls: `insert` and `values` for `db.insert(bikes).values`, whose last name is called too. The
+ * model in `client.post.list` is none.
+ */
+function methodsIn(callee: ts.Expression): string[] {
+  const names: string[] = []
+  let isCalled = true
+  let node = unwrap(callee)
+  for (;;) {
+    if (ts.isPropertyAccessExpression(node)) {
+      if (isCalled) {
+        names.unshift(node.name.text)
+      }
+      isCalled = false
+    } else if (ts.isCallExpression(node)) {
+      isCalled = true
+    } else if (ts.isElementAccessExpression(node)) {
+      isCalled = false
+    } else {
+      return names
+    }
+    node = unwrap(node.expression)
   }
 }
 
