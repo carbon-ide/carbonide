@@ -168,6 +168,11 @@ describe('what a page reads', () => {
     ['a list that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
     ['a list that then gives back', ['const dates = await getRides().then((rides) => rides.map(formatDate))'], ['reads getRides']],
     ['another list', ['const dates = params.dates.map((date) => formatDate(date))'], []],
+    ['reduce', ['const ride = await params.ids.reduce(() => getRide(1), null)'], ['reads getRide']],
+    ['reduceRight', ['const ride = await params.ids.reduceRight(() => getRide(1), null)'], ['reads getRide']],
+    ['reduce without waiting', ['const text = params.dates.reduce((all, date) => formatDate(date), "")'], []],
+    ['for await', ['for await (const ride of params.ids.map(getRide)) console.log(ride)'], ['reads getRide']],
+    ['a loop without waiting', ['for (const date of params.dates.map(formatDate)) console.log(date)'], []],
     ['useMemo', ['const date = useMemo(() => formatDate(params.date), [])'], []],
     ['a table', ["const table = useReactTable({ columns: [{ cell: ({ date }) => formatDate(date) }, { cell: formatDate }] })"], []]
   ])('depend on who gets what an arrow function gives back: %s', (_, body, parts) => {
@@ -328,6 +333,10 @@ describe('what a page does', () => {
     ['a list in a constant', 'const days = params.dates.map(formatDate); console.log(days)', []],
     ['a list that is joined', "await navigator.clipboard.writeText(params.dates.map(formatDate).join(', '))", []],
     ['a list that useMemo keeps', "await navigator.clipboard.writeText(days.join(', '))", []],
+    ['finally', 'await params.ready.finally(() => removeRide(1))', ['does removeRide']],
+    ['finally in a longer chain', 'await params.ready.finally(() => removeRide(1)).catch(console.log)', ['does removeRide']],
+    ['finally that nothing waits for', 'params.ready.finally(() => removeRide(1))', []],
+    ['a longer chain with finally that nothing waits for', 'params.ready.finally(() => removeRide(1)).catch(console.log)', []],
     ['a transition', 'startTransition(() => removeRide(1))', ['does removeRide']],
     ['a transition of a hook', 'startLater(async () => { await removeRide(1) })', ['does removeRide']],
     ['a timer', 'const timer = setTimeout(async () => { await removeRide(1) }, 100)', ['does removeRide']]
@@ -769,6 +778,22 @@ describe('what a page shows', () => {
   it('has no component of an object at the top of a file that the page does not use', () => {
     const [files, top] = component('Bike', ['export const Bike = () => <i />'])
     expect(read(['return <div>{views.other}</div>'], files, [...top, 'const views = { main: <Bike />, other: <p /> }']).parts).toEqual([])
+  })
+
+  it.each([
+    ['a property of an entry', '{views.main.key}'],
+    ['a property of a constant', '{view.key}'],
+    ['a method of an entry', '{views.main.toString()}']
+  ])('has no component at the top of a file when the page only reads %s', (_, use) => {
+    const [files, top] = component('Bike', ['export const Bike = () => <i />'])
+    const lines = ['const views = { main: <Bike /> }', 'const view = <Bike />']
+    expect(read([`return <p>${use}</p>`], files, [...top, ...lines]).parts).toEqual([])
+  })
+
+  it('has a component that the third argument of useReducer makes', () => {
+    const [files, top] = component('Bike', ['export const Bike = () => <i />'])
+    const body = ['const [view] = useReducer((state) => state, null, () => <Bike />)', 'return view']
+    expect(read(body, files, [...top, "import { useReducer } from 'react'"]).parts).toEqual(['shows Bike'])
   })
 
   it('ends at a component that uses itself', () => {

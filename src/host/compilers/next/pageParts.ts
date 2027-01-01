@@ -491,7 +491,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       if (ts.isPropertyAccessExpression(node)) {
         // `views.main` of `const views = { main: <Main /> }`
         visitFileJsx(node, env, run)
-        go(node.expression)
+        visitReceiver(node, env, run)
         return
       }
       if (ts.isPropertyAssignment(node)) {
@@ -526,6 +526,17 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       rights.reverse().forEach((right) => visit(right, env, run))
     }
 
+    /** Reads what a property is taken from. `views.main.key` only reads `views.main` and does not show it. */
+    function visitReceiver(access: ts.PropertyAccessExpression, env: Env, run: Run): void {
+      let node: ts.Expression = access
+      while (ts.isPropertyAccessExpression(node)) {
+        node = unwrap(node.expression)
+      }
+      if (!ts.isIdentifier(node)) {
+        visit(node, env, run)
+      }
+    }
+
     /** JSX that stands in a constant of a file is shown where the constant is used. */
     function visitFileJsx(name: ts.Identifier | ts.PropertyAccessExpression, env: Env, run: Run): void {
       for (const option of optionsOf(reader.evaluate(name, env))) {
@@ -543,7 +554,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         return
       }
       if (ts.isPropertyAccessExpression(callee)) {
-        visit(callee.expression, env, run)
+        visitReceiver(callee, env, run)
       } else if (!ts.isIdentifier(callee)) {
         visit(callee, env, run)
       }

@@ -68,7 +68,7 @@ const CHAIN_METHODS = /^(then|catch|finally)$/
 /** Calls of the browser and of Node.js that run their callback later. */
 const TIMERS = /^(setTimeout|setInterval|setImmediate|queueMicrotask|requestIdleCallback|requestAnimationFrame)$/
 /** Functions of React that run their callback while the code around them runs. */
-const RUNS_NOW = /^react#(useMemo|useState|useReducer)$/
+const RUNS_NOW = /^react#(useMemo|useState)$/
 /** Functions of React and Next.js that run it once the page is shown, or after the answer is sent. */
 const RUNS_LATER = /^(react#use(Layout|Insertion)?Effect|next\/server#after)$/
 /** Calls that wait for each promise in a list. The last two are methods of databases that get a list of queries. */
@@ -297,10 +297,11 @@ export function createOutside(
     if (ts.isPropertyAccessExpression(callee)) {
       const name = callee.name.text
       if (CHAIN_METHODS.test(name)) {
-        return { callbacks, wait: name === 'finally' ? 'no' : waitOfChain(call), by: 'promise' }
+        return { callbacks, wait: waitOfChain(call, name === 'finally'), by: 'promise' }
       }
       if (LIST_METHODS.test(name)) {
-        return first('list', waitOfEntries(call))
+        // `reduce` gives back what its callback gave last, and no list.
+        return first('list', /^reduce(Right)?$/.test(name) ? waitOf(call) : waitOfEntries(call))
       }
     }
     const packages = packagesOf(callee, env)
@@ -310,6 +311,10 @@ export function createOutside(
     if (packages.includes('react#startTransition') || isTransition(callee, env)) {
       // React waits for what the callback gives back, and shows the transition as pending until then.
       return first('now', 'waited')
+    }
+    if (packages.includes('react#useReducer')) {
+      // The third argument makes the first state. The second one is only a value.
+      return { callbacks: callbacks.filter((_, index) => index !== 1), wait: 'no', by: 'now' }
     }
     if (packages.some((name) => RUNS_NOW.test(name))) {
       return first('now', packages.includes('react#useMemo') ? waitOf(call) : 'no')
@@ -470,28 +475,36 @@ function promiseOf(fn: ts.Node): ts.Expression | null {
 /**
  * How code waits for what a callback of `then` or `catch` gives back. The next `then` with a parameter gets it, else the code
  * around the whole chain decides. Nothing gets it when the chain stands alone.
+ *
+ * What a callback of `finally` gives back goes to nobody, but an `await` of the chain still waits for it.
  */
-function waitOfChain(call: ts.CallExpression): Wait {
+function waitOfChain(call: ts.CallExpression, isFinally: boolean): Wait {
   let end = call
   for (;;) {
     const { parent } = end
     const next = parent.parent
     if (!ts.isPropertyAccessExpression(parent) || !ts.isCallExpression(next) || next.expression !== parent) {
-      return isResultUsed(end) ? waitOf(end) : 'no'
+      return isFinally || isResultUsed(end) ? waitOf(end) : 'no'
     }
     const callback = next.arguments[0] ? unwrap(next.arguments[0]) : null
-    if (parent.name.text === 'then' && callback && !(ts.isArrowFunction(callback) && callback.parameters.length === 0)) {
+    if (!isFinally && parent.name.text === 'then' && callback && !(ts.isArrowFunction(callback) && callback.parameters.length === 0)) {
       return 'waited'
     }
     end = next
   }
 }
 
+/** Whether `for await (const bike of …)` goes through a value. */
+function isInForAwait(node: ts.Node): boolean {
+  const { parent } = node
+  return ts.isForOfStatement(parent) && parent.awaitModifier !== undefined && parent.expression === node
+}
+
 /** What code does with the result of a call: it waits for it, it gives it back, or none of these. */
 export function waitOf(call: ts.Node): Wait {
   const node = passedOn(call)
   const { parent } = node
-  if (ts.isAwaitExpression(parent) || (ts.isForOfStatement(parent) && parent.awaitModifier && parent.expression === node)) {
+  if (ts.isAwaitExpression(parent) || isInForAwait(node)) {
     return 'waited'
   }
   if (ts.isVariableDeclaration(parent)) {
@@ -510,10 +523,16 @@ export function waitOf(call: ts.Node): Wait {
   return ts.isReturnStatement(parent) || (ts.isArrowFunction(parent) && parent.body === node) ? 'returned' : 'no'
 }
 
-/** The same for the promises in a list. Only `Promise.all` and its like wait for them, an `await` of the list does not. */
+/**
+ * The same for the promises in a list. Only `Promise.all` and its like and `for await` wait for them, an `await` of the list
+ * does not.
+ */
 export function waitOfEntries(list: ts.Node): Wait {
   const node = passedOn(list)
   const { parent } = node
+  if (isInForAwait(node)) {
+    return 'waited'
+  }
   if (ts.isVariableDeclaration(parent)) {
     return laterWait(parent, entriesWaitedLater, waitOfEntries)
   }
