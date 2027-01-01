@@ -199,6 +199,49 @@ describe('what makes a page work', () => {
     expect(cards).toContain('Use shop | Screen → Server | 2 steps')
   })
 
+  it('keeps what a page with one component runs in the browser on the screen, and what it asks for on the server', () => {
+    const api = 'app/api/shop/route.ts'
+    const cardsFor = (file: string, badge: string): string[] => {
+      const graph = graphWith([
+        codeNode(file, 'ShopPage', [
+          uses('calls', 'useShop', 'lib/useShop.ts'),
+          uses('requests', 'POST', api),
+          uses('shows', 'Form', 'components/Form.tsx')
+        ]),
+        codeNode('lib/useShop.ts', 'useShop', [uses('requests', 'GET', api)]),
+        codeNode('components/Form.tsx', 'Form'),
+        codeNode(api, 'GET'),
+        codeNode(api, 'POST')
+      ])
+      const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: [badge] } : node))
+      return cardsOf(boardOf({ ...graph, nodes }, SHOP))
+    }
+    for (const cards of [cardsFor('pages/shop.tsx', 'server'), cardsFor('app/shop/page.tsx', 'client')]) {
+      expect(cards).toContain('Use shop | Screen → Server | 2 steps')
+      expect(cards.find((card) => card.startsWith('POST'))).toMatch(/\| Server/)
+    }
+  })
+
+  it('shows what `getServerSideProps` loads on the server, also when the page shows several components', () => {
+    const file = 'pages/shop.tsx'
+    const graph = graphWith([
+      codeNode(file, 'getServerSideProps', [uses('calls', 'loadBikes', 'lib/bikes.ts')]),
+      codeNode(file, 'ShopPage', [
+        uses('calls', 'useTitle', 'lib/title.ts'),
+        uses('shows', 'Stats', 'components/Stats.tsx'),
+        uses('shows', 'BikeList', 'components/BikeList.tsx')
+      ]),
+      codeNode('lib/bikes.ts', 'loadBikes'),
+      codeNode('lib/title.ts', 'useTitle'),
+      codeNode('components/Stats.tsx', 'Stats'),
+      codeNode('components/BikeList.tsx', 'BikeList')
+    ])
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: ['server'] } : node))
+    const cards = cardsOf(boardOf({ ...graph, nodes }, SHOP))
+    expect(cards).toContain('Load bikes | Server')
+    expect(cards).toContain('Smaller parts | Screen | 3 parts')
+  })
+
   it('shows the models that the functions of a screen and the screen itself use', () => {
     const graph = graphWith(shopCode())
     const toggle = 'fn:components/Panel.tsx::toggle:0'

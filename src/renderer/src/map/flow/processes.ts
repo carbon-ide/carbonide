@@ -68,8 +68,16 @@ const SMALL = 4
 
 /** The folder of the Pages Router. Its pages run in the browser too, and its `api` folder has endpoints. */
 const PAGES_FOLDER = /^(src\/)?pages\//
+/** What Next.js runs only on the server for a page of that folder. The rest of the page also runs in the browser. */
+const DATA_FUNCTIONS = new Set(['getServerSideProps', 'getStaticProps', 'getStaticPaths'])
 
-const isRemote = ({ kind }: Link): boolean => kind === 'requests' || kind === 'starts'
+const isRemote = ({ kind }: Pick<Link, 'kind'>): boolean => kind === 'requests' || kind === 'starts'
+
+/** A server action is called like any other function, but it runs on the server. */
+function kindOf(nodes: ReadonlyMap<string, GraphNode>, from: GraphNode, { kind, to }: NodeUse): NodeUse['kind'] {
+  const isAction = (kind === 'calls' || kind === 'passes') && to !== null && nodes.get(to)?.code?.serverAction
+  return isAction && !from.code?.serverAction ? 'requests' : kind
+}
 
 function push<K, T>(lists: Map<K, T[]>, key: K, value: T): void {
   const list = lists.get(key)
@@ -86,9 +94,6 @@ export function codeIndex(graph: Graph): CodeIndex {
   const children = new Map<string, string[]>()
   const users = new Map<string, { files: Set<string>; functions: Set<string> }>()
   const remote = new Set<string>()
-  /** A server action is called like any other function, but it runs on the server. */
-  const kindOf = (from: GraphNode, { kind, to }: NodeUse): NodeUse['kind'] =>
-    (kind === 'calls' || kind === 'passes') && to !== null && nodes.get(to)?.code?.serverAction && !from.code?.serverAction ? 'requests' : kind
   for (const node of graph.nodes) {
     if (!isSymbol(node.kind) || node.file === null || node.parent === null) {
       continue
@@ -103,7 +108,7 @@ export function codeIndex(graph: Graph): CodeIndex {
       if (to === null || to === node.id) {
         continue
       }
-      const kind = kindOf(node, use)
+      const kind = kindOf(nodes, node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
       }
@@ -137,7 +142,7 @@ export function codeIndex(graph: Graph): CodeIndex {
     }
     for (const use of code?.uses ?? []) {
       const { to } = use
-      const kind = kindOf(node, use)
+      const kind = kindOf(nodes, node, use)
       if (to === null || to === id || !nodes.has(to) || (everyday.has(to) && kind !== 'requests' && kind !== 'starts')) {
         continue
       }
@@ -192,17 +197,20 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
   }
   const node = index.nodes.get(page)
   const file = node?.file
-  const isServer = node?.badges.includes('server') === true && !PAGES_FOLDER.test(file ?? '')
+  const isServer = (id: string): boolean =>
+    PAGES_FOLDER.test(file ?? '') ? DATA_FUNCTIONS.has(index.nodes.get(id)!.label) : node?.badges.includes('server') === true
   const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [], screen: [] }
   index.pages.set(page, found)
   return found
 }
 
-function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: boolean): PageProcesses {
+function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id: string) => boolean): PageProcesses {
   const { nodes, children, everyday } = index
   // Most pages only check who is there, load something and show one component. That component is the screen.
   const around = new Set(pageFunctions)
   const beforeScreen = new Set<string>()
+  /** The part of it that runs on the server. The rest runs in the browser, such as a hook of a client page. */
+  const onServer = new Set<string>()
   let hub = pageFunctions
   for (;;) {
     const links = hub.flatMap((id) => linksOf(index, id)).filter(({ to }) => !around.has(to))
@@ -213,10 +221,16 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
     // What a page calls before its one component counts, also when many pages call it, such as a check of who is signed in.
     const withEveryday = isPage && !isScreen
     // A page can be the screen itself and still run on the server, when it shows several components.
-    for (const id of isScreen && !(isPage && isServer) ? [] : hub) {
-      for (const { kind, to } of nodes.get(id)?.code?.uses ?? []) {
+    for (const id of !isScreen ? hub : isPage ? hub.filter(isServer) : []) {
+      const node = nodes.get(id)!
+      for (const use of node.code?.uses ?? []) {
+        const { kind, to } = use
         if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || !everyday.has(to))) {
           beforeScreen.add(to)
+          // What the browser asks for, such as an endpoint, answers on the server.
+          if (isServer(id) || isRemote({ kind: kindOf(nodes, node, use) })) {
+            onServer.add(to)
+          }
         }
       }
     }
@@ -352,7 +366,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
       rest.push(...own)
       continue
     }
-    const place = own.every((entry) => beforeScreen.has(entry) || answers.has(entry)) ? 'Server' : 'Screen'
+    const place = own.every((entry) => onServer.has(entry) || answers.has(entry)) ? 'Server' : 'Screen'
     processes.push({ key: root, lead: leadOf(own), place, steps: stepsOf(index, own, functions, place), isRest: false })
     own.forEach((entry) => processOf.set(entry, root))
   }
