@@ -15,6 +15,8 @@ export type FlowBoard = {
   headings: Heading[]
   bars: MenuBar[]
   lines: RoutedLine[]
+  /** The lines that were asked for on top. Everything else is the same with and without them. */
+  extra: RoutedLine[]
 }
 
 export const PAGE_SIZE: Size = { width: 200, height: 74 }
@@ -123,7 +125,8 @@ export function shownLinks({ pages, links }: PageMap, columns: ReadonlyMap<strin
   )
 }
 
-export function buildFlow(map: PageMap): FlowBoard {
+/** `extra` are links to draw in the space that the others leave, such as those of a selected page. */
+export function buildFlow(map: PageMap, extra: FlowLink[] = []): FlowBoard {
   const { pages, areas } = map
   const { columns, hasMenu } = columnsOf(map)
   const areasOf = (id: string): number[] => areas.flatMap((area, index) => (area.pages.has(id) ? [index] : []))
@@ -213,10 +216,13 @@ export function buildFlow(map: PageMap): FlowBoard {
   const firstSection = [...firstRows.keys()][0]
   const isBoxed = (section: Section | undefined): boolean => section !== undefined && section.key !== ''
   const insideStart = [...firstRows].filter(([section]) => section.key !== '' && section.starts.length > 0).map(([, at]) => at)
+  const links = shownLinks(map, columns)
+  const drawn = new Set(links.map(({ id }) => id))
   const routed = routeLinks({
     cells,
     bars,
-    links: shownLinks(map, columns),
+    links,
+    extra: extra.filter(({ id, from, to }) => !drawn.has(id) && columns.has(from) && columns.has(to)),
     rowCount: row,
     columnCount,
     size: PAGE_SIZE,
@@ -319,6 +325,7 @@ export function buildFlow(map: PageMap): FlowBoard {
     areas: boxes,
     headings,
     bars: [...routed.bars].map(([id, at]) => ({ id, name: names.get(id)!, ...at })),
-    lines: routed.lines
+    lines: routed.lines,
+    extra: routed.extra
   }
 }
