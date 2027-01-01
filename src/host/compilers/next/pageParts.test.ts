@@ -275,6 +275,40 @@ describe('the functions in an object of a file', () => {
   })
 })
 
+describe('the options of a package in an object of a file', () => {
+  const auth = {
+    'lib/auth.ts': [
+      "import { PrismaClient } from '@prisma/client'",
+      'const prisma = new PrismaClient()',
+      'export const authOptions = {',
+      '  callbacks: { signIn: async ({ user }) => { await prisma.user.upsert({ where: user }); return true } },',
+      '  events: { async createUser({ user }) { await prisma.log.create({ data: user }) } }',
+      '}'
+    ]
+  }
+  const top = ["import { getServerSession } from 'next-auth'", "import { authOptions } from '@/lib/auth'", "import { Auth } from 'auth-ui'"]
+
+  it.each([
+    ['in a call', ['const session = await getServerSession(authOptions)', 'return <p>{session.user.name}</p>']],
+    ['in a call with more options', ["const session = await getServerSession({ ...authOptions, secret: 'a' })", 'return <p>{session.user.name}</p>']]
+  ])('are no parts when the whole object is handed over %s', (_, body) => {
+    expect(read(body, auth, top).parts).toEqual([])
+  })
+
+  it('are not read by the page when an element gets them', () => {
+    const { parts } = read(['return <Auth options={authOptions} />'], auth, top)
+    expect(parts).toEqual(['unclear signIn: handed over', 'unclear createUser: handed over'])
+  })
+
+  it('do not hide a function of another object that is handed over by its name', () => {
+    const api = { 'lib/api.ts': ["import { sql } from './db'", 'export const bikeApi = { getAll: async () => { return await sql`select * from bikes` }, short: (text) => text }'] }
+    const names = ["import { bikeApi } from '@/lib/api'", "import { useQuery } from '@tanstack/react-query'"]
+    for (const options of ['{ queryFn: bikeApi.getAll }', '{ getAll: bikeApi.getAll }']) {
+      expect(read([`const { data } = useQuery(${options})`, 'return <p>{data.length}</p>'], api, names).parts).toEqual(['unclear getAll: handed over'])
+    }
+  })
+})
+
 describe('an action that is handed over as a prop', () => {
   it('belongs to the component that runs it', () => {
     const [files, top] = component('BikeForm', ['export function BikeForm({ onSave }) { return <form action={onSave}><button>Save</button></form> }'])

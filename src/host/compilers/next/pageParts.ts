@@ -276,7 +276,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     const inside: ts.Node[] = []
     const ran = new Set<ts.Node>()
     /** Functions that components got. Most of them are run by the component. */
-    const handed: Array<{ fn: FunctionValue; levels: readonly Level[]; attribute: string; at: Place }> = []
+    const handed: Array<{ fn: FunctionValue; levels: readonly Level[]; attribute: string; at: Place; isOption: boolean }> = []
 
     const { originOf, inCall } = createOrigins(
       reader,
@@ -291,10 +291,11 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     const roots = functionsIn(reader.exported(pageFile, 'default'))
     const pageNodes = new Set<ts.Node>(roots.map(({ node }) => node))
     roots.forEach((fn) => enter(fn, null, [], MADE))
-    for (const { fn, levels: around, attribute, at } of handed) {
+    for (const { fn, levels: around, attribute, at, isOption } of handed) {
       if (!ran.has(fn.node)) {
         levels = around
-        runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, { at, isUsed: true, isWaited: isWaitedName(attribute) })
+        const how = { at, isUsed: true, isWaited: isWaitedName(attribute), isOption }
+        runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, how)
       }
     }
     return { shown, candidates, connections, owned, helpers }
@@ -367,9 +368,17 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       values: readonly Value[] | null,
       origins: readonly Origin[],
       run: Run,
-      { at, node: atNode, isGiven = false, isUsed, isWaited }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; isWaited: boolean }
+      {
+        at,
+        node: atNode,
+        isGiven = false,
+        isUsed,
+        isWaited,
+        isOption = false
+      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; isWaited: boolean; isOption?: boolean }
     ): void {
-      const own = ownPartOf(fn)
+      // A function that is only an option for other code belongs to what is around it.
+      const own = isOption && !nodeOf(fn) ? null : ownPartOf(fn)
       const isAction = isServerAction(fn)
       const before = within
       if (own) {
@@ -571,7 +580,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isOfCall = isNow || LIST_METHODS.test(last)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
-        const waited = new Set(isOfCall ? [] : waitedIn(reader.evaluate(inner, env)).map(({ node }) => node))
+        const value = reader.evaluate(inner, env)
+        const options = optionsIn(value)
+        const waited = new Set(isOfCall ? [] : waitedIn(value).map(({ node }) => node))
         for (const fn of runBy(inner, env, run.when === 'event')) {
           // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
           runFunction(fn, null, [], next, {
@@ -579,7 +590,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: inner,
             isGiven: isGiven(inner, env),
             isUsed: true,
-            isWaited: isOfCall ? isWaitedIn(call, run) : waited.has(fn.node)
+            isWaited: isOfCall ? isWaitedIn(call, run) : waited.has(fn.node),
+            isOption: options.has(fn)
           })
         }
       }
@@ -713,9 +725,11 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const inner = attribute && ts.isJsxAttribute(attribute) ? expressionIn(attribute.initializer) : null
         const at = placeOf(attribute ?? tag)
         const isGivenHere = inner ? isGiven(inner, env) : true
+        const options = optionsIn(value)
         for (const fn of inner ? runBy(inner, env, isHandler(name)) : functionsIn(value)) {
+          const isOption = options.has(fn)
           if (isOfProject) {
-            handed.push({ fn, levels, attribute: name, at })
+            handed.push({ fn, levels, attribute: name, at, isOption })
             continue
           }
           runFunction(fn, null, [], runOf(name, fn, tag, element, env), {
@@ -723,7 +737,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: attribute ?? tag,
             isGiven: isGivenHere,
             isUsed: true,
-            isWaited: isWaitedName(name)
+            isWaited: isWaitedName(name),
+            isOption
           })
         }
       }
@@ -744,7 +759,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const isValue = inner && !ts.isCallExpression(inner) && !ts.isJsxElement(inner) && !ts.isJsxSelfClosingElement(inner)
         for (const fn of isValue ? runBy(inner, env, false) : []) {
           if (isOfProject) {
-            handed.push({ fn, levels, attribute: 'children', at: placeOf(child) })
+            handed.push({ fn, levels, attribute: 'children', at: placeOf(child), isOption: false })
           } else {
             enter(fn, null, [], { ...run, isWaited: false })
           }
@@ -917,6 +932,39 @@ function waitedIn(value: Value, isWaited = true, depth = 0): FunctionValue[] {
       return value.options.flatMap((item) => waitedIn(item, isWaited, depth + 1))
     default:
       return []
+  }
+}
+
+/**
+ * The functions that are handed over with the whole object they are written in, such as the callbacks in `authOptions`.
+ * `{ queryFn: bikeApi.getAll }` hands `getAll` over by its name, so it is none of them.
+ */
+function optionsIn(value: Value, depth = 0): Set<FunctionValue> {
+  if (depth > MAX_SELF) {
+    return new Set()
+  }
+  switch (value.is) {
+    case 'object': {
+      const { props } = value
+      const own = [...props].flatMap(([name, item]) => functionsIn(item).filter(({ node }) => nameInObject(node) === name && isWhole(node)))
+      return new Set([...own, ...[...props.values()].flatMap((item) => [...optionsIn(item, depth + 1)])])
+
+      /** Whether the object has all that stands next to a function. */
+      function isWhole(node: ts.Node): boolean {
+        let literal = node.parent
+        while (!ts.isObjectLiteralExpression(literal) && !ts.isSourceFile(literal)) {
+          literal = literal.parent
+        }
+        const names = ts.isObjectLiteralExpression(literal) ? literal.properties.map(({ name }) => name) : []
+        return names.every((name) => !name || !(ts.isIdentifier(name) || ts.isStringLiteral(name)) || props.has(name.text))
+      }
+    }
+    case 'list':
+      return new Set(value.items.flatMap((item) => [...optionsIn(item, depth + 1)]))
+    case 'either':
+      return new Set(value.options.flatMap((item) => [...optionsIn(item, depth + 1)]))
+    default:
+      return new Set()
   }
 }
 
