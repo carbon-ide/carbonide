@@ -108,9 +108,11 @@ export function createOutside(
       return { reach: isChange ? SENDS : LOADS, route: null, isReturned: false }
     }
     // The name before the first dot is only what the project calls it. `await createClient()` changes nothing.
+    // `mutate` of SWR only loads the same data again.
+    const isMutation = (name: string): boolean => /^mutate(Async)?$/.test(name) && !/^swr[#/]/.test(from ?? '')
     const isChange =
       names.length > 1
-        ? methodsIn(callee).some((name) => CHANGES.test(name) || /^mutate(Async)?$/.test(name))
+        ? methodsIn(callee).some((name) => CHANGES.test(name) || isMutation(name))
         : names.some((name) => !name.startsWith('create') && CHANGES.test(name))
     if (from === null) {
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee)

@@ -193,6 +193,11 @@ describe('what a page does', () => {
     expect(read(body, files, ["import { run } from '@/lib/run'"]).parts).toEqual([part])
   })
 
+  it('has no click that only loads the data of SWR again', () => {
+    const body = ["const bikes = useSWR('/api/bikes')", 'return <button onClick={() => bikes.mutate()}>Refresh</button>']
+    expect(read(body, {}, ["import useSWR from 'swr'"]).parts).toEqual([])
+  })
+
   it.each([
     ['by name', 'onClick={removeRide}'],
     ['in an arrow function', 'onClick={() => removeRide(1)}'],
