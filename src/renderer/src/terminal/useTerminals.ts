@@ -364,24 +364,25 @@ export function useTerminals(
         // the one that the person uses stays on screen, unless its shell has ended or the new one takes its place.
         if (!usesOther()) {
           setActiveId(id)
-          const takeKeyboard = (): boolean => {
-            const now = document.activeElement
-            // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
-            const moved = now !== askedFrom.current && now?.matches(TAKES_TEXT)
-            const takes = mayTakeKeyboard(now) || !(wentElsewhere.current || moved || isInOverlay(now))
-            if (takes) {
-              askFocus()
-            }
-            return takes
-          }
           const focused = document.activeElement
-          const takesKeyboard = takeKeyboard()
+          // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
+          const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
+          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
+          if (takesKeyboard) {
+            askFocus()
+          }
           if (isInOverlay(focused)) {
             afterOverlay(() => {
+              const now = document.activeElement
+              // A chosen command works on what got the keyboard back, or moved the keyboard itself. The button that asked
+              // for the terminal needs neither.
+              const isFree = mayTakeKeyboard(now) || (now === askedFrom.current && now instanceof HTMLButtonElement)
+              // With the keyboard, the terminal would also take the selected text away from Copy.
+              const hasSelection = document.getSelection()?.isCollapsed === false
               // Another terminal can have come to the front in the meantime, or this one can be gone.
-              if (latest.current.activeId === id) {
+              if (latest.current.activeId === id && isFree && !hasSelection) {
                 // At once, so the keyboard is there before a paste from the menu arrives.
-                flushSync(takeKeyboard)
+                flushSync(askFocus)
               }
             })
           }
