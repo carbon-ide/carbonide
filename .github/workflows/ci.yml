@@ -30,3 +30,17 @@ jobs:
       - run: npm test ${{ runner.environment == 'self-hosted' && '-- --maxWorkers=$(nproc)' || '' }}
       - run: npm run typecheck
       - run: npm run build
+
+  # Ubuntu's disk tells `A.txt` and `a.txt` apart, so the tests for disks that do not are skipped there.
+  case-insensitive-disk:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx vitest run src/host/agent-runs-case.test.ts
+        env:
+          CARBONIDE_REQUIRE_CASE_TESTS: '1'
