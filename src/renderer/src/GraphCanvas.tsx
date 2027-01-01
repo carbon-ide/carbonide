@@ -328,7 +328,10 @@ function GraphCanvasInner({
 
   const [nodes, setNodes] = useState<MapNode[]>(() => flowNodes(board, openPaths))
   const edges = useMemo(() => flowEdges(board), [board])
-  useEffect(() => {
+  // Not in an effect, which would first draw all the new lines with the old cards, and then again.
+  const [drawn, setDrawn] = useState({ board, openPaths })
+  if (drawn.board !== board || drawn.openPaths !== openPaths) {
+    setDrawn({ board, openPaths })
     setNodes((current) => {
       // A card under the pointer stays there when something else changes.
       const dragged = new Map(current.filter(({ dragging }) => dragging).map((node) => [node.id, node]))
@@ -337,7 +340,7 @@ function GraphCanvasInner({
         return held ? { ...node, position: held.position, dragging: true } : node
       })
     })
-  }, [board, openPaths])
+  }
 
   /** The user moved the view, so it no longer follows the size of the map. */
   const isMoved = useRef(false)

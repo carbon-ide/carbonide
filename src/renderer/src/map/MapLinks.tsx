@@ -108,6 +108,17 @@ function freeLanes(areas: Area[], margin: number): number[] {
   return end === null ? lanes : [...lanes, end + margin]
 }
 
+/** Works out the answer for each number only once. */
+function remember<T>(answer: (key: number) => T): (key: number) => T {
+  const known = new Map<number, T>()
+  return (key) => {
+    if (!known.has(key)) {
+      known.set(key, answer(key))
+    }
+    return known.get(key)!
+  }
+}
+
 /** The way of each line. One that would run behind a card at the height of its source goes between two rows instead. */
 export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean): Route[] {
   const direct = directRoute(hasCount)
@@ -120,12 +131,20 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     })
     .sort((a, b) => a.top - b.top)
 
+  // Cards stand in rows and columns, so many lines ask the same. Each answer looks at all cards only once.
+  const atHeight = remember((y: number) => areas.filter((area) => y > area.top && y < area.bottom))
+  const across = remember((x: number) => areas.filter((area) => x > area.left && x < area.right))
+  const between = remember((left: number) =>
+    remember((right: number) => areas.filter((area) => area.left < right && area.right > left))
+  )
+  const lanesBetween = remember((left: number) => remember((right: number) => freeLanes(between(left)(right), margin)))
+
   /** How far a line can go from the side of a card before it is behind another one. */
   const roomFrom = (card: Card, x: number, y: number, sign: number): number => {
     let room = Infinity
-    for (const area of areas) {
+    for (const area of atHeight(y)) {
       const isAhead = sign > 0 ? area.right > x : area.left < x
-      if (area.card !== card && isAhead && y > area.top && y < area.bottom) {
+      if (area.card !== card && isAhead) {
         room = Math.min(room, sign > 0 ? area.left - x : x - area.right)
       }
     }
@@ -135,10 +154,8 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
   const pastColumn = (card: Card, x: number, sign: number, room: number): number => {
     const [left, right] = [card.position.x, card.position.x + card.size.width]
     let edge = x
-    for (const area of areas) {
-      if (area.left < right && area.right > left) {
-        edge = sign > 0 ? Math.max(edge, area.right) : Math.min(edge, area.left)
-      }
+    for (const area of between(left)(right)) {
+      edge = sign > 0 ? Math.max(edge, area.right) : Math.min(edge, area.left)
     }
     const past = Math.abs(edge - x) + turn
     if (past < room) return past
@@ -169,12 +186,19 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     const [first, last] = [sourceX + sign * out, targetX - sign * back]
     const [left, right] = [Math.min(first, last), Math.max(first, last)]
     // Cards that the user moved can also stand where the line goes up or down.
-    const across = (x: number): Area[] => areas.filter((area) => x > area.left && x < area.right)
     const [atFirst, atLast] = [across(first), across(last)]
-    const covering = (beside: Area[], from: number, to: number): number =>
-      beside.filter(({ top, bottom }) => top < Math.max(from, to) && bottom > Math.min(from, to)).length
+    const covering = (beside: Area[], from: number, to: number): number => {
+      const [start, end] = [Math.min(from, to), Math.max(from, to)]
+      let count = 0
+      for (const { top, bottom } of beside) {
+        // The cards are in order from top to bottom.
+        if (top >= end) break
+        if (bottom > start) count += 1
+      }
+      return count
+    }
     let best: { lane: number; cost: number[] } | null = null
-    for (const lane of freeLanes(areas.filter((area) => area.left < right && area.right > left), margin)) {
+    for (const lane of lanesBetween(left)(right)) {
       const up = Math.abs(lane - sourceY)
       const cost = [covering(atFirst, sourceY, lane) + covering(atLast, lane, targetY), up + Math.abs(lane - targetY), up]
       const isWorse = best !== null && (cost.map((part, at) => part - best!.cost[at]!).find((part) => part !== 0) ?? 0) > 0
@@ -301,7 +325,8 @@ const LinkView = memo(function LinkView({ data, label, markerEnd, ...ends }: Edg
   const { x, y } = countSpot(line, data?.count ?? MIDDLE)
   return (
     <>
-      <BaseEdge path={line.path} {...(markerEnd ? { markerEnd } : {})} />
+      {/* Nobody can click a line, so it needs no wide invisible one around it. */}
+      <BaseEdge path={line.path} interactionWidth={0} {...(markerEnd ? { markerEnd } : {})} />
       {label === undefined ? null : (
         <EdgeLabelRenderer>
           <span
