@@ -1068,6 +1068,27 @@ describe('host graph loads', () => {
     expect(recorder.responses.at(-1)).toMatchObject({ answer: { generation: 2, parts: { isRead: true } } })
   })
 
+  it('does not read a project again that was closed while a change waited for its parts', async () => {
+    const root = writeAppWithParts()
+    const load = vi.fn(async (path: string) => ({
+      ...(await loadCompiledProject(path)),
+      // The pages are never read to the end.
+      parts: { readNext: () => true, of: () => null }
+    }))
+    const host = createHostRuntime({ load, watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'parts'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(load).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps the graph and answers null when the pages cannot be read', async () => {
     const root = writeAppWithParts()
     const readNext = (): boolean => {
