@@ -392,6 +392,22 @@ describe('terminal panel', () => {
     expect(field('shell 2')).toHaveFocus()
   })
 
+  it('comes to the front after a slow start when the terminal that the person typed in is gone', async () => {
+    render(<Panel />)
+    await add()
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell 2'))
+    await user.keyboard('exit')
+    stub.emit({ type: 'exit', id: 't2', code: 0 })
+    expect(field('shell')).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+    expect(field('shell 2')).toHaveFocus()
+  })
+
   it.each([
     ['comes to the front', 'only copied from', 'linux', { key: 'C', code: 'KeyC', ctrlKey: true, shiftKey: true }, 'shell 2'],
     ['comes to the front', 'only copied from', 'darwin', { key: 'c', code: 'KeyC', metaKey: true }, 'shell 2'],

@@ -113,8 +113,8 @@ export function useTerminals(
   const isStarting = useRef(false)
   /** The person went on in another field since they last asked for a new terminal. */
   const wentElsewhere = useRef(false)
-  /** The person typed in a terminal since they last asked for a new one. */
-  const typedInTerminal = useRef(false)
+  /** The terminals that the person typed in since they last asked for a new one. */
+  const typedIn = useRef(new Set<string>())
   /** What had the keyboard when the person last asked for a new terminal. */
   const askedFrom = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
@@ -231,7 +231,7 @@ export function useTerminals(
     (replaces?: TerminalEntry): void => {
       // Asking again during a start also asks for the keyboard again.
       wentElsewhere.current = false
-      typedInTerminal.current = false
+      typedIn.current.clear()
       askedFrom.current = document.activeElement
       if (!api || root === null || isStarting.current) {
         return
@@ -250,8 +250,8 @@ export function useTerminals(
           const shown = current.current.find((entry) => entry.id === latest.current.activeId)
           const owner = keyOwner(event, { platform: api.platform, selected: shown?.selected ?? false })
           // Copy, Find and the keys of the window type nothing. Cmd+V does, although the system menu gets it.
-          if (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v')) {
-            typedInTerminal.current = true
+          if (shown && (owner === 'shell' || owner === 'paste' || (event.metaKey && key.toLowerCase() === 'v'))) {
+            typedIn.current.add(shown.id)
           }
         } else if (target instanceof Element && !mayTakeKeyboard(target)) {
           wentElsewhere.current = true
@@ -276,7 +276,7 @@ export function useTerminals(
         // The search can also have had the keyboard before, and then only typing in it counts.
         const searches =
           focused?.closest('.terminal-find') != null && (wentElsewhere.current || focused !== askedFrom.current)
-        return asked !== null || searches || (typedInTerminal.current && isInTerminal(focused) && runs)
+        return asked !== null || searches || (typedIn.current.has(shownId) && isInTerminal(focused) && runs)
       }
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
