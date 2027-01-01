@@ -69,6 +69,45 @@ function textsOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression |
   return value ? textsOf(value, names, depth + 1) : [[null]]
 }
 
+function objectOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression | null>, depth = 0): ts.ObjectLiteralExpression | null {
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isSatisfiesExpression(node)) {
+    return objectOf(node.expression, names, depth)
+  }
+  const value = ts.isIdentifier(node) && depth < 3 ? names.get(node.text) : undefined
+  return ts.isObjectLiteralExpression(node) ? node : value ? objectOf(value, names, depth + 1) : null
+}
+
+/** The methods that a request can have. Without one it is a `GET`, but only when all of its options are clear. */
+function methodsOf(call: ts.CallExpression, names: ReadonlyMap<string, ts.Expression | null>, text: string): string[] {
+  const name = calledName(call.expression) ?? ''
+  const others = call.arguments.slice(1)
+  if (/^useSWR/.test(name)) {
+    // It gets a function that asks for the address. The one of a mutation can use any method.
+    return /^useSWR(Immutable)?$/.test(name) ? ['GET'] : []
+  }
+  if (others.length === 0) {
+    return ['GET']
+  }
+  const at = others.findIndex((own) => objectOf(own, names) !== null)
+  const given = others[at]
+  const options = given && objectOf(given, names)
+  // The code can still set the method of an object that has a name.
+  if (!options || (ts.isIdentifier(given) && text.includes(`${given.text}.method`))) {
+    return []
+  }
+  const methodAt = options.properties.findIndex((own) => own.name && nameOf(own.name) === 'method')
+  const method = options.properties[methodAt]
+  if (options.properties.slice(methodAt + 1).some(ts.isSpreadAssignment)) {
+    return []
+  }
+  if (!method) {
+    return at === 0 ? ['GET'] : []
+  }
+  return ts.isPropertyAssignment(method)
+    ? textsOf(method.initializer, names).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
+    : []
+}
+
 type Endpoint = { file: string; segments: string[] }
 
 /** The route handler that an address leads to. A fixed name wins over `[id]`, as in Next.js. */
@@ -133,18 +172,11 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       if (!ts.isCallExpression(node) || !FETCHES.test(calledName(node.expression) ?? '')) {
         return
       }
-      const [address, ...others] = node.arguments
+      const address = node.arguments[0]
       if (!address) {
         return
       }
-      const options = others.find(ts.isObjectLiteralExpression)
-      const method = options?.properties.find((own) => own.name && nameOf(own.name) === 'method')
-      const methods =
-        method === undefined
-          ? ['GET']
-          : ts.isPropertyAssignment(method)
-            ? textsOf(method.initializer, names).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
-            : []
+      const methods = methodsOf(node, names, text)
       for (const parts of textsOf(address, names)) {
         const endpoint = endpointOf(parts, endpoints)
         for (const own of endpoint ? methods.filter((name) => METHODS.includes(name)) : []) {

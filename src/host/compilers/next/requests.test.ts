@@ -52,6 +52,32 @@ describe('requests to endpoints', () => {
     ])
   })
 
+  it('reads options that have a name', () => {
+    expect(calling("const init = { method: 'POST', body: query }", "await fetch('/api/bikes', init)")).toEqual([
+      'call requests POST /api/bikes -> app/api/bikes/route.ts POST'
+    ])
+    expect(calling("await fetch('/api/bikes', { cache: 'no-store' })", "useSWR('/api/bikes', load)")).toEqual([
+      'call requests GET /api/bikes -> app/api/bikes/route.ts GET',
+      'call requests GET /api/bikes -> app/api/bikes/route.ts GET'
+    ])
+  })
+
+  it('takes no request with unclear options for a GET', () => {
+    expect(
+      calling(
+        "await fetch('/api/bikes', query)",
+        "await fetch('/api/bikes', { ...query })",
+        "await fetch('/api/bikes', { method: 'POST', ...query })",
+        "const later = { body: query }",
+        "later.method = 'POST'",
+        "await fetch('/api/bikes', later)",
+        "await apiRequest('/api/bikes', 'POST', { name: query })",
+        "useSWRMutation('/api/bikes', save)",
+        "useSWRMutation('/api/bikes', save, { revalidate: false })"
+      )
+    ).toEqual([])
+  })
+
   it('reads a file with a very long sum', () => {
     const sum = Array<string>(20000).fill('1').join(' + ')
     expect(calling("await fetch('/api/bikes')", `return ${sum}`)).toEqual(['call requests GET /api/bikes -> app/api/bikes/route.ts GET'])
