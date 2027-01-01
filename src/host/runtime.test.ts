@@ -1573,6 +1573,32 @@ describe('host graph loads', () => {
     release?.()
   })
 
+  it('does not give up on a slow read that goes on', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({
+      openTimeoutMs: 400,
+      reloadTimeoutMs: 400,
+      load: async (path, report) => {
+        for (let done = 1; done <= 12; done += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          report?.('read', done, 12)
+        }
+        return loadCompiledProject(path, undefined, report)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length > 1 || recorder.failures.length > 0)
+    expect(recorder.failures).toEqual([])
+    expect(recorder.snapshots).toHaveLength(2)
+  })
+
   it('replies when the initial compiler load rejects', async () => {
     const root = writeNextApp('one')
     const host = createHostRuntime({
