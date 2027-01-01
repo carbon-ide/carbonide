@@ -382,6 +382,21 @@ describe('terminal panel', () => {
     expect(field('shell 2')).toHaveFocus()
   })
 
+  it('comes to the front after a slow start when the person asked again after typing in the other terminal', async () => {
+    render(<Panel />)
+    await add()
+    const answer = openLate()
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    // This leaves the keyboard in the terminal, as the View menu does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell 2')
+    expect(field('shell 2')).toHaveFocus()
+  })
+
   it('comes to the front after a slow start when the shell that the person typed in has ended', async () => {
     render(<Panel />)
     await add()
