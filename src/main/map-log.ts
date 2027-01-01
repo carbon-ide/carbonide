@@ -1,12 +1,12 @@
 import { StringDecoder } from 'node:string_decoder'
-import { MAP_LOG,MAP_OPENING, seconds } from '../shared/map-log'
+import { MAP_LOG, MAP_OPENING, seconds } from '../shared/map-log'
 
 /** Shows how a map is loaded in the terminal that Carbonide was started from. */
 export function createMapLog(write: (line: string) => void, now: () => number = () => performance.now()) {
   /** Whether a project is being opened, so its first map is still to come. */
   let isOpening = false
-  /** When that map went to the window. */
-  let sentAt: number | null = null
+  /** That map, from when it went to the window until the window shows it. */
+  let waiting: { root: string; sentAt: number } | null = null
 
   return {
     /** Passes the lines about the map on. Other output of the host is only kept for a crash file. */
@@ -18,23 +18,26 @@ export function createMapLog(write: (line: string) => void, now: () => number = 
         const lines = (rest + (typeof data === 'string' ? data : decoder.write(data))).split('\n')
         rest = lines.pop() ?? ''
         for (const line of lines.filter((text) => text.startsWith(MAP_LOG))) {
-          isOpening ||= line.startsWith(MAP_OPENING)
+          if (line.startsWith(MAP_OPENING)) {
+            isOpening = true
+            waiting = null
+          }
           write(line.trimEnd())
         }
       })
     },
-    /** A map goes to the window. */
-    sent(): void {
+    /** The map of the project at `root` goes to the window. */
+    sent(root: string): void {
       if (isOpening) {
         isOpening = false
-        sentAt = now()
+        waiting = { root, sentAt: now() }
       }
     },
-    /** The window has a map on the screen. */
-    drawn(): void {
-      if (sentAt !== null) {
-        write(`${MAP_LOG} Shown in the window ${seconds(now() - sentAt)} later`)
-        sentAt = null
+    /** The window has the map of `root` on the screen. This can still be the project that was open before. */
+    drawn(root: unknown): void {
+      if (waiting !== null && waiting.root === root) {
+        write(`${MAP_LOG} Shown in the window ${seconds(now() - waiting.sentAt)} later`)
+        waiting = null
       }
     }
   }

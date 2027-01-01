@@ -2599,7 +2599,7 @@ describe('ProductWindow', () => {
     window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next' })
     await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
     expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
-    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledOnce())
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
   })
 
   it('does not say that the map is drawn while a file covers it', async () => {
@@ -2616,7 +2616,7 @@ describe('ProductWindow', () => {
     expect(window.carbonide.graph.drawn).not.toHaveBeenCalled()
 
     await user.click(screen.getByRole('tab', { name: 'map' }))
-    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledOnce())
+    await waitFor(() => expect(window.carbonide.graph.drawn).toHaveBeenCalledExactlyOnceWith('/tmp/mini-next'))
   })
 
   it('keeps the map while another project is still opening', async () => {

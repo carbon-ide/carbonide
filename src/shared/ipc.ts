@@ -448,8 +448,8 @@ export type CarbonideApi = {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
     onFailed: (listener: (event: GraphFailedEvent) => void) => () => void
-    /** Says that a new map is on the screen. */
-    drawn: () => void
+    /** Says that the map of the project at `root` is on the screen. */
+    drawn: (root: string) => void
   }
   briefs: {
     get: () => Promise<BriefSnapshot | null>

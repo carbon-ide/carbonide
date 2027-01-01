@@ -373,12 +373,12 @@ export function ProductWindow(): ReactElement {
 
   useEffect(() => {
     // The map can arrive before the window knows which project is open, and waits for that.
-    if (!api || !mapOnScreen) {
+    if (!api || !graph || !mapOnScreen) {
       return undefined
     }
     // The browser paints after the first frame, so the second one comes when the map is on the screen.
     let frame = requestAnimationFrame(() => {
-      frame = requestAnimationFrame(() => api.graph.drawn())
+      frame = requestAnimationFrame(() => api.graph.drawn(graph.root))
     })
     return () => cancelAnimationFrame(frame)
   }, [api, graph, mapOnScreen])
