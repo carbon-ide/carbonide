@@ -93,6 +93,22 @@ describe('the regular line', () => {
     expect(lines).toEqual([expect.stringContaining('100 MB more than')])
   })
 
+  it('comes with the next measurement when the one that it was due with has no number', () => {
+    const { lines, set, pass } = setup()
+    set(300, 200, 50)
+    pass(MEASURES_PER_LINE - 1)
+    set(null, null, null)
+    pass()
+    expect(lines).toEqual([])
+    set(300, 200, 50)
+    pass()
+    expect(lines).toHaveLength(1)
+    pass(MEASURES_PER_LINE - 1)
+    expect(lines).toHaveLength(1)
+    pass()
+    expect(lines).toHaveLength(2)
+  })
+
   it('measures once in 10 seconds, also when it is started twice, and not after the stop', () => {
     const { measure, log } = setup()
     log.start()
@@ -215,6 +231,38 @@ describe('a missing number', () => {
     set(300, 900, 50)
     pass()
     expect(lines).toEqual([])
+  })
+
+  it('does not count as less memory, so no warning is repeated when it comes back', () => {
+    const { lines, set, pass, loadMap } = setup()
+    set(300, 900, 50)
+    loadMap()
+    set(300, 2500, 50)
+    pass()
+    // One for 2 GB and one for the growth.
+    expect(lines).toHaveLength(2)
+    set(300, null, 50)
+    pass()
+    set(300, 2500, 50)
+    pass()
+    expect(lines).toHaveLength(2)
+    // The memory really went down.
+    set(300, 900, 50)
+    pass()
+    set(300, 2500, 50)
+    pass()
+    expect(lines).toHaveLength(4)
+  })
+
+  it('does not stop a later warning when it was missing at the one before too', () => {
+    const { lines, set, pass } = setup()
+    set(2100, 0, null)
+    pass()
+    set(1000, 0, null)
+    pass()
+    set(2100, 0, null)
+    pass()
+    expect(lines).toHaveLength(2)
   })
 
   it('gives no line when there is no number at all, or measuring fails', () => {

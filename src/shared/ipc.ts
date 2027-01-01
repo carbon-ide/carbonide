@@ -635,6 +635,8 @@ export type HostResponse =
 export type HostEvent =
   | { type: 'heartbeat'; payload: HeartbeatPayload }
   | { type: 'project.changed'; payload: ProjectChangedEvent }
+  /** A project is being opened, so its first map comes after this. A reload does not send it. */
+  | { type: 'graph.opening' }
   | { type: 'graph.updated'; payload: GraphSnapshot }
   | { type: 'graph.failed'; payload: GraphFailedEvent }
   | { type: 'briefs.updated'; payload: BriefSnapshot }
