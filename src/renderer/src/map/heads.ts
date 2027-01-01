@@ -65,6 +65,24 @@ function parameterName(text: string): string {
   return open === '{' ? `{ ${list} }` : `[${list}]`
 }
 
+const ENDS_IN_NAME = /[\p{L}\p{N}_$]$/u
+const STARTS_IN_NAME = /^[\p{L}\p{N}_$]/u
+
+/**
+ * Where the whole name stands first, because `port` is also a part of `export`. One pattern for each name would take
+ * most of the time of a large map.
+ */
+function indexOfName(code: string, name: string): number {
+  for (let at = code.indexOf(name); at >= 0 && at < code.length; at = code.indexOf(name, at + 1)) {
+    const end = at + name.length
+    // One character can take two places in the text.
+    if (!ENDS_IN_NAME.test(code.slice(Math.max(0, at - 2), at)) && !STARTS_IN_NAME.test(code.slice(end, end + 2))) {
+      return at
+    }
+  }
+  return -1
+}
+
 /**
  * The names in the parameter list of a function, such as `(name)` or `({ label })`. The start of the code can be cut
  * before the list ends. Empty when there is no list.
@@ -72,9 +90,7 @@ function parameterName(text: string): string {
 export function parametersOf(snippet: string, name: string): string {
   const cut = snippet.endsWith('...')
   const code = cut ? snippet.slice(0, -3) : snippet
-  // The whole name, because `port` is also a part of `export`.
-  const whole = `(?<![\\p{L}\\p{N}_$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_$])`
-  const after = code.slice(Math.max(0, code.search(new RegExp(whole, 'u'))) + name.length)
+  const after = code.slice(Math.max(0, indexOfName(code, name)) + name.length)
   // Only what can stand between a name and its parameters: a type, or the start of an arrow function.
   const start = /^\s*(?:<[^(]*>)?\s*(?::[^=]*)?(?:=\s*(?:async\s*)?(?:function\s*\w*\s*)?(?:<[^(]*>)?\s*)?\(/.exec(after)
   if (!start) {
