@@ -129,6 +129,8 @@ const selected = (): string | null =>
   within(screen.getByRole('tablist', { name: 'Open tabs' })).getByRole('tab', { selected: true }).textContent
 /** Not with a mouse button, because the drags of the map need a window that these events do not have. */
 const openCard = (path: string): Promise<void> => act(async () => void fireEvent.click(card(path)))
+/** One click on a page only selects it. */
+const openPage = (id: string): Promise<void> => act(async () => void fireEvent.doubleClick(card(id)))
 
 it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the review', async (name) => {
   for (const place of [onMap, inReview]) {
@@ -292,9 +294,101 @@ describe('the views of the map', () => {
     expect(view('Flow')).toBeChecked()
   })
 
+  const change = async (next: Graph): Promise<void> => {
+    graph = next
+    generation += 1
+    await act(async () => graphListeners.forEach((listener) => listener()))
+  }
+  const isSelected = (id: string): boolean => card(id).getAttribute('aria-pressed') === 'true'
+  const pageTab = () => within(screen.getByRole('tabpanel', { name: 'Page' }))
+  const shop = (...more: string[]): Graph =>
+    flowGraph(['/', '/shop', ...more], {
+      links: [opens('/', '/shop', 'Shop'), ...more.map((page) => opens('/shop', page, `To ${page}`))],
+      paths: [['/'], ['/', '/shop'], ...more.map((page) => ['/', '/shop', page])]
+    })
+
+  it('tell about the selected page, which can be selected in the panel too', async () => {
+    const user = await openFlow(shop('/cart'))
+    await user.click(screen.getByRole('tab', { name: 'Console' }))
+    await openCard('route:/cart')
+    // Nothing opens, and the tab about the page comes to the front.
+    expect(selected()).toBe('map')
+    expect(screen.getByRole('tab', { name: 'Page' })).toHaveAttribute('aria-selected', 'true')
+    expect(pageTab().getByText('How you get here')).toBeInTheDocument()
+
+    await user.click(pageTab().getByRole('button', { name: '2. Click “To /cart” on /shop' }))
+    expect(isSelected('route:/shop')).toBe(true)
+    expect(isSelected('route:/cart')).toBe(false)
+    await waitFor(() => expect(card('route:/shop')).toHaveFocus())
+    await user.click(pageTab().getByRole('button', { name: 'app/shop/page.tsx' }))
+    expect(selected()).toBe('page.tsx')
+  })
+
+  it('leave a closed panel closed when a page is selected', async () => {
+    const user = await openFlow(shop())
+    await user.click(screen.getByRole('button', { name: 'Close bottom panel' }))
+    await openCard('route:/shop')
+    expect(isSelected('route:/shop')).toBe(true)
+    expect(document.getElementById('bottom-panel')).not.toBeVisible()
+  })
+
+  it('keep the selection when the project changes, until the page is gone', async () => {
+    await openFlow(shop('/cart'))
+    await openCard('route:/cart')
+    await change(shop('/cart', '/new'))
+    await waitFor(() => expect(card('route:/new')).toBeInTheDocument())
+    expect(isSelected('route:/cart')).toBe(true)
+    await change(shop('/new'))
+    await waitFor(() => expect(card('route:/cart')).not.toBeInTheDocument())
+    expect(pageTab().getByText('How to read it')).toBeInTheDocument()
+    // It does not come back selected.
+    await change(shop('/cart'))
+    await waitFor(() => expect(card('route:/cart')).toBeInTheDocument())
+    expect(isSelected('route:/cart')).toBe(false)
+  })
+
+  it('leave a running agent alone with Escape on the map and in its panel, but not in the chat', async () => {
+    const user = await openFlow(shop('/cart'))
+    const { stop, send } = window.carbonide.chat
+    await waitFor(() => expect(screen.getByLabelText('Message')).toBeEnabled())
+    await user.click(screen.getByLabelText('Message'))
+    await user.keyboard('Work{Enter}')
+    await waitFor(() => expect(send).toHaveBeenCalledOnce())
+
+    await openCard('route:/cart')
+    expect(card('route:/cart')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(isSelected('route:/cart')).toBe(false)
+    // Also when nothing is selected.
+    await user.keyboard('{Escape}')
+    fireEvent.click(document.querySelector('.react-flow__pane')!)
+    await user.keyboard('{Escape}')
+    act(() => view('Flow').focus())
+    await user.keyboard('{Escape}')
+
+    await openCard('route:/cart')
+    act(() => pageTab().getByRole('button', { name: 'app/cart/page.tsx' }).focus())
+    await user.keyboard('{Escape}')
+    expect(isSelected('route:/cart')).toBe(false)
+    expect(document.querySelector('.page-panel')).toHaveFocus()
+    await user.keyboard('{Escape}')
+    act(() => screen.getByRole('tab', { name: 'Page' }).focus())
+    await user.keyboard('{Escape}')
+
+    await user.click(view('Files'))
+    act(() => card('app/shop/page.tsx').focus())
+    await user.keyboard('{Escape}')
+    expect(stop).not.toHaveBeenCalled()
+
+    act(() => screen.getByRole('tab', { name: 'Console' }).focus())
+    act(() => within(document.getElementById('chat-panel')!).getAllByRole('tab')[0]!.focus())
+    await user.keyboard('{Escape}')
+    expect(stop).toHaveBeenCalledOnce()
+  })
+
   it('go to the files for the card of a file, without remembering that as a choice', async () => {
     const user = await openFlow()
-    await openCard('route:/about')
+    await openPage('route:/about')
     expect(selected()).toBe('page.tsx')
     await user.click(screen.getByRole('button', { name: 'Show on map' }))
     expect(view('Files')).toBeChecked()
@@ -335,7 +429,7 @@ describe('the views of the map', () => {
       graphApi.get = graphWhenOpen
       return { ok: true as const, root: ROOT }
     })
-    await openCard('route:/about')
+    await openPage('route:/about')
     await user.click(screen.getByRole('button', { name: 'Show on map' }))
     expect(view('Files')).toBeChecked()
     // The card takes the focus a moment later, which would take it from the palette.

@@ -6,7 +6,8 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useNodesInitialized,
-  useReactFlow
+  useReactFlow,
+  type NodeMouseHandler
 } from '@xyflow/react'
 import {
   memo,
@@ -24,13 +25,17 @@ import type { BriefSnapshot, GraphSnapshot } from '../../../../shared/ipc'
 import { fitPadding, FLOW_OVERVIEW, MAX_ZOOM, MIN_ZOOM, useKeepView } from '../../mapView'
 import { folderName } from '../../shell/fileTree'
 import { Breadcrumbs } from '../../ui'
+import { OWN_ESCAPE } from '../../ui/overlay'
 import { nextCard, type Direction } from '../board'
 import { projectFiles } from '../files'
 import { FindOnMap, type Found } from '../FindOnMap'
+import { OWN_CONTROL } from '../MapCards'
 import { ZoomButton } from '../ZoomButton'
-import { FlowContext, flowEdgeTypes, flowNodeTypes, type FlowEdge, type FlowNode } from './FlowCards'
+import { FlowContext, flowEdgeTypes, flowNodeTypes, partOf, type FlowEdge, type FlowNode, type LinePart } from './FlowCards'
 import { buildFlow, type FlowBoard, type PageCard } from './layout'
-import { readPages } from './pages'
+import { readPages, type FlowPage } from './pages'
+import type { RoutedLine } from './routes'
+import { selectedText, selectPage, type Selection } from './selection'
 import '@xyflow/react/dist/style.css'
 
 /** With more cards than this, only the ones on screen are drawn. */
@@ -84,16 +89,36 @@ function flowNodes({ areas, bars, cards, headings }: FlowBoard): FlowNode[] {
   ]
 }
 
-function flowEdges({ lines }: FlowBoard): FlowEdge[] {
-  return lines.map((line) => ({
-    id: line.id,
-    type: 'way',
-    source: line.from,
-    target: line.to,
-    className: line.automatic ? 'flow-link flow-link--automatic' : 'flow-link',
-    data: { line },
-    markerEnd: { type: MarkerType.ArrowClosed, color: 'var(--color-map-wire)', width: 14, height: 14 }
-  }))
+/** With a selected page, the lines on the way to it are last, because the last line is on top. */
+function flowEdges(lines: RoutedLine[], selection: Selection | null): FlowEdge[] {
+  const partOfLine = ({ id, from, to }: RoutedLine): LinePart => {
+    if (!selection) return null
+    if (selection.wayLines.has(id)) return 'way'
+    return from === selection.page.id || to === selection.page.id ? 'near' : 'dim'
+  }
+  const order: LinePart[] = [null, 'dim', 'near', 'way']
+  return lines
+    .map((line) => ({ line, part: partOfLine(line) }))
+    .sort((a, b) => order.indexOf(a.part) - order.indexOf(b.part))
+    .map(({ line, part }) => {
+      const isLit = part === 'way' || part === 'near'
+      // An arrow grows with the width of its line.
+      const size = part === 'way' ? 8 : 14
+      return {
+        id: line.id,
+        type: 'way',
+        source: line.from,
+        target: line.to,
+        className: ['flow-link', line.automatic && 'flow-link--automatic', part && `flow-link--${part}`].filter(Boolean).join(' '),
+        data: { line, part },
+        markerEnd: {
+          type: MarkerType.ArrowClosed,
+          color: isLit ? 'var(--color-function)' : 'var(--color-map-wire)',
+          width: size,
+          height: size
+        }
+      }
+    })
 }
 
 export type FlowCanvasProps = {
@@ -102,25 +127,62 @@ export type FlowCanvasProps = {
   /** False while the files or another tab cover it. */
   visible: boolean
   viewSwitch: ReactNode
-  /** The page to go to. A new object goes there again. */
+  /** The page that was selected somewhere else, which takes the keyboard. A new object goes there again. */
   target: { page: string } | null
+  /** The id of a page. */
+  selected: string | null
+  onSelect: (page: string | null) => void
   onOpenFile: (path: string) => void
 }
 
-type Goal = { type: 'fit' } | { type: 'card'; id: string; focus: boolean }
+/** `show` moves the view only when the card is not on screen. */
+type Goal = { type: 'fit' } | { type: 'card' | 'show'; id: string }
 
-function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpenFile }: FlowCanvasProps): ReactElement {
+function FlowCanvasInner({
+  snapshot,
+  briefs,
+  visible,
+  viewSwitch,
+  target,
+  selected,
+  onSelect,
+  onOpenFile
+}: FlowCanvasProps): ReactElement {
   const { fitView, getViewport, getZoom, setCenter, setViewport, zoomIn, zoomOut } = useReactFlow()
   const nodesInitialized = useNodesInitialized()
+  const canvas = useRef<HTMLDivElement>(null)
   const flow = useRef<HTMLDivElement>(null)
   useKeepView(flow)
   const [goal, setGoal] = useState<Goal | null>({ type: 'fit' })
   const [foundId, setFoundId] = useState<string | null>(null)
 
-  const board = useMemo(() => buildFlow(readPages(snapshot.graph)), [snapshot.graph])
+  const map = useMemo(() => readPages(snapshot.graph), [snapshot.graph])
+  const board = useMemo(() => buildFlow(map), [map])
   const project = useMemo(() => projectFiles(snapshot.graph), [snapshot.graph])
+  const selection = useMemo(
+    () => (selected === null ? null : selectPage(snapshot.graph, map, selected)),
+    [map, selected, snapshot.graph]
+  )
   const nodes = useMemo(() => flowNodes(board), [board])
-  const edges = useMemo(() => flowEdges(board), [board])
+  const edges = useMemo(() => {
+    const extra = selection ? buildFlow(map, selection.lines).extra : []
+    return flowEdges([...board.lines, ...extra], selection)
+  }, [board, map, selection])
+  const overviewClass = useCallback(
+    ({ id, type }: FlowNode): string => {
+      const part = partOf(id, selection)
+      return type !== 'page'
+        ? 'map-overview__label'
+        : part === 'selected' || part === 'way'
+          ? `map-overview__card map-overview__card--${part}`
+          : 'map-overview__card'
+    },
+    [selection]
+  )
+  const wasSelected = useRef(false)
+  useEffect(() => {
+    wasSelected.current ||= selection !== null
+  }, [selection])
   const fit = useCallback(() => setGoal({ type: 'fit' }), [])
 
   // When pages come or go, the card in the middle stays where it is on screen, and the others move around it.
@@ -169,6 +231,27 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
     attempt(20)
   }, [])
 
+  /** Moves the view only when the card is not fully on screen. */
+  const showCard = useCallback(
+    (card: PageCard): void => {
+      const { clientWidth, clientHeight } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
+      if (clientWidth === 0) {
+        return
+      }
+      const { x, y, zoom } = getViewport()
+      const [left, top] = [card.position.x * zoom + x, card.position.y * zoom + y]
+      if (
+        left < 0 ||
+        top < 0 ||
+        left + card.size.width * zoom > clientWidth ||
+        top + card.size.height * zoom > clientHeight
+      ) {
+        centerCard(card)
+      }
+    },
+    [centerCard, getViewport]
+  )
+
   useEffect(() => {
     // A map that is covered has no size to fit into, so it waits until it is on screen.
     if (!visible || !nodesInitialized || !goal || nodes.length === 0) {
@@ -178,17 +261,17 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
     const outer = window.requestAnimationFrame(() => {
       inner = window.requestAnimationFrame(() => {
         setGoal(null)
-        const card = goal.type === 'card' ? board.cards.find(({ id }) => id === goal.id) : undefined
+        const card = goal.type === 'fit' ? undefined : board.cards.find(({ id }) => id === goal.id)
         if (goal.type === 'fit') {
           const { clientWidth: width, clientHeight: height } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
           const parts = [...board.areas, ...board.cards].map(({ position, size }) => ({ ...position, ...size }))
           const padding = fitPadding(parts, { width, height }, FIT_ZOOM, FLOW_OVERVIEW, 'left')
           void fitView({ padding, maxZoom: FIT_ZOOM })
+        } else if (card && goal.type === 'show') {
+          showCard(card)
+          focusCard(card.id)
         } else if (card) {
           centerCard(card)
-          if (goal.focus) {
-            focusCard(card.id)
-          }
         }
       })
     })
@@ -196,12 +279,11 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
       window.cancelAnimationFrame(outer)
       window.cancelAnimationFrame(inner)
     }
-  }, [board, centerCard, fitView, focusCard, goal, nodes.length, nodesInitialized, visible])
+  }, [board, centerCard, fitView, focusCard, goal, nodes.length, nodesInitialized, showCard, visible])
 
   useEffect(() => {
     if (target) {
-      setFoundId(target.page)
-      setGoal({ type: 'card', id: target.page, focus: true })
+      setGoal({ type: 'show', id: target.page })
     }
   }, [target])
 
@@ -217,29 +299,50 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
     [board]
   )
 
-  /** Moves the view only when the card is not fully on screen. */
-  const showCard = (card: PageCard): void => {
-    const { clientWidth, clientHeight } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
-    if (clientWidth === 0) {
+  const openPage = useCallback(({ file }: FlowPage): void => onOpenFile(file), [onOpenFile])
+  const isOwnControl = ({ target }: { target: EventTarget }): boolean =>
+    (target as Element).closest(`[${OWN_CONTROL}]`) !== null
+
+  const onNodeClick: NodeMouseHandler<FlowNode> = (event, node) => {
+    // Space on the head of a card arrives here as a click too. The second click of two finds the page selected already.
+    if (node.type === 'page' && !isOwnControl(event)) {
+      onSelect(node.id)
+      focusCard(node.id)
+      // A card under the pointer stays there, or the second click would miss it.
+      if (event.detail === 0) {
+        showCard(node.data.card)
+      }
+    } else if (node.type === 'heading') {
+      onSelect(null)
+    }
+  }
+
+  const clearSelection = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== 'Escape' || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
       return
     }
-    const { x, y, zoom } = getViewport()
-    const [left, top] = [card.position.x * zoom + x, card.position.y * zoom + y]
-    if (
-      left < 0 ||
-      top < 0 ||
-      left + card.size.width * zoom > clientWidth ||
-      top + card.size.height * zoom > clientHeight
-    ) {
-      centerCard(card)
+    event.preventDefault()
+    // The Open button goes away with the selection, and the keyboard must not leave the map with it.
+    if (selected !== null && isOwnControl(event)) {
+      focusCard(selected)
     }
+    onSelect(null)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (event.ctrlKey || event.metaKey || event.altKey) {
       return
     }
-    if (event.key === '+' || event.key === '=') {
+    if (event.key === 'Enter') {
+      const card = board.cards.find(({ id }) => id === (event.target as HTMLElement).dataset.card)
+      if (!card) {
+        return
+      }
+      // Without this, Enter would also be a click, which only selects.
+      if (!event.repeat) {
+        openPage(card.page)
+      }
+    } else if (event.key === '+' || event.key === '=') {
       void zoomIn()
     } else if (event.key === '-') {
       void zoomOut()
@@ -262,9 +365,15 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
     event.preventDefault()
   }
 
-  const state = useMemo(() => ({ project, briefs, foundId }), [briefs, foundId, project])
+  const state = useMemo(
+    () => ({ project, briefs, foundId, selection, onOpen: openPage }),
+    [briefs, foundId, openPage, project, selection]
+  )
   return (
-    <div className="graph-canvas">
+    <div className="graph-canvas" ref={canvas} tabIndex={-1} {...OWN_ESCAPE} onKeyDown={clearSelection}>
+      <p className="ui-visually-hidden" role="status" aria-label="Selected page">
+        {selection ? selectedText(selection) : wasSelected.current ? 'No page is selected.' : ''}
+      </p>
       <div className="graph-canvas__crumbs">
         <Breadcrumbs
           items={[
@@ -279,7 +388,7 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
           placeholder="Find a page"
           onFind={({ id }) => {
             setFoundId(id)
-            setGoal({ type: 'card', id, focus: false })
+            setGoal({ type: 'card', id })
           }}
           onClose={(focus) => {
             if (focus && foundId !== null) {
@@ -299,12 +408,18 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
             edges={edges}
             nodeTypes={flowNodeTypes}
             edgeTypes={flowEdgeTypes}
-            onNodeClick={(_event, node) => {
-              // Enter and Space on the head of a card arrive here as a click too.
-              if (node.type === 'page') {
-                onOpenFile(node.data.card.page.file)
+            onNodeClick={onNodeClick}
+            onNodeDoubleClick={(event, node) => {
+              if (node.type === 'page' && !isOwnControl(event)) {
+                openPage(node.data.card.page)
               }
             }}
+            onPaneClick={() => {
+              canvas.current?.focus({ preventScroll: true })
+              onSelect(null)
+            }}
+            // Two clicks open a page, and must not zoom the map under it.
+            zoomOnDoubleClick={false}
             minZoom={MIN_ZOOM}
             maxZoom={MAX_ZOOM}
             proOptions={{ hideAttribution: true }}
@@ -324,7 +439,7 @@ function FlowCanvasInner({ snapshot, briefs, visible, viewSwitch, target, onOpen
               zoomable
               style={FLOW_OVERVIEW}
               nodeBorderRadius={10}
-              nodeClassName={({ type }) => (type === 'page' ? 'map-overview__card' : 'map-overview__label')}
+              nodeClassName={overviewClass}
             />
           </ReactFlow>
         </FlowContext.Provider>

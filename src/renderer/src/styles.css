@@ -4665,6 +4665,17 @@ body,
   fill: var(--color-function);
 }
 
+.graph-canvas .map-overview__card--way,
+.graph-canvas .map-overview__card--selected {
+  fill: var(--color-function);
+}
+
+/* In the units of the map, which the overview shows much smaller. */
+.graph-canvas .map-overview__card--selected {
+  stroke: var(--color-function);
+  stroke-width: 24px;
+}
+
 .graph-canvas .map-overview__label {
   display: none;
 }
@@ -4703,6 +4714,56 @@ body,
   line-height: 16px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.page-card--way,
+.page-card--way:hover,
+.page-card--selected,
+.page-card--selected:hover {
+  border-color: var(--color-function);
+}
+
+/* A wider border would move what is in the card, so the rest of it is around the card. */
+.page-card--selected {
+  box-shadow: 0 0 0 1.5px var(--color-function);
+}
+
+.page-card--dim,
+.flow-bar--dim {
+  opacity: 0.5;
+}
+
+.page-card--dim:hover,
+.page-card--dim:focus-within {
+  opacity: 1;
+}
+
+.page-card--selected .page-card__line:last-child {
+  padding-right: 46px;
+}
+
+.page-card__open {
+  position: absolute;
+  right: 6px;
+  bottom: 5px;
+  height: 20px;
+  padding: 0 8px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-button);
+  background: var(--color-raised-background);
+  color: var(--color-text);
+  font: inherit;
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.page-card__open:hover {
+  background: var(--color-border);
+}
+
+.page-card__open:focus-visible {
+  outline: 1px solid var(--color-function);
 }
 
 .flow-area {
@@ -4753,8 +4814,25 @@ body,
   transform: rotate(180deg);
 }
 
+.flow-bar--way {
+  border: 2px solid var(--color-function);
+}
+
 .graph-canvas .flow-link--automatic .react-flow__edge-path {
   stroke-dasharray: 5 4;
+}
+
+.graph-canvas .flow-link--way .react-flow__edge-path,
+.graph-canvas .flow-link--near .react-flow__edge-path {
+  stroke: var(--color-function);
+}
+
+.graph-canvas .flow-link--way .react-flow__edge-path {
+  stroke-width: 2px;
+}
+
+.flow-link--dim {
+  opacity: 0.5;
 }
 
 /* Above every line, so none runs through the words. */
@@ -4771,6 +4849,22 @@ body,
   text-align: center;
   white-space: nowrap;
   pointer-events: all;
+}
+
+.flow-link__label--lit {
+  color: var(--color-function);
+}
+
+/* The keyboard is somewhere in the map or the panel, and not on one of their buttons. */
+.graph-canvas:focus-visible,
+.page-panel:focus-visible {
+  outline: 1px solid var(--color-function);
+  outline-offset: -2px;
+}
+
+.graph-canvas:focus:not(:focus-visible),
+.page-panel:focus:not(:focus-visible) {
+  outline: none;
 }
 
 .ui-console__page {
@@ -4811,6 +4905,77 @@ body,
   color: var(--color-text-muted);
 }
 
+.page-panel .page-panel__title {
+  overflow-wrap: anywhere;
+}
+
+.page-panel__file {
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-button);
+  background: transparent;
+  color: var(--color-text-muted);
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.page-panel__file:hover {
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.page-panel__row {
+  position: relative;
+}
+
+.page-panel .page-panel__choice {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 3px 30px 3px 9px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  background: var(--color-card-background);
+  color: var(--color-text);
+  font: inherit;
+  line-height: 16px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+button.page-panel__choice {
+  cursor: pointer;
+}
+
+.page-panel button.page-panel__choice:hover {
+  background: var(--color-raised-background);
+}
+
+.page-panel__words {
+  color: var(--color-text-muted);
+}
+
+.page-panel__name {
+  display: block;
+}
+
+.page-panel__row .page-panel__code {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  width: 22px;
+  height: 22px;
+  color: var(--color-text-muted);
+}
+
+.page-panel__row .page-panel__code:hover {
+  color: var(--color-text);
+}
+
+.page-panel ol,
 .page-panel ul {
   display: flex;
   flex-direction: column;
@@ -4860,6 +5025,8 @@ body,
 }
 
 .page-panel__link:focus-visible,
+.page-panel__file:focus-visible,
+.page-panel__choice:focus-visible,
 .page-panel__place:focus-visible {
   outline: 1px solid var(--color-function);
 }

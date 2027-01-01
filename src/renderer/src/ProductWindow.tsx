@@ -77,6 +77,7 @@ import {
 } from './ui'
 import { LAYOUT_VERSION } from '../../shared/graph'
 import { ChangesIcon, ChatIcon, FolderIcon, FolderOpenIcon, MagnifyingGlassIcon, MapIcon, PlusIcon } from './ui/icons/Icon'
+import { OWN_ESCAPE } from './ui/overlay'
 
 const EMPTY_LAYOUT: LayoutLoad = { version: LAYOUT_VERSION, canvases: {}, notices: [], writable: true }
 
@@ -176,7 +177,9 @@ export function ProductWindow(): ReactElement {
   /** The view of the map in the open project. It stays when pages come or go, so the map does not change under the user. */
   const [wantedView, setWantedView] = useState<{ root: string; view: MapView } | null>(null)
   const switchTakesFocus = useRef(false)
-  /** The page that the panel leads to. */
+  /** The id of the page that is selected on the map. */
+  const [selectedPage, setSelectedPage] = useState<string | null>(null)
+  /** The page that was selected in the panel, for the map to show. */
   const [pageTarget, setPageTarget] = useState<{ page: string } | null>(null)
   const [mapTarget, setMapTarget] = useState<{ path: string; runId?: string } | null>(null)
   /** The files of a run that the map brings on screen together. */
@@ -243,10 +246,16 @@ export function ProductWindow(): ReactElement {
   }, [])
 
   const mapShown = graph !== null && layoutRoot === graph.root && projectRoot === graph.root
-  const pageCount = useMemo(() => (mapShown ? pageNodes(graph.graph).length : 0), [graph, mapShown])
+  const pageIds = useMemo(() => new Set(mapShown ? pageNodes(graph.graph).map(({ id }) => id) : []), [graph, mapShown])
+  const pageCount = pageIds.size
+  // A page that comes back later is not selected again.
+  if (mapShown && selectedPage !== null && !pageIds.has(selectedPage)) {
+    setSelectedPage(null)
+  }
   // A project without any code yet has no map, so its view is chosen with its first files.
   if (mapShown && graph.graph.nodes.length > 0 && wantedView?.root !== graph.root) {
     setWantedView({ root: graph.root, view: readMapView(graph.root) ?? defaultMapView(pageCount) })
+    setSelectedPage(null)
     setPageTarget(null)
   }
   const mapView: MapView = pageCount > 0 && wantedView?.root === graph?.root ? (wantedView?.view ?? 'files') : 'files'
@@ -264,6 +273,14 @@ export function ProductWindow(): ReactElement {
   }
   const bottomTab: ConsoleTab =
     wantedBottomTab === null ? (flowShown ? 'page' : 'terminal') : wantedBottomTab === 'page' && !flowShown ? 'terminal' : wantedBottomTab
+  const pageTabShown = flowShown && bottomTab === 'page'
+  /** The tab about the page comes to the front, but a panel that the user closed stays closed. */
+  const selectPage = useCallback((page: string | null): void => {
+    setSelectedPage(page)
+    if (page !== null) {
+      setBottomTab('page')
+    }
+  }, [])
   const skillsRoot = mapShown ? projectRoot : null
   const skills = useSkills(api?.skills, skillsRoot, currentProject, pushLine, setError, clearGitCheckError)
   const refreshSkills = skills.refresh
@@ -1510,6 +1527,8 @@ export function ProductWindow(): ReactElement {
               visible={tab === MAP_TAB && flowShown}
               viewSwitch={flowSwitch}
               target={pageTarget}
+              selected={selectedPage}
+              onSelect={selectPage}
               onOpenFile={openFile}
             />
           </div>
@@ -1819,6 +1838,14 @@ export function ProductWindow(): ReactElement {
             className={panelClass('bottom')}
             hidden={!bottom.open}
             style={{ height: bottom.size }}
+            {...(pageTabShown ? OWN_ESCAPE : {})}
+            onKeyDown={(event) => {
+              const hasModifier = event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+              if (pageTabShown && event.key === 'Escape' && !hasModifier && !event.defaultPrevented) {
+                event.preventDefault()
+                selectPage(null)
+              }
+            }}
           >
             <Console
               label="Bottom panel"
@@ -1831,10 +1858,14 @@ export function ProductWindow(): ReactElement {
                 flowShown && shownGraph ? (
                   <PagePanel
                     graph={shownGraph}
-                    onShowPage={(page) => {
+                    briefs={shownBriefs}
+                    selected={selectedPage}
+                    onSelect={(page) => {
                       setTab(MAP_TAB)
+                      selectPage(page)
                       setPageTarget({ page })
                     }}
+                    onOpenFile={openFile}
                     onOpenLine={openLine}
                     onShowFiles={() => {
                       setTab(MAP_TAB)
