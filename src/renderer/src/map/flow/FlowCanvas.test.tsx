@@ -4,9 +4,11 @@ import { useState, type ComponentProps, type ReactElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Graph } from '../../../../shared/graph'
 import type { BriefSnapshot } from '../../../../shared/ipc'
+import { FLOW_OVERVIEW } from '../../mapView'
 import { fileNode } from '../map.fixtures'
 import { flowGraph, opens } from './flow.fixtures'
 import { FlowCanvas } from './FlowCanvas'
+import { PAGE_SIZE } from './layout'
 import { PagePanel } from './PagePanel'
 
 const { fitView, setCenter, setViewport, zoomIn, zoomOut } = vi.hoisted(() => ({
@@ -249,6 +251,31 @@ describe('the pages flow', () => {
       expect(setCenter).toHaveBeenCalledOnce()
       // Nothing glides, with or without reduced motion.
       expect((setCenter.mock.calls as unknown as Array<[number, number, { duration?: number }]>)[0]![2].duration).toBeUndefined()
+    } finally {
+      original.forEach(([name, descriptor]) => Object.defineProperty(Element.prototype, name, descriptor))
+    }
+  })
+
+  it('moves the view to a selected page that the overview covers', async () => {
+    const names = ['clientWidth', 'clientHeight'] as const
+    const original = names.map((name) => [name, Object.getOwnPropertyDescriptor(Element.prototype, name)!] as const)
+    const setSize = (...size: [number, number]): void =>
+      names.forEach((name, index) =>
+        Object.defineProperty(Element.prototype, name, { configurable: true, get: () => size[index] })
+      )
+    try {
+      setSize(1200, 800)
+      const { rerender } = render(canvas())
+      await frames()
+      const { transform } = card('/').closest<HTMLElement>('.react-flow__node')!.style
+      const [x, y] = transform.match(/-?[\d.]+/g)!.map(Number) as [number, number]
+      expect(x).toBeLessThan(FLOW_OVERVIEW.width)
+      // All of the card is on screen, but in the corner of the overview.
+      setSize(1200, y + PAGE_SIZE.height + 10)
+      rerender(canvas({ target: { page: 'route:/' } }))
+      await frames()
+      expect(setCenter).toHaveBeenCalledOnce()
+      expect(card('/')).toHaveFocus()
     } finally {
       original.forEach(([name, descriptor]) => Object.defineProperty(Element.prototype, name, descriptor))
     }

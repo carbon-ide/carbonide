@@ -22,7 +22,7 @@ import {
   type ReactNode
 } from 'react'
 import type { BriefSnapshot, GraphSnapshot } from '../../../../shared/ipc'
-import { fitPadding, FLOW_OVERVIEW, MAX_ZOOM, MIN_ZOOM, useKeepView } from '../../mapView'
+import { fitPadding, FLOW_OVERVIEW, isUnderOverview, MAX_ZOOM, MIN_ZOOM, useKeepView } from '../../mapView'
 import { folderName } from '../../shell/fileTree'
 import { Breadcrumbs } from '../../ui'
 import { OWN_ESCAPE } from '../../ui/overlay'
@@ -135,7 +135,7 @@ export type FlowCanvasProps = {
   onOpenFile: (path: string) => void
 }
 
-/** `show` moves the view only when the card is not on screen. */
+/** `show` moves the view only when a part of the card cannot be seen. */
 type Goal = { type: 'fit' } | { type: 'card' | 'show'; id: string }
 
 function FlowCanvasInner({
@@ -231,20 +231,23 @@ function FlowCanvasInner({
     attempt(20)
   }, [])
 
-  /** Moves the view only when the card is not fully on screen. */
+  /** Moves the view only when the card is not fully on screen, or when the overview covers it. */
   const showCard = useCallback(
     (card: PageCard): void => {
       const { clientWidth, clientHeight } = flow.current ?? { clientWidth: 0, clientHeight: 0 }
       if (clientWidth === 0) {
         return
       }
-      const { x, y, zoom } = getViewport()
+      const view = getViewport()
+      const { x, y, zoom } = view
+      const size = { width: clientWidth, height: clientHeight }
       const [left, top] = [card.position.x * zoom + x, card.position.y * zoom + y]
       if (
         left < 0 ||
         top < 0 ||
         left + card.size.width * zoom > clientWidth ||
-        top + card.size.height * zoom > clientHeight
+        top + card.size.height * zoom > clientHeight ||
+        isUnderOverview({ ...card.position, ...card.size }, view, size, FLOW_OVERVIEW, 'left')
       ) {
         centerCard(card)
       }
