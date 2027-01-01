@@ -776,6 +776,12 @@ export function createOutside(
       // `const shown = items.filter(isVisible)` with `showContextMenu(shown)(event)`
       return 'taken'
     }
+    const isAssigned = ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === outer
+    const assigned = isAssigned ? variableOf(parent.left, env) : null
+    if (assigned && handedAs(assigned, usesWithCallbacks(assigned), env, seen, names) === 'taken') {
+      // `entries = entries.concat(items)` with `showContextMenu(entries)(event)`
+      return 'taken'
+    }
     if (isInObject) {
       // `const menu = { tasks }` with `setMenu(menu)`
       return ts.isVariableDeclaration(parent) && isOnlyForState(parent, env, seen, names) ? null : 'returned'
@@ -2205,6 +2211,10 @@ function listBehind(list: ts.Node): ts.Expression | null {
     // With a callback, it gives other entries.
     return parent.arguments.length === 1 && parent.arguments[0] === list ? parent : null
   }
+  if (ts.isCallExpression(parent) && parent.expression !== list && isConcat(parent)) {
+    // `others.concat(jobs)` has the same entries as `[...others, ...jobs]`.
+    return parent
+  }
   const isSame =
     ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice|sort|toSorted)$/.test(parent.name.text)
   return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
@@ -2231,7 +2241,8 @@ function startsOf(expression: ts.Expression): ts.Expression[] {
   const callee = unwrap(node.expression)
   const isCopy = callee.getText() === 'Array.from'
   const list = isCopy ? node.arguments[0] : ts.isPropertyAccessExpression(callee) ? callee.expression : undefined
-  return list && listBehind(list) === node ? startsOf(list) : []
+  const joined = isConcat(node) ? node.arguments.flatMap((item) => startsOf(item)) : []
+  return [...(list && listBehind(list) === node ? startsOf(list) : []), ...joined]
 }
 
 /** What gives one entry of a list, as `jobs.find((job) => job.name === name)`, `jobs[0]` and `jobs.get(name)` of a map. */
@@ -2319,8 +2330,7 @@ function aroundList(list: ts.Node): { outer: ts.Node; names: readonly string[]; 
     } else if (ts.isPropertyAssignment(parent) || ts.isShorthandPropertyAssignment(parent)) {
       names.push(parent.name.getText())
       outer = passedOn(parent.parent)
-    } else if (ts.isArrayLiteralExpression(parent) || (ts.isCallExpression(parent) && parent.expression !== outer && isConcat(parent))) {
-      // `menu.concat(items)` has the entries too.
+    } else if (ts.isArrayLiteralExpression(parent)) {
       isInArray = true
       outer = passedOn(parent)
     } else {

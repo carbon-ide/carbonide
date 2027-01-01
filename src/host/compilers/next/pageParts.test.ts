@@ -1566,6 +1566,8 @@ describe('what a page does', () => {
     ['only the state gets from a function that gives it back', 'setMenu(visible(items))', ['shows Rides']],
     ['only the state gets with other entries', 'setMenu(menu.concat(items))', ['shows Rides']],
     ['only the state gets in another order', "setMenu(['Remove'].map((title) => items.find((item) => item.title === title)))", ['shows Rides']],
+    ['only the state gets after an assignment', 'let entries = []; entries = entries.concat(items); setMenu(entries)', ['shows Rides']],
+    ['a package gets after an assignment', 'let entries = []; entries = entries.concat(items); showContextMenu(entries)(event)', ['shows Rides', 'does removeRide']],
     ['only a reducer gets', "dispatch({ type: 'open', items })", ['shows Rides']],
     ['only the state gets in groups that code counts', "const groups = []; groups.push({ title: 'Rides', items }); if (groups.length > 0) setMenu(groups)", ['shows Rides']],
     ['a package gets from a function', 'openPackage({ items })', ['shows Rides', 'does removeRide']],
@@ -1916,6 +1918,7 @@ describe('what a page does', () => {
     ['slice', 'jobs.slice(0, 3)'],
     ['filter', 'jobs.filter((job) => job.order > 0)'],
     ['a copy', '[...jobs]'],
+    ['concat to another list', '[].concat(jobs)'],
     ['a sorted copy', '[...jobs].sort((left, right) => left.order - right.order)'],
     ['a sorted copy with a name', 'sorted', 'const sorted = [...jobs].sort((left, right) => left.order - right.order)'],
     ['find in another order', '[2, 1].map((order) => jobs.find((job) => job.order === order))']
@@ -1953,6 +1956,18 @@ describe('what a page does', () => {
     expect(partsWith('const job = jobOf(params.ids, 1)', 'return <button onClick={() => job.run()}>Go</button>')).toEqual([])
     expect(partsWith('const job = jobOf(params.ids, 1)', 'const run = () => job.run()', 'return <button onClick={run}>Go</button>')).toEqual([])
     expect(partsWith('return <button onClick={() => { console.log(jobOf(params.ids, 1).name) }}>Go</button>')).toEqual([])
+  })
+
+  it.each([
+    ['jobs in a loop', 'jobs.push({ run: async () => { await removeRide(id) } })', 'for (const job of others.concat(jobs)) await job.run()'],
+    ['functions in a loop', 'jobs.push(async () => { await removeRide(id) })', 'for (const task of others.concat(jobs)) await task()'],
+    ['jobs by another name', 'jobs.push({ run: async () => { await removeRide(id) } })', 'let all = others; all = all.concat(jobs); for (const job of all) await job.run()']
+  ])('has a part for a function that runs %s after concat joins them with others', (_, filling, code) => {
+    const files = {
+      'lib/joined.ts': ["import { removeRide } from './rides'", `export async function removeAll(ids, others) { const jobs = []; for (const id of ids) ${filling}; ${code} }`]
+    }
+    const body = ['return <button onClick={() => removeAll(params.ids, params.others)}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/joined'"]).parts).toEqual(['does removeAll'])
   })
 
   it.each([
