@@ -416,14 +416,8 @@ export function createOutside(
       const isHanded = isName
         ? isForEntries || !isMade(inner, env)
         : ts.isCallExpression(inner) && !isForEntries && holdsTasks(reader.evaluate(inner, env))
-      if (isHanded && !isName && isCollecting(callee)) {
-        // `columns.push(dateColumn(field))` only keeps the functions. What gets the list, or a loop over it, can run them.
-        const handed = waitFrom(waitOfTasks(call, inner, env), functionAround(call) === env.node ? 'returned' : outer)
-        if (handed !== 'no') {
-          functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
-        }
-      } else if (isHanded) {
-        const handed = ofCallback(call, env, outer, runs).outer
+      const handed = isHanded ? ofCallback(call, env, outer, runs).outer : 'no'
+      if (isHanded && (handed !== 'no' || !onlyKeeps(callee, env))) {
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
     }
@@ -432,6 +426,10 @@ export function createOutside(
   /** How code waits for what the functions give back that a call in a function gets, and why. */
   function ofCallback(call: ts.CallExpression, env: Env, outer: Wait, runs: Runs): { outer: Wait; runs: Runs } {
     const callee = unwrap(call.expression)
+    if (onlyKeeps(callee, env)) {
+      // `columns.push(dateColumn(field))` only keeps the functions. What gets the list, or a loop over it, can run them.
+      return { outer: waitFrom(waitOfTasks(call, env), functionAround(call) === env.node ? 'returned' : outer), runs: null }
+    }
     const handed = waitOfHanded(call, callee, env)
     const isOpen = !isWaiting(handed) && MAKES_LIST.test(namesOf(callee).at(-1) ?? '')
     const found = isOpen ? ofHandedOn(call, env, outer, runs) : null
@@ -521,25 +519,194 @@ export function createOutside(
     return found
   }
 
+  /** Whether a call only puts what it gets into a list, a set or a map. `add` of a queue that a package made runs it. */
+  function onlyKeeps(callee: ts.Expression, env: Env): boolean {
+    const from = isCollecting(callee) ? outsideOf(callee, env) : null
+    return isCollecting(callee) && (from === null || from === 'project#' || LOCAL.test(from))
+  }
+
+  /** `filledBy`, also for a list that the file keeps outside of its functions. */
+  function listFilledBy(push: ts.CallExpression, env: Env): ts.VariableDeclaration | null {
+    const callee = unwrap(push.expression)
+    const filled = filledBy(push) ?? (ts.isPropertyAccessExpression(callee) ? variableOf(unwrap(callee.expression), env) : null)
+    return filled?.getSourceFile() === push.getSourceFile() ? filled : null
+  }
+
   /**
    * How code waits for the functions that `push` and its like put into a list. They only run when a loop runs them, or a
    * package or a function of the project that gets the list, also when nobody waits for that.
    */
-  function waitOfTasks(push: ts.CallExpression, tasks: ts.Expression, env: Env): Wait {
-    const filled = filledBy(push)
-    if (filled && usesOf(filled).some(runsEntry)) {
+  function waitOfTasks(push: ts.CallExpression, env: Env): Wait {
+    const filled = listFilledBy(push, env)
+    const uses = filled ? usesWithCallbacks(filled) : []
+    if (uses.some((use) => runsEntry(use, env, new Set()))) {
       return 'waited'
     }
     let found: Wait = 'no'
-    for (const [taker, lists] of takersOf(tasks, (name) => variableOf(name, env))) {
-      const callee = taker ? unwrap(taker.expression) : null
-      const isTaken = taker && callee && !isCollecting(callee) && !isStateSetter(callee, env) && !WAITS_FOR_ALL.test(callee.getText())
-      if (isTaken && canWaitForList(taker, lists, env)) {
+    const take = (taker: ts.CallExpression | null, lists: ReadonlySet<ts.Node>, isInside: boolean): void => {
+      if (taker && canRunList(taker, lists, env)) {
         const outer = outermostCall(taker)
-        found = strongest(found, isResultUsed(outer) ? waitOf(outer) : 'waited')
+        // What a callback such as the one of `startTransition` gives back says nothing about the function around it.
+        found = strongest(found, isResultUsed(outer) && !isInside ? waitOf(outer) : 'waited')
       }
     }
+    const [first] = push.arguments
+    const inCallbacks = uses.filter((use) => filled && functionAround(use) !== functionAround(filled))
+    for (const list of first ? [first, ...inCallbacks] : []) {
+      takersOf(list, (name) => variableOf(name, env)).forEach((lists, taker) => take(taker, lists, list !== first))
+    }
+    for (const use of uses) {
+      inObjects(use).forEach(({ call, argument }) => take(call, new Set([argument]), inCallbacks.includes(use)))
+    }
     return found
+  }
+
+  /** Whether a call runs the functions in a list that it gets. */
+  function canRunList(taker: ts.CallExpression, lists: ReadonlySet<ts.Node>, env: Env): boolean {
+    const callee = unwrap(taker.expression)
+    if (WAITS_FOR_ALL.test(callee.getText()) || isCollecting(callee) || isStateSetter(callee, env)) {
+      return false
+    }
+    return (
+      runsGiven(taker, (argument) => lists.has(argument), false, env, new Set()) ||
+      (calledBy(callee, env, false).length > 0 && canWaitForList(taker, lists, env))
+    )
+  }
+
+  /**
+   * Whether code runs an entry of a list, or a method of it: `for (const task of tasks) await task()`, `tasks.shift()()`,
+   * `jobs.map((job) => job.run())` and `tasks.map((task) => limit(task))`. `seen` ends functions that call themselves.
+   */
+  function runsEntry(list: ts.Node, env: Env, seen: Set<string | ts.Node>): boolean {
+    let node = passedOn(list)
+    for (let same = listBehind(node); same; same = listBehind(node)) {
+      node = passedOn(same)
+    }
+    const { parent } = node
+    if (ts.isForOfStatement(parent) && parent.expression === node && ts.isVariableDeclarationList(parent.initializer)) {
+      const names = parent.initializer.declarations.flatMap(({ name }) => namesIn(name))
+      return runsNames(parent.statement, names, true, env, seen)
+    }
+    if (ts.isVariableDeclaration(parent) && parent.initializer === node && node !== list && !seen.has(parent)) {
+      // `const batch = tasks.slice(0, 5)`
+      seen.add(parent)
+      return runsNames(parent.parent.parent.parent, namesIn(parent.name), false, env, seen)
+    }
+    if (ts.isElementAccessExpression(parent) && parent.expression === node) {
+      return runsItem(parent, env, seen)
+    }
+    if (!ts.isPropertyAccessExpression(parent) || parent.expression !== node || !ts.isCallExpression(parent.parent)) {
+      return false
+    }
+    const call = parent.parent
+    if (call.expression === parent && /^(shift|pop|at|get)$/.test(parent.name.text)) {
+      return runsItem(call, env, seen)
+    }
+    const [first] = call.arguments
+    if (!first || (!isListCall(parent) && parent.name.text !== 'forEach')) {
+      return false
+    }
+    const callback = unwrap(first)
+    if (ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)) {
+      const names = callback.parameters.flatMap(({ name }) => namesIn(name))
+      return runsNames(callback.body, names, true, env, seen)
+    }
+    // `jobs.forEach(runJob)`
+    const given = calledBy(callback, env, false).map((fn) => {
+      const parameter = fn.node.parameters[fn.bound.length]
+      return { fn, names: new Set(parameter ? namesIn(parameter.name) : []) }
+    })
+    const canRun = !['global', null].includes(rootKind(callback, env)) && !isCallback(callback, env)
+    return given.length > 0 ? runsInside(given, true, seen) : canRun && /^(map|flatMap|forEach)$/.test(parent.name.text)
+  }
+
+  /** Whether code runs one function of a list, or a method of it, also by another name or in a function that gets it. */
+  function runsItem(item: ts.Node, env: Env, seen: Set<string | ts.Node>): boolean {
+    const entry = passedOn(item)
+    const { parent } = entry
+    const called = ts.isPropertyAccessExpression(parent) && parent.expression === entry ? parent : entry
+    if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
+      return true
+    }
+    if (ts.isVariableDeclaration(parent) && parent.initializer === entry && !seen.has(parent)) {
+      // `const task = tasks.shift()`
+      seen.add(parent)
+      return runsNames(parent.parent.parent.parent, namesIn(parent.name), true, env, seen)
+    }
+    return ts.isCallExpression(parent) && runsGiven(parent, (argument) => argument === entry, true, env, seen)
+  }
+
+  /** Whether code runs what some names stand for: one function or job with `isItem`, else a list of them. */
+  function runsNames(code: ts.Node, names: readonly string[], isItem: boolean, env: Env, seen: Set<string | ts.Node>): boolean {
+    return contains(
+      code,
+      (node) => {
+        if (!ts.isIdentifier(node) || !names.includes(node.text)) {
+          return false
+        }
+        if (isItem) {
+          return runsItem(node, env, seen)
+        }
+        // `options.tasks` of a function that gets its list in an object.
+        const lists = ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node ? [node, node.parent] : [node]
+        return lists.some((list) => {
+          const argument = ts.isSpreadElement(list.parent) ? list.parent : passedOn(list)
+          const taker = argument.parent
+          return (
+            runsEntry(list, env, seen) ||
+            (ts.isCallExpression(taker) && runsGiven(taker, (item) => item === argument, false, env, seen)) ||
+            inObjects(list).some(({ call, argument: object }) => runsGiven(call, (item) => item === object, false, env, seen))
+          )
+        })
+      },
+      true
+    )
+  }
+
+  /** Whether a call runs the function, or the functions in the list, that it gets. */
+  function runsGiven(
+    call: ts.CallExpression,
+    isMeant: (argument: ts.Expression) => boolean,
+    isItem: boolean,
+    env: Env,
+    seen: Set<string | ts.Node>
+  ): boolean {
+    const callee = unwrap(call.expression)
+    if (!call.arguments.some(isMeant) || onlyKeeps(callee, env) || isStateSetter(callee, env)) {
+      return false
+    }
+    const called = calledBy(callee, env, false)
+    if (called.length > 0) {
+      return runsInside(
+        called.map((fn) => ({ fn, names: namesGiven(fn, call, isMeant) })),
+        isItem,
+        seen
+      )
+    }
+    const name = namesOf(callee).at(-1) ?? ''
+    if (rootKind(callee, env) === 'global') {
+      // `setTimeout(task)` runs it, and `console.log(task)` does not.
+      return isItem && RUNS_FOR_EFFECT.test(name)
+    }
+    // `limit` in `limit(task)` can be a parameter, but `onSelect(item)` gets data.
+    return isItem ? !/^(on[A-Z]|mutate)/.test(name) : !isCallback(callee, env)
+  }
+
+  /** Whether one of the functions of the project runs what its parameters with the given names get. */
+  function runsInside(
+    fns: ReadonlyArray<{ fn: FunctionValue; names: ReadonlySet<string> }>,
+    isItem: boolean,
+    seen: Set<string | ts.Node>
+  ): boolean {
+    return fns.some(({ fn, names }) => {
+      const { body } = fn.node
+      const key = `${reader.idOf(fn.node)} ${[...names].join()} ${isItem}`
+      if (!body || names.size === 0 || seen.has(key) || seen.size > MAX_REACHED || isServerAction(fn)) {
+        return false
+      }
+      seen.add(key)
+      return runsNames(body, [...names], isItem, reader.callOf(fn, null), seen)
+    })
   }
 
   /** How code waits for the entries of a list through a call that gets it. `lists` are the arguments that are the list. */
@@ -757,6 +924,11 @@ export function createOutside(
     }
     if (isStateSetter(callee, env)) {
       return 'no'
+    }
+    const kept = onlyKeeps(callee, env) ? listFilledBy(call, env) : null
+    if (kept && !contains(functionAround(kept), (node) => ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node), true)) {
+      // An element that gets the list can run its functions too, and `waitOfTasks` does not look at elements.
+      return waitOfTasks(call, env)
     }
     return runsOf(call, callee, env) !== null ? 'waited' : waitOfResult(outermostCall(call), env)
   }
@@ -1217,47 +1389,31 @@ function filledBy(taker: ts.Node): ts.VariableDeclaration | null {
   )
 }
 
-/**
- * Whether code runs an entry of a list, or a method of it: `for (const task of tasks) await task()`, `tasks[0]()` and
- * `jobs.map((job) => job.run())`.
- */
-function runsEntry(list: ts.Node): boolean {
+/** The call that gives the same entries of a list, as `tasks.slice(0, 3)` and `jobs.values()`. */
+function listBehind(list: ts.Node): ts.CallExpression | null {
+  const { parent } = list
+  const isValues = ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries)$/.test(parent.name.text)
+  return isValues && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
+}
+
+/** The calls that get a list in an object, as in `run({ tasks })`, also by the name of the object. A hook only keeps it. */
+function inObjects(list: ts.Node): Array<{ call: ts.CallExpression; argument: ts.Node }> {
   let node = passedOn(list)
-  for (let same = sameEntriesOf(node); same; same = sameEntriesOf(node)) {
-    node = passedOn(same.call)
+  while (
+    (ts.isPropertyAssignment(node.parent) && node.parent.initializer === node) ||
+    (ts.isShorthandPropertyAssignment(node.parent) && node.parent.name === node)
+  ) {
+    node = passedOn(node.parent.parent)
   }
-  const { parent } = node
-  const runsName = (code: ts.Node, names: readonly string[]): boolean =>
-    contains(
-      code,
-      (inner) => {
-        const callee = ts.isCallExpression(inner) ? unwrap(inner.expression) : null
-        const entry = callee && ts.isPropertyAccessExpression(callee) ? unwrap(callee.expression) : callee
-        return entry !== null && ts.isIdentifier(entry) && names.includes(entry.text)
-      },
-      true
-    )
-  if (ts.isForOfStatement(parent) && parent.expression === node && ts.isVariableDeclarationList(parent.initializer)) {
-    return runsName(
-      parent.statement,
-      parent.initializer.declarations.flatMap(({ name }) => namesIn(name))
-    )
+  if (!ts.isObjectLiteralExpression(node)) {
+    return []
   }
-  if (ts.isElementAccessExpression(parent) && parent.expression === node) {
-    const entry = passedOn(parent)
-    const called = ts.isPropertyAccessExpression(entry.parent) ? entry.parent : entry
-    return ts.isCallExpression(called.parent) && called.parent.expression === called
-  }
-  if (!ts.isPropertyAccessExpression(parent) || !ts.isCallExpression(parent.parent)) {
-    return false
-  }
-  return (
-    (isListCall(parent) || parent.name.text === 'forEach') &&
-    parent.parent.arguments.map(unwrap).some((callback) => {
-      const isWritten = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback)
-      return isWritten && runsName(callback.body, callback.parameters.flatMap(({ name }) => namesIn(name)))
-    })
-  )
+  const objects = ts.isVariableDeclaration(node.parent) ? usesOf(node.parent).map(passedOn) : [node]
+  return objects.flatMap((argument) => {
+    const call = argument.parent
+    const isTaken = ts.isCallExpression(call) && call.expression !== argument && !/^use[A-Z]/.test(namesOf(call.expression).at(-1) ?? '')
+    return isTaken ? [{ call, argument }] : []
+  })
 }
 
 /** The function that some code stands in, or its file. */
@@ -1344,6 +1500,47 @@ function usesOf(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
     knownUses.set(declaration, uses)
   }
   return uses
+}
+
+const knownDeepUses = new WeakMap<ts.VariableDeclaration, readonly ts.Identifier[]>()
+
+/** Where code uses a variable, also in callbacks and named functions. A function that is only given back may never run. */
+function usesWithCallbacks(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
+  const { name, parent: list } = declaration
+  if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent)) {
+    return []
+  }
+  let uses = knownDeepUses.get(declaration)
+  if (!uses) {
+    const found: ts.Identifier[] = []
+    const scope = list.parent.parent
+    const open: ts.Node[] = [scope]
+    for (let node = open.pop(); node; node = open.pop()) {
+      if (ts.isIdentifier(node)) {
+        if (node.text === name.text && node !== name) {
+          found.push(node)
+        }
+        continue
+      }
+      const isHidden = ts.isFunctionLike(node)
+        ? !canRunHere(node) || node.parameters.some((parameter) => namesIn(parameter.name).includes(name.text))
+        : node !== scope && declaresName(node, name.text)
+      if (!isHidden) {
+        ts.forEachChild(node, (child) => {
+          open.push(child)
+        })
+      }
+    }
+    uses = found
+    knownDeepUses.set(declaration, uses)
+  }
+  return uses
+}
+
+/** Whether a function has a name or stands in a call, so the code around it can run it. */
+function canRunHere(fn: ts.Node): boolean {
+  const { parent } = passedOn(fn)
+  return ts.isFunctionDeclaration(fn) || ts.isCallExpression(parent) || ts.isVariableDeclaration(parent)
 }
 
 /** The outermost expression that has the same value, or can have it, as `(ride as Ride) ?? null` for `ride`. */
