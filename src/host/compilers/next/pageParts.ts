@@ -37,9 +37,12 @@ import {
   namesOf,
   reachesOut,
   rootOf,
+  waitFrom,
   waitOf,
+  waitOfHanded,
   type CallNode,
-  type Reach
+  type Reach,
+  type Waiting
 } from './outside'
 import { placeKey, type HeldLink } from './pageLinks'
 import { groupOf, isBuildingBlock, isListed, isShownInstead, type FunctionFacts, type RunTime } from './partRules'
@@ -66,8 +69,8 @@ type Run = {
   attribute: string
   /** Set when a component of the project got the function and never showed when it runs it. */
   isLost: boolean
-  /** Whether the result of the function counts, so a call that it only gives back counts as waited for. */
-  isWaited: boolean
+  /** How the result of the function is waited for. It counts for the calls that the function only gives back. */
+  wait: Waiting
 }
 
 type Shown = {
@@ -100,7 +103,7 @@ type Level = { shown: Shown; at: Place }
 /** What a page has before the other pages are known. */
 type ReadPage = Extract<PageParts, { isRead: true }>
 
-const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false, isWaited: false }
+const MADE: Run = { when: 'made', label: NO_LABEL, attribute: '', isLost: false, wait: 'no' }
 /** Hooks that run what they get at once. */
 const RUNS_NOW = new Set(['react#useMemo', 'react#useState', 'react#useReducer'])
 const RUNS_LATER = new Set(['react#useEffect', 'react#useLayoutEffect', 'react#useInsertionEffect', 'next/server#after'])
@@ -283,8 +286,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       (callee, env) => outside.calledBy(callee, env, false),
       (fn, call, env) => {
         const own = ownPartOf(fn)
-        const isPart =
-          own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), waitOf(call))))
+        const wait = waitFrom(waitOf(call), 'no')
+        const isPart = own && (isServerAction(fn) || reachesOut(outside.reachOf(fn, reader.argumentsOf(call, env), wait)))
         return isPart ? own.id : null
       }
     )
@@ -294,7 +297,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     for (const { fn, levels: around, attribute, at, isOption } of handed) {
       if (!ran.has(fn.node)) {
         levels = around
-        const how = { at, isUsed: true, isWaited: isWaitedProp(attribute), isOption }
+        const how = { at, isUsed: true, wait: waitOfProp(attribute), isOption }
         runFunction(fn, null, [], { ...MADE, when: 'unknown', attribute, isLost: true }, how)
       }
     }
@@ -330,7 +333,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const around = levels.map(({ shown: { id } }) => id).join(' ')
       const from = isLate ? '' : JSON.stringify(origins.map(describe))
       const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
-      const key = [id, run.when, run.label.text, run.isLost, run.isWaited, isLate ? owner : around, within?.id, from].join('\0')
+      const key = [id, run.when, run.label.text, run.isLost, run.wait, isLate ? owner : around, within?.id, from].join('\0')
       if (visited.has(key)) {
         return
       }
@@ -373,16 +376,16 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         node: atNode,
         isGiven = false,
         isUsed,
-        isWaited,
+        wait,
         isOption = false
-      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; isWaited: boolean; isOption?: boolean }
+      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; isOption?: boolean }
     ): void {
       // A function that is only an option for other code belongs to what is around it.
       const own = isOption && !nodeOf(fn) ? null : ownPartOf(fn)
       const isAction = isServerAction(fn)
       const before = within
       if (own) {
-        const reach = isAction ? null : outside.reachOf(fn, values && [...values], isWaited ? 'waited' : 'no')
+        const reach = isAction ? null : outside.reachOf(fn, values && [...values], wait)
         // What a part calls is not listed again, but a server action always is a part of its own.
         const isPart = isAction ? !before?.isServerAction : !before && reach !== null && reachesOut(reach)
         if (isPart) {
@@ -393,7 +396,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           helpers.add(own.id)
         }
       }
-      enter(fn, values, origins, { ...run, isWaited })
+      enter(fn, values, origins, { ...run, wait })
       within = before
     }
 
@@ -557,7 +560,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: call,
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
-            isWaited: isWaitedIn(call, run)
+            wait: waitFrom(waitOf(call), run.wait)
           })
         }
         return
@@ -578,6 +581,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
       const isOfCall = isNow || LIST_METHODS.test(last)
+      const ofCall = waitFrom(isNow ? waitOf(call) : waitOfHanded(call, callee), run.wait)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
         const value = reader.evaluate(inner, env)
@@ -590,7 +594,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: inner,
             isGiven: isGiven(inner, env),
             isUsed: true,
-            isWaited: isOfCall ? isWaitedIn(call, run) : waited.has(fn.node),
+            wait: isOfCall || waited.has(fn.node) ? ofCall : 'no',
             isOption: options.has(fn)
           })
         }
@@ -615,14 +619,14 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const from = name === 'catch' || name === 'finally' ? NOWHERE : originOf(callee.expression, env)
       const entry: Origin = isList ? { from: allFrom(from), props: null } : from
       const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
+      const wait = waitFrom(waitOfHanded(call, callee), run.wait)
       for (const fn of callbacks) {
-        const isWaited = !isList || isWaitedIn(call, run)
-        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, isWaited }
+        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait }
         if (ownPartOf(fn)) {
           runFunction(fn, null, [entry], run, how)
         } else {
           for (const args of known ?? [null]) {
-            enter(fn, args, [entry], { ...run, isWaited }, isList)
+            enter(fn, args, [entry], { ...run, wait }, isList)
           }
         }
       }
@@ -737,7 +741,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: attribute ?? tag,
             isGiven: isGivenHere,
             isUsed: true,
-            isWaited: isWaitedProp(name),
+            wait: waitOfProp(name),
             isOption
           })
         }
@@ -761,7 +765,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           if (isOfProject) {
             handed.push({ fn, levels, attribute: 'children', at: placeOf(child), isOption: false })
           } else {
-            enter(fn, null, [], { ...run, isWaited: false })
+            enter(fn, null, [], { ...run, wait: 'no' })
           }
         }
       }
@@ -903,12 +907,6 @@ function idWithoutNode(fn: ts.Node): string {
   return `event:${placeKey(fn)}`
 }
 
-/** Whether code waits for the result of a call, also when a function gives it back to code that waits for the function. */
-function isWaitedIn(call: ts.CallExpression, { isWaited }: Run): boolean {
-  const wait = waitOf(call)
-  return wait === 'waited' || (wait === 'returned' && isWaited)
-}
-
 /** Whether the result of a function with this name counts: an event, or one that loads or sends for a package. */
 function isWaitedName(name: string): boolean {
   return isHandler(name) || /^(queryFn|mutationFn|fetcher)$/.test(name)
@@ -921,6 +919,10 @@ function isWaitedName(name: string): boolean {
  */
 function isWaitedProp(name: string): boolean {
   return isWaitedName(name) || /^(load|fetch|search)(?![a-z])/.test(name)
+}
+
+function waitOfProp(name: string): Waiting {
+  return isWaitedProp(name) ? 'waited' : 'no'
 }
 
 /** The functions in an argument whose result counts. `cell` in the options of a table only shows something. */

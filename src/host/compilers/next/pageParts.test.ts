@@ -112,7 +112,8 @@ describe('what a page reads', () => {
     ['map', ['return <p>{params.dates.map(formatDate)}</p>'], []],
     ['sort', ['return <p>{params.dates.sort(byDate).length}</p>'], []],
     ['a function with map', ['return <p>{labels(params.dates)}</p>'], []],
-    ['map that the page waits for', ['const rides = await Promise.all(params.ids.map(getRide))', 'return <p>{rides.length}</p>'], ['reads getRide']]
+    ['map that the page waits for', ['const rides = await Promise.all(params.ids.map(getRide))', 'return <p>{rides.length}</p>'], ['reads getRide']],
+    ['a function with map that the page waits for', ['const all = await labels(params.dates)', 'return <p>{all}</p>'], []]
   ])('are functions that a list runs only when the page waits for the list: %s', (_, body, parts) => {
     const files = { 'lib/labels.ts': ["import { formatDate } from './rides'", 'export const labels = (dates) => dates.map(formatDate)'] }
     expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { labels } from '@/lib/labels'"]).parts).toEqual(parts)
@@ -123,11 +124,19 @@ describe('what a page reads', () => {
     ['then', ['const ride = await getBike(1).then((bike) => getRide(bike.ride))'], ['reads getBike', 'reads getRide']],
     ['queryFn', ["const { data } = useQuery({ queryKey: ['rides'], queryFn: () => getRides() })"], ['unclear getRides: handed over']],
     ['mutationFn', ['const { data } = useMutation({ mutationFn: (id) => removeRide(id) })'], ['unclear removeRide: handed over']],
+    [
+      'a list in a list that the page waits for',
+      ['const rides = await Promise.all(params.groups.flatMap((group) => group.ids.map(getRide)))'],
+      ['reads getRide']
+    ],
+    ['a list that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map((ride) => formatDate(ride)) } })"], []],
+    ['a list by name that queryFn gives back', ["const { data } = useQuery({ queryFn: async () => { const { data } = await axios.get('/rides'); return data.map(formatDate) } })"], []],
+    ['a list that then gives back', ['const dates = await getRides().then((rides) => rides.map(formatDate))'], ['reads getRides']],
     ['another list', ['const dates = params.dates.map((date) => formatDate(date))'], []],
     ['useMemo', ['const date = useMemo(() => formatDate(params.date), [])'], []],
     ['a table', ["const table = useReactTable({ columns: [{ cell: ({ date }) => formatDate(date) }, { cell: formatDate }] })"], []]
   ])('depend on who gets what an arrow function gives back: %s', (_, body, parts) => {
-    const top = [...RIDES_TOP, "import { useMutation, useQuery } from '@tanstack/react-query'", "import { useReactTable } from '@tanstack/react-table'"]
+    const top = [...RIDES_TOP, "import axios from 'axios'", "import { useMutation, useQuery } from '@tanstack/react-query'","import { useReactTable } from '@tanstack/react-table'"]
     expect(read([...body, 'return <p />'], RIDES, top).parts).toEqual(parts)
   })
 

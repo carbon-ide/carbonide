@@ -31,9 +31,17 @@ type Direct = {
 }
 
 /** What one function does itself, and which functions of the project it calls. */
-type Own = { reach: Reach; returned: Reach; calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait }> }
+type Own = {
+  reach: Reach
+  returned: Array<{ reach: Reach; wait: Wait }>
+  calls: Array<{ fn: FunctionValue; args: Value[] | null; wait: Wait }>
+}
 
-type Wait = 'waited' | 'returned' | 'no'
+/** How code waits for the result of a function. With `all`, it also waits for each entry of a list, as `Promise.all` does. */
+export type Waiting = 'all' | 'waited' | 'no'
+
+/** What code does with a result. `returned entry` is one in a list that is given back, as in `return ids.map(getBike)`. */
+type Wait = Waiting | 'returned' | 'returned entry'
 
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
@@ -116,7 +124,7 @@ export function createOutside(
         : names.some((name) => !name.startsWith('create') && CHANGES.test(name))
     if (from === null) {
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee)
-      return isMethod && isChange && wait === 'waited' ? { reach: SENDS, route: null, isReturned: false } : null
+      return isMethod && isChange && isWaiting(wait) ? { reach: SENDS, route: null, isReturned: false } : null
     }
     if (LOCAL.test(from)) {
       return null
@@ -126,10 +134,10 @@ export function createOutside(
     }
     const isFile = /^(node:)?fs(\/promises)?#/.test(from)
     const reach = isChange ? SENDS : LOADS
-    if (wait === 'waited' || SENDS_AT_ONCE.test(last) || (isFile && !isChange)) {
+    if (isWaiting(wait) || SENDS_AT_ONCE.test(last) || (isFile && !isChange)) {
       return { reach, route: null, isReturned: false }
     }
-    return wait === 'returned' ? { reach, route: null, isReturned: true } : null
+    return wait === 'no' ? null : { reach, route: null, isReturned: true }
   }
 
   function requestOf(call: ts.CallExpression, env: Env): Direct {
@@ -235,7 +243,7 @@ export function createOutside(
     const env = reader.callOf(fn, args)
     let own = known.get(env)
     if (!own) {
-      own = { reach: NOTHING, returned: NOTHING, calls: [] }
+      own = { reach: NOTHING, returned: [], calls: [] }
       known.set(env, own)
       readOwn(fn, env, own)
     }
@@ -278,7 +286,7 @@ export function createOutside(
     }
     const direct = directOf(call, env)
     if (direct?.isReturned) {
-      own.returned = joinReach(own.returned, direct.reach)
+      own.returned.push({ reach: direct.reach, wait })
     } else if (direct) {
       own.reach = joinReach(own.reach, direct.reach)
     }
@@ -292,8 +300,8 @@ export function createOutside(
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
       if (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) {
-        const isList = LIST_METHODS.test(namesOf(callee).at(-1) ?? '')
-        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: isList ? wait : 'waited' }))
+        const handed = waitOfHanded(call, callee)
+        functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
     }
   }
@@ -325,9 +333,10 @@ export function createOutside(
    * What a function does itself and through all that it calls. When code waits for the result, as for
    * `const getBikes = () => prisma.bike.findMany()`, what it gives back counts too. Each call is read once for both.
    */
-  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Wait): Reach {
+  function reachOf(fn: FunctionValue, args: Value[] | null, wait: Waiting): Reach {
     const seen = new Set<Env>()
-    const waited = new Set<Env>()
+    /** How the results were waited for so far. `all` finds everything that `waited` does. */
+    const waited = new Map<Env, Waiting>()
     const depths = new Map<ts.Node, number>()
     const open: Own['calls'] = [{ fn, args, wait }]
     let reach = NOTHING
@@ -344,11 +353,15 @@ export function createOutside(
         reach = joinReach(reach, own.reach)
         open.push(...own.calls)
       }
-      if (next.wait === 'waited' && !waited.has(env)) {
-        waited.add(env)
-        reach = joinReach(reach, own.returned)
+      const before = waited.get(env)
+      if (isWaiting(next.wait) && before !== 'all' && before !== next.wait) {
+        const { wait: outer } = next
+        waited.set(env, outer)
+        own.returned.filter((item) => waitFrom(item.wait, outer) !== 'no').forEach((item) => (reach = joinReach(reach, item.reach)))
         // Whoever waits for a function also waits for the calls that it gives back.
-        own.calls.filter((call) => call.wait === 'returned').forEach((call) => open.push({ ...call, wait: 'waited' }))
+        own.calls
+          .filter((call) => !isWaiting(call.wait) && waitFrom(call.wait, outer) !== 'no')
+          .forEach((call) => open.push({ ...call, wait: waitFrom(call.wait, outer) }))
       }
     }
     return reach
@@ -357,26 +370,67 @@ export function createOutside(
   return { directOf, calledBy, reachOf }
 }
 
-/** Whether the code waits for the value of a constant later on. */
-const waitedLater = new WeakMap<ts.VariableDeclaration, boolean>()
+function isWaiting(wait: Wait): wait is 'all' | 'waited' {
+  return wait === 'all' || wait === 'waited'
+}
 
-/** Whether a function waits for a constant that it made before, as in `const bikes = getBikes()` and then `await bikes`. */
-function isWaitedLater(declaration: ts.VariableDeclaration): boolean {
+/** How code waits for a result in a function, when `outer` tells how the result of that function is waited for. */
+export function waitFrom(wait: Wait, outer: Waiting): Waiting {
+  if (wait === 'returned') {
+    return outer
+  }
+  return wait === 'returned entry' ? entryWait(outer) : wait
+}
+
+/** How code waits for the entries of a list. Only `Promise.all` and its like do that, an `await` of the list does not. */
+function entryWait(list: Waiting): Waiting
+function entryWait(list: Wait): Wait
+function entryWait(list: Wait): Wait {
+  return list === 'all' ? 'waited' : list === 'returned' ? 'returned entry' : 'no'
+}
+
+/** How code waits for what the functions give back that a call gets. */
+export function waitOfHanded(call: ts.CallExpression, callee: ts.Expression): Wait {
+  const name = namesOf(callee).at(-1) ?? ''
+  const wait = waitOf(call)
+  if (!LIST_METHODS.test(name)) {
+    return 'waited'
+  }
+  switch (name) {
+    case 'map':
+      return entryWait(wait)
+    case 'flatMap':
+      // Its callback can give back a promise or a list of them.
+      return wait === 'all' ? 'all' : entryWait(wait)
+    case 'reduce':
+    case 'reduceRight':
+      return wait
+    default:
+      return 'no'
+  }
+}
+
+/** Whether the code waits for the value of a constant later on. */
+const waitedLater = new WeakMap<ts.VariableDeclaration, Waiting>()
+
+/** How a function waits for a constant that it made before, as in `const bikes = getBikes()` and then `await bikes`. */
+function laterWait(declaration: ts.VariableDeclaration): Waiting {
   const { name, parent: list } = declaration
   if (!ts.isIdentifier(name) || !(list.flags & ts.NodeFlags.Const) || !ts.isVariableStatement(list.parent)) {
-    return false
+    return 'no'
   }
   const scope = list.parent.parent
   if (ts.isSourceFile(scope)) {
-    return false
+    return 'no'
   }
   let found = waitedLater.get(declaration)
   if (found === undefined) {
-    found = false
+    found = 'no'
     const open: ts.Node[] = [scope]
-    for (let node = open.pop(); node && !found; node = open.pop()) {
+    for (let node = open.pop(); node && found !== 'all'; node = open.pop()) {
       if (ts.isIdentifier(node)) {
-        found = node.text === name.text && node !== name && waitOf(node, true) === 'waited'
+        const wait = node.text === name.text && node !== name ? waitOf(node, true) : 'no'
+        found = isWaiting(wait) ? wait : found
       } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
         ts.forEachChild(node, (child) => {
           open.push(child)
@@ -389,8 +443,8 @@ function isWaitedLater(declaration: ts.VariableDeclaration): boolean {
 }
 
 /**
- * What code does with the result of a call: it waits for it, it gives it back, or neither. With `isName`, it is the name of
- * a constant, and only an `await` or a call that waits for it counts.
+ * What code does with the result of a call: it waits for it, also for its entries, it gives it back, or nothing of these.
+ * With `isName`, it is the name of a constant, and only an `await` or a call that waits for it counts.
  */
 export function waitOf(call: ts.Node, isName = false): Wait {
   let node = call
@@ -400,7 +454,7 @@ export function waitOf(call: ts.Node, isName = false): Wait {
       return 'waited'
     }
     if (ts.isVariableDeclaration(parent)) {
-      return !isName && isWaitedLater(parent) ? 'waited' : 'no'
+      return isName ? 'no' : laterWait(parent)
     }
     const isBranch =
       (ts.isConditionalExpression(parent) && parent.condition !== node) || (ts.isBinaryExpression(parent) && isChoice(parent))
@@ -413,11 +467,11 @@ export function waitOf(call: ts.Node, isName = false): Wait {
       return isThen && ts.isCallExpression(parent.parent) ? 'waited' : 'no'
     }
     if (ts.isArrayLiteralExpression(parent)) {
-      node = parent
-      continue
+      return entryWait(waitOf(parent, isName))
     }
     if (ts.isCallExpression(parent) && parent.expression !== node) {
-      return /^(Promise\.(all|allSettled|race|any|resolve)|use|React\.use)$/.test(parent.expression.getText()) ? 'waited' : 'no'
+      const callee = parent.expression.getText()
+      return /^Promise\.(all|allSettled|race|any)$/.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
     }
     const isBody = ts.isArrowFunction(parent) && parent.body === node
     if (isName || (!isBody && !ts.isReturnStatement(parent))) {
