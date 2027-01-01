@@ -286,7 +286,12 @@ export function useTerminals(
           return
         }
         if (!started.ok) {
-          setProblem(started.error)
+          // The message takes the place of the terminal on screen, so it must not hide one that the person uses.
+          if (usesOther()) {
+            notice(`The new terminal did not start. ${started.error}`)
+          } else {
+            setProblem(started.error)
+          }
           return
         }
         const { id } = started
@@ -346,7 +351,7 @@ export function useTerminals(
           setStarting(false)
         })
     },
-    [api, askFocus, change, root, take, update]
+    [api, askFocus, change, notice, root, take, update]
   )
 
   const end = useCallback(

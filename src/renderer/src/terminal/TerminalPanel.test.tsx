@@ -534,6 +534,22 @@ describe('terminal panel', () => {
     expect(names()).toEqual(['shell'])
   })
 
+  it('keeps the terminal that the person types in on screen when another one fails to start late', async () => {
+    render(<Panel />)
+    await add()
+    let answer: (start: { ok: false; error: string }) => void = () => undefined
+    stub.api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+    await add()
+    await user.click(field('shell'))
+    await user.keyboard('ls')
+    answer({ ok: false, error: 'Too many terminals are open.' })
+    await waitFor(() =>
+      expect(notice).toHaveBeenCalledExactlyOnceWith('The new terminal did not start. Too many terminals are open.')
+    )
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('pastes several lines only after a yes', async () => {
     render(<Panel />)
     await add()
