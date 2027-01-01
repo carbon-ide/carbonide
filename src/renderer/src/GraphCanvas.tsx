@@ -49,6 +49,7 @@ import { fitPadding, MAX_ZOOM, MIN_ZOOM, OVERVIEW, useKeepView } from './mapView
 import type { RunControls } from './runRules'
 import { folderName, type ChangedFile, type FileChanges } from './shell/fileTree'
 import { Breadcrumbs, Button, EmptyState } from './ui'
+import { OWN_ESCAPE } from './ui/overlay'
 import '@xyflow/react/dist/style.css'
 
 /** Changed files past this number start closed, so a large change does not fill the map. */
@@ -722,7 +723,8 @@ function GraphCanvasInner({
   }, [isGone, openScope, project, scope])
 
   return (
-    <div className="graph-canvas">
+    // A click anywhere on the map gives it the keyboard, and Escape then stops no agent.
+    <div className="graph-canvas" tabIndex={-1} {...OWN_ESCAPE}>
       <div className="graph-canvas__crumbs">
         <Breadcrumbs items={crumbs} />
         {canReset ? (
