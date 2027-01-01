@@ -594,10 +594,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     const seq = ++loadSeq
     const owner = watchSeq
     briefIndex?.graphLoading()
-    const log = createLoadLog(options.log ?? (() => undefined), {
-      name: basename(root),
-      isReload: graphSnapshot?.root === root
-    })
+    const isReload = graphSnapshot?.root === root
+    if (!isReload) {
+      send({ type: HOST_MESSAGE.event, event: { type: 'graph.opening' } })
+    }
+    const log = createLoadLog(options.log ?? (() => undefined), { name: basename(root), isReload })
     let loaded: LoadResult
     let timer: ReturnType<typeof setTimeout> | undefined
     let timedOut = false

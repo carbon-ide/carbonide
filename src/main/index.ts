@@ -144,7 +144,7 @@ const memoryLog = createMemoryLog(
   (line) => console.log(line),
   () => carbonideMemory(app.getAppMetrics(), hostProcess?.pid)
 )
-const mapLog = createMapLog((line) => console.log(line), undefined, memoryLog.mapOpening)
+const mapLog = createMapLog((line) => console.log(line))
 
 const host = createHostRuntime({
   processTree,
@@ -351,6 +351,8 @@ void ready.then(() => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)
     tests.filesChanged(event.root, event.paths)
   })
+  // The opening line in the output of the host can arrive after the map, but this event cannot.
+  host.onGraphOpening(memoryLog.mapOpening)
   host.onGraphUpdated((snapshot) => {
     mapLog.sent(snapshot.root)
     // The full read that replaces an outdated map is still to come.
