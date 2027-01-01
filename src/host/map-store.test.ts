@@ -1,9 +1,10 @@
-import { mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, mkdtempSync, readdirSync, readFileSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it, vi } from 'vitest'
 import type { Graph } from '../shared/graph'
+import { createLoadMemory } from './compilers/memory'
 import { assemble } from './compilers/next/assemble'
 import { largeProject } from './compilers/next/large.fixtures'
 import { loadProject } from './compilers/next/load'
@@ -161,6 +162,79 @@ describe('a saved map', () => {
 
     store.save(ROOT, map)
     await vi.waitFor(() => expect(store.read(ROOT)).toStrictEqual(map), 15_000)
+  })
+})
+
+describe('a save after a change', () => {
+  const TABLES = ['facts', 'files', 'groups', 'nodes', 'edges', 'parsed', 'texts', 'origins']
+  const rowsIn = (folder: string): Map<string, string> => {
+    const db = new DatabaseSync(join(folder, mapsIn(folder)[0]!), { readOnly: true })
+    const rows = TABLES.flatMap((table) =>
+      db.prepare(`SELECT * FROM ${table}`).all().map((row) => [`${table} ${Object.values(row)[0]}`, JSON.stringify(row)] as const)
+    )
+    db.close()
+    return new Map(rows)
+  }
+
+  it('replaces only the rows of what changed', async () => {
+    const root = join(mkdtempSync(join(tmpdir(), 'carbonide-maps-')), 'shop')
+    cpSync('fixtures/bike-depot', root, { recursive: true })
+    const memory = createLoadMemory()
+    const load = async (): Promise<SavedMap> => {
+      const loaded = await loadProject(root, undefined, undefined, { memory })
+      if (!loaded.ok || !loaded.files) {
+        throw new Error('The project could not be read.')
+      }
+      const { graph, unreadable, files, remembered } = loaded
+      return { graph, unreadable, files, remembered }
+    }
+    const folder = newFolder()
+    await saved(folder, await load())
+    const before = rowsIn(folder)
+
+    // A new function in the middle of the map, and no new line for what is around it.
+    appendFileSync(join(root, 'lib/db.ts'), '\nexport function added() { return 1 }\n')
+    const map = await load()
+    const store = await saved(folder, map)
+    const { remembered, ...rest } = map
+    expect(store.read(ROOT)).toStrictEqual(rest)
+    expect(store.readRemembered(ROOT)).toStrictEqual(remembered)
+    const after = rowsIn(folder)
+    const different = [...after].filter(([key, row]) => before.get(key) !== row).map(([key]) => key.split(' ')[0])
+    const count = (table: string): number => different.filter((name) => name === table).length
+    expect([count('files'), count('nodes'), count('parsed')]).toEqual([1, 1, 1])
+    expect(count('edges')).toBe(1)
+    expect([...before.keys()].filter((key) => !after.has(key) && !/^(texts|origins)/.test(key))).toEqual([])
+  })
+
+  it('keeps the order, also when rows move and when many are added at one place', async () => {
+    const folder = newFolder()
+    const store = storeIn(folder)
+    const mapOf = (names: readonly string[], print: string): SavedMap => {
+      const [node] = smallMap('x').graph.nodes as [Graph['nodes'][number]]
+      const nodes = names.map((name) => ({ ...node, id: `file:${name}`, file: name, label: name }))
+      const edges = names.map((name) => ({ kind: 'imports' as const, from: `file:${name}`, to: `file:${names[0]}`, label: '' }))
+      return { graph: { nodes, edges, groups: [] }, unreadable: [], files: new Map(names.map((name) => [name, print])) }
+    }
+    const names = ['a', 'b', 'c', 'd', 'e']
+    const orders = [names, ['e', 'a', 'd', 'b', 'c'], ['c', 'x', 'd'], []]
+    // Each one goes between the same two rows, until there is no room left.
+    for (let index = 0; index < 12; index += 1) {
+      orders.push(['first', ...Array.from({ length: index }, (_, at) => `n${index - at}`), 'last'])
+    }
+    for (const [index, order] of orders.entries()) {
+      const map = mapOf(order, String(index))
+      store.save(ROOT, map)
+      await vi.waitFor(() => expect(store.read(ROOT)).toStrictEqual(map), { timeout: 15_000, interval: 5 })
+      expect([...store.read(ROOT)!.files.keys()]).toEqual(order)
+    }
+  })
+
+  it('has nothing to use again for another version', async () => {
+    const folder = newFolder()
+    await saved(folder, { ...smallMap('one'), remembered: { files: new Map(), origins: new Map() } })
+    expect(storeIn(folder).readRemembered(ROOT)).toEqual({ files: new Map(), origins: new Map() })
+    expect(storeIn(folder, { version: '1.0.1' }).readRemembered(ROOT)).toBeNull()
   })
 })
 
