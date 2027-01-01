@@ -752,6 +752,186 @@ describe('what a page does', () => {
     expect(read(body, files, ["import { copyAndReturn, copyEach, copyLink, copySafely, loadEach, loadKey, removeEach, removeLater, removeWithClient } from '@/lib/copy'"]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['for of with await', 'removeInOrder', ['does removeInOrder']],
+    ['catch on each request', 'removeSafely', ['does removeSafely']],
+    ['a part of the list', 'removeFirst', ['does removeFirst']],
+    ['a wait in a function that it calls', 'removeNested', ['does removeNested']],
+    ['a list whose entries are known', 'loadCities', ['unclear loadCities: only reads after an event']],
+    ['no wait', 'sortedDays', []],
+    ['no wait, with a list whose entries are known', 'sortedCities', []]
+  ])('depends on whether a function of the project waits for the list that it gets: %s', (_, name, parts) => {
+    const files = {
+      'lib/helpers.ts': [
+        'export async function inOrder(requests) { for (const request of requests) await request }',
+        'export const safely = (requests) => Promise.all(requests.map((request) => request.catch(report)))',
+        'export const first = (requests) => Promise.all(requests.slice(0, 5))',
+        'export const all = (requests) => Promise.all(requests)',
+        'export const nested = (requests) => inOrder(requests)',
+        'export const sortDays = (days) => days.toSorted()'
+      ],
+      'lib/wait.ts': [
+        "import { all, first, inOrder, nested, safely, sortDays } from './helpers'",
+        "import { formatDate, getRide, removeRide } from './rides'",
+        "const CITIES = ['Bern', 'Basel']",
+        'export async function removeInOrder(ids) { await inOrder(ids.map((id) => removeRide(id))) }',
+        'export async function removeSafely(ids) { await safely(ids.map((id) => removeRide(id))) }',
+        'export async function removeFirst(ids) { await first(ids.map((id) => removeRide(id))) }',
+        'export async function removeNested(ids) { await nested(ids.map((id) => removeRide(id))) }',
+        'export async function loadCities() { return await all(CITIES.map((city) => getRide(city))) }',
+        'export async function sortedDays(dates) { return sortDays(dates.map((date) => formatDate(date))) }',
+        'export async function sortedCities() { return sortDays(CITIES.map((city) => formatDate(city))) }'
+      ]
+    }
+    const body = [`return <button onClick={() => ${name}(params.all)}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/wait'`]).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['selectAll', []],
+    ['clearMap', []],
+    ['clearGroups', []],
+    ['addBike', ['does addBike']]
+  ])('has a change in a callback that is given back only when no parameter hands out what changes: %s', (name, parts) => {
+    const files = {
+      'lib/grid.ts': [
+        "import { drizzle } from 'drizzle-orm/postgres-js'",
+        "const db = drizzle('')",
+        'export const selectAll = (api) => api.forEachNode((node) => node.setSelected(true))',
+        'export const clearMap = (map) => map.eachLayer((layer) => layer.remove())',
+        'export const clearGroups = (map) => map.eachGroup((group) => group.eachLayer((layer) => layer.remove()))',
+        'export const addBike = (bike) => db.transaction((tx) => tx.transaction((inner) => inner.insert(bikes).values(bike)))'
+      ]
+    }
+    const body = [`return <button onClick={() => ${name}(params.target)}>Go</button>`]
+    expect(read(body, files, [`import { ${name} } from '@/lib/grid'`]).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['forEach', 'removeAll(params.ids)', ['does removeAll']],
+    ['a short forEach', 'removeShort(params.ids)', ['does removeShort']],
+    ['a for loop', 'removeLooped(params.ids)', ['does removeLooped']],
+    ['a promise that another call gets', 'removeTold(params.ids); close()', ['does removeTold']],
+    ['formatted texts', 'keepDays(params.dates)', []]
+  ])('has a change whose requests a function collects one by one: %s', (_, code, parts) => {
+    const files = {
+      'lib/single.ts': [
+        "import toast from 'react-hot-toast'",
+        "import { formatDate, removeRide } from './rides'",
+        'export async function removeAll(ids) { const requests = []; ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests) }',
+        'export async function removeShort(ids) { const requests = []; ids.forEach((id) => requests.push(removeRide(id))); await Promise.all(requests) }',
+        'export async function removeLooped(ids) { const requests = []; for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests) }',
+        "export function removeTold(ids) { const requests = []; requests.push(...ids.map((id) => removeRide(id))); toast.promise(Promise.all(requests), { loading: 'Removing' }) }",
+        'export async function keepDays(dates) { const days = []; dates.forEach((date) => { days.push(formatDate(date)) }); await save(days.length) }'
+      ]
+    }
+    const names = 'keepDays, removeAll, removeLooped, removeShort, removeTold'
+    const body = [`return <button onClick={() => { ${code} }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, [`import { ${names} } from '@/lib/single'`]).parts).toEqual(parts)
+  })
+
+  it('reads with a function that collects its requests one by one', () => {
+    const files = {
+      'lib/single.ts': [
+        "import { getRide } from './rides'",
+        'export function loadAll(ids) { const requests = []; ids.forEach((id) => { requests.push(getRide(id)) }); return Promise.all(requests) }'
+      ]
+    }
+    const body = ['const rides = await loadAll(params.ids)', 'return <p>{rides.length}</p>']
+    expect(read(body, { ...RIDES, ...files }, ["import { loadAll } from '@/lib/single'"]).parts).toEqual(['reads loadAll'])
+  })
+
+  it.each([
+    ['in a for loop', 'for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests)', ['shows Rides', 'does removeRide']],
+    ['in forEach', 'ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
+    ['as a list', 'requests.push(...ids.map((id) => removeRide(id))); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
+    ['as texts', "requests.push(...ids.map((id) => formatDate(id))); await navigator.clipboard.writeText(requests.join(', '))", ['shows Rides']]
+  ])('has a change whose requests a handler in a component collects %s', (_, code, parts) => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      'export function Rides({ ids }) {',
+      `  async function removeAll() { const requests = []; ${code} }`,
+      '  return <button onClick={removeAll}>Remove</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
+  it.each(['copyDays', 'copyArrowDays', 'keepDays', 'keepArrowDays', 'keepShort'])(
+    'has no formatter of a list that goes through a package or stands in an object: %s',
+    (name) => {
+      const files = {
+        'lib/days.ts': [
+          "import { uniq } from 'lodash'",
+          "import { formatDate } from './rides'",
+          "export function copyDays(dates) { navigator.clipboard.writeText(uniq(dates.map(formatDate)).join(', ')) }",
+          "export function copyArrowDays(dates) { navigator.clipboard.writeText(uniq(dates.map((date) => formatDate(date))).join(', ')) }",
+          "export function keepDays(dates, city) { localStorage.setItem('days', JSON.stringify({ city, days: dates.map(formatDate) })) }",
+          "export function keepArrowDays(dates, city) { localStorage.setItem('days', JSON.stringify({ city, days: dates.map((date) => formatDate(date)) })) }",
+          "export function keepShort(dates) { const days = dates.map(formatDate); localStorage.setItem('days', JSON.stringify({ days })) }"
+        ]
+      }
+      const body = [`return <button onClick={() => ${name}(params.dates)}>Go</button>`]
+      expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/days'`]).parts).toEqual([])
+    }
+  )
+
+  it.each(['formatDate', '(date) => formatDate(date)'])('has no formatter of a list that a package changes for a query: %s', (format) => {
+    const top = [...RIDES_TOP, "import { uniq } from 'lodash'", "import { createClient } from '@supabase/supabase-js'", "const supabase = createClient('', '')"]
+    const body = [`const { data } = await supabase.from('rides').select().in('day', uniq(params.dates.map(${format})))`, 'return <p>{data.length}</p>']
+    expect(read(body, RIDES, top).parts).toEqual([])
+  })
+
+  it.each(['removeTasks', 'removeShort', 'removeJobs', 'removeUnique'])(
+    'has a change whose functions a package gets in an object or through another package: %s',
+    (name) => {
+      const files = {
+        'lib/run.ts': [
+          "import { run } from 'run-all'",
+          "import { uniq } from 'lodash'",
+          "import { removeRide } from './rides'",
+          'export async function removeTasks(ids) { const options = { tasks: ids.map((id) => () => removeRide(id)) }; await run(options) }',
+          'export async function removeShort(ids) { const tasks = ids.map((id) => () => removeRide(id)); const options = { tasks }; await run(options) }',
+          'export async function removeJobs(ids) { const options = { jobs: ids.map((id) => ({ start: () => removeRide(id) })) }; await run(options) }',
+          'export async function removeUnique(ids) { await run(uniq(ids.map((id) => () => removeRide(id)))) }'
+        ]
+      }
+      const body = [`return <button onClick={() => ${name}(params.ids)}>Go</button>`]
+      expect(read(body, { ...RIDES, ...files }, [`import { ${name} } from '@/lib/run'`]).parts).toEqual([`does ${name}`])
+    }
+  )
+
+  it('has a function that a package wraps for another package', () => {
+    const top = [...RIDES_TOP, "import { retry, wrap } from 'again'"]
+    expect(read(['const rides = await retry(wrap(getRides))', 'return <p>{rides.length}</p>'], RIDES, top).parts).toEqual(['reads getRides'])
+  })
+
+  it.each([
+    ['an arrow function', 'copyLink(params.url); close()', []],
+    ['a function with return', 'copyAndReturn(params.url); close()', []],
+    ['a function with return await', 'copyAndWait(params.url); close()', []],
+    ['forEach', 'copyEach(params.urls); close()', []],
+    ['a read that the click waits for', 'await loadKey(params.ready)', ['unclear loadKey: only reads after an event']],
+    ['a change', 'removeLater(params.ready); close()', ['does removeLater']],
+    ['a read in a list that the function waits for', 'loadEach(params.ready, params.ids); close()', ['unclear loadEach: only reads after an event']]
+  ])('has a package in then of a chain that an async function gives back only when the click waits or it changes something: %s', (_, code, parts) => {
+    const files = {
+      'lib/copy.ts': [
+        "import toast from 'react-hot-toast'",
+        "import axios from 'axios'",
+        "export const copyLink = async (url) => navigator.clipboard.writeText(url).then(() => toast.success('Copied'))",
+        "export async function copyAndReturn(url) { return navigator.clipboard.writeText(url).then(() => toast.success('Copied')) }",
+        "export async function copyAndWait(url) { return await navigator.clipboard.writeText(url).then(() => toast.success('Copied')) }",
+        "export function copyEach(urls) { urls.forEach(async (url) => navigator.clipboard.writeText(url).then(() => toast.success('Copied'))) }",
+        "export const loadKey = async (ready) => ready.then(() => axios.get('https://bikes.example.com/key'))",
+        "export const removeLater = async (ready) => ready.then(() => axios.delete('https://bikes.example.com/key'))",
+        'export async function loadEach(ready, ids) { await Promise.all(ids.map(async (id) => ready.then(() => axios.get(`https://bikes.example.com/${id}`)))) }'
+      ]
+    }
+    const body = [`return <button onClick={async () => { ${code} }}>Go</button>`]
+    expect(read(body, files, ["import { copyAndReturn, copyAndWait, copyEach, copyLink, loadEach, loadKey, removeLater } from '@/lib/copy'"]).parts).toEqual(parts)
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")
