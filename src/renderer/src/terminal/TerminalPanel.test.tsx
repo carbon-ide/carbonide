@@ -961,6 +961,36 @@ describe('terminal panel', () => {
     expect(field('shell')).toHaveFocus()
   })
 
+  it('takes the keyboard from a clicked folder after the window was maximized over the palette', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <button type="button">src</button>
+        <div onMouseDown={(event) => event.preventDefault()}>
+          <button type="button">Maximize</button>
+        </div>
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    const answer = openLate()
+    await add()
+    const folder = screen.getByRole('button', { name: 'src' })
+    await user.click(folder)
+    rerender(view(true))
+    const search = document.activeElement
+    expect(folder).not.toHaveFocus()
+    await user.click(screen.getByRole('button', { name: 'Maximize' }))
+    expect(search).toHaveFocus()
+    // After a key, the folder gets the keyboard back without counting as clicked again.
+    await user.keyboard('{Escape}')
+    rerender(view(false))
+    expect(folder).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(field('shell')).toHaveFocus()
+  })
+
   it('takes the keyboard from a select after one of its options was clicked', async () => {
     const options = [
       { value: 'a', label: 'Model A' },

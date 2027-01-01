@@ -324,8 +324,11 @@ export function useTerminals(
         // A click inside what already has the keyboard, as on another line of a file, sends no focus event. A press
         // that leaves the keyboard elsewhere, as on a scroll bar, a button of the window or an option of a select, keeps
         // the earlier click. Without the keyboard anywhere, as when the press closed a menu, that click is over.
+        // The buttons of the window also work over a dialog and leave the keyboard in it. A button that takes the
+        // keyboard sends a focus event.
         const focused = document.activeElement
-        if (focused === document.body || isInOverlay(focused)) {
+        const leavesOverlay = isInOverlay(focused) && !target.closest('button')
+        if (focused === document.body || leavesOverlay) {
           clicked.current = null
         } else if (focused?.contains(target)) {
           clicked.current = focused
