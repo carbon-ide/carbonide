@@ -103,6 +103,8 @@ export type HostRuntimeOptions = {
   openTimeoutMs?: number
   detectTimeoutMs?: number
   reloadTimeoutMs?: number
+  /** How long newer changes can stop a read before one is finished anyway. */
+  maxStaleMs?: number
   agentRuns?: AgentRunHost
   runsDir?: string
   openCommitDeadlineMs?: number
@@ -124,6 +126,8 @@ const WATCH_READY_TIMEOUT_MS = 4000
 const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
+/** After this long without a new map, a read is finished even when newer changes arrive. */
+const MAX_STALE_MS = 3000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const GIT_FOLDER_RETRY_MS = 10000
 /** A window that did not ask for the outdated map by then got it with the event. */
@@ -185,6 +189,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
+  const maxStaleMs = options.maxStaleMs ?? MAX_STALE_MS
   const checkpoints = createCheckpoints()
   const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir, checkpoints })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
@@ -230,7 +235,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let memory: { root: string; kept: LoadMemory } | null = null
   /** The loads that run, to stop them when their project is closed. */
   const loads = new Set<AbortController>()
-  /** The one of them that a change started. A newer change stops it. */
+  /** The one of them that a change started. A newer change stops it, unless the map is too old by then. */
   let changeLoad: AbortController | null = null
   let sourceHashes: SourceHashes | null = null
   /** Holds source text of the published graph until its hashes are ready. */
@@ -247,6 +252,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let settledSeq = 0
   let watchSeq = 0
   let reloadQueued = false
+  /** Since when there are changes that the map does not show. */
+  let staleSince: number | null = null
   let reloadLoop: Promise<void> | null = null
   let reloadRoot: string | null = null
   let reloadWatchSeq = 0
@@ -630,6 +637,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     loads.forEach((load) => load.abort())
     loadSeq += 1
     reloadQueued = false
+    staleSince = null
     watchSeq += 1
   }
 
@@ -736,6 +744,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     settledSeq = seq
     generation += 1
+    // Changes that came during this read may not be in its map.
+    staleSince = reloadQueued ? performance.now() : null
     sourceHashes = null
     pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     const isOutdated = (loaded.changed ?? 0) > 0
@@ -778,9 +788,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function scheduleReload(root: string): void {
     reloadQueued = true
+    staleSince ??= performance.now()
     if (reloadLoop && reloadWatchSeq === watchSeq) {
-      // Its result would be old already. What it found out until now is used again.
-      changeLoad?.abort()
+      // Its result would be old already. What it found out until now is used again. With steady changes no read would
+      // ever finish, so after a while one does, and the next one follows it.
+      if (performance.now() - staleSince < maxStaleMs) {
+        changeLoad?.abort()
+      }
       return
     }
     const owner = watchSeq

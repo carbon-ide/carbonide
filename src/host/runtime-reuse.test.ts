@@ -7,7 +7,7 @@ import type { GraphSnapshot, HostEvent, HostResponse } from '../shared/ipc'
 import { largeProject } from './compilers/next/large.fixtures'
 import { loadProject } from './compilers/next/load'
 import { createMapStore } from './map-store'
-import { createHostRuntime, type HostPort } from './runtime'
+import { createHostRuntime, type HostPort, type HostRuntimeOptions } from './runtime'
 
 const hosts: Array<ReturnType<typeof createHostRuntime>> = []
 
@@ -25,16 +25,17 @@ function makeProject(pages: number): string {
   return root
 }
 
-function start(root: string, folder = join(root, '..', 'maps')) {
+function start(root: string, options: HostRuntimeOptions = {}) {
   const graphs: GraphSnapshot[] = []
   const failures: string[] = []
   const answers: HostResponse[] = []
   const lines: string[] = []
   const host = createHostRuntime({
-    maps: createMapStore({ folder, version: '1', delayMs: 0 }),
+    maps: createMapStore({ folder: join(root, '..', 'maps'), version: '1', delayMs: 0 }),
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     refreshWaitMs: 20,
-    log: (line) => lines.push(line)
+    log: (line) => lines.push(line),
+    ...options
   })
   hosts.push(host)
   const port: HostPort = {
@@ -115,6 +116,30 @@ describe('a large project that is read again', () => {
     expect(isDeepStrictEqual(graphs[1]!.graph, await fullRead(root))).toBe(true)
     expect(failures).toEqual([])
     expect(lines.filter((line) => line.includes('again in'))).toHaveLength(1)
+  })
+
+  it('shows new maps while files keep changing faster than a read takes', async () => {
+    const root = makeProject(1)
+    let stopped = 0
+    const { host, graphs, failures } = start(root, {
+      maxStaleMs: 300,
+      load: async (path, report, _reuse, options) => {
+        await new Promise((resolve) => setTimeout(resolve, 100))
+        stopped += options?.signal?.aborted ? 1 : 0
+        return loadProject(path, report, undefined, options)
+      }
+    })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(graphs).toHaveLength(1)
+    const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 20)
+    try {
+      // The second new map shows that the limit counts again after the first one.
+      await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(2), 10_000)
+    } finally {
+      clearInterval(saving)
+    }
+    expect(stopped).toBeGreaterThan(0)
+    expect(failures).toEqual([])
   })
 
   it('parses only what changed when it opens again', async () => {

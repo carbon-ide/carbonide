@@ -363,7 +363,7 @@ The new map is always the same as after a full read. This is reused from earlier
 This is not reused: the list of files and their contents, the page or address each link leads to, and the parts of a page.
 
 - **Where it is kept.** In memory as plain data, without syntax trees, and in the database of the saved map. A save replaces only the rows of what changed, and removes what belongs to files that are gone. Another version of Carbonide starts from zero.
-- **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again.
+- **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again. When changes keep coming for more than 3 seconds, the running read is finished and shown, and the next one follows.
 - **While it runs.** The work is done in short turns, so the app keeps answering.
 
 `src/host/compilers/next/questions.ts` decides what can be used again. Code that follows links must ask for everything it needs through it. Otherwise a change of that is not noticed.
