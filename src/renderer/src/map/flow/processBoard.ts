@@ -402,12 +402,11 @@ function stepBoard(index: CodeIndex, shown: Shown, id: string, page: string, pro
     const hidden = leadsOn ? functionsBelow(index, own, inside).length - 1 : 0
     return [{ id: idOf(own), part: functionPart(index, own, hidden) }]
   })
+  // The open function has no line to a function that is only written inside it, unless nothing else leads there.
   const ways = [...shownFunctions].flatMap((own) =>
-    own === from
-      ? []
-      : (index.uses.get(own) ?? [])
-          .filter(({ to }) => shownFunctions.has(to) && to !== from && to !== own)
-          .map(({ to, kind }) => ({ from: idOf(own), to: idOf(to), isJob: kind === 'starts' }))
+    (index.uses.get(own) ?? [])
+      .filter(({ to, kind }) => shownFunctions.has(to) && to !== from && to !== own && (own !== from || kind !== 'inside'))
+      .map(({ to, kind }) => ({ from: idOf(own), to: idOf(to), isJob: kind === 'starts' }))
   )
   const part = functionPart(index, from, 0)
   const isWhole = from === step.lead

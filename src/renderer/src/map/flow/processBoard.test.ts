@@ -200,6 +200,22 @@ describe('what makes a page work', () => {
     expect(functionsOf('Move all')).toContain('Move | Server · handler.ts | 3 functions')
   })
 
+  it('shows every call of the open function, also to one that another function calls too', () => {
+    const file = 'lib/store.ts'
+    const graph = graphWith([
+      ...shopCode().filter(({ file: own }) => own !== file),
+      codeNode(file, 'store', [uses('calls', 'check', file), uses('calls', 'send', file)]),
+      codeNode(file, 'check'),
+      codeNode(file, 'send', [uses('calls', 'check', file)])
+    ])
+    const process = boardOf(graph, idOf(boardOf(graph, SHOP), 'Save order'))
+    const post = boardOf(graph, idOf(process, 'POST /api/shop'))
+    expect(linesOf(post)).toEqual(['POST > store', 'send > check', 'store > check', 'store > send'])
+    const [page, key, lead] = JSON.parse(idOf(post, 'store').slice(5)) as string[]
+    const store = boardOf(graph, `step:${JSON.stringify([page, key, lead, `fn:${file}::store:0`])}`)
+    expect(linesOf(store)).toEqual(['send > check', 'store > check', 'store > send'])
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()
