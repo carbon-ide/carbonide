@@ -6,6 +6,7 @@ import {
   fixedText,
   functionsIn,
   KEEPS_FUNCTIONS,
+  MAX_SELF,
   namesIn,
   optionsOf,
   truthOf,
@@ -756,17 +757,22 @@ export function createOutside(
    * Whether a value has functions that are still to run, as `ids.map((id) => () => removeRide(id))`, `ids.map(removal)` and
    * `ids.map((id) => ({ run: () => removeRide(id) }))` do. `formatDate` in `dates.map(formatDate)` gives back none.
    */
-  function holdsTasks(value: Value, seen = new Set<Value>()): boolean {
+  function holdsTasks(value: Value, seen = new Set<Value>(), times = new Map<ts.Node, number>()): boolean {
     if (seen.has(value)) {
       return false
     }
     seen.add(value)
-    const inAny = (values: Iterable<Value>): boolean => [...values].some((item) => holdsTasks(item, seen))
+    const inAny = (values: Iterable<Value>): boolean => [...values].some((item) => holdsTasks(item, seen, times))
     switch (value.is) {
       case 'function':
         return true
       case 'unknown':
-        return value.holds.some((fn) => holdsTasks(reader.resultOf(fn, null), seen))
+        return value.holds.some((fn) => {
+          // A function that calls itself with a longer text or list gives a new value each time.
+          const before = times.get(fn.node) ?? 0
+          times.set(fn.node, before + 1)
+          return before < MAX_SELF && holdsTasks(reader.resultOf(fn, null), seen, times)
+        })
       case 'object':
         return inAny(value.props.values())
       case 'list':
