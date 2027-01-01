@@ -434,9 +434,9 @@ export function createOutside(
           if (!ts.isCallExpression(call) || around === call.expression) {
             continue
           }
-          // `map` runs its callback at once, but what that gives back can have functions for later.
-          const isForLater = callbackResults(call).some((result) => isFunctionLiteral(result) || ts.isObjectLiteralExpression(result))
-          if (isWaiting(ofCallback(call, env, outer, runs).outer) || (isListCall(call.expression) && !isForLater)) {
+          // `map` runs its callback at once, but what that gives back can have functions for later, also behind a condition.
+          const isForNow = isListCall(call.expression) && !holdsTasks(reader.evaluate(call, env))
+          if (isForNow || isWaiting(ofCallback(call, env, outer, runs).outer)) {
             return true
           }
         }
@@ -1840,15 +1840,10 @@ function isInHandler(name: ts.Node, code: ts.Node, seen = new Set<ts.Node>()): b
 
 /** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
 function givesFunctions(list: ts.CallExpression): boolean {
-  return callbackResults(list).some(isFunctionLiteral)
-}
-
-/** What the functions give back that are written in a call. */
-function callbackResults(call: ts.CallExpression): ts.Expression[] {
-  return call.arguments.flatMap((argument) => {
+  return list.arguments.some((argument) => {
     const callback = unwrap(argument)
     const body = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callback.body : null
-    return body ? resultsIn(body).map(unwrap) : []
+    return body !== null && resultsIn(body).some((result) => isFunctionLiteral(unwrap(result)))
   })
 }
 

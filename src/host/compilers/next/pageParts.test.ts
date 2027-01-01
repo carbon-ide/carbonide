@@ -1633,7 +1633,10 @@ describe('what a page does', () => {
     ['makes with a request that a package repeats', '{(await retriedMenuOf(params.ids)).length}', ['reads retriedMenuOf']],
     ['makes with a list of requests', '{(await groupsOf(params.groups)).length}', ['reads groupsOf']],
     ['changes with a package after a click', '<button onClick={() => removeAll(params.ids)}>Go</button>', ['does removeAll']],
-    ['makes with a menu in it', '{nestedMenuOf(params.groups).length}', []]
+    ['makes with a menu in it', '{nestedMenuOf(params.groups).length}', []],
+    ['makes with a menu in it behind a condition', '{choiceMenuOf(params.groups).length}', []],
+    ['makes with a menu in it by the name of an item', '{namedItemsOf(params.groups).length}', []],
+    ['starts with a list of changes after a click', '<button onClick={() => { startGroups(params.groups) }}>Go</button>', ['does startGroups']]
   ])('has a part for functions in an object that push gets only when something runs them: what a page %s', (_, shown, parts) => {
     const files = {
       'lib/menus.ts': [
@@ -1645,12 +1648,15 @@ describe('what a page does', () => {
         'export async function groupsOf(groups) { const found = []; for (const group of groups) found.push({ name: group.name, rides: await Promise.all(group.ids.map((id) => getRide(id))) }); return found }',
         'export async function removeAll(ids) { const results = []; for (const id of ids) results.push({ id, result: await pRetry(() => removeRide(id)) }); return results }',
         'export function nestedMenuOf(groups) { const menus = []; for (const ids of groups) menus.push({ items: ids.map((id) => ({ run: async () => { await removeRide(id) } })) }); return menus }',
+        'export function choiceMenuOf(groups) { const menus = []; for (const group of groups) menus.push({ items: group.ids.map((id) => id === group.main ? { id } : { id, run: async () => { await removeRide(id) } }) }); return menus }',
+        'export function namedItemsOf(groups) { const menus = []; for (const group of groups) menus.push({ items: group.ids.map((id) => { const item = { id, run: async () => { await removeRide(id) } }; return item }) }); return menus }',
+        'export function startGroups(groups) { const results = []; for (const group of groups) results.push({ id: group.id, requests: group.ids.map(async (id) => { await removeRide(id) }) }); return results }',
         "export function menuOf(ids) { const actions = []; for (const id of ids) actions.push({ label: 'Remove', run: async () => { await removeRide(id) } }); return actions }",
         'export async function loadedMenuOf(ids) { const actions = []; for (const id of ids) actions.push({ ride: await getRide(id), run: async () => { await removeRide(id) } }); return actions }',
         'export function columnsOf(fields) { const columns = []; fields.forEach((field) => { columns.push({ id: field, cell: (row) => formatDate(row[field]) }) }); return columns }'
       ]
     }
-    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { columnsOf, groupsOf, loadedMenuOf, menuOf, namedMenuOf, nestedMenuOf, removeAll, retriedMenuOf } from '@/lib/menus'"]).parts).toEqual(parts)
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { choiceMenuOf, columnsOf, groupsOf, loadedMenuOf, menuOf, namedItemsOf, namedMenuOf, nestedMenuOf, removeAll, retriedMenuOf, startGroups } from '@/lib/menus'"]).parts).toEqual(parts)
   })
 
   it.each([
