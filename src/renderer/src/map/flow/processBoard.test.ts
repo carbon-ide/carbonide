@@ -163,6 +163,24 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graphOf('client'), SHOP))).toEqual(['/shop | Open page.tsx', 'Smaller parts | Screen | 3 parts'])
   })
 
+  it('leaves out helpers that are used everywhere on a server page with several components', () => {
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [
+        uses('calls', 'loadStats', 'lib/stats.ts'),
+        uses('calls', 'formatDate', 'lib/date.ts'),
+        uses('shows', 'Stats', 'components/Stats.tsx'),
+        uses('shows', 'Rides', 'components/Rides.tsx')
+      ]),
+      codeNode('lib/stats.ts', 'loadStats'),
+      codeNode('lib/date.ts', 'formatDate'),
+      codeNode('components/Stats.tsx', 'Stats'),
+      codeNode('components/Rides.tsx', 'Rides'),
+      ...['a', 'b', 'c', 'd', 'e'].map((name) => codeNode(`lib/${name}.ts`, name, [uses('calls', 'formatDate', 'lib/date.ts')]))
+    ])
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node))
+    expect(cardsOf(boardOf({ ...graph, nodes }, SHOP))).toEqual(['/shop | Open page.tsx', 'Load stats | Server', 'Smaller parts | Screen | 2 parts'])
+  })
+
   it('keeps what a page in the `pages` folder calls and passes on the screen', () => {
     const file = 'pages/shop.tsx'
     const api = 'app/api/shop/route.ts'

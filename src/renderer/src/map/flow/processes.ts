@@ -206,12 +206,13 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
     const shown = [...new Set(links.filter(({ kind }) => kind === 'shows').map(({ to }) => to))]
     const own = hub.flatMap((id) => children.get(id) ?? [])
     const isScreen = own.length > 0 || shown.length !== 1
-    // What a page calls itself counts, also when many other pages call it, such as a check of who is signed in.
     const isPage = hub === pageFunctions
+    // What a page calls before its one component counts, also when many pages call it, such as a check of who is signed in.
+    const withEveryday = isPage && !isScreen
     // A page can be the screen itself and still run on the server, when it shows several components.
     for (const id of isScreen && !(isPage && isServer) ? [] : hub) {
       for (const { kind, to } of nodes.get(id)?.code?.uses ?? []) {
-        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (isPage || !everyday.has(to))) {
+        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || !everyday.has(to))) {
           beforeScreen.add(to)
         }
       }
