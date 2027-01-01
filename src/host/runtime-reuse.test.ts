@@ -121,12 +121,13 @@ describe('a large project that is read again', () => {
 
   it('shows new maps while files keep changing faster than a read takes', async () => {
     const root = makeProject(1)
-    let stopped = 0
+    /** Whether each read was stopped. The first one is the open. */
+    const stops: boolean[] = []
     const { host, graphs, failures } = start(root, {
       maxStaleMs: 300,
       load: async (path, report, _reuse, options) => {
         await new Promise((resolve) => setTimeout(resolve, 100))
-        stopped += options?.signal?.aborted ? 1 : 0
+        stops.push(options?.signal?.aborted === true)
         return loadProject(path, report, undefined, options)
       }
     })
@@ -134,18 +135,20 @@ describe('a large project that is read again', () => {
     expect(graphs).toHaveLength(1)
     const saving = setInterval(() => host.notifyChanged(root, ['dev.log']), 20)
     try {
-      // The second new map shows that the limit counts again after the first one.
       await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(2), 10_000)
     } finally {
       clearInterval(saving)
     }
-    expect(stopped).toBeGreaterThan(0)
+    const firstNew = stops.indexOf(false, 1)
+    expect(stops.slice(1, firstNew)).toContain(true)
+    // The limit counts again after the first new map, so reads are stopped again too.
+    expect(stops.slice(firstNew + 1)).toContain(true)
     expect(failures).toEqual([])
   })
 
   it('lets go of older maps while files keep changing faster than a read takes', async () => {
     const root = makeProject(1)
-    /** The parts of each read, which hold its source text. */
+    /** The hashes of each read, which hold its source text until they are done. */
     const kept: Array<WeakRef<object>> = []
     const { host, graphs } = start(root, {
       // No read is stopped, because background work can get its turn while a stopped read ends.
@@ -153,10 +156,11 @@ describe('a large project that is read again', () => {
       load: async (path, report, _reuse, options) => {
         await new Promise((resolve) => setTimeout(resolve, 100))
         const loaded = await loadProject(path, report, undefined, options)
-        if (loaded.ok && loaded.parts) {
-          kept.push(new WeakRef(loaded.parts))
+        if (loaded.ok && loaded.hashes) {
+          kept.push(new WeakRef(loaded.hashes))
         }
-        return loaded
+        // The next read waits for the parts. Without them there is no pause in which the hashes get their turn.
+        return loaded.ok ? { ...loaded, parts: undefined } : loaded
       }
     })
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
@@ -166,7 +170,7 @@ describe('a large project that is read again', () => {
       heapUsed()
       expect(kept.length).toBeGreaterThan(5)
       // The map on screen, and one that was just read.
-      expect(kept.filter((parts) => parts.deref()).length).toBeLessThanOrEqual(2)
+      expect(kept.filter((hashes) => hashes.deref()).length).toBeLessThanOrEqual(2)
     } finally {
       clearInterval(saving)
     }
