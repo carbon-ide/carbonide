@@ -250,7 +250,8 @@ var SKIP_DIRS = [
 	"coverage",
 	"out",
 	".turbo",
-	".vercel"
+	".vercel",
+	".amplify"
 ];
 // src/host/graph/discover.ts
 var ROOT_OUTPUT_DIRS = /* @__PURE__ */ new Set([

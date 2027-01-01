@@ -188,10 +188,14 @@ export type Graph = {
   pageFlow?: PageFlow
 }
 
-export type GraphSnapshot = {
+/** Says which graph the host has, without the graph itself, which can be very large. */
+export type GraphVersion = {
   root: string
   generation: number
   hostId: string
+}
+
+export type GraphSnapshot = GraphVersion & {
   graph: Graph
   unreadable: string[]
 }

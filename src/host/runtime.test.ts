@@ -1406,6 +1406,34 @@ describe('host graph loads', () => {
     release?.()
   })
 
+  it('says which graph it has without sending it, and leaves out the build output of Amplify', async () => {
+    const root = writeNextApp('one')
+    mkdirSync(join(root, '.amplify/artifacts'), { recursive: true })
+    writeFileSync(join(root, '.amplify/artifacts/index.mjs'), 'export function bundled() {}\n')
+    const host = createHostRuntime({ watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+    const stateOf = async (id: string) => {
+      await host.handleRequest({ id, type: 'project.get' })
+      return recorder.responses.find((response) => response.id === id)
+    }
+
+    expect(await stateOf('before')).toMatchObject({ type: 'project.state', graph: null })
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await host.handleRequest({ id: 'graph', type: 'graph.get' })
+    const answer = recorder.responses.find((response) => response.id === 'graph')
+    const snapshot = answer?.type === 'graph.state' ? answer.snapshot : null
+    expect(snapshot?.graph.nodes.some(({ file }) => file === 'app/page.tsx')).toBe(true)
+    expect(snapshot?.graph.nodes.filter(({ file }) => file?.startsWith('.amplify'))).toEqual([])
+    const state = await stateOf('after')
+    expect(state?.type === 'project.state' && state.graph).toEqual({
+      root,
+      generation: snapshot?.generation,
+      hostId: snapshot?.hostId
+    })
+  })
+
   it('fails a hung reload so a later change can publish', async () => {
     const root = writeNextApp('one')
     let release: (() => void) | undefined

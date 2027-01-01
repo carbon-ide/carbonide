@@ -10,7 +10,8 @@ export const SKIP_DIRS = [
   'coverage',
   'out',
   '.turbo',
-  '.vercel'
+  '.vercel',
+  '.amplify'
 ] as const
 
 export const WATCH_DEBOUNCE_MS = 180

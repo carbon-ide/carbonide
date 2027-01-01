@@ -791,7 +791,7 @@ export function createHostRuntime(options: {
   async function readProject(): Promise<ProjectSnapshot> {
     const response = await request({ id: randomUUID(), type: 'project.get' })
     return response.type === 'project.state'
-      ? { root: response.root, folder: response.folder, branch: response.branch }
+      ? { root: response.root, folder: response.folder, branch: response.branch, graph: response.graph }
       : { root: null }
   }
 

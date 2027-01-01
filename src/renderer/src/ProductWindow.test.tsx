@@ -178,6 +178,7 @@ function briefsOf(root: string, fields: Partial<BriefSnapshot> = {}): BriefSnaps
 }
 
 const FOLDER = { ino: '1', birthtime: '1' }
+const SAMPLE_VERSION = { root: SAMPLE_GRAPH.root, generation: SAMPLE_GRAPH.generation, hostId: SAMPLE_GRAPH.hostId }
 
 function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
   emitHeartbeat: (count: number) => void
@@ -208,7 +209,11 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
         openRoot = null
         return { ok: true }
       }),
-      get: vi.fn().mockImplementation(async () => ({ root: openRoot, folder: openRoot ? FOLDER : null })),
+      get: vi.fn().mockImplementation(async () => ({
+        root: openRoot,
+        folder: openRoot ? FOLDER : null,
+        graph: openRoot ? SAMPLE_VERSION : null
+      })),
       recents: vi.fn().mockResolvedValue([]),
       onChanged: vi.fn().mockReturnValue(() => undefined),
       ...overrides
@@ -2543,8 +2548,52 @@ describe('ProductWindow', () => {
       expect(screen.getByTitle('Host 4')).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
-    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads + 1)
+    expect(vi.mocked(window.carbonide.graph.get).mock.calls.length).toBe(graphReads)
     expect(vi.mocked(window.carbonide.layout.get).mock.calls.length).toBe(layoutReads)
+  })
+
+  it('loads the map once when heartbeats find a newer one, also while it is still on its way', async () => {
+    const api = stubApi({
+      get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER, graph: SAMPLE_VERSION })
+    })
+    render(<ProductWindow />)
+    await screen.findByRole('button', { name: 'Pages' })
+
+    const newer = { ...SAMPLE_VERSION, generation: 2 }
+    window.carbonide.project.get = vi.fn().mockResolvedValue({ root: '/tmp/mini-next', folder: FOLDER, graph: newer })
+    let arrive: (snapshot: GraphSnapshot) => void = () => undefined
+    window.carbonide.graph.get = vi.fn(() => new Promise<GraphSnapshot>((resolve) => (arrive = resolve)))
+
+    for (const count of [4, 5, 6]) {
+      act(() => api.emitHeartbeat(count))
+      await screen.findByTitle(`Host ${count}`)
+      await waitFor(() => expect(window.carbonide.graph.get).toHaveBeenCalledOnce())
+    }
+    await act(async () => arrive({ ...SAMPLE_GRAPH, generation: 2, unreadable: ['lib/secret.ts'] }))
+    expect(await screen.findByText('unreadable lib/secret.ts')).toBeInTheDocument()
+
+    const asked = vi.mocked(window.carbonide.project.get).mock.calls.length
+    await act(async () => api.emitHeartbeat(7))
+    await waitFor(() => expect(vi.mocked(window.carbonide.project.get).mock.calls.length).toBeGreaterThan(asked))
+    expect(window.carbonide.graph.get).toHaveBeenCalledOnce()
+  })
+
+  it('does not ask the host again while it has not answered the last heartbeat', async () => {
+    const api = stubApi()
+    render(<ProductWindow />)
+    await screen.findByRole('button', { name: 'Open a folder' })
+
+    const answers: Array<() => void> = []
+    window.carbonide.project.get = vi.fn(
+      () => new Promise<{ root: null }>((resolve) => answers.push(() => resolve({ root: null })))
+    )
+    act(() => api.emitHeartbeat(4))
+    act(() => api.emitHeartbeat(5))
+    expect(window.carbonide.project.get).toHaveBeenCalledOnce()
+
+    await act(async () => answers[0]?.())
+    act(() => api.emitHeartbeat(6))
+    expect(window.carbonide.project.get).toHaveBeenCalledTimes(2)
   })
 
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {

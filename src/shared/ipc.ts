@@ -1,6 +1,6 @@
 import { APP_NAME } from './shell'
 import { isBriefSnapshot, type BriefConfirmResult, type BriefSnapshot } from './briefs'
-import type { GraphSnapshot, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
+import type { GraphSnapshot, GraphVersion, LayoutFile, LayoutLoad, LayoutPositions } from './graph'
 import { isGraphSnapshot, isLayoutPositions } from './graph'
 import type {
   AgentRunActionResult,
@@ -258,6 +258,8 @@ export type ProjectSnapshot = {
   folder?: FolderIdentity | null
   /** The branch that is checked out. Null without git, for a detached HEAD, and until git has answered. */
   branch?: string | null
+  /** The graph that the host has now. Null until the project is read. */
+  graph?: GraphVersion | null
   /** The host did not answer, for example while it opens a project, so `root` does not say what is open. */
   unknown?: true
 }
@@ -580,6 +582,7 @@ export type HostResponse =
       canonicalRoot: string | null
       folder: FolderIdentity | null
       branch: string | null
+      graph: GraphVersion | null
     }
   | { id: string; type: 'project.closed' }
   | { id: string; type: 'graph.state'; snapshot: GraphSnapshot | null }

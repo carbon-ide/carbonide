@@ -214,6 +214,9 @@ export function ProductWindow(): ReactElement {
   const layoutWritableRef = useRef(true)
   const reportedLayoutNotice = useRef<string | null>(null)
   const loadSeq = useRef(0)
+  /** How many loads of the map run now. */
+  const graphLoads = useRef(0)
+  const heartbeatRefresh = useRef(false)
   const reportedUnreadable = useRef<string | null>(null)
   const reportedBriefs = useRef<{ root: string; notices: string[] } | null>(null)
   /** The left-out skills that the console already named, with their project. */
@@ -371,6 +374,7 @@ export function ProductWindow(): ReactElement {
         return
       }
       const seq = ++loadSeq.current
+      graphLoads.current += 1
       if (!quiet) {
         setGraphLoading(true)
       }
@@ -427,6 +431,7 @@ export function ProductWindow(): ReactElement {
         }
         setGraphError(loadError instanceof Error ? loadError.message : 'The map could not be loaded.')
       } finally {
+        graphLoads.current -= 1
         if (seq === loadSeq.current) {
           setGraphLoading(false)
         }
@@ -465,23 +470,27 @@ export function ProductWindow(): ReactElement {
       reportedUnreadable.current = null
       return
     }
+    if (graphLoads.current > 0) {
+      // A large map takes a while to arrive. If it is out of date by then, the next heartbeat loads the new one.
+      return
+    }
     if (!graphRef.current && layoutRootRef.current !== snapshot.root) {
       setGraphLoading(true)
     }
-    const nextGraph = await api.graph.get()
+    const version = snapshot.graph
     const current = graphRef.current
     if (
       current &&
-      nextGraph &&
-      current.root === nextGraph.root &&
-      current.hostId === nextGraph.hostId &&
-      current.generation === nextGraph.generation &&
-      layoutRootRef.current === nextGraph.root &&
+      version &&
+      current.root === version.root &&
+      current.hostId === version.hostId &&
+      current.generation === version.generation &&
+      layoutRootRef.current === version.root &&
       layoutReadyRef.current
     ) {
       return
     }
-    if (!current && !nextGraph && layoutRootRef.current === snapshot.root) {
+    if (!current && !version && layoutRootRef.current === snapshot.root) {
       setGraphLoading(false)
       return
     }
@@ -615,7 +624,14 @@ export function ProductWindow(): ReactElement {
     const stopHeartbeat = api.host.onHeartbeat((payload) => {
       heartbeatCount.current = payload.count
       setHeartbeat(payload)
-      void refreshProject()
+      // A busy host answers later than the next heartbeat, and more questions would only keep it busy.
+      if (heartbeatRefresh.current) {
+        return
+      }
+      heartbeatRefresh.current = true
+      void refreshProject().finally(() => {
+        heartbeatRefresh.current = false
+      })
     })
     const stopNotices = api.host.onNotice(pushLine)
     const stopChanged = api.project.onChanged((event: ProjectChangedEvent) => {

@@ -786,7 +786,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         root: currentRoot,
         canonicalRoot: canonicalCurrentRoot,
         folder: currentFolder,
-        branch: currentBranch()
+        branch: currentBranch(),
+        graph: graphSnapshot && {
+          root: graphSnapshot.root,
+          generation: graphSnapshot.generation,
+          hostId: graphSnapshot.hostId
+        }
       })
       return
     }
