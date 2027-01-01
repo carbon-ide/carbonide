@@ -610,7 +610,8 @@ export function createOutside(
 
   /**
    * Whether other code can run the functions in a list: it is no plain list, such as a queue of the project, or it stands in an
-   * object or in the arguments of a call, as in `toast.promise(pAll(tasks))` and `return { tasks }`.
+   * object, in an array that is given back or in the arguments of a call or of `new`, as in `toast.promise(pAll(tasks))`,
+   * `new Listr(tasks)` and `return { tasks }`.
    */
   function isHandedOn(list: ts.VariableDeclaration | null, env: Env): boolean {
     const start = list?.initializer ? unwrap(list.initializer).getText() : ''
@@ -629,13 +630,14 @@ export function createOutside(
       }
       const argument = ts.isSpreadElement(node.parent) ? node.parent : node
       const { parent } = argument
-      if (ts.isCallExpression(parent) && parent.expression !== argument) {
-        // `console.log(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens with the list in
-        // `groups.push({ tasks })` is not known.
+      if ((ts.isCallExpression(parent) || ts.isNewExpression(parent)) && parent.expression !== argument) {
+        // `console.log(tasks)`, `new Set(tasks)`, `setMenu({ tasks })` and `others.push(...tasks)` run none of them. What happens
+        // with the list in `groups.push({ tasks })` is not known.
         const taker = unwrap(parent.expression)
         return rootKind(taker, env) !== 'global' && !isStateSetter(taker, env) && (isInObject || !onlyKeeps(taker, env))
       }
-      return isInObject
+      // `return [tasks, ids.length]`
+      return isInObject || (ts.isArrayLiteralExpression(parent) && !ts.isSpreadElement(argument) && isGivenBack(parent))
     })
   }
 

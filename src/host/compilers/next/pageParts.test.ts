@@ -1409,7 +1409,11 @@ describe('what a page does', () => {
     ['a package that nobody waits for here', 'const tasks = []', "toast.promise(pAll(tasks), { loading: 'Removing' })", ['does removeAll']],
     ['a package that gets a copy', 'const tasks = []', "toast.promise(pAll([...tasks]), { loading: 'Removing' })", ['does removeAll']],
     ['the caller, in an object', 'const tasks = []', 'return { tasks, total: ids.length }', ['does removeAll']],
+    ['the caller, in an array', 'const tasks = []', 'return [tasks, ids.length]', ['does removeAll']],
     ['a queue of the project', 'const tasks = new TaskQueue()', '', ['does removeAll']],
+    ['a class of a package', 'const tasks = []', 'new Listr(tasks).run()', ['does removeAll']],
+    ['a class of the project', 'const tasks = []', 'new TaskRunner(tasks).start()', ['does removeAll']],
+    ['only a set', 'const tasks = []', 'console.log(new Set(tasks).size)', []],
     ['only the console', 'const tasks = []', 'console.log(tasks)', []],
     ['only another list', 'const tasks = []', 'const others = []; others.push(...tasks); return others', []]
   ])('has functions with await in push when other code can run them: %s', (_, made, code, parts) => {
@@ -1418,7 +1422,9 @@ describe('what a page does', () => {
         "import pAll from 'p-all'",
         "import { toast } from 'sonner'",
         "import { removeRide } from './rides'",
+        "import { Listr } from 'listr2'",
         'class TaskQueue { push(task) { task() } }',
+        'class TaskRunner { constructor(tasks) { this.tasks = tasks } start() { this.tasks.forEach((task) => task()) } }',
         `export function removeAll(ids) { ${made}; for (const id of ids) tasks.push(async () => { await removeRide(id) }); ${code} }`
       ]
     }
