@@ -11,7 +11,7 @@ describe('persist', () => {
   it('returns defaults when the settings file is missing', () => {
     const dir = mkdtempSync(join(tmpdir(), 'carbonide-settings-'))
     expect(readSettings(dir)).toEqual({
-      theme: { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' },
+      theme: { mode: 'system', light: 'monochrome-light', dark: 'monochrome-dark' },
       appearance: { font: 'Spline Sans Mono', textSize: 12 },
       composer: DEFAULT_CHAT_SETTINGS,
       lastProjectPath: null,
@@ -119,7 +119,7 @@ describe('persist', () => {
     rememberOpenedProject(dir, '/tmp/one')
     updateSettings(dir, { theme: { mode: 'dark' } })
     const next = updateSettings(dir, { theme: { light: 'docs' } })
-    expect(next.theme).toEqual({ mode: 'dark', light: 'docs', dark: 'carbonide-dark' })
+    expect(next.theme).toEqual({ mode: 'dark', light: 'docs', dark: 'monochrome-dark' })
     expect(next.lastProjectPath).toBe('/tmp/one')
   })
 })

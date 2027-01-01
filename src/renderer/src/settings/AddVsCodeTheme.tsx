@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement } from 'react'
-import { defaultTheme, THEME_COLORS, type ThemeApi, type ThemeImport, type VsCodeTheme } from '../../../shared/themes'
+import { baseTheme, THEME_COLORS, type ThemeApi, type ThemeImport, type VsCodeTheme } from '../../../shared/themes'
 import { Button, Dialog, SearchField } from '../ui'
 
 const TOTAL = THEME_COLORS.length
@@ -10,7 +10,7 @@ export function importText({ name, type, matched }: ThemeImport): string {
   const rest =
     missing === 0
       ? ''
-      : ` The other ${missing} ${missing === 1 ? 'comes' : 'come'} from ${defaultTheme(type).name}.`
+      : ` The other ${missing} ${missing === 1 ? 'comes' : 'come'} from ${baseTheme(type).name}.`
   return `${name} was added. ${matched} of ${TOTAL} colors were matched.${rest}`
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactElement, type ReactNode } from 'react'
 import {
-  defaultTheme,
+  baseTheme,
   parseThemeFile,
   ratioText,
   READABLE_CONTRAST,
@@ -147,7 +147,7 @@ export function ThemeEditor({
   const parsed = text === null ? null : parseThemeFile(text, fileName)
   const own = parsed?.ok ? parsed.theme : null
   // The text is ahead of the theme that the app has, for as long as a save takes.
-  const colors = { ...(theme ?? defaultTheme(own?.type ?? 'dark')).colors, ...own?.colors }
+  const colors = { ...(theme ?? baseTheme(own?.type ?? 'dark')).colors, ...own?.colors }
   const weak = weakPairs(colors)
   const weakFronts = new Set(weak.map(({ front }) => front)).size
   const base = own && (themes.themes.find((entry) => entry.id === own.extends)?.name ?? own.extends)

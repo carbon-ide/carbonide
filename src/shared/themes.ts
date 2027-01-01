@@ -1,4 +1,10 @@
 import type { CodeFont } from './appearance'
+import carbonideDark from './bundled-themes/carbonide-dark.json'
+import carbonideLight from './bundled-themes/carbonide-light.json'
+import docs from './bundled-themes/docs.json'
+import graphite from './bundled-themes/graphite.json'
+import monochromeDark from './bundled-themes/monochrome-dark.json'
+import monochromeLight from './bundled-themes/monochrome-light.json'
 import { setJsonText } from './json-text'
 
 /** The sections of a theme file, with the names of the colors in each. No other name reaches the window. */
@@ -147,124 +153,23 @@ export type ThemeImport = {
 /** `theme` is null when the user chose no file. */
 export type ThemeImported = { ok: true; theme: ThemeImport | null } | ThemeFailure
 
-export const CARBONIDE_LIGHT: Theme = {
-  id: 'carbonide-light',
-  name: 'Carbonide Light',
-  type: 'light',
-  colors: {
-    'app.background': '#e4e9f4',
-    'panel.background': '#fbfcff',
-    'map.background': '#f3f6fc',
-    'map.grid': '#c9d3e7',
-    'map.wire': '#8796b5',
-    'raised.background': '#e9eef9',
-    'card.background': '#ffffff',
-    border: '#cbd3e4',
-    text: '#1c2438',
-    'text.muted': '#5b667e',
-    button: '#1b2437',
-    'button.text': '#feffff',
-    keyword: '#8b2fa8',
-    string: '#0a7350',
-    function: '#1a4fc4',
-    danger: '#a62b35',
-    needsYou: '#96590a',
-    added: '#cdecdf',
-    removed: '#fadcdc'
-  }
-}
-
-export const CARBONIDE_DARK: Theme = {
-  id: 'carbonide-dark',
-  name: 'Carbonide Dark',
-  type: 'dark',
-  colors: {
-    'app.background': '#10141c',
-    'panel.background': '#191e29',
-    'map.background': '#141924',
-    'map.grid': '#2a3243',
-    'map.wire': '#5c6a85',
-    'raised.background': '#252d3c',
-    'card.background': '#1e2431',
-    border: '#343e52',
-    text: '#dfe5f3',
-    'text.muted': '#98a4bc',
-    button: '#8fb4fe',
-    'button.text': '#11161f',
-    keyword: '#d5a3ea',
-    string: '#86d5aa',
-    function: '#8fb4ff',
-    danger: '#f49ca6',
-    needsYou: '#ebbe72',
-    added: '#1d3c31',
-    removed: '#46272f'
-  }
-}
-
-const GRAPHITE: Theme = {
-  id: 'graphite',
-  name: 'Graphite',
-  type: 'dark',
-  colors: {
-    'app.background': '#101114',
-    'panel.background': '#181a1e',
-    'map.background': '#0e0f12',
-    'map.grid': '#2c2f37',
-    'map.wire': '#6e7686',
-    'raised.background': '#2b2e36',
-    'card.background': '#202228',
-    border: '#3a3e48',
-    text: '#e2e4ea',
-    'text.muted': '#949aa8',
-    button: '#f4f5f7',
-    'button.text': '#121316',
-    keyword: '#b98fe2',
-    string: '#6eb082',
-    function: '#6aa5df',
-    danger: '#e27676',
-    needsYou: '#d6a448',
-    added: '#1e3527',
-    removed: '#442024'
-  }
-}
-
-const DOCS: Theme = {
-  id: 'docs',
-  name: 'Docs',
-  type: 'light',
-  colors: {
-    'app.background': '#f6f7fa',
-    'panel.background': '#ffffff',
-    'map.background': '#f1f2f6',
-    'map.grid': '#d8dbe4',
-    'map.wire': '#949aaa',
-    'raised.background': '#e8e9ee',
-    'card.background': '#ffffff',
-    border: '#d8dbe4',
-    text: '#1c1e26',
-    'text.muted': '#5c6272',
-    button: '#121316',
-    'button.text': '#ffffff',
-    keyword: '#7b3fa0',
-    string: '#1c6e43',
-    function: '#2a5fb8',
-    danger: '#b0323c',
-    needsYou: '#875608',
-    added: '#d3efdf',
-    removed: '#f9dcde'
-  }
-}
-
-export const BUILT_IN_THEMES: readonly Theme[] = [CARBONIDE_LIGHT, CARBONIDE_DARK, GRAPHITE, DOCS]
+/** The themes at the end of every `extends`. They have all the colors, so nothing has to fill them in. */
+const BASE_THEME_IDS: Record<ThemeType, string> = { light: 'carbonide-light', dark: 'carbonide-dark' }
 
 export const DEFAULT_THEME_SETTINGS: ThemeSettings = {
   mode: 'system',
-  light: CARBONIDE_LIGHT.id,
-  dark: CARBONIDE_DARK.id
+  light: 'monochrome-light',
+  dark: 'monochrome-dark'
 }
 
+/** The theme that is shown when none was chosen, or when the chosen one does not work. */
 export function defaultTheme(type: ThemeType): Theme {
-  return type === 'light' ? CARBONIDE_LIGHT : CARBONIDE_DARK
+  return bundledTheme(DEFAULT_THEME_SETTINGS[type])
+}
+
+/** The theme that fills in what a file without `extends` leaves out. Another one would recolor the files people have. */
+export function baseTheme(type: ThemeType): Theme {
+  return bundledTheme(BASE_THEME_IDS[type])
 }
 
 export function isBuiltInTheme(id: string): boolean {
@@ -508,7 +413,7 @@ export function parseThemeFile(text: string, fileName: string): ThemeParse {
     theme: {
       name: raw.name.trim(),
       type,
-      extends: raw.extends ?? defaultTheme(type).id,
+      extends: raw.extends ?? BASE_THEME_IDS[type],
       colors,
       ...(Object.keys(terminal).length > 0 ? { terminal } : {}),
       ...sourceOf(raw)
@@ -550,15 +455,21 @@ export function writeThemeFile(theme: ThemeFile): string {
   return `${JSON.stringify(file, null, 2)}\n`
 }
 
+function isBase(id: string): boolean {
+  return id === BASE_THEME_IDS.light || id === BASE_THEME_IDS.dark
+}
+
 /**
- * Fills in what a file leaves out from the theme that it extends. `find` gives another file by its id.
+ * Fills in what a file leaves out from the theme that it extends. `find` gives another file by its id. The bundled files
+ * are always there, and come before the ones of `find`.
  * On failure `culprit` is the id of the file whose own `extends` is wrong, which can be a base of this one.
  */
 export function resolveTheme(
   id: string,
   find: (id: string) => ThemeFile | undefined
 ): { ok: true; theme: Theme } | { ok: false; reason: string; culprit: string } {
-  const file = find(id)
+  const fileOf = (name: string): ThemeFile | undefined => BUNDLED_THEME_FILES.get(name) ?? find(name)
+  const file = fileOf(id)
   if (!file) {
     return { ok: false, reason: 'the theme was not found.', culprit: id }
   }
@@ -567,12 +478,7 @@ export function resolveTheme(
   const seen = new Set([id])
   let child = id
   let parent = file.extends
-  for (;;) {
-    const builtIn = BUILT_IN_THEMES.find((theme) => theme.id === parent)
-    if (builtIn) {
-      layers.push(builtIn.colors)
-      break
-    }
+  while (!isBase(child)) {
     if (seen.has(parent)) {
       // `parent` is in the circle, while `id` may only lead into it.
       return {
@@ -582,7 +488,7 @@ export function resolveTheme(
       }
     }
     seen.add(parent)
-    const next = find(parent)
+    const next = fileOf(parent)
     if (!next) {
       return {
         ok: false,
@@ -601,3 +507,44 @@ export function resolveTheme(
     theme: { id, name: file.name, type: file.type, colors, ...(terminal ? { terminal } : {}), ...sourceOf(file) }
   }
 }
+
+/*
+ * The themes that come with Carbonide, in the order of the settings. They are theme files like the ones that people write,
+ * and are read and resolved by the same code. To add one, put its file in `bundled-themes` and name it here.
+ */
+export const BUNDLED_THEME_FILES: ReadonlyMap<string, ThemeFile> = new Map(
+  Object.entries({
+    'monochrome-light': monochromeLight,
+    'monochrome-dark': monochromeDark,
+    'carbonide-light': carbonideLight,
+    'carbonide-dark': carbonideDark,
+    graphite,
+    docs
+  }).map(([id, json]) => {
+    const parsed = parseThemeFile(JSON.stringify(json), `${id}.json`)
+    if (!parsed.ok) {
+      throw new Error(parsed.error)
+    }
+    return [id, parsed.theme]
+  })
+)
+
+export const BUILT_IN_THEMES: readonly Theme[] = [...BUNDLED_THEME_FILES.keys()].map((id) => {
+  const resolved = resolveTheme(id, () => undefined)
+  if (!resolved.ok) {
+    throw new Error(`${id}.json: ${resolved.reason}`)
+  }
+  return resolved.theme
+})
+
+function bundledTheme(id: string): Theme {
+  const theme = BUILT_IN_THEMES.find((candidate) => candidate.id === id)
+  if (!theme) {
+    throw new Error(`The theme ${id} is not bundled.`)
+  }
+  return theme
+}
+
+export const MONOCHROME_DARK = bundledTheme('monochrome-dark')
+export const CARBONIDE_LIGHT = bundledTheme('carbonide-light')
+export const CARBONIDE_DARK = bundledTheme('carbonide-dark')
