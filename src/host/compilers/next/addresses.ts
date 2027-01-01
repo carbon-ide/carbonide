@@ -114,6 +114,10 @@ export function createRouteMatcher(
     }
     const own = segments.slice(base.length)
     const found = best(targets.filter((target) => fits(own, target.segments, false)))
+    // `/api/bikes/export${query}` can be the fixed route `export`, and not only `[id]`.
+    if (found !== best(targets.filter((target) => fits(own, target.segments, true)))) {
+      return null
+    }
     return found && !found.isPage ? found.id : null
   }
 }

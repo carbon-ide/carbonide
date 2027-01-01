@@ -323,6 +323,26 @@ describe('the route handlers of the project', () => {
     expect(result.parts).toEqual(['shows Bike', 'does PUT /api/bikes/[id]', 'unclear GET /api/bikes/[id]: only reads after an event'])
     expect(result.connections).toEqual(['Bike runs PUT /api/bikes/[id] "Save"', 'Bike runs GET /api/bikes/[id] "Load"'])
   })
+
+  it('are not named when an address can also be the one of a fixed route', () => {
+    const [button, buttonTop] = component('Export', [
+      "import qs from 'qs'",
+      'export const Export = ({ filters }) => <button onClick={() => fetch(`/api/bikes/export${qs.stringify(filters)}`, { method: "PUT" })}>Export</button>'
+    ])
+    const fixed = { 'app/api/bikes/export/route.ts': ['export async function PUT() { return new Response() }'] }
+    expect(read(['return <Export />'], { ...button, ...route }, buttonTop).parts).toEqual(['shows Export', 'does PUT /api/bikes/[id]'])
+    expect(read(['return <Export />'], { ...button, ...route, ...fixed }, buttonTop).parts).toEqual(['shows Export', 'does onClick'])
+  })
+
+  it('are found with the base path of the project', () => {
+    const config = { 'next.config.js': ["module.exports = { basePath: '/shop' }"] }
+    const [save, saveTop] = component('Save', [
+      "export const Save = ({ id }) => <button onClick={() => fetch(`/shop/api/bikes/${id}`, { method: 'PUT' })}>Save</button>"
+    ])
+    expect(read(['return <Save id={params.id} />'], { ...save, ...route, ...config }, saveTop).parts).toEqual(['shows Save', 'does PUT /api/bikes/[id]'])
+    // Without the base path, the address is not one of the project.
+    expect(read(['return <Bike id={params.id} />'], { ...files, ...route, ...config }, top).parts).toEqual(['shows Bike', 'does onClick'])
+  })
 })
 
 describe('the links of a part', () => {
