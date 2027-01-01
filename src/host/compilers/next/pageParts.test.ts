@@ -113,7 +113,8 @@ describe('what a page reads', () => {
     ['sort', ['return <p>{params.dates.sort(byDate).length}</p>'], []],
     ['a function with map', ['return <p>{labels(params.dates)}</p>'], []],
     ['map that the page waits for', ['const rides = await Promise.all(params.ids.map(getRide))', 'return <p>{rides.length}</p>'], ['reads getRide']],
-    ['a function with map that the page waits for', ['const all = await labels(params.dates)', 'return <p>{all}</p>'], []]
+    ['a function with map that the page waits for', ['const all = await labels(params.dates)', 'return <p>{all}</p>'], []],
+    ['a function with map in Promise.all', ['const all = await Promise.all(labels(params.dates))', 'return <p>{all}</p>'], ['reads labels']]
   ])('are functions that a list runs only when the page waits for the list: %s', (_, body, parts) => {
     const files = { 'lib/labels.ts': ["import { formatDate } from './rides'", 'export const labels = (dates) => dates.map(formatDate)'] }
     expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { labels } from '@/lib/labels'"]).parts).toEqual(parts)
@@ -138,6 +139,23 @@ describe('what a page reads', () => {
   ])('depend on who gets what an arrow function gives back: %s', (_, body, parts) => {
     const top = [...RIDES_TOP, "import axios from 'axios'", "import { useMutation, useQuery } from '@tanstack/react-query'","import { useReactTable } from '@tanstack/react-table'"]
     expect(read([...body, 'return <p />'], RIDES, top).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['uniq', ['const days = uniq(params.dates.map(formatDate))'], []],
+    ['uniq in an async function', ['const load = async () => uniq(params.dates.map(formatDate))', 'const days = await load()'], []],
+    ['Array.from', ['const days = Array.from({ length: 7 }, (_, index) => formatDate(index))'], []],
+    ['Array.from that the page waits for', ['const rides = await Promise.all(Array.from(params.ids, (id) => getRide(id)))'], ['reads getRide']],
+    ['groupBy', ['const days = groupBy(params.rides, (ride) => formatDate(ride.date))'], []],
+    ['groupBy by name', ['const days = groupBy(params.dates, formatDate)'], []],
+    ['groupBy in a function', ['const days = byDay(params.dates)'], []],
+    ['a call that the page waits for', ['const rides = await retry(() => getRides())'], ['reads getRides']],
+    ['a call that the page waits for later', ['const all = retry(getRides)', 'const rides = await all'], ['reads getRides']],
+    ['useSWR', ["const { data } = useSWR('rides', () => getRides())"], ['unclear getRides: handed over']]
+  ])('are functions that a package runs only when the page waits for it: %s', (_, body, parts) => {
+    const files = { 'lib/days.ts': ["import { groupBy } from 'lodash'", "import { formatDate } from './rides'", 'export const byDay = (dates) => groupBy(dates, formatDate)'] }
+    const top = [...RIDES_TOP, "import { byDay } from '@/lib/days'", "import { groupBy, uniq } from 'lodash'", "import retry from 'p-retry'", "import useSWR from 'swr'"]
+    expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
   it('are no formatters that an element gets', () => {
@@ -235,6 +253,18 @@ describe('what a page does', () => {
     const files = { 'lib/all.ts': ["import { removeRide } from './rides'", 'export function removeAll(ids) { ids.forEach(removeRide) }'] }
     const body = [`const remove = () => { ${code}; close() }`, 'return <button onClick={remove}>Remove</button>']
     expect(read(body, { ...RIDES, ...files }, [...RIDES_TOP, "import { removeAll } from '@/lib/all'"]).parts).toEqual([part])
+  })
+
+  it.each([
+    ['a state update', 'setRides((rides) => sortRides(rides))', []],
+    ['a transition', 'startTransition(() => removeRide(1))', ['does removeRide']],
+    ['a timer', 'const timer = setTimeout(() => removeRide(1), 100)', ['does removeRide']],
+    ['a form', 'form.handleSubmit(removeRide)(event)', ['does removeRide']]
+  ])('depends on what runs a function after a click: %s', (_, code, parts) => {
+    const files = { 'lib/sort.ts': ["import { orderBy } from 'lodash'", "export const sortRides = (rides) => orderBy(rides, 'date')"] }
+    const top = [...RIDES_TOP, "import { sortRides } from '@/lib/sort'", "import { startTransition } from 'react'", "import { useForm } from 'react-hook-form'"]
+    const body = ['const [rides, setRides] = useState([])', 'const form = useForm()', `return <button onClick={(event) => { ${code} }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
   it('has a function that is both read and run from an event only once', () => {

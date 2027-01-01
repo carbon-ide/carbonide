@@ -31,15 +31,15 @@ import { createElements, isHandler, nameInObject, nameOfFunction, NO_LABEL, type
 import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
 import {
   createOutside,
+  isListCall,
   isResultUsed,
   joinReach,
-  LIST_METHODS,
   namesOf,
   reachesOut,
   rootOf,
   waitFrom,
   waitOf,
-  waitOfHanded,
+  WAITS_FOR_ALL,
   type CallNode,
   type Reach,
   type Waiting
@@ -573,7 +573,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
     /** What a package or an unknown function does with the functions that it gets. */
     function runArguments(call: ts.CallExpression, callee: ts.Expression, env: Env, run: Run): void {
       const names = optionsOf(reader.evaluate(callee, env)).flatMap((option) => (option.is === 'package' ? [option.name] : []))
-      if (names.some((name) => KEEPS_FUNCTIONS.has(name))) {
+      if (names.some((name) => KEEPS_FUNCTIONS.has(name)) || WAITS_FOR_ALL.test(callee.getText())) {
         return
       }
       const last = namesOf(callee).at(-1) ?? ''
@@ -581,13 +581,18 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isLater = names.some((name) => RUNS_LATER.has(name))
       const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
-      const isOfCall = isNow || LIST_METHODS.test(last)
-      const ofCall = waitFrom(isNow ? waitOf(call) : waitOfHanded(call, callee), run.wait)
+      // A hook runs them when it needs them, so its own result says nothing about theirs.
+      const ofCall = isHook || isLater ? 'waited' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
         const value = reader.evaluate(inner, env)
         const options = optionsIn(value)
-        const waited = new Set(isOfCall ? [] : waitedIn(value).map(({ node }) => node))
+        // `uniq(dates.map(formatDate))` gets a list that is already made.
+        const made = unwrap(inner)
+        const isMade = ts.isCallExpression(made) && isListCall(unwrap(made.expression))
+        const waited = new Set(isMade ? [] : waitedIn(value).map(({ node }) => node))
+        // The names in `mutate(bike, { onSuccess: close })` tell which functions count.
+        const wait = optionsOf(value).some(({ is }) => is === 'object') ? 'waited' : ofCall
         for (const fn of runBy(inner, env, run.when === 'event')) {
           // `handleSubmit(save)` and `mutate(bike, { onSuccess: close })` run them for the event.
           runFunction(fn, null, [], next, {
@@ -595,7 +600,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             node: inner,
             isGiven: isGiven(inner, env),
             isUsed: true,
-            wait: isOfCall || waited.has(fn.node) ? ofCall : 'no',
+            wait: waited.has(fn.node) ? wait : 'no',
             isOption: options.has(fn)
           })
         }
@@ -620,7 +625,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const from = name === 'catch' || name === 'finally' ? NOWHERE : originOf(callee.expression, env)
       const entry: Origin = isList ? { from: allFrom(from), props: null } : from
       const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
-      const wait = waitFrom(waitOfHanded(call, callee), run.wait)
+      const wait = waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
       for (const fn of callbacks) {
         const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait }
         if (ownPartOf(fn)) {

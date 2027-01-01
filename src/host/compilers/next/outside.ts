@@ -63,7 +63,12 @@ const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
  * Methods of lists. They do not wait for their callback, so a promise only counts when code waits for the whole list.
  * `forEach` is none of them, because nobody can wait for it: it only runs its callback for what that does.
  */
-export const LIST_METHODS = /^(map|flatMap|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
+const LIST_METHODS = /^(map|flatMap|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
+/** Calls that run their callback for what it does, also when something uses what they give back, such as a timer. */
+const RUNS_FOR_EFFECT =
+  /^(forEach|then|catch|finally|setTimeout|setInterval|setImmediate|queueMicrotask|requestIdleCallback|requestAnimationFrame)$/
+/** Calls that wait for promises and run no function that they get. */
+export const WAITS_FOR_ALL = /^Promise\.(all|allSettled|race|any)$/
 /** At most so many calls are followed to tell what one function does. */
 const MAX_REACHED = 400
 const MAX_STEPS = 12
@@ -303,10 +308,41 @@ export function createOutside(
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
       if (ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) {
-        const handed = waitOfHanded(call, callee)
+        const handed = waitOfHanded(call, callee, env)
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
     }
+  }
+
+  /**
+   * How code waits for what the functions give back that a call gets. In `startTransition(() => removeRide(1))`, they run for
+   * what they do. `groupBy(rides, dayOf)` gives a value at once, so they only count when the code waits for that.
+   */
+  function waitOfHanded(call: ts.CallExpression, callee: ts.Expression, env: Env): Wait {
+    const name = namesOf(callee).at(-1) ?? ''
+    const wait = waitOf(call)
+    if (isListCall(callee)) {
+      return waitOfEntries(name, wait)
+    }
+    if (isStateSetter(callee, env)) {
+      return 'no'
+    }
+    // `handleSubmit(save)(event)`
+    const isSubmit = name === 'handleSubmit' && ts.isCallExpression(call.parent) && call.parent.expression === call
+    return RUNS_FOR_EFFECT.test(name) || isSubmit || !isResultUsed(call) ? 'waited' : wait
+  }
+
+  /** `setRides` of `const [rides, setRides] = useState([])` */
+  function isStateSetter(callee: ts.Expression, env: Env): boolean {
+    const source = ts.isIdentifier(callee) ? reader.sourceOf(callee, env) : null
+    if (source?.is !== 'constant' || source.path.join() !== '1') {
+      return false
+    }
+    const hook = unwrap(source.node)
+    return (
+      ts.isCallExpression(hook) &&
+      optionsOf(reader.evaluate(hook.expression, source.env)).some((option) => option.is === 'package' && option.name === 'react#useState')
+    )
   }
 
   /**
@@ -370,7 +406,7 @@ export function createOutside(
     return reach
   }
 
-  return { directOf, calledBy, reachOf }
+  return { directOf, calledBy, reachOf, waitOfHanded }
 }
 
 function isWaiting(wait: Wait): wait is 'all' | 'waited' {
@@ -392,15 +428,16 @@ function entryWait(list: Wait): Wait {
   return list === 'all' ? 'waited' : list === 'returned' ? 'returned entry' : 'no'
 }
 
-/** How code waits for what the functions give back that a call gets. */
-export function waitOfHanded(call: ts.CallExpression, callee: ts.Expression): Wait {
-  const name = namesOf(callee).at(-1) ?? ''
-  const wait = waitOf(call)
-  if (!LIST_METHODS.test(name)) {
-    return 'waited'
-  }
+/** Whether a call only makes a list with the functions that it gets, such as `ids.map(…)` and `Array.from(ids, …)`. */
+export function isListCall(callee: ts.Expression): boolean {
+  return LIST_METHODS.test(namesOf(callee).at(-1) ?? '') || callee.getText() === 'Array.from'
+}
+
+/** How code waits for what the callback of such a call gives back. */
+function waitOfEntries(name: string, wait: Wait): Wait {
   switch (name) {
     case 'map':
+    case 'from':
       return entryWait(wait)
     case 'flatMap':
       // Its callback can give back a promise or a list of them.
@@ -474,7 +511,7 @@ export function waitOf(call: ts.Node, isName = false): Wait {
     }
     if (ts.isCallExpression(parent) && parent.expression !== node) {
       const callee = parent.expression.getText()
-      return /^Promise\.(all|allSettled|race|any)$/.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
+      return WAITS_FOR_ALL.test(callee) ? 'all' : /^(Promise\.resolve|use|React\.use)$/.test(callee) ? 'waited' : 'no'
     }
     const isBody = ts.isArrowFunction(parent) && parent.body === node
     if (isName || (!isBody && !ts.isReturnStatement(parent))) {
@@ -503,7 +540,7 @@ export function isResultUsed(call: ts.Node): boolean {
     const isOfAll =
       ts.isCallExpression(parent) &&
       parent.expression !== node &&
-      /^Promise\.(all|allSettled|race|any)$/.test(parent.expression.getText())
+      WAITS_FOR_ALL.test(parent.expression.getText())
     const isPassedOn =
       isOfAll ||
       ts.isArrayLiteralExpression(parent) ||
