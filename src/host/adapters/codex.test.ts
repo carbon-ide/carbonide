@@ -527,7 +527,7 @@ describe('createCodexAdapter capabilities', () => {
     const descriptor = (await codex.host.list()).find((entry) => entry.provider === 'codex')
     expect(descriptor).toMatchObject({
       available: false,
-      login: { state: 'unavailable', hint: 'Install Codex and run `codex login`, then try again.' }
+      login: { state: 'not-added', hint: 'Install Codex and run `codex login`, then try again.' }
     })
     await expect(codex.start('Go')).rejects.toThrow('Install Codex')
   })

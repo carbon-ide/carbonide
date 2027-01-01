@@ -17,6 +17,7 @@ import { FRAME_SCHEME } from '../shared/visual'
 import { AGENTS_DIR } from '../host/agent-folder'
 import { agentsFolder, createAgents } from './agents'
 import { registerAgentsIpc } from './agents-ipc'
+import { leaveAppImage, takeShellPath } from './app-environment'
 import { frameResponse, isAllowedFrameUrl, networkSwitches } from './frames'
 import { createHostRuntime, forkUtilityHost } from './host'
 import { broadcastToWindows, registerIpc, restoreLastProject, type IpcContext } from './ipc'
@@ -43,6 +44,13 @@ const singleInstance = app.requestSingleInstanceLock()
 if (!singleInstance) {
   app.quit()
 }
+
+/** The file of the AppImage that this app runs from. Its folder goes away when the app closes. */
+const appImage = app.isPackaged ? leaveAppImage(process.env) : null
+// From the code, Carbonide has the environment of the terminal that it was started in.
+const shellPath = app.isPackaged && singleInstance ? takeShellPath(process.env) : Promise.resolve()
+/** The host and the terminals start with the PATH, so nothing opens before it is known. */
+const ready = app.whenReady().then(() => shellPath)
 
 // Electron takes these only before it is ready.
 for (const [name, value] of networkSwitches(getDevRendererUrl() !== undefined)) {
@@ -115,14 +123,14 @@ function reopenWindow(): void {
       // Electron starts one new process for each call, once this one exits.
       if (!relaunching) {
         relaunching = true
-        app.relaunch()
+        app.relaunch(appImage ? { execPath: appImage } : undefined)
       }
     }
   })
 }
 
 app.on('second-instance', () => {
-  void app.whenReady().then(reopenWindow)
+  void ready.then(reopenWindow)
 })
 
 const mapLog = createMapLog((line) => console.log(line))
@@ -302,7 +310,7 @@ function createWindow(): void {
   })
 }
 
-app.whenReady().then(() => {
+void ready.then(() => {
   if (!singleInstance) {
     return
   }

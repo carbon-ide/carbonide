@@ -209,6 +209,11 @@ describe('the model picker', () => {
     expect(api.send).toHaveBeenCalledWith(expect.objectContaining({ provider: 'cursor' }))
   })
 
+  it('says that no agent is added when there is none to sign in to', async () => {
+    await setup({ claude: 'not-added', codex: 'not-added', cursor: 'not-added' })
+    expect(await screen.findByRole('alert')).toHaveTextContent('No agent is added yet.')
+  })
+
   it('leaves the login check to the host when the vendors could not be asked', async () => {
     const { api, send } = await setup({ claude: 'ready' }, { lastChoice: { provider: 'codex', model: 'gpt' } })
     api.options.mockResolvedValue([])
