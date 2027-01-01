@@ -106,7 +106,7 @@ The parts of a page are what its code clearly shows:
 
 ### Themes
 
-**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Carbonide Light, Carbonide Dark, Graphite and Docs are built in. They cannot be changed, only copied.
+**Appearance** in **Settings** has the mode (System, Light or Dark), a light theme and a dark theme. System follows the computer while Carbonide is open. The arrow keys show a theme in the whole window, Enter chooses it, and Escape goes back. Monochrome Light and Monochrome Dark, the look of the website, are the default. Carbonide Light, Carbonide Dark, Graphite and Docs are built in too. They cannot be changed, only copied. They are theme files like your own, in `src/shared/bundled-themes`, and only come with the app.
 
 - **New theme** makes a theme file that builds on the current theme and opens it in a tab, with the colors on the left and the file on the right. The whole window wears it until you close the tab or go to the settings. Both sides save the same file, and what you save in another editor shows up here too. A text that is not a working theme is not saved until it is one. When another app changed the file in the meantime, you choose which text counts. Closing the tab, closing or reloading the window, and quitting ask first when that would lose a text that is not saved.
 - **Contrast.** Text with a contrast under 4.5 to 1 on its background gets a warning. It is saved all the same.
@@ -128,7 +128,7 @@ You can also write a theme yourself. Save a JSON file in the `themes` folder of 
 ```
 
 - `name` and `type` (`light` or `dark`) are required.
-- `extends` is the file name of another theme without `.json`, or `carbonide-light`, `carbonide-dark`, `graphite` or `docs`. Colors that you leave out come from there. Without `extends` they come from Carbonide Light or Carbonide Dark, by `type`.
+- `extends` is the file name of another theme without `.json`, or `monochrome-light`, `monochrome-dark`, `carbonide-light`, `carbonide-dark`, `graphite` or `docs`. Colors that you leave out come from there. Without `extends` they come from Carbonide Light or Carbonide Dark, by `type`.
 - The names of the colors are in `THEME_SECTIONS` in `src/shared/themes.ts`. A color is `#RGB` or `#RRGGBB`. Other names are ignored, and **Settings** says so.
 - `terminal` can set the 16 terminal colors, for example `"terminal": { "ansiRed": "#F28B82", "ansiBrightRed": "#FFB4AB" }`. The names are in `TERMINAL_COLORS` in the same file. Colors that you leave out come from the other colors of the theme.
 - Saving the file updates the open app. If the file is broken, the last working colors stay, and **Settings** and the console say which file and value is wrong.
@@ -279,7 +279,7 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
-| `npm run perf -- <folder>` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map |
+| `npm run perf -- <folder> [file]` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
@@ -342,7 +342,7 @@ The map leaves out the folders that git ignores, such as the output of a build. 
 After each full read, Carbonide saves the finished map, so the project opens at once the next time. The terminal says which of these happened:
 
 - **No file changed.** The saved map is used, and the code is not parsed again.
-- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready. Until then the map has no briefs, and no agent can be asked for one.
+- **Something changed.** The saved map is shown at once, with the note "Updating" above it. The new map replaces it when it is ready, and [only what the change can affect](#after-a-change) is read again. Until then the map has no briefs, and no agent can be asked for one.
 
 Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
 
@@ -355,7 +355,45 @@ Each open lists and reads the files and compares their contents with those of th
 
 ### After a change
 
-After a change of a file there is one line. A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+After a change of a file there is one line, which says how many files were parsed again:
+
+```
+[map] Read shop again in 0.4 s, 1 file parsed again, 5,120 nodes and 9,102 connections, 420 MB of memory
+```
+
+The new map is always the same as after a full read. This is reused from earlier reads, both while the project is open and when it is opened again:
+
+- **Code files.** A file is parsed again only when its contents changed.
+- **Links.** For each page, each layout and `middleware`, Carbonide remembers what it looked up to find the links: the text of the code, where each import leads, and the routes. The links are followed again only when one of these answers is different now. So a new, renamed or removed file counts too, and so does a changed `tsconfig.json`. When a shared menu changes, the links of every page that shows it are followed again.
+
+This is not reused: the list of files and their contents, the page or address each link leads to, and the parts of a page.
+
+- **Where it is kept.** In memory as plain data, without syntax trees, and in the database of the saved map. A save replaces only the rows of what changed, and removes what belongs to files that are gone. Another version of Carbonide starts from zero.
+- **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again. When changes keep coming for more than 3 seconds, the running read is finished and shown, and the next one follows.
+- **While it runs.** The work is done in short turns, so the app keeps answering.
+
+`src/host/compilers/next/questions.ts` decides what can be used again. Code that follows links must ask for everything it needs through it. Otherwise a change of that is not noticed.
+
+A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+
+### Memory
+
+Every 5 minutes, the same terminal says how much memory Carbonide uses, so a leak is seen before a crash:
+
+```
+[memory] 612 MB: window 310, background process 240, other 62. 15 MB more than after the map was loaded
+```
+
+- **What is counted.** The physical memory of all processes of Carbonide itself. `window` is the page of the window. `background process` is the host, which reads the project and talks to the agents. `other` is the main process and the helpers of Electron, for example for graphics and the network. Claude, Codex, Cursor and programs in the built-in terminal are not counted. Memory that processes share is counted in each of them, so the system can show a lower sum.
+- **What it is compared with.** The memory 10 to 20 seconds after the map of the open project was loaded, so that the window had time to draw it. Before that, the line has no comparison. Opening another project starts a new one.
+- **A missing number.** What the system does not give is left out of the line, of the sum and of the comparison.
+
+The memory is measured every 10 seconds. A line that starts with `[memory] Warning:` comes as soon as a measurement shows one of these:
+
+- **More than 2 GB.** Carbonide uses 2,048 MB or more.
+- **Twice as much.** Carbonide uses at least twice as much as after the map was loaded, and at least 500 MB more.
+
+The same warning comes again only when the memory doubled once more, or when it fell more than 10% below the limit and then reached the limit again. `src/main/memory-log.ts` has the times and the limits.
 
 ## Project layout
 
@@ -370,7 +408,7 @@ After a change of a file there is one line. A line that starts with `[window]` s
 
 The renderer runs with context isolation on and Node integration off. The host runs in an Electron utility process. Main brokers the window, native dialogs, and IPC.
 
-When the host stops without being asked to, Carbonide starts a new one and says so in the console, with the exit code and the last error line. The time, the exit code and the last 64 KB that the host printed go into a file in the `logs` folder of Carbonide's app data. The newest 10 of these files are kept. They stay on this computer.
+When the host stops without being asked to, Carbonide starts a new one and says so in the console, with the exit code and the last error line. The time, the exit code, the last 12 [memory lines](#memory) and the last 64 KB that the host printed go into a file in the `logs` folder of Carbonide's app data. The newest 10 of these files are kept. They stay on this computer.
 
 The font and the sizes live in `src/renderer/src/tokens.css`, which `src/renderer/src/styles.css` imports. Every color comes from the theme: `src/shared/themes.ts` names the colors and holds the built-in themes, and each name is a CSS variable, for example `text.muted` is `--color-text-muted`. Do not write a fixed color into a component. A test checks that.
 

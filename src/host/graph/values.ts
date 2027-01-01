@@ -333,19 +333,34 @@ function decodeEntities(text: string): string {
 }
 
 /**
+ * The syntax trees of files, with what each one declares and writes to. All of it comes from the text of one file alone, so
+ * several readers of the same texts can share it.
+ */
+export type Trees = {
+  files: Map<string, ts.SourceFile>
+  declarations: Map<ts.Node, Map<string, Declaration>>
+  writes: Map<ts.SourceFile, Writes>
+}
+
+export function createTrees(): Trees {
+  return { files: new Map(), declarations: new Map(), writes: new Map() }
+}
+
+/**
  * Works out what expressions are without running them: texts, lists, objects, functions and JSX, also across files and
  * through the arguments of a call. Everything that the code does not show is unknown.
+ *
+ * Code that leads back to itself is cut short, and where that happens depends on what the reader was asked before.
  */
 export function createReader(
-  sources: ReadonlyMap<string, string>,
+  sources: Pick<ReadonlyMap<string, string>, 'get'>,
   linker: Pick<Linker, 'declarationOf' | 'exportOf'>,
-  resolveFile: (from: string, spec: string) => string | null
+  resolveFile: (from: string, spec: string) => string | null,
+  { files: trees, declarations, writes }: Trees = createTrees()
 ) {
   const files = new Map<string, Env | null>()
   const calls = new Map<string, Env>()
   const results = new Map<Env, Value>()
-  const declarations = new Map<ts.Node, Map<string, Declaration>>()
-  const writes = new Map<ts.SourceFile, Writes>()
   const nodeIds = new Map<ts.Node, number>()
   const valueIds = new Map<Value, number>()
   const valueKeys = new Map<string, number>()
@@ -434,13 +449,22 @@ export function createReader(
           ? null
           : newEnv({
               path,
-              node: ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind),
+              node: treeOf(path, source, kind),
               parent: null,
               isRepeated: false
             })
       files.set(path, env)
     }
     return env
+  }
+
+  function treeOf(path: string, source: string, kind: ts.ScriptKind): ts.SourceFile {
+    let tree = trees.get(path)
+    if (!tree) {
+      tree = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, kind)
+      trees.set(path, tree)
+    }
+    return tree
   }
 
   function writesOf(source: ts.SourceFile): Writes {

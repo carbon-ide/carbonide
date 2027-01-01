@@ -5,8 +5,9 @@ import { isMissingError, probeContainedFile, readContainedFile } from '../../con
 import { inventory, isCode, isStyle } from '../../graph/discover'
 import { createSourceHasher, type SourceHashes } from '../../graph/sourceHash'
 import type { LoadReport } from '../../load-log'
-import type { FilePrints, LoadResult, PagePartsSource, ReuseMap } from '../types'
-import { assembleProject } from './assemble'
+import { atOnce, inTurns, StoppedError, type Steps } from '../../turns'
+import type { FilePrints, LoadOptions, LoadResult, PagePartsSource, ReuseMap } from '../types'
+import { assembleSteps } from './assemble'
 import { inspectNextProject } from './project'
 import { isMdx } from './routes'
 
@@ -20,27 +21,35 @@ const LISTED = 'listed'
 const UNREADABLE = 'unreadable'
 const TOO_LARGE = 'too large'
 
-/** `reuse` can give a saved map once the files are read, and then nothing is parsed. */
+/**
+ * `reuse` can give a saved map once the files are read, and then nothing is parsed. The work is done in short turns, so the
+ * app answers in between.
+ */
 export async function loadProject(
   root: string,
   report: LoadReport = () => undefined,
-  reuse?: ReuseMap
+  reuse?: ReuseMap,
+  { memory, signal }: LoadOptions = {}
 ): Promise<LoadProjectResult> {
   const check = inspectNextProject(root)
   if (!check.ok) {
     return { ok: false, error: check.error, code: check.code }
   }
   try {
-    const { files, sources, texts, tsconfig, unreadable, prints } = readFiles(root, report)
+    const read = await inTurns(readFiles(root, report), signal)
+    const { texts, unreadable, prints } = read
     const saved = reuse?.(prints)
     if (saved) {
       // The text is read again only if someone needs a hash, so it does not stay in memory.
-      const hashes = (): SourceHashes => createSourceHasher(saved.graph, readFiles(root).texts).hashes()
+      const hashes = (): SourceHashes => createSourceHasher(saved.graph, atOnce(readFiles(root)).texts).hashes()
       return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root, prints) } : saved
     }
-    const { graph, parts } = assembleProject(files, sources, tsconfig, texts, report)
-    return { ok: true, graph, parts, unreadable, files: prints, ...createSourceHasher(graph, texts) }
+    const assembled = await inTurns(assembleSteps(read, report, memory), signal)
+    return { ok: true, ...assembled, unreadable, files: prints, ...createSourceHasher(assembled.graph, texts) }
   } catch (error) {
+    if (error instanceof StoppedError) {
+      return { ok: false, error: error.message, isStopped: true }
+    }
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
@@ -49,18 +58,26 @@ export async function loadProject(
 }
 
 /**
- * A saved map has no parts of its pages, so the first call reads and parses the code for them. `mapPrints` tells what the map
- * was made from. Parts of other code would not fit the map, so there are none then.
+ * A saved map has no parts of its pages, so the first calls read and parse the code for them, one step each. `mapPrints`
+ * tells what the map was made from. Parts of other code would not fit the map, so there are none then.
  */
 function partsOfSaved(root: string, mapPrints: FilePrints): PagePartsSource {
   let parts: PagePartsSource | null = null
   let isStale = false
+  const steps = (function* () {
+    const read = yield* readFiles(root)
+    const { prints } = read
+    isStale = prints.size !== mapPrints.size || [...prints].some(([path, print]) => mapPrints.get(path) !== print)
+    return isStale ? null : (yield* assembleSteps(read)).parts
+  })()
   return {
     readNext() {
       if (!parts && !isStale) {
-        const { files, sources, texts, tsconfig, prints } = readFiles(root)
-        isStale = prints.size !== mapPrints.size || [...prints].some(([path, print]) => mapPrints.get(path) !== print)
-        parts = isStale ? null : assembleProject(files, sources, tsconfig, texts).parts
+        const step = steps.next()
+        if (!step.done) {
+          return true
+        }
+        parts = step.value
       }
       return parts?.readNext() ?? false
     },
@@ -79,7 +96,7 @@ type ReadFiles = {
 }
 
 /** Reads all that the map is made from. What is added here also needs a print, or a saved map is used for too long. */
-function readFiles(root: string, report: LoadReport = () => undefined): ReadFiles {
+function* readFiles(root: string, report: LoadReport = () => undefined): Steps<ReadFiles> {
   const listed = inventory(root)
   report('list', listed.files.length, listed.files.length)
   const unreadable = new Set(listed.unreadable)
@@ -88,6 +105,7 @@ function readFiles(root: string, report: LoadReport = () => undefined): ReadFile
   const sources: Array<[string, string]> = []
   const texts: Array<[string, string]> = []
   for (const [index, path] of listed.files.entries()) {
+    yield
     if (index > 0) {
       report('read', index, listed.files.length)
     }

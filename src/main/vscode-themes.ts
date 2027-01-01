@@ -6,7 +6,7 @@ import { readContainedFile } from '../host/contained-file'
 import { jsonValue, parseJsonText } from '../shared/json-text'
 import {
   contrast,
-  defaultTheme,
+  baseTheme,
   longHex,
   MAX_NAME_LENGTH,
   THEME_COLORS,
@@ -276,7 +276,7 @@ export function convertVsCodeTheme(source: VsCodeSource): Converted {
   }
   const { layers, notes } = read
   const type = typeOf(source, layers)
-  const base = defaultTheme(type)
+  const base = baseTheme(type)
   const editor = readColor(layers.colors.get('editor.background'))
   const background = editor ? solid(editor, base.colors['panel.background']) : base.colors['panel.background']
   // The background is solid already, so it is not laid over itself again.

@@ -55,10 +55,10 @@ describe('theme IPC', () => {
 
   it('makes a theme from the active one, and shows a change at once', async () => {
     const made = (await call(IPC_CHANNELS.themeCreate)) as ThemeMade
-    expect(made).toEqual({ ok: true, id: 'carbonide-dark-copy' })
-    const file = (await call(IPC_CHANNELS.themeRead, 'carbonide-dark-copy')) as { text: string }
-    await call(IPC_CHANNELS.themeSave, 'carbonide-dark-copy', setThemeColor(file.text, 'text', '#ABCDEF'), file.text)
-    expect(themes.state().themes.find(({ id }) => id === 'carbonide-dark-copy')?.colors.text).toBe('#abcdef')
+    expect(made).toEqual({ ok: true, id: 'monochrome-dark-copy' })
+    const file = (await call(IPC_CHANNELS.themeRead, 'monochrome-dark-copy')) as { text: string }
+    await call(IPC_CHANNELS.themeSave, 'monochrome-dark-copy', setThemeColor(file.text, 'text', '#ABCDEF'), file.text)
+    expect(themes.state().themes.find(({ id }) => id === 'monochrome-dark-copy')?.colors.text).toBe('#abcdef')
     expect(onFiles).toHaveBeenCalledTimes(2)
   })
 
@@ -130,7 +130,7 @@ describe('theme IPC', () => {
   it('makes and adds themes after the themes folder was deleted', async () => {
     const [listed] = (await call(IPC_CHANNELS.themeListVsCode)) as Array<{ key: string }>
     rmSync(themesFolder(dir), { recursive: true })
-    expect(await call(IPC_CHANNELS.themeCreate)).toEqual({ ok: true, id: 'carbonide-dark-copy' })
+    expect(await call(IPC_CHANNELS.themeCreate)).toEqual({ ok: true, id: 'monochrome-dark-copy' })
     rmSync(themesFolder(dir), { recursive: true })
     expect(await call(IPC_CHANNELS.themeAddVsCode, listed?.key)).toMatchObject({ ok: true, theme: { id: 'nord' } })
   })

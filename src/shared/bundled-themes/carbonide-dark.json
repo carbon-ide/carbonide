@@ -1,0 +1,29 @@
+{
+  "name": "Carbonide Dark",
+  "type": "dark",
+  "colors": {
+    "app.background": "#10141C",
+    "panel.background": "#191E29",
+    "map.background": "#141924",
+    "map.grid": "#2A3243",
+    "map.wire": "#5C6A85",
+    "raised.background": "#252D3C",
+    "card.background": "#1E2431",
+    "border": "#343E52",
+    "text": "#DFE5F3",
+    "text.muted": "#98A4BC",
+    "button": "#8FB4FE",
+    "button.text": "#11161F",
+    "danger": "#F49CA6",
+    "needsYou": "#EBBE72"
+  },
+  "code": {
+    "keyword": "#D5A3EA",
+    "string": "#86D5AA",
+    "function": "#8FB4FF"
+  },
+  "changes": {
+    "added": "#1D3C31",
+    "removed": "#46272F"
+  }
+}

@@ -1045,7 +1045,7 @@ describe('host graph loads', () => {
     expect(await partsOf('route:/')).toEqual({ id: 'route:/', type: 'graph.parts', answer: null })
   })
 
-  it('answers with the parts of the newer graph when a save comes while the pages are read', async () => {
+  it('answers with the parts of the newer graph when its read has started before the request', async () => {
     const root = writeAppWithParts()
     let loads = 0
     const host = createHostRuntime({
@@ -1062,10 +1062,31 @@ describe('host graph loads', () => {
     host.attachPort(recorder.port)
 
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
-    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
     host.notifyChanged(root, ['app/page.tsx'])
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
     await waitFor(() => recorder.responses.at(-1)?.id === 'parts')
     expect(recorder.responses.at(-1)).toMatchObject({ answer: { generation: 2, parts: { isRead: true } } })
+  })
+
+  it('does not read a project again that was closed while a change waited for its parts', async () => {
+    const root = writeAppWithParts()
+    const load = vi.fn(async (path: string) => ({
+      ...(await loadCompiledProject(path)),
+      // The pages are never read to the end.
+      parts: { readNext: () => true, of: () => null }
+    }))
+    const host = createHostRuntime({ load, watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    recorder.post({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await host.handleRequest({ id: 'close', type: 'project.close' })
+    await waitFor(() => recorder.responses.some(({ id }) => id === 'parts'))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(load).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the graph and answers null when the pages cannot be read', async () => {
@@ -1571,6 +1592,32 @@ describe('host graph loads', () => {
     })
     expect(recorder.snapshots.at(-1)?.graph.nodes.some((node) => node.label === 'extra')).toBe(true)
     release?.()
+  })
+
+  it('does not give up on a slow read that goes on', async () => {
+    const root = writeNextApp('one')
+    const host = createHostRuntime({
+      openTimeoutMs: 400,
+      reloadTimeoutMs: 400,
+      load: async (path, report) => {
+        for (let done = 1; done <= 12; done += 1) {
+          await new Promise((resolve) => setTimeout(resolve, 50))
+          report?.('read', done, 12)
+        }
+        return loadCompiledProject(path, undefined, report)
+      },
+      watch: () => silentWatch()
+    })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(recorder.responses.at(-1)).toMatchObject({ id: 'open', type: 'project.opened' })
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length > 1 || recorder.failures.length > 0)
+    expect(recorder.failures).toEqual([])
+    expect(recorder.snapshots).toHaveLength(2)
   })
 
   it('replies when the initial compiler load rejects', async () => {

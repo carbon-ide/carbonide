@@ -2,7 +2,10 @@ import { StringDecoder } from 'node:string_decoder'
 import { MAP_LOG, MAP_OPENING, seconds } from '../shared/map-log'
 
 /** Shows how a map is loaded in the terminal that Carbonide was started from. */
-export function createMapLog(write: (line: string) => void, now: () => number = () => performance.now()) {
+export function createMapLog(
+  write: (line: string) => void,
+  now: () => number = () => performance.now()
+) {
   /** Whether a project is being opened, so its first map is still to come. */
   let isOpening = false
   /** That map, from when it went to the window until the window shows it. */

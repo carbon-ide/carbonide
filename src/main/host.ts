@@ -127,6 +127,8 @@ export type HostRuntime = {
   getGraph: () => Promise<GraphSnapshot | null>
   /** The parts of one page of the open project. Null when it has no such page. */
   getPageParts: (page: string) => Promise<PagePartsAnswer | null>
+  /** A project is being opened. This always comes before its first map. */
+  onGraphOpening: (listener: () => void) => void
   onGraphUpdated: (listener: (snapshot: GraphSnapshot) => void) => void
   onGraphFailed: (listener: (event: GraphFailedEvent) => void) => void
   getBriefs: () => Promise<BriefSnapshot | null>
@@ -261,6 +263,8 @@ export function createHostRuntime(options: {
   processTree?: (target: () => ProcessTarget) => HostTree
   /** The folder for the crash files. */
   logsDir?: string
+  /** The last lines about the memory, for the crash file. */
+  memoryLines?: () => string[]
   /** Gets what each host writes, from its start on. */
   onOutput?: (output: NodeJS.ReadableStream | null | undefined) => void
 }): HostRuntime {
@@ -290,6 +294,7 @@ export function createHostRuntime(options: {
   const heartbeatListeners = new Set<(payload: HeartbeatPayload) => void>()
   const noticeListeners = new Set<(text: string) => void>()
   const changedListeners = new Set<(event: ProjectChangedEvent) => void>()
+  const graphOpeningListeners = new Set<() => void>()
   const graphUpdatedListeners = new Set<(snapshot: GraphSnapshot) => void>()
   const graphFailedListeners = new Set<(event: GraphFailedEvent) => void>()
   const briefsUpdatedListeners = new Set<(snapshot: BriefSnapshot) => void>()
@@ -394,6 +399,11 @@ export function createHostRuntime(options: {
       if (event?.type === 'project.changed' && isProjectChangedEvent(event.payload)) {
         for (const listener of changedListeners) {
           listener(event.payload)
+        }
+      }
+      if (event?.type === 'graph.opening') {
+        for (const listener of graphOpeningListeners) {
+          listener()
         }
       }
       if (event?.type === 'graph.updated' && isGraphSnapshot(event.payload)) {
@@ -558,11 +568,12 @@ export function createHostRuntime(options: {
    */
   async function reportCrash(code: number, output: HostOutput, fatal: FatalError | null): Promise<string> {
     const at = new Date()
+    const memory = options.memoryLines?.()
     await output.finish()
     const text = [...(fatal ? [`${fatal.details}\n\n`] : []), output.text()].join('')
     let path = null as string | null
     if (options.logsDir) {
-      const written = writeCrashFile(options.logsDir, { at, code, output: text })
+      const written = writeCrashFile(options.logsDir, { at, code, output: text, memory })
       await atMost(
         CRASH_FILE_WAIT_MS,
         written.then((file) => {
@@ -1134,6 +1145,9 @@ export function createHostRuntime(options: {
     getPageParts: async (page) => {
       const response = await request({ id: randomUUID(), type: 'graph.parts', page })
       return response.type === 'graph.parts' ? response.answer : null
+    },
+    onGraphOpening: (listener) => {
+      graphOpeningListeners.add(listener)
     },
     onGraphUpdated: (listener) => {
       graphUpdatedListeners.add(listener)
