@@ -403,6 +403,31 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['a method of a parameter', 'showErrors(form, params.errors)', []],
+    ['a timer', 'hideLater(event.target)', []],
+    ['a set', 'deselect(selected, params.ids)', []],
+    ['then', 'resetAfter(form, params.saved)', []],
+    ['a message', 'toastAll(params.errors)', []],
+    ['a package that changes something', 'removeEach(params.ids)', ['does removeEach']]
+  ])('depends on what a callback in a function gives back that nobody waits for: %s', (_, code, parts) => {
+    const files = {
+      'lib/form.ts': [
+        "import axios from 'axios'",
+        "import toast from 'react-hot-toast'",
+        'export function showErrors(form, errors) { errors.forEach((error) => form.setError(error.field, error)) }',
+        'export function hideLater(node) { setTimeout(() => node.remove(), 300) }',
+        'export function deselect(selected, ids) { ids.forEach((id) => selected.delete(id)) }',
+        'export function resetAfter(form, saved) { saved.then(() => form.setValue("name", "")) }',
+        'export function toastAll(errors) { errors.forEach((error) => toast.error(error.message)) }',
+        'export function removeEach(ids) { ids.forEach((id) => axios.delete(`https://rides.example.com/${id}`)) }'
+      ]
+    }
+    const top = ["import { deselect, hideLater, removeEach, resetAfter, showErrors, toastAll } from '@/lib/form'", "import { useForm } from 'react-hook-form'"]
+    const body = ['const form = useForm()', 'const selected = new Set()', `return <button onClick={(event) => { ${code}; close() }}>Save</button>`]
+    expect(read(body, files, top).parts).toEqual(parts)
+  })
+
+  it.each([
     ['a prop', '{ setRides }', ''],
     ['a context', '{}', 'const { setRides } = useContext(RidesContext);']
   ])('has no state update when the setter comes from %s', (_, props, code) => {
