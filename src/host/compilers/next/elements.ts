@@ -230,11 +230,13 @@ export function nameOfFunction(node: ts.Node): string {
 
 /**
  * The name of a function in an object that is a constant of a file, such as `getAll` in `const bikeApi = { getAll: … }`.
- * Objects in lists and in calls are not meant, because their functions are options for other code.
+ * A call can wrap the function, as in `getAll: cache(async () => …)`. Objects in lists and in calls are not meant, because
+ * their functions are options for other code.
  */
 export function nameInObject(node: ts.Node): string {
+  const isWrapped = (inner: ts.Node): boolean => ts.isCallExpression(inner.parent) && inner.parent.arguments[0] === inner
   let property = node
-  while (ts.isParenthesizedExpression(property.parent) || ts.isAsExpression(property.parent)) {
+  while (ts.isParenthesizedExpression(property.parent) || ts.isAsExpression(property.parent) || isWrapped(property)) {
     property = property.parent
   }
   property = ts.isMethodDeclaration(property) ? property : property.parent

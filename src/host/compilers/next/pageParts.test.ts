@@ -263,6 +263,12 @@ describe('the functions in an object of a file', () => {
     expect(result.connections).toEqual(['Bike runs remove "Remove"'])
   })
 
+  it('are parts of their own when a call wraps them', () => {
+    const wrapped = { 'lib/api.ts': ["import { cache } from 'react'", "import { sql } from './db'", 'export const bikeApi = { getAll: cache(async () => sql`select * from bikes`) }'] }
+    const body = ['const bikes = await bikeApi.getAll()', 'return <p>{bikes.length}</p>']
+    expect(read(body, wrapped, ["import { bikeApi } from '@/lib/api'"]).parts).toEqual(['reads getAll'])
+  })
+
   it('are no parts when they are options for other code', () => {
     const body = ['const { data } = useQuery(bikesQuery)', 'return <p>{data.length}</p>']
     expect(read(body, api, [...apiTop, "import { useQuery } from '@tanstack/react-query'"]).parts).toEqual(['unclear getAll: handed over'])
