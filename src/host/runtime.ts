@@ -41,9 +41,11 @@ import {
   detectProject,
   loadCompiledProject,
   type GraphCompiler,
+  type LoadOptions,
   type LoadResult,
   type ReuseMap
 } from './compilers'
+import { createLoadMemory, type LoadMemory } from './compilers/memory'
 import type { PagePartsSource } from './compilers/types'
 import {
   createBriefIndex,
@@ -84,7 +86,7 @@ export type HostPort = {
 
 export type HostRuntimeOptions = {
   compilers?: readonly GraphCompiler[]
-  load?: (root: string, report?: LoadReport, reuse?: ReuseMap) => Promise<LoadResult>
+  load?: (root: string, report?: LoadReport, reuse?: ReuseMap, options?: LoadOptions) => Promise<LoadResult>
   /** Keeps the maps, so a project opens at once the next time. */
   maps?: MapStore
   /** How long a full read waits for the window to ask for the outdated map. */
@@ -101,6 +103,8 @@ export type HostRuntimeOptions = {
   openTimeoutMs?: number
   detectTimeoutMs?: number
   reloadTimeoutMs?: number
+  /** How long newer changes can stop a read before one is finished anyway. */
+  maxStaleMs?: number
   agentRuns?: AgentRunHost
   runsDir?: string
   openCommitDeadlineMs?: number
@@ -122,21 +126,47 @@ const WATCH_READY_TIMEOUT_MS = 4000
 const OPEN_COMPILE_TIMEOUT_MS = 20000
 const DETECT_TIMEOUT_MS = 20000
 const RELOAD_TIMEOUT_MS = 20000
+/** After this long without a new map, a read is finished even when newer changes arrive. */
+const MAX_STALE_MS = 3000
 const OPEN_COMMIT_DEADLINE_MS = 25000
 const GIT_FOLDER_RETRY_MS = 10000
 /** A window that did not ask for the outdated map by then got it with the event. */
 const REFRESH_WAIT_MS = 1000
 /** The window asks for more right after the map, such as the briefs and the skills, and a read holds all of that up. */
 const REFRESH_DELAY_MS = 150
+/** How often background work looks whether a load has ended. */
+const LOAD_CHECK_MS = 20
 const MAP_OUTDATED = 'The map is still being updated. Try again in a moment.'
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
+
+type QuietTimer = { restart: () => void; stop: () => void }
+
+/** Runs `end` after `ms` without a restart. A large project can take longer than that, as long as it goes on. */
+function whenQuiet(ms: number, end: () => void): QuietTimer {
+  let lastAt = performance.now()
+  let timer = setTimeout(check, ms)
+  function check(): void {
+    const left = lastAt + ms - performance.now()
+    if (left > 1) {
+      timer = setTimeout(check, left)
+    } else {
+      end()
+    }
+  }
+  return {
+    restart() {
+      lastAt = performance.now()
+    },
+    stop: () => clearTimeout(timer)
+  }
+}
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
 /**
  * `read` ends when all pages are read, or when a newer graph or a closed project ended the work. It is null until the work
- * starts.
+ * starts. `isSaved` is set for a saved map, whose parts first need all of the code to be read and parsed.
  */
-type PublishedParts = { source: PagePartsSource; read: Promise<void> | null }
+type PublishedParts = { source: PagePartsSource; read: Promise<void> | null; isSaved: boolean }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -148,9 +178,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   stop(): Promise<void>
 } {
   const compilers = options.compilers
-  const load =
+  const load: NonNullable<HostRuntimeOptions['load']> =
     options.load ??
-    ((root: string, report?: LoadReport, reuse?: ReuseMap) => loadCompiledProject(root, compilers, report, reuse))
+    ((root, report, reuse, loadOptions) => loadCompiledProject(root, compilers, report, reuse, loadOptions))
   const maps = options.maps
   const detect =
     options.detect ??
@@ -159,6 +189,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   const openTimeoutMs = options.openTimeoutMs ?? OPEN_COMPILE_TIMEOUT_MS
   const detectTimeoutMs = options.detectTimeoutMs ?? DETECT_TIMEOUT_MS
   const reloadTimeoutMs = options.reloadTimeoutMs ?? RELOAD_TIMEOUT_MS
+  const maxStaleMs = options.maxStaleMs ?? MAX_STALE_MS
   const checkpoints = createCheckpoints()
   const agentRuns = options.agentRuns ?? createAgentRunHost({ runsDir: options.runsDir, checkpoints })
   const openCommitDeadlineMs = options.openCommitDeadlineMs ?? OPEN_COMMIT_DEADLINE_MS
@@ -200,11 +231,19 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let port: HostPort | null = null
   let projectQueue: Promise<void> = Promise.resolve()
   let graphSnapshot: GraphSnapshot | null = null
+  /** What the next read of the open project can use again. */
+  let memory: { root: string; kept: LoadMemory } | null = null
+  /** The loads that run, to stop them when their project is closed. */
+  const loads = new Set<AbortController>()
+  /** The one of them that a change started. A newer change stops it, unless the map is too old by then. */
+  let changeLoad: AbortController | null = null
   let sourceHashes: SourceHashes | null = null
   /** Holds source text of the published graph until its hashes are ready. */
   let pendingHashes: PendingHashes | null = null
   /** The parts of the pages of the published graph. */
   let publishedParts: PublishedParts | null = null
+  /** How many requests wait for the parts of a page. */
+  let partsRequests = 0
   /** What waits until a full read replaces an outdated map. */
   const graphWaiters = new Set<() => void>()
   let briefIndex: BriefIndex | null = null
@@ -215,6 +254,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let settledSeq = 0
   let watchSeq = 0
   let reloadQueued = false
+  /** Since when there are changes that the map does not show. */
+  let staleSince: number | null = null
   let reloadLoop: Promise<void> | null = null
   let reloadRoot: string | null = null
   let reloadWatchSeq = 0
@@ -421,7 +462,16 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     sourceHashes = null
     pendingHashes = null
     publishedParts = null
+    memory = null
     noteGraphSettled()
+  }
+
+  /** What earlier reads of a project found out. After a start of the app, that is what was saved with its map. */
+  function memoryOf(root: string): LoadMemory {
+    if (memory?.root !== root) {
+      memory = { root, kept: createLoadMemory(() => maps?.readRemembered(canonicalRoot(root)) ?? null) }
+    }
+    return memory.kept
   }
 
   /** Hashes of the published graph. A call before the background work is done finishes it at once. */
@@ -433,12 +483,27 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     return sourceHashes
   }
 
+  /**
+   * Gives background work for the published graph its turn. While it is still needed, it waits for a running load. Work
+   * for an older graph gets its turn at once, so it can end and let go of the source text.
+   */
+  function inBackground(isNeeded: () => boolean, work: () => void): void {
+    setImmediate(() => {
+      if (isNeeded() && [...loads].some(({ signal }) => !signal.aborted)) {
+        setTimeout(() => inBackground(isNeeded, work), LOAD_CHECK_MS)
+      } else {
+        work()
+      }
+    })
+  }
+
   /** Hashes in short turns, so the source text is released even if nobody asks for a hash. */
   function hashInBackground(pending: PendingHashes): void {
-    setImmediate(() => {
+    // A newer graph, a closed project or a call to getSourceHashes ends this work.
+    const isNeeded = (): boolean => pendingHashes === pending
+    inBackground(isNeeded, () => {
       const turnEnd = performance.now() + HASH_TURN_MS
-      // A newer graph, a closed project or a call to getSourceHashes ends this work.
-      while (pendingHashes === pending) {
+      while (isNeeded()) {
         if (!pending.hashNext?.()) {
           getSourceHashes()
         } else if (performance.now() >= turnEnd) {
@@ -451,11 +516,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
   function readPartsInBackground(source: PagePartsSource): Promise<void> {
+    // A newer graph or a closed project ends this work.
+    const isNeeded = (): boolean => publishedParts?.source === source
     return new Promise((resolve) => {
       function takeTurn(): void {
         const turnEnd = performance.now() + HASH_TURN_MS
-        // A newer graph or a closed project ends this work.
-        while (publishedParts?.source === source) {
+        while (isNeeded()) {
           try {
             if (!source.readNext()) {
               break
@@ -466,45 +532,51 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
             break
           }
           if (performance.now() >= turnEnd) {
-            setImmediate(takeTurn)
+            inBackground(isNeeded, takeTurn)
             return
           }
         }
         resolve()
       }
-      setImmediate(takeTurn)
+      inBackground(isNeeded, takeTurn)
     })
   }
 
   /**
    * Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. An outdated map has
-   * no parts, so the answer waits for the full read that replaces it.
+   * no parts, so the answer waits for the full read that replaces it. Until the answer, the next read for a change waits
+   * for the parts of the current map, unless that is a saved one.
    */
   async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
-    while (graphSnapshot) {
-      const snapshot: GraphSnapshot = graphSnapshot
-      if (snapshot.outdated) {
-        const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
-        refreshOutdated(REFRESH_DELAY_MS)
-        await settled
-        if (graphSnapshot === snapshot) {
-          // The full read failed.
+    partsRequests += 1
+    try {
+      while (graphSnapshot) {
+        const snapshot: GraphSnapshot = graphSnapshot
+        if (snapshot.outdated) {
+          const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
+          refreshOutdated(REFRESH_DELAY_MS)
+          await settled
+          if (graphSnapshot === snapshot) {
+            // The full read failed.
+            return null
+          }
+          continue
+        }
+        const current: PublishedParts | null = publishedParts
+        if (!current) {
           return null
         }
-        continue
+        current.read ??= readPartsInBackground(current.source)
+        await current.read
+        if (publishedParts === current) {
+          const parts = current.source.of(page)
+          return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
+        }
       }
-      const current: PublishedParts | null = publishedParts
-      if (!current) {
-        return null
-      }
-      current.read ??= readPartsInBackground(current.source)
-      await current.read
-      if (publishedParts === current) {
-        const parts = current.source.of(page)
-        return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
-      }
+      return null
+    } finally {
+      partsRequests -= 1
     }
-    return null
   }
 
   /** Tells what waits for a full read that the graph was replaced or closed, or that the read failed. */
@@ -575,8 +647,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function invalidateLoads(): void {
     clearTimeout(refreshTimer)
+    loads.forEach((load) => load.abort())
     loadSeq += 1
     reloadQueued = false
+    staleSince = null
     watchSeq += 1
   }
 
@@ -586,10 +660,15 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
   }
 
+  /** `onProgress` runs after each step of the load. With `timeoutMs`, it fails after that long without one. */
   async function publishGraph(
     root: string,
     keepLastOnFailure: boolean,
-    timeoutMs?: number
+    { timeoutMs, onProgress, controller = new AbortController() }: {
+      timeoutMs?: number
+      onProgress?: () => void
+      controller?: AbortController
+    } = {}
   ): Promise<boolean> {
     const seq = ++loadSeq
     const owner = watchSeq
@@ -600,37 +679,55 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     const log = createLoadLog(options.log ?? (() => undefined), { name: basename(root), isReload })
     let loaded: LoadResult
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let quiet: QuietTimer | undefined
     let timedOut = false
+    const report: LoadReport = (...step) => {
+      log.report(...step)
+      quiet?.restart()
+      onProgress?.()
+    }
+    loads.add(controller)
     try {
       loaded = await Promise.race([
         // While the project is open, the map on screen is newer than the saved one.
-        load(root, log.report, graphSnapshot?.root === root ? undefined : savedMap(root)).catch((error: unknown) => ({
+        load(root, report, graphSnapshot?.root === root ? undefined : savedMap(root), {
+          memory: memoryOf(root),
+          signal: controller.signal
+        }).catch((error: unknown) => ({
           ok: false as const,
           error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
         })),
         ...(timeoutMs
           ? [
               new Promise<LoadResult>((resolve) => {
-                timer = setTimeout(() => {
+                quiet = whenQuiet(timeoutMs, () => {
                   timedOut = true
+                  controller.abort()
                   resolve({
                     ok: false,
                     error: 'The project graph could not be loaded in time.'
                   })
-                }, timeoutMs)
+                })
               })
             ]
           : [])
       ])
     } finally {
-      if (timer) {
-        clearTimeout(timer)
-      }
+      quiet?.stop()
+      loads.delete(controller)
+    }
+    if (!loaded.ok && loaded.isStopped) {
+      // A newer load takes its place, or its project was closed.
+      return false
     }
     log.end(
       loaded.ok
-        ? { nodes: loaded.graph.nodes.length, edges: loaded.graph.edges.length, changed: loaded.changed }
+        ? {
+            nodes: loaded.graph.nodes.length,
+            edges: loaded.graph.edges.length,
+            changed: loaded.changed,
+            parsed: loaded.parsed
+          }
         : { error: loaded.error }
     )
     if (owner !== watchSeq || currentRoot !== root) {
@@ -661,6 +758,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     settledSeq = seq
     generation += 1
+    // Changes that came during this read may not be in its map.
+    staleSince = reloadQueued ? performance.now() : null
     sourceHashes = null
     pendingHashes = loaded.hashes ? { hashes: loaded.hashes, hashNext: loaded.hashNext } : null
     const isOutdated = (loaded.changed ?? 0) > 0
@@ -672,9 +771,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       unreadable: loaded.unreadable,
       ...(isOutdated ? { outdated: true as const } : {})
     }
-    publishedParts = loaded.parts ? { source: loaded.parts, read: null } : null
+    publishedParts = loaded.parts
+      ? { source: loaded.parts, read: null, isSaved: loaded.changed !== undefined }
+      : null
     // The parts of a saved map would parse all of the code, so they wait until someone asks.
-    if (publishedParts && loaded.changed === undefined) {
+    if (publishedParts && !publishedParts.isSaved) {
       publishedParts.read = readPartsInBackground(publishedParts.source)
     }
     send({
@@ -693,7 +794,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       hashInBackground(pendingHashes)
     }
     if (loaded.files) {
-      maps?.save(canonicalRoot(root), { graph: loaded.graph, unreadable: loaded.unreadable, files: loaded.files })
+      const { graph, unreadable, files, remembered } = loaded
+      maps?.save(canonicalRoot(root), { graph, unreadable, files, remembered })
     }
     // A newer load can be running already. Its own result decides then.
     void openBriefs(root).refresh(seq === loadSeq)
@@ -702,7 +804,13 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   function scheduleReload(root: string): void {
     reloadQueued = true
+    staleSince ??= performance.now()
     if (reloadLoop && reloadWatchSeq === watchSeq) {
+      // Its result would be old already. What it found out until now is used again. With steady changes no read would
+      // ever finish, so after a while one does, and the next one follows it.
+      if (performance.now() - staleSince < maxStaleMs) {
+        changeLoad?.abort()
+      }
       return
     }
     const owner = watchSeq
@@ -727,8 +835,21 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
 
   async function runReloadLoop(root: string, owner: number): Promise<void> {
     while (reloadQueued && currentRoot === root && watchSeq === owner) {
+      if (partsRequests > 0 && publishedParts?.read && !publishedParts.isSaved) {
+        // The next read would replace this map, and the work for its parts would start again. A saved map is replaced only
+        // once, and its parts would take longer than that read.
+        await publishedParts.read
+        if (currentRoot !== root || watchSeq !== owner) {
+          return
+        }
+      }
       reloadQueued = false
-      await publishGraph(root, true, reloadTimeoutMs)
+      const controller = new AbortController()
+      changeLoad = controller
+      await publishGraph(root, true, { timeoutMs: reloadTimeoutMs, controller })
+      if (changeLoad === controller) {
+        changeLoad = null
+      }
     }
   }
 
@@ -784,12 +905,12 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     root: string,
     expected: ProjectWatcher
   ): Promise<'owned' | 'lost' | 'timeout'> {
-    const published = publishGraph(root, false)
-    const failed = watchFailures.get(expected) ?? Promise.resolve()
-    let timer: ReturnType<typeof setTimeout> | undefined
+    let quiet: QuietTimer | undefined
     const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), openTimeoutMs)
+      quiet = whenQuiet(openTimeoutMs, () => resolve('timeout'))
     })
+    const published = publishGraph(root, false, { onProgress: () => quiet?.restart() })
+    const failed = watchFailures.get(expected) ?? Promise.resolve()
     let resolvePublished: (() => void) | undefined
     const anyPublished = new Promise<'published'>((resolve) => {
       resolvePublished = () => resolve('published')
@@ -822,9 +943,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       return watchStillOwns(root, expected) ? 'owned' : 'lost'
     } finally {
       publishListeners.delete(onPublished)
-      if (timer) {
-        clearTimeout(timer)
-      }
+      quiet?.stop()
     }
   }
 

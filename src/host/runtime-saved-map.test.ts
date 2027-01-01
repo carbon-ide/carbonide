@@ -159,6 +159,18 @@ describe('an unchanged project', () => {
     expect(has(graphs[1], 'file:lib/extra.ts')).toBe(true)
     await vi.waitFor(() => expect(savedAt()).not.toEqual(before), 15_000)
   })
+
+  it('shows a change at once while a request waits for the parts of a page', async () => {
+    await openFirst()
+    const { host, graphs, ask } = await open()
+    const waiting = ask({ id: 'parts', type: 'graph.parts', page: 'route:/' })
+    write('lib/extra.ts', 'export function extra() {}\n')
+    host.notifyChanged(root, ['lib/extra.ts'])
+    const answered = await waiting
+    expect(graphs).toHaveLength(2)
+    const { generation } = graphs[1]!
+    expect(answered).toMatchObject({ answer: { generation, parts: { page: 'route:/', isRead: true } } })
+  })
 })
 
 describe('a changed project', () => {

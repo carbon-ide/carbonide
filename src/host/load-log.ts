@@ -23,8 +23,8 @@ const count = (value: number): string => value.toLocaleString('en-US')
 
 export type LoadLog = {
   report: LoadReport
-  /** `changed` is for a saved map, with the number of files that are different now. */
-  end: (result: { nodes: number; edges: number; changed?: number } | { error: string }) => void
+  /** `changed` is for a saved map, with the number of files that are different now. `parsed` is for all other ones. */
+  end: (result: { nodes: number; edges: number; changed?: number; parsed?: number } | { error: string }) => void
 }
 
 /** The name of a folder can have control characters, which could clear the terminal or end the line. */
@@ -67,16 +67,17 @@ export function createLoadLog(
         line(`${name} could not be read after ${took}: ${result.error}`)
         return
       }
+      const files = (number: number): string => `${count(number)} ${number === 1 ? 'file' : 'files'}`
       if (result.changed === 0) {
         line('No file changed, so the saved map is used and the code is not parsed')
       } else if (result.changed !== undefined) {
-        const files = `${count(result.changed)} ${result.changed === 1 ? 'file' : 'files'}`
-        line(`${files} changed, so the saved map of ${name} is shown after ${took} until the new one is ready`)
+        line(`${files(result.changed)} changed, so the saved map of ${name} is shown after ${took} until the new one is ready`)
         return
       }
       const memory = Math.round(process.memoryUsage().rss / 1024 / 1024)
       const size = `${count(result.nodes)} nodes and ${count(result.edges)} connections`
-      line(`${isReload ? 'Read' : 'Ready:'} ${name}${isReload ? ' again' : ''} in ${took}, ${size}, ${count(memory)} MB of memory`)
+      const parsed = isReload && result.parsed !== undefined ? `${files(result.parsed)} parsed again, ` : ''
+      line(`${isReload ? 'Read' : 'Ready:'} ${name}${isReload ? ' again' : ''} in ${took}, ${parsed}${size}, ${count(memory)} MB of memory`)
     }
   }
 }
