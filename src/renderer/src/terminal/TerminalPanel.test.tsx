@@ -450,6 +450,41 @@ describe('terminal panel', () => {
     expect(find).toHaveValue(text)
   })
 
+  it.each([
+    ['comes to the front', '', 'shell 2'],
+    ['stays in the list', 'err', 'shell']
+  ])('%s after a slow start from an open search when the person then types "%s" in it', async (_what, text, front) => {
+    render(<Panel />)
+    await add()
+    pressFind()
+    const find = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    expect(find).toHaveFocus()
+    const answer = openLate()
+    // This leaves the keyboard in the search, as the View menu does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    if (text) {
+      await user.keyboard(text)
+    }
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe(front)
+    expect(text ? find : field('shell 2')).toHaveFocus()
+  })
+
+  it('takes the place of an ended terminal after a slow start, also when the person searches in that one', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'exit', id: 't1', code: 3 })
+    const answer = openLate()
+    await user.click(screen.getByRole('button', { name: 'Start again' }))
+    pressFind()
+    await user.keyboard('err')
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell']))
+    expect(current()).toBe('shell')
+    expect(screen.getByRole('searchbox', { name: 'Find in terminal' })).toHaveFocus()
+  })
+
   it.each(['a message', 'a dialog', 'the new terminal'])(
     'does not give the keyboard to a search that was left open after a slow start, but to %s',
     async (where) => {
