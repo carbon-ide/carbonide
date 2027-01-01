@@ -748,6 +748,37 @@ describe('terminal panel', () => {
     expect(moves ? file : field('shell')).toHaveFocus()
   })
 
+  it.each(['after', 'before'])(
+    'takes the keyboard from the button that opened the palette when it opens %s that closes',
+    async (when) => {
+      const view = (open: boolean): ReactElement => (
+        <>
+          <Panel />
+          <button type="button">Search</button>
+          <CommandPalette open={open} items={[{ id: 'thread', title: 'A thread' }]} />
+        </>
+      )
+      const { rerender } = render(view(false))
+      const answer = openLate()
+      await add()
+      const search = screen.getByRole('button', { name: 'Search' })
+      await user.click(search)
+      rerender(view(true))
+      await user.keyboard('thread')
+      if (when === 'before') {
+        answer()
+        await waitFor(() => expect(names()).toEqual(['shell']))
+      }
+      rerender(view(false))
+      if (when === 'after') {
+        expect(search).toHaveFocus()
+        answer()
+      }
+      await waitFor(() => expect(names()).toEqual(['shell']))
+      await waitFor(() => expect(field('shell')).toHaveFocus())
+    }
+  )
+
   it('leaves the keyboard alone when the new terminal ended before the dialog over it closes', async () => {
     render(<Panel />)
     await add()

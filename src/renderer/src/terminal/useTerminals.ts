@@ -140,6 +140,8 @@ export function useTerminals(
   const askedFrom = useRef<Element | null>(null)
   /** What the person used last since then, also while a dialog or a menu has the keyboard now. */
   const lastField = useRef<Element | null>(null)
+  /** What had the keyboard before a dialog or a menu took it, and gets it back when that closes. */
+  const beforeOverlay = useRef<Element | null>(null)
   /** What arrived for a terminal before the answer that names it. */
   const early = useRef<TerminalEvent[]>([])
   const size = useRef(DEFAULT_TERMINAL_SIZE)
@@ -258,6 +260,7 @@ export function useTerminals(
       typedIn.current.clear()
       askedFrom.current = document.activeElement
       lastField.current = document.activeElement
+      beforeOverlay.current = null
       if (!api || root === null || isStarting.current) {
         return
       }
@@ -304,9 +307,12 @@ export function useTerminals(
           return
         }
         if (isInOverlay(target)) {
-          // A menu gives the keyboard back here, also to a file that was only clicked.
-          if (target.closest('[role="menubar"]') && from instanceof Element && !isInOverlay(from)) {
-            lastField.current = from
+          if (from instanceof Element && !isInOverlay(from)) {
+            beforeOverlay.current = from
+            // A menu gives the keyboard back here, also to a file that was only clicked.
+            if (target.closest('[role="menubar"]')) {
+              lastField.current = from
+            }
           }
           return
         }
@@ -333,6 +339,9 @@ export function useTerminals(
         const types = typedIn.current.has(shownId) && isInTerminal(focused)
         return asked !== null || searches || (types && runs)
       }
+      /** A button that asked for the terminal, or that only got the keyboard back from a dialog or a menu. */
+      const isIdleButton = (now: Element | null): boolean =>
+        now instanceof HTMLButtonElement && (now === askedFrom.current || now === beforeOverlay.current)
       const add = (started: TerminalStart): void => {
         if (latest.current.home !== root) {
           if (started.ok) {
@@ -384,7 +393,9 @@ export function useTerminals(
           const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
           // A command of a menu or the palette can have moved it to a list too.
-          const moved = focused !== askedFrom.current && (usedOverlay.current || focused?.matches(TAKES_TEXT))
+          const moved =
+            focused !== askedFrom.current &&
+            (focused?.matches(TAKES_TEXT) || (usedOverlay.current && !isIdleButton(focused)))
           const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
           if (takesKeyboard) {
             askFocus()
@@ -392,11 +403,9 @@ export function useTerminals(
           if (isInOverlay(focused)) {
             afterOverlay(() => {
               const now = document.activeElement
-              // A chosen command works on what got the keyboard back, or moved the keyboard itself. The button that asked
-              // for the terminal needs neither, unless the person went on with the keys there, as in the file tree.
-              const isFree =
-                mayTakeKeyboard(now) ||
-                (!wentElsewhere.current && now === askedFrom.current && now instanceof HTMLButtonElement)
+              // A chosen command works on what got the keyboard back, or moved the keyboard itself. A button that only
+              // got it back needs neither, unless the person went on with the keys there, as in the file tree.
+              const isFree = mayTakeKeyboard(now) || (!wentElsewhere.current && isIdleButton(now))
               // With the keyboard, the terminal would also take the selected text away from Copy.
               const hasSelection = document.getSelection()?.isCollapsed === false
               // Another terminal can have come to the front in the meantime, or this one can be gone.
