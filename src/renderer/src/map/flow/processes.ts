@@ -36,6 +36,8 @@ export type PageProcesses = {
   processes: Process[]
   /** Between processes, by their keys. */
   ways: Way[]
+  /** The functions of the page and of the components that are the screen. They are in no process. */
+  screen: string[]
 }
 
 export type CodeIndex = {
@@ -61,7 +63,7 @@ type Link = { to: string; kind: NodeUse['kind'] | 'inside' }
 /** Code that so many files, or so many functions, use is a tool such as a button. It says nothing about one process. */
 const EVERYDAY_FILES = 5
 const EVERYDAY_FUNCTIONS = 8
-/** Fewer functions than this, without a request, are only a part of the screen. */
+/** Fewer functions than this, without a request or a model, are only a part of the screen. */
 const SMALL = 4
 
 const isRemote = ({ kind }: Link): boolean => kind === 'requests' || kind === 'starts'
@@ -184,7 +186,7 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
   }
   const file = index.nodes.get(page)?.file
   const isServer = index.nodes.get(page)?.badges.includes('server') === true
-  const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [] }
+  const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [], screen: [] }
   index.pages.set(page, found)
   return found
 }
@@ -218,15 +220,17 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
   }
   const isHub = (id: string): boolean => around.has(id)
   const worksAlone = new Map<string, boolean>()
-  /** Whether it asks the server for something or leaves it a job. */
+  /** Whether it asks the server for something, leaves it a job, or uses a model. */
+  const works = (id: string): boolean => linksOf(index, id).some(isRemote) || usesOf(index, id).size > 0
+  /** The same, with everything that it leads to. */
   const hasWork = (id: string): boolean => {
     const before = worksAlone.get(id)
     if (before !== undefined) {
       return before
     }
-    const works = [...reach(index, [id], isHub)].some((own) => linksOf(index, own).some(isRemote))
-    worksAlone.set(id, works)
-    return works
+    const found = [...reach(index, [id], isHub)].some(works)
+    worksAlone.set(id, found)
+    return found
   }
 
   const ownFunctions = new Set(hub.flatMap((id) => children.get(id) ?? []))
@@ -294,7 +298,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
 
   const isEntry = (id: string): boolean => entries.has(id)
   const closures = new Map([...entries].sort().map((entry) => [entry, reach(index, [entry], (id) => isHub(id) || isEntry(id))]))
-  const worksItself = (entry: string): boolean => [...closures.get(entry)!].some((id) => linksOf(index, id).some(isRemote))
+  const worksItself = (entry: string): boolean => [...closures.get(entry)!].some(works)
   const entriesUsedBy = (entry: string): string[] => [
     ...new Set([...closures.get(entry)!].flatMap((id) => linksOf(index, id).map(({ to }) => to)).filter((to) => to !== entry && isEntry(to)))
   ]
@@ -319,7 +323,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
       closures.get(entry)!.forEach((id) => push(byHelper, id, entry))
     }
   }
-  // Without a request, functions belong together when they share one that is not used everywhere.
+  // Without a request or a model, functions belong together when they share one that is not used everywhere.
   byHelper.forEach((own) => own.slice(1).forEach((entry) => join(own[0]!, entry)))
 
   const members = new Map<string, string[]>()
@@ -376,7 +380,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: bool
     const steps: Step[] = others.map((lead) => ({ lead, place: 'Screen', functions: [lead] }))
     processes.push({ key: 'rest', lead: others[0]!, place: 'Screen', steps, isRest: true })
   }
-  return { processes, ways: [...ways.values()] }
+  return { processes, ways: [...ways.values()], screen: [...around] }
 }
 
 /** A step begins where a process does, where it asks another place for something, and where that place answers. */

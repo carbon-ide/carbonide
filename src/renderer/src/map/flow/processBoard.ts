@@ -345,13 +345,15 @@ function placeInBoxes(open: Item, groups: ReadonlyArray<{ label: string; items: 
   return { areas, cards, lines }
 }
 
-function pageBoard(index: CodeIndex, shown: Shown, page: string, { processes, ways }: PageProcesses): PartBoard {
+function pageBoard(index: CodeIndex, shown: Shown, page: string, { processes, ways, screen }: PageProcesses): PartBoard {
   const node = index.nodes.get(page)!
   const file = node.file!
   const open = { id: page, part: { name: node.label, text: node.doc, detail: `Open ${baseName(file)}`, size: '', briefId: page, file, line: null, type: 'brief' as const, codeId: null, fields: [] } }
   const items = processes.map((process) => ({ id: processId(page, process.key), part: processPart(index, process) }))
   const byId = ways.map(({ from, to, isJob }) => ({ from: processId(page, from), to: processId(page, to), isJob }))
-  return { name: node.label, ...place(open, items, byId, shown) }
+  // What a component uses outside of its functions, as in `useEffect`, is in no process.
+  const models = modelItems(index, page, [{ id: page, functions: screen }])
+  return { name: node.label, ...place(open, [...items, ...models.items], [...byId, ...models.ways], shown) }
 }
 
 function processBoard(index: CodeIndex, shown: Shown, page: string, process: Process): PartBoard {

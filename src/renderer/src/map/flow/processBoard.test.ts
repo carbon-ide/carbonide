@@ -163,6 +163,23 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graphOf('client'), SHOP))).toEqual(['/shop | Open page.tsx', 'Smaller parts | Screen | 3 parts'])
   })
 
+  it('shows the models that the functions of a screen and the screen itself use', () => {
+    const graph = graphWith(shopCode())
+    const toggle = 'fn:components/Panel.tsx::toggle:0'
+    graph.data = {
+      ...SHOP_DATA,
+      uses: [
+        { from: toggle, model: 'Order', kind: 'changes', line: 4 },
+        { from: 'fn:components/Panel.tsx::Panel:0', model: 'OrderLine', kind: 'reads', line: 5 }
+      ]
+    }
+    const page = boardOf(graph, SHOP)
+    expect(cardsOf(page)).toContain('Toggle | Screen | 1 function')
+    expect(linesOf(page)).toContain('/shop > OrderLine (reads)')
+    expect(linesOf(boardOf(graph, idOf(page, 'Toggle')))).toEqual(['toggle > Order (changes)'])
+    expect(cardsOf(boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`))).toContain('Toggle | /shop · Screen | 1 function')
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()
