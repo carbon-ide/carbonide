@@ -1,0 +1,323 @@
+import { posix } from 'node:path'
+import * as ts from 'typescript'
+import type { GraphNode, NodeUse } from '../../../shared/graph'
+import type { Structural } from './routes'
+import { calledName, lineOf, nameOf, visit, type CodeNode, type SourceCode } from './sourceCode'
+
+/**
+ * The ways from one function to another one that runs somewhere else. A `fetch` names the address of a route handler. With
+ * AWS Amplify, a call of a cloud function or a message in a queue names a setting, and the backend file says what it is.
+ * Only what the code says is linked. An address or a setting that is not clear gets no link.
+ */
+
+type Input = {
+  structural: readonly Structural[]
+  files: readonly string[]
+  sources: ReadonlyMap<string, string>
+  nodes: readonly GraphNode[]
+  code: SourceCode
+  resolveFile: (from: string, spec: string) => string | null
+}
+
+export type RemoteUse = { from: string; use: NodeUse }
+
+/** A part of an address that is only known when the app runs is null. */
+type TextPart = string | null
+const FETCHES = /fetch|request|axios|swr/i
+const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']
+/** What a message calls the thing that the other side should do. */
+const ACTION_NAMES = new Set(['action', 'operation', 'type'])
+/** More ways to write one address than this are not followed. */
+const MAX_ADDRESSES = 8
+
+/** The only value of a name that never changes. With two of the same name it is not clear which one counts. */
+function constants(source: ts.SourceFile): Map<string, ts.Expression | null> {
+  const found = new Map<string, ts.Expression | null>()
+  visit(source, (node) => {
+    if (ts.isParameter(node) && ts.isIdentifier(node.name)) {
+      found.set(node.name.text, null)
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const isConst = ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0
+      found.set(node.name.text, isConst && node.initializer && !found.has(node.name.text) ? node.initializer : null)
+    }
+  })
+  return found
+}
+
+function textsOf(node: ts.Expression, names: ReadonlyMap<string, ts.Expression | null>, depth = 0): TextPart[][] {
+  if (ts.isStringLiteralLike(node)) {
+    return [[node.text]]
+  }
+  if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node)) {
+    return textsOf(node.expression, names, depth)
+  }
+  if (ts.isConditionalExpression(node)) {
+    return [...textsOf(node.whenTrue, names, depth), ...textsOf(node.whenFalse, names, depth)]
+  }
+  const join = (left: TextPart[][], right: TextPart[][]): TextPart[][] =>
+    left.length * right.length > MAX_ADDRESSES ? [[null]] : left.flatMap((a) => right.map((b) => [...a, ...b]))
+  if (ts.isTemplateExpression(node)) {
+    return node.templateSpans.reduce(
+      (texts, { expression, literal }) => join(join(texts, textsOf(expression, names, depth)), [[literal.text]]),
+      [[node.head.text]] as TextPart[][]
+    )
+  }
+  if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+    return join(textsOf(node.left, names, depth), textsOf(node.right, names, depth))
+  }
+  const value = ts.isIdentifier(node) && depth < 3 ? names.get(node.text) : undefined
+  return value ? textsOf(value, names, depth + 1) : [[null]]
+}
+
+type Endpoint = { file: string; segments: string[] }
+
+/** The route handler that an address leads to. A fixed name wins over `[id]`, as in Next.js. */
+function endpointOf(parts: TextPart[], endpoints: readonly Endpoint[]): Endpoint | null {
+  const marked = parts.map((part) => part ?? '\0').join('')
+  const path = marked.split(/[?#]/)[0]!
+  if (!path.startsWith('/')) {
+    return null
+  }
+  const find = (address: string): Endpoint | null => {
+    const own = address.split('/').filter(Boolean)
+    const fits = endpoints.flatMap((endpoint) => {
+      const { segments } = endpoint
+      const rest = segments.findIndex((name) => /^\[{1,2}\.\.\./.test(name))
+      const isOptional = rest >= 0 && segments[rest]!.startsWith('[[')
+      const isLong = rest < 0 ? own.length === segments.length : own.length >= rest + (isOptional ? 0 : 1)
+      const fixed = rest < 0 ? segments : segments.slice(0, rest)
+      return isLong && fixed.every((name, at) => name === own[at] || name.startsWith('['))
+        ? [{ endpoint, key: fixed.map((name) => (name.startsWith('[') ? '1' : '0')).join('') + (rest < 0 ? '' : '2') }]
+        : []
+    })
+    fits.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+    return fits[0] && fits[0].key !== fits[1]?.key ? fits[0].endpoint : null
+  }
+  // What stands right behind a name, as in `/api/devices${query}`, is mostly a query.
+  return find(path) ?? (/[^/]\0$/.test(path) ? find(path.slice(0, -1)) : null)
+}
+
+/** The text of a property in an object that is written in the code. */
+function propertyOf(node: ts.Node, isWanted: (name: string) => boolean): ts.Expression | null {
+  let found: ts.Expression | null = null
+  visit(node, (child) => {
+    if (found === null && ts.isPropertyAssignment(child) && isWanted(nameOf(child.name) ?? '')) {
+      found = child.initializer
+    }
+  })
+  return found
+}
+
+export function readRemoteUses({ structural, files, sources, nodes, code, resolveFile }: Input): RemoteUse[] {
+  const known = new Set(files)
+  const { sourceOf, around, topLevel } = code
+
+  const uses = new Map<string, RemoteUse>()
+  const add = (from: CodeNode | null, kind: 'requests' | 'starts', text: string, at: ts.Node, to: CodeNode | null): void => {
+    if (from && to && from.id !== to.id) {
+      const use = { kind, text, line: lineOf(at), to: to.id }
+      uses.set(JSON.stringify([from.id, use]), { from: from.id, use })
+    }
+  }
+
+  const endpoints = structural.flatMap(({ kind, label, file }): Endpoint[] =>
+    kind === 'endpoint' ? [{ file, segments: label.split('/').filter(Boolean) }] : []
+  )
+  for (const [file, text] of sources) {
+    if (endpoints.length === 0 || !FETCHES.test(text) || !/["'`]\//.test(text)) {
+      continue
+    }
+    const source = sourceOf(file)
+    const names = constants(source)
+    visit(source, (node) => {
+      if (!ts.isCallExpression(node) || !FETCHES.test(calledName(node.expression) ?? '')) {
+        return
+      }
+      const [address, ...others] = node.arguments
+      if (!address) {
+        return
+      }
+      const options = others.find(ts.isObjectLiteralExpression)
+      const method = options?.properties.find((own) => own.name && nameOf(own.name) === 'method')
+      const methods =
+        method === undefined
+          ? ['GET']
+          : ts.isPropertyAssignment(method)
+            ? textsOf(method.initializer, names).flatMap((parts) => (parts.length === 1 && parts[0] ? [parts[0].toUpperCase()] : []))
+            : []
+      for (const parts of textsOf(address, names)) {
+        const endpoint = endpointOf(parts, endpoints)
+        for (const own of endpoint ? methods.filter((name) => METHODS.includes(name)) : []) {
+          add(around(node), 'requests', `${own} /${endpoint!.segments.join('/')}`, node, topLevel(endpoint!.file, own))
+        }
+      }
+    })
+  }
+
+  for (const [file, text] of sources) {
+    if (/\bdefineBackend\s*\(/.test(text)) {
+      readAmplify(file)
+    }
+  }
+  return [...uses.values()]
+
+  function readAmplify(backendFile: string): void {
+    const backend = sourceOf(backendFile)
+    /** The file with the code of each cloud function, by its name in the backend. */
+    const handlers = new Map<string, string>()
+    for (const statement of backend.statements) {
+      const names = ts.isImportDeclaration(statement) ? statement.importClause?.namedBindings : undefined
+      if (!names || !ts.isNamedImports(names) || !ts.isImportDeclaration(statement)) {
+        continue
+      }
+      const resource = resolveFile(backendFile, (statement.moduleSpecifier as ts.StringLiteral).text)
+      if (resource === null || !/\bdefineFunction\s*\(/.test(sources.get(resource) ?? '')) {
+        continue
+      }
+      const entry = propertyOf(sourceOf(resource), (name) => name === 'entry')
+      const path = posix.join(posix.dirname(resource), entry && ts.isStringLiteralLike(entry) ? entry.text : './handler.ts')
+      if (known.has(path)) {
+        names.elements.forEach(({ name }) => handlers.set(name.text, path))
+      }
+    }
+    const LAMBDA = /^backend\.(\w+)\.resources\.lambda\b/
+    /** What a setting stands for. Null when the backend gives it several meanings. */
+    const functionsBySetting = new Map<string, string | null>()
+    const queuesBySetting = new Map<string, string | null>()
+    const consumers = new Map<string, string>()
+    const give = (settings: Map<string, string | null>, name: string, value: string): void => {
+      settings.set(name, settings.has(name) && settings.get(name) !== value ? null : value)
+    }
+    const readSetting = (name: string | null, value: ts.Node | undefined): void => {
+      const text = value?.getText(backend) ?? ''
+      const lambda = /\.functionName$/.test(text) ? LAMBDA.exec(text)?.[1] : undefined
+      const queue = /^(\w+)\.queueUrl$/.exec(text)?.[1]
+      if (name !== null && lambda) {
+        give(functionsBySetting, name, lambda)
+      } else if (name !== null && queue) {
+        give(queuesBySetting, name, queue)
+      }
+    }
+    visit(backend, (node) => {
+      if (ts.isPropertyAssignment(node)) {
+        readSetting(nameOf(node.name), node.initializer)
+      } else if (ts.isCallExpression(node)) {
+        const name = calledName(node.expression)
+        const [first, second] = node.arguments
+        if (name === 'addEnvironment' && first) {
+          readSetting(nameOf(first), second)
+        } else if (name === 'addEventSource' && first && ts.isNewExpression(first)) {
+          const lambda = LAMBDA.exec(node.expression.getText(backend))?.[1]
+          const queue = first.arguments?.[0]
+          if (lambda && queue && ts.isIdentifier(queue) && calledName(first.expression) === 'SqsEventSource') {
+            consumers.set(queue.text, lambda)
+          }
+        }
+      }
+    })
+
+    /** The one thing that the settings named in some code stand for. */
+    const meant = (node: ts.Node, settings: ReadonlyMap<string, string | null>): string | null => {
+      const found = new Set<string>()
+      visit(node, (child) => {
+        const value = settings.get(nameOf(child) ?? '')
+        if (value) {
+          found.add(value)
+        }
+      })
+      return found.size === 1 ? [...found][0]! : null
+    }
+    const functionNodeAt = (own: CodeNode): ts.Node => {
+      const source = sourceOf(own.file)
+      let found: ts.Node = source
+      visit(source, (node) => {
+        const isOwn = ts.isFunctionLike(node) && around(node) === own && lineOf(node) - own.code.line < 3
+        if (isOwn && found === source) {
+          found = node
+        }
+      })
+      return found
+    }
+    const handlerOf = (lambda: string | null | undefined): CodeNode | null => {
+      const file = lambda ? handlers.get(lambda) : undefined
+      return file === undefined ? null : topLevel(file, 'handler')
+    }
+    /** The function that a cloud function runs for an action. */
+    const forAction = (handler: CodeNode, action: string): CodeNode => {
+      let found: CodeNode | null = null
+      const firstCall = (node: ts.Node): void =>
+        visit(node, (child) => {
+          if (found === null && ts.isCallExpression(child) && ts.isIdentifier(child.expression)) {
+            found = topLevel(handler.file, child.expression.text)
+          }
+        })
+      visit(functionNodeAt(handler), (node) => {
+        if (ts.isCaseClause(node) && nameOf(node.expression) === action) {
+          node.statements.forEach(firstCall)
+        } else if (
+          ts.isIfStatement(node) &&
+          ts.isBinaryExpression(node.expression) &&
+          node.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
+          nameOf(node.expression.right) === action
+        ) {
+          firstCall(node.thenStatement)
+        }
+      })
+      return found ?? handler
+    }
+    const actionIn = (node: ts.Node): string | null => {
+      const value = propertyOf(node, (name) => ACTION_NAMES.has(name))
+      return value && ts.isStringLiteralLike(value) ? value.text : null
+    }
+
+    for (const [file, text] of sources) {
+      if (!/\b(InvokeCommand|SendMessageCommand)\s*\(/.test(text)) {
+        continue
+      }
+      const source = sourceOf(file)
+      visit(source, (node) => {
+        if (!ts.isNewExpression(node)) {
+          return
+        }
+        const sender = around(node)
+        const command = calledName(node.expression)
+        if (!sender || (command !== 'SendMessageCommand' && command !== 'InvokeCommand')) {
+          return
+        }
+        if (command === 'SendMessageCommand') {
+          const queue = meant(functionNodeAt(sender), queuesBySetting)
+          add(sender, 'starts', queue ?? '', node, handlerOf(queue === null ? null : consumers.get(queue)))
+          return
+        }
+        const handler = handlerOf(meant(functionNodeAt(sender), functionsBySetting) ?? meant(source, functionsBySetting))
+        if (!handler) {
+          return
+        }
+        const own = actionIn(node)
+        if (own !== null) {
+          add(sender, 'requests', own, node, forAction(handler, own))
+          return
+        }
+        // One function often sends the requests of all others, and each of those says what it wants.
+        let isAsked = false
+        for (const asking of nodes) {
+          if (!asking.file || !asking.code?.uses.some(({ to }) => to === sender.id)) {
+            continue
+          }
+          visit(sourceOf(asking.file), (call) => {
+            if (ts.isCallExpression(call) && calledName(call.expression) === sender.label && around(call)?.id === asking.id) {
+              const action = call.arguments.map(actionIn).find((found) => found !== null)
+              if (action) {
+                isAsked = true
+                add(asking as CodeNode, 'requests', action, call, forAction(handler, action))
+              }
+            }
+          })
+        }
+        if (!isAsked) {
+          add(sender, 'requests', handler.label, node, handler)
+        }
+      })
+    }
+  }
+}

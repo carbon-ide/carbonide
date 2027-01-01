@@ -43,6 +43,7 @@ beforeEach(() => {
   localStorage.clear()
   // Most of these are about the files.
   saveMapView(ROOT, 'files')
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
   graph = smallGraph()
   Object.assign(SVGElement.prototype, { getBBox: () => ({ x: 0, y: 0, width: 10, height: 10 }) })
 })
@@ -129,6 +130,11 @@ const selected = (): string | null =>
   within(screen.getByRole('tablist', { name: 'Open tabs' })).getByRole('tab', { selected: true }).textContent
 /** Not with a mouse button, because the drags of the map need a window that these events do not have. */
 const openCard = (path: string): Promise<void> => act(async () => void fireEvent.click(card(path)))
+/** The first click opens what is inside the page, and the second one its file. */
+const openPageFile = async (id: string): Promise<void> => {
+  await openCard(id)
+  await openCard(id)
+}
 
 it.each(['Accept', 'Discard'] as const)('runs the same %s from the map and from the review', async (name) => {
   for (const place of [onMap, inReview]) {
@@ -294,7 +300,7 @@ describe('the views of the map', () => {
 
   it('go to the files for the card of a file, without remembering that as a choice', async () => {
     const user = await openFlow()
-    await openCard('route:/about')
+    await openPageFile('route:/about')
     expect(selected()).toBe('page.tsx')
     await user.click(screen.getByRole('button', { name: 'Show on map' }))
     expect(view('Files')).toBeChecked()
@@ -335,7 +341,7 @@ describe('the views of the map', () => {
       graphApi.get = graphWhenOpen
       return { ok: true as const, root: ROOT }
     })
-    await openCard('route:/about')
+    await openPageFile('route:/about')
     await user.click(screen.getByRole('button', { name: 'Show on map' }))
     expect(view('Files')).toBeChecked()
     // The card takes the focus a moment later, which would take it from the palette.

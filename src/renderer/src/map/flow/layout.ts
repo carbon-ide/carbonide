@@ -1,8 +1,9 @@
 import type { Size, Spot } from '../board'
+import { cardText, MIN_CARD, type CardText } from './cardText'
 import { GAPS, type FlowLink, type FlowMenu, type FlowPage, type PageMap } from './pages'
 import { routeLinks, type Bar, type Cell, type RoutedLine } from './routes'
 
-export type PageCard = { id: string; page: FlowPage; position: Spot; size: Size; /** What its areas say, also the unclear ones without a box. */ notes: string[] }
+export type PageCard = { id: string; page: FlowPage; lines: CardText; position: Spot; size: Size; /** What its areas say, also the unclear ones without a box. */ notes: string[] }
 export type Box = { id: string; label: string; position: Spot; size: Size }
 export type Heading = { id: string; text: string; position: Spot }
 export type MenuBar = { id: string; name: string; position: Spot; size: Size }
@@ -15,8 +16,6 @@ export type FlowBoard = {
   bars: MenuBar[]
   lines: RoutedLine[]
 }
-
-export const PAGE_SIZE: Size = { width: 200, height: 74 }
 
 const APART_COLUMNS = 4
 const APART_GAP: Size = { width: 24, height: 16 }
@@ -143,7 +142,7 @@ function placeBand(
 
 /** How many rows a bar needs for its name. */
 function rowsForName(menu: FlowMenu): number {
-  return Math.ceil((menu.name.length * LETTER_WIDTH) / (PAGE_SIZE.height + 16))
+  return Math.ceil((menu.name.length * LETTER_WIDTH) / (MIN_CARD.height + 16))
 }
 
 function headingsFor(count: number, hasMenu: boolean, menus: FlowMenu[]): string[] {
@@ -166,8 +165,16 @@ export function shownLinks({ pages, links }: PageMap, columns: ReadonlyMap<strin
   )
 }
 
-export function buildFlow(map: PageMap): FlowBoard {
+/** `textOf` is what a card says about its page, which decides how tall it is. */
+export function buildFlow(map: PageMap, textOf: (page: FlowPage) => string | null = () => null): FlowBoard {
   const { pages } = map
+  const texts = new Map(
+    [...pages.values()].map((page) => [
+      page.id,
+      cardText(page.address, textOf(page), page.extras.length > 0 ? [`+ ${page.extras.join(', ')}`] : [])
+    ])
+  )
+  const sizeOf = (id: string): Size => ({ width: MIN_CARD.width, height: texts.get(id)!.height })
   // An unclear redirect is only a note on its pages, because a box for it would tear features apart.
   const areas = map.areas.filter(({ signInNeeded }) => signInNeeded)
   const notesOf = (id: string): string[] => map.areas.flatMap(({ label, pages: own }) => (own.has(id) ? [label] : []))
@@ -266,7 +273,8 @@ export function buildFlow(map: PageMap): FlowBoard {
     links: shownLinks(map, columns),
     rowCount: row,
     columnCount,
-    size: PAGE_SIZE,
+    size: MIN_CARD,
+    heightOf: (id) => texts.get(id)!.height,
     spaceAbove: (index) => {
       if (index === 0) return HEADING_HEIGHT + (isBoxed(firstSection) ? BOX_LABEL : 0)
       const kind = breaks.get(index)
@@ -279,8 +287,9 @@ export function buildFlow(map: PageMap): FlowBoard {
     .map((page) => ({
       id: page.id,
       page,
+      lines: texts.get(page.id)!,
       position: routed.spots.get(page.id)!,
-      size: PAGE_SIZE,
+      size: sizeOf(page.id),
       notes: notesOf(page.id)
     }))
     .sort((a, b) => columns.get(a.id)! - columns.get(b.id)! || a.position.y - b.position.y)
@@ -301,7 +310,7 @@ export function buildFlow(map: PageMap): FlowBoard {
             ? Math.min(...inside.map(({ id }) => routed.bars.get(id)!.position.x))
             : (routed.columnLeft[1] ?? 0)) - 12
     const top = routed.rowTop[first]! - routed.laneRoom[first]! - BOX_LABEL - (first === 0 ? HEADING_HEIGHT : 0)
-    const bottom = routed.rowTop[last]! + PAGE_SIZE.height + BOX_PADDING
+    const bottom = routed.rowTop[last]! + routed.rowHeight[last]! + BOX_PADDING
     boxes.push({
       id: `area:${section.key}`,
       label: labelOf(section.key),
@@ -328,21 +337,21 @@ export function buildFlow(map: PageMap): FlowBoard {
     for (const key of [...new Set(apart.map(({ id }) => keyOf(id)))].sort()) {
       const own = apart.filter(({ id }) => keyOf(id) === key)
       const start = key === '' ? y : y + BOX_LABEL
-      own.forEach((page, index) => {
-        const [column, line] = [index % APART_COLUMNS, Math.floor(index / APART_COLUMNS)]
-        cards.push({
-          id: page.id,
-          page,
-          position: {
-            x: (key === '' ? 0 : 12) + column * (PAGE_SIZE.width + APART_GAP.width),
-            y: start + line * (PAGE_SIZE.height + APART_GAP.height)
-          },
-          size: PAGE_SIZE,
-          notes: notesOf(page.id)
+      let bottom = start
+      for (let first = 0; first < own.length; first += APART_COLUMNS) {
+        const line = own.slice(first, first + APART_COLUMNS)
+        line.forEach((page, column) => {
+          cards.push({
+            id: page.id,
+            page,
+            lines: texts.get(page.id)!,
+            position: { x: (key === '' ? 0 : 12) + column * (MIN_CARD.width + APART_GAP.width), y: bottom },
+            size: sizeOf(page.id),
+            notes: notesOf(page.id)
+          })
         })
-      })
-      const lines = Math.ceil(own.length / APART_COLUMNS)
-      const bottom = start + lines * (PAGE_SIZE.height + APART_GAP.height)
+        bottom += Math.max(...line.map(({ id }) => sizeOf(id).height)) + APART_GAP.height
+      }
       if (key !== '') {
         const across = Math.min(own.length, APART_COLUMNS)
         const label = labelOf(key)
@@ -351,7 +360,7 @@ export function buildFlow(map: PageMap): FlowBoard {
           label,
           position: { x: 0, y },
           size: {
-            width: Math.max(labelRoom(label), across * (PAGE_SIZE.width + APART_GAP.width)),
+            width: Math.max(labelRoom(label), across * (MIN_CARD.width + APART_GAP.width)),
             height: bottom - y
           }
         })

@@ -7,7 +7,10 @@ import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
 import { applyNextGroups } from './groups'
+import { readData } from './models'
 import { readPageLinks } from './pageLinks'
+import { readRemoteUses } from './requests'
+import { createSourceCode } from './sourceCode'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -287,6 +290,20 @@ export function assemble(
         useEdges.push({ kind, from: id, to, label: '' })
       }
     }
+  }
+  const sourceTexts = new Map(sources)
+  const code = createSourceCode(sourceTexts, graph.nodes)
+  const resolveFile = (from: string, spec: string): string | null => resolveImport(from, spec, aliases, known)
+  const remote = readRemoteUses({ structural, files, sources: sourceTexts, nodes: graph.nodes, code, resolveFile })
+  const data = readData({ sources: sourceTexts, nodes: graph.nodes, code, resolveFile })
+  if (data.models.length > 0) {
+    graph.data = detachFromSource(data)
+  }
+  for (const { from, use } of remote) {
+    const { uses } = nodes.get(from)!.code!
+    const after = uses.findIndex(({ line }) => line > use.line)
+    uses.splice(after < 0 ? uses.length : after, 0, { ...use, text: detachFromSource(use.text) })
+    useEdges.push({ kind: use.kind, from, to: use.to!, label: '' })
   }
   useEdges.forEach(pushEdge)
 

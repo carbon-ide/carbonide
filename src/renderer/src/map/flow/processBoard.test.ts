@@ -1,0 +1,198 @@
+import { describe, expect, it } from 'vitest'
+import type { Graph, GraphNode } from '../../../../shared/graph'
+import { codeNode, flowGraph, SHOP_DATA, shopCode, uses } from './flow.fixtures'
+import { buildInside, type PartBoard } from './processBoard'
+import { codeIndex } from './processes'
+
+const SHOP = 'route:/shop'
+const SAVE = 'fn:components/Panel.tsx::saveOrder:0'
+
+function graphWith(nodes: GraphNode[]): Graph {
+  const graph = flowGraph(['/shop'])
+  return { ...graph, nodes: [...graph.nodes, ...nodes] }
+}
+
+function boardOf(graph: Graph, id: string): PartBoard {
+  const board = buildInside(codeIndex(graph), id)
+  expect(board).not.toBeNull()
+  return board!
+}
+
+const cardsOf = ({ cards }: PartBoard): string[] =>
+  cards.map(({ part }) => [part.name, part.detail, part.size].filter(Boolean).join(' | '))
+const idOf = ({ cards }: PartBoard, name: string): string => cards.find(({ part, isOpen }) => !isOpen && part.name === name)!.id
+function linesOf({ cards, lines }: PartBoard): string[] {
+  const nameOf = (id: string): string => cards.find((card) => card.id === id)?.part.name ?? id
+  return lines.map(({ from, to, label }) => `${nameOf(from)} > ${nameOf(to)}${label ? ` (${label.text})` : ''}`).sort()
+}
+
+/** Every map below an id, each one once. */
+function everything(graph: Graph, from: string): Record<string, PartBoard> {
+  const index = codeIndex(graph)
+  const found: Record<string, PartBoard> = {}
+  const waiting = [from]
+  for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+    const board = found[id] ? null : buildInside(index, id)
+    if (board) {
+      found[id] = board
+      waiting.push(...board.cards.map((card) => card.id))
+    }
+  }
+  return found
+}
+
+describe('what makes a page work', () => {
+  it('shows processes, then steps, then functions', () => {
+    const graph = graphWith(shopCode())
+    const page = boardOf(graph, SHOP)
+    expect(cardsOf(page)).toEqual([
+      '/shop | Open page.tsx',
+      'Save order | Screen → Server | 2 steps',
+      'Mail | Background',
+      'Log | Background',
+      'Smaller parts | Screen | 1 part'
+    ])
+    expect(linesOf(page)).toEqual([
+      '/shop > Save order',
+      '/shop > Smaller parts',
+      'Log > Mail (leaves a job)',
+      'Mail > Log (leaves a job)',
+      'Save order > Mail (leaves a job)'
+    ])
+    const process = boardOf(graph, idOf(page, 'Save order'))
+    expect(cardsOf(process)).toEqual([
+      'Save order | Open Panel.tsx',
+      'Save order | Screen · Panel.tsx',
+      'POST /api/shop | Server · route.ts | 2 functions',
+      'Mail | Background'
+    ])
+    const step = boardOf(graph, idOf(process, 'POST /api/shop'))
+    expect(cardsOf(step)).toEqual(['POST | route.ts', 'store | store.ts'])
+  })
+
+  it('gives the same maps when the code is read in another order', () => {
+    const nodes = shopCode()
+    const graphOf = (own: GraphNode[]): Graph => ({ ...graphWith(own), data: SHOP_DATA })
+    const expected = everything(graphOf(nodes), SHOP)
+    expect(Object.keys(expected).length).toBeGreaterThan(3)
+    for (let turn = 1; turn < nodes.length; turn += 1) {
+      const turned = [...nodes.slice(turn), ...nodes.slice(0, turn)]
+      expect(everything(graphOf(turned), SHOP)).toEqual(expected)
+      expect(everything(graphOf(turned.reverse()), SHOP)).toEqual(expected)
+    }
+  })
+
+  it('takes written names without changing what belongs together', () => {
+    const graph = graphWith(shopCode())
+    const named: Graph = {
+      ...graph,
+      processNames: { processes: { [SAVE]: { name: 'Checkout', text: 'Saves the order' } }, steps: { [SAVE]: { name: 'Send it', text: '' } } }
+    }
+    const before = boardOf(graph, SHOP)
+    const after = boardOf(named, SHOP)
+    // A name can make a card taller, but every card keeps its column and its order.
+    const placesOf = ({ cards }: PartBoard): unknown[] => cards.map(({ id, position }) => [id, position.x])
+    const waysOf = ({ lines }: PartBoard): unknown[] => lines.map(({ from, to }) => [from, to])
+    expect(placesOf(after)).toEqual(placesOf(before))
+    expect(waysOf(after)).toEqual(waysOf(before))
+    expect(after.cards[1]!.part).toMatchObject({ name: 'Checkout', text: 'Saves the order', briefId: null })
+    expect(cardsOf(boardOf(named, idOf(after, 'Checkout')))).toContain('Send it | Screen · Panel.tsx')
+  })
+
+  it('leaves out code that is used everywhere', () => {
+    const nodes = [
+      ...shopCode(),
+      codeNode('components/Button.tsx', 'Button'),
+      ...['a', 'b', 'c', 'd', 'e'].map((name) => codeNode(`lib/${name}.tsx`, name, [uses('shows', 'Button', 'components/Button.tsx')]))
+    ]
+    nodes[1]!.code!.uses.push(uses('shows', 'Button', 'components/Button.tsx'))
+    expect(Object.values(everything(graphWith(nodes), SHOP)).flatMap(cardsOf).join()).not.toContain('Button')
+  })
+
+  it('makes one process of what two others need', () => {
+    const inPanel = { exported: false, parent: 'fn:components/Panel.tsx::Panel:0' }
+    const reload = uses('calls', 'reload', 'lib/reload.ts')
+    const board = boardOf(
+      graphWith([
+        ...shopCode().slice(0, 1),
+        codeNode('components/Panel.tsx', 'Panel'),
+        codeNode('components/Panel.tsx', 'add', [uses('requests', 'POST', 'app/api/shop/route.ts'), reload], inPanel),
+        codeNode('components/Panel.tsx', 'remove', [uses('requests', 'DELETE', 'app/api/shop/route.ts'), reload], inPanel),
+        codeNode('lib/reload.ts', 'reload', [uses('requests', 'GET', 'app/api/shop/route.ts')]),
+        ...['GET', 'POST', 'DELETE'].map((name) => codeNode('app/api/shop/route.ts', name))
+      ]),
+      SHOP
+    )
+    expect(linesOf(board)).toEqual(['/shop > Add', '/shop > Remove', 'Add > Reload', 'Remove > Reload'])
+  })
+
+  it('makes a card as tall as its brief, and moves the cards below it down', () => {
+    const graph = graphWith(shopCode())
+    const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()
+    const before = boardOf(graph, SHOP)
+    const after = buildInside(codeIndex(graph), SHOP, { briefs: new Map([[SAVE, long]]), codes: new Map() })!
+    expect(after.cards[1]!.lines.text.join(' ')).toBe(long)
+    expect(after.cards[1]!.size.height).toBe(after.cards[1]!.lines.height)
+    const grown = after.cards[1]!.size.height - before.cards[1]!.size.height
+    expect(grown).toBeGreaterThan(0)
+    expect(after.cards.at(-1)!.position.y - before.cards.at(-1)!.position.y).toBe(grown)
+  })
+
+  it('shows the models that a step reads and changes', () => {
+    const graph = { ...graphWith(shopCode()), data: SHOP_DATA }
+    const process = boardOf(graph, idOf(boardOf(graph, SHOP), 'Save order'))
+    expect(linesOf(process)).toContain('POST /api/shop > Order (reads, changes)')
+    const order = process.cards.find(({ part }) => part.type === 'model')!
+    // A field that is always there comes first.
+    expect(order.lines.rows[0]).toEqual({ name: 'customer', type: 'string' })
+    expect(order.lines.rows[1]).toEqual({ name: 'note', type: 'string?' })
+    expect(order.lines.foot).toEqual(['6 fields'])
+    const step = boardOf(graph, idOf(process, 'POST /api/shop'))
+    expect(linesOf(step)).toEqual(['POST > store', 'store > Order (reads, changes)'])
+  })
+
+  it('shows on the map of a model who changes it, who only reads it, and what belongs to it', () => {
+    const graph = { ...graphWith(shopCode()), data: SHOP_DATA }
+    const board = boardOf(graph, `model:${JSON.stringify([SHOP, 'Order'])}`)
+    expect(board.areas.map(({ label }) => label)).toEqual(['Changed by · 1', 'Only read by · 1', 'Related models · 1'])
+    expect(board.cards.map(({ part }) => part.name)).toEqual(['Order', 'Save order', 'Mail', 'OrderLine'])
+    expect(board.cards[0]!.lines.rows).toHaveLength(6)
+    expect(board.cards[3]!.part.text).toBe('Leads here through its orderId')
+    // The card of a process is the same one as on the page, so it leads back there.
+    expect(board.cards[1]!.id).toBe(idOf(boardOf(graph, SHOP), 'Save order'))
+  })
+
+  it('counts what code that is used everywhere does with a model for the function that calls it', () => {
+    const graph = graphWith([
+      ...shopCode(),
+      codeNode('lib/log.ts', 'log'),
+      ...['a', 'b', 'c', 'd', 'e'].map((name) => codeNode(`lib/${name}.ts`, name, [uses('calls', 'log', 'lib/log.ts')]))
+    ])
+    graph.nodes.find(({ label }) => label === 'store')!.code!.uses.push(uses('calls', 'log', 'lib/log.ts'))
+    graph.data = { ...SHOP_DATA, uses: [{ from: 'fn:lib/log.ts::log:0', model: 'OrderLine', kind: 'changes', line: 4 }] }
+    expect(linesOf(boardOf(graph, idOf(boardOf(graph, SHOP), 'Save order')))).toContain('POST /api/shop > OrderLine (changes)')
+  })
+
+  it('makes room for the code of a card', () => {
+    const graph = graphWith(shopCode())
+    const id = idOf(boardOf(graph, SHOP), 'Save order')
+    const index = codeIndex(graph)
+    const before = buildInside(index, id)!
+    const card = before.cards.find(({ part }) => part.type === 'code')!
+    const parts = Array.from({ length: 12 }, () => [{ text: 'x'.repeat(80), tone: 'plain' as const }])
+    const after = buildInside(index, id, { briefs: new Map(), codes: new Map([[card.id, { firstLine: 3, parts }]]) })!
+    const open = after.cards.find((own) => own.id === card.id)!
+    expect(open.size.width).toBeGreaterThan(80 * 6.6)
+    expect(open.size.height).toBeGreaterThan(card.size.height + 12 * 16)
+    for (const other of after.cards.filter((own) => own.id !== card.id && own.position.x > open.position.x)) {
+      expect(other.position.x).toBeGreaterThan(open.position.x + open.size.width)
+    }
+  })
+
+  it('has no map for a page without code or for code that went away', () => {
+    const index = codeIndex(flowGraph(['/shop']))
+    expect(buildInside(index, SHOP)).toBeNull()
+    expect(buildInside(index, `process:${JSON.stringify([SHOP, SAVE])}`)).toBeNull()
+    expect(buildInside(index, 'route:/gone')).toBeNull()
+  })
+})

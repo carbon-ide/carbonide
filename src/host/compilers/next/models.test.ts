@@ -1,0 +1,107 @@
+import { describe, expect, it } from 'vitest'
+import { isGraph, type Graph, type ProjectData } from '../../../shared/graph'
+import { assemble } from './assemble'
+
+const SCHEMA = {
+  'amplify/data/resource.ts': [
+    "import { a, defineData } from '@aws-amplify/backend'",
+    'const schema = a.schema({',
+    '  /** Something to ride. */',
+    '  Bike: a.model({ name: a.string().required(), tags: a.string().array(), rides: a.hasMany("Ride", "bikeId") }),',
+    '  Ride: a.model({ bikeId: a.id().required(), endedAt: a.datetime() }).authorization((allow) => [allow.owner()]),',
+    '  Color: a.enum(["red"])',
+    '})'
+  ],
+  'amplify/backend.ts': [
+    'const backend = defineBackend({ data })',
+    'const tables = backend.data.resources.tables',
+    'const bindings = { BIKE_TABLE: tables.Bike }',
+    'for (const [name, table] of Object.entries(bindings)) backend.worker.addEnvironment(name, table.tableName)',
+    'const rides = override ?? tables.Ride.tableName',
+    "backend.worker.addEnvironment('RIDE_TABLE', rides)"
+  ],
+  'amplify/db.ts': [
+    'export async function getItem(tableName, id) { return client.send(new GetCommand({ TableName: tableName, Key: { id } })) }',
+    'export async function queryPage(input) { return client.send(new QueryCommand({ ...input, Limit: 10 })) }',
+    'export async function queryAll(input) { return queryPage({ ...input }) }',
+    'export async function putItem(tableName, item) { return client.send(new PutCommand({ TableName: tableName, Item: item })) }'
+  ]
+}
+
+function dataOf(files: Record<string, string[]>): ProjectData {
+  const all = Object.entries({ ...SCHEMA, ...files })
+  const graph: Graph = assemble(all.map(([path]) => path), all.map(([path, lines]): [string, string] => [path, lines.join('\n')]), '{}')
+  expect(isGraph(graph)).toBe(true)
+  return graph.data!
+}
+
+const IMPORT = "import { getItem, putItem, queryAll } from './db'"
+const TABLE = ['const table = {', "  get bikes() { return needed('BIKE_TABLE') },", "  rides: needed('RIDE_TABLE')", '}']
+const usesIn = (...lines: string[]): string[] =>
+  dataOf({ 'amplify/worker.ts': [IMPORT, ...TABLE, ...lines] })
+    .uses.filter(({ from }) => from.startsWith('fn:amplify/worker.ts'))
+    .map(({ from, kind, model }) => `${from.split(':').at(-2)} ${kind} ${model}`)
+
+describe('the models of AWS Amplify', () => {
+  it('have their fields, what they say, and what they lead to', () => {
+    const { models } = dataOf({})
+    expect(models.map(({ name }) => name)).toEqual(['Bike', 'Ride'])
+    expect(models[0]).toEqual({
+      name: 'Bike',
+      file: 'amplify/data/resource.ts',
+      line: 4,
+      doc: 'Something to ride.',
+      fields: [
+        { name: 'name', type: 'string', required: true, to: null },
+        { name: 'tags', type: 'string[]', required: false, to: null },
+        { name: 'rides', type: 'Ride[]', required: false, to: 'Ride' }
+      ]
+    })
+    expect(models[1]!.fields[0]).toEqual({ name: 'bikeId', type: 'id', required: true, to: 'Bike' })
+  })
+
+  it('are read and changed through helpers, settings and lists of tables', () => {
+    expect(usesIn('async function load(id) { return getItem(table.bikes, id) }')).toEqual(['load reads Bike'])
+    expect(usesIn('async function save(ride) { await putItem(table.rides, ride) }')).toEqual(['save changes Ride'])
+    expect(usesIn("async function save(ride) { const name = needed('RIDE_TABLE'); await putItem(name, ride) }")).toEqual(['save changes Ride'])
+  })
+
+  it('are found through a helper of a helper that gets a whole request', () => {
+    expect(usesIn('async function list() { const input = { TableName: table.rides }; return queryAll({ ...input, Limit: 5 }) }')).toEqual([
+      'list reads Ride'
+    ])
+  })
+
+  it('are read and changed with the client of Amplify', () => {
+    expect(usesIn('async function run() {', '  await client.models.Bike.list()', '  await client.models.Ride.create({})', '  client.models.Car.list()', '}')).toEqual([
+      'run reads Bike',
+      'run changes Ride'
+    ])
+  })
+
+  it('have no use where the table is not clear', () => {
+    expect(
+      usesIn(
+        'async function load(id, name) {',
+        '  let other = table.bikes',
+        '  await getItem(name, id)',
+        '  await getItem(other, id)',
+        "  await getItem('bikes', id)",
+        '  await getItem(table.cars, id)',
+        '}'
+      )
+    ).toEqual([])
+  })
+
+  it('are the same when the files come in another order', () => {
+    const worker = { 'amplify/worker.ts': [IMPORT, ...TABLE, 'async function load(id) { return getItem(table.bikes, id) }'] }
+    const all = { ...SCHEMA, ...worker }
+    const turned = Object.entries(all).reverse()
+    const graph = assemble(turned.map(([path]) => path), turned.map(([path, lines]): [string, string] => [path, lines.join('\n')]), '{}')
+    expect(graph.data).toEqual(dataOf(worker))
+  })
+})
+
+it('is missing for a project without models', () => {
+  expect(assemble(['app/page.tsx'], [['app/page.tsx', 'export default function Page() { return null }']], '{}').data).toBeUndefined()
+})

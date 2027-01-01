@@ -28,7 +28,12 @@ type Input = {
   links: FlowLink[]
   rowCount: number
   columnCount: number
+  /** The size of the smallest card. */
   size: Size
+  /** How tall a card is. It is never less tall than `size`. */
+  heightOf: (id: string) => number
+  /** How wide a card is, when some are wider than `size`. A column is as wide as its widest card. */
+  widthOf?: (id: string) => number
   /** The space for headings and labels above a row, next to the space for lines. */
   spaceAbove: (row: number) => number
   /** The rows that have to be below the cards of the start without a row. */
@@ -41,6 +46,8 @@ export type Routed = {
   lines: RoutedLine[]
   columnLeft: number[]
   rowTop: number[]
+  /** The height of the tallest card in each row. */
+  rowHeight: number[]
   /** How much of the space above each row the lines take. */
   laneRoom: number[]
   /** What lines take at the right of the last column. */
@@ -115,7 +122,7 @@ function giveTracks(parts: Upright[]): Map<number, number> {
 }
 
 export function routeLinks(input: Input): Routed {
-  const { cells, bars, links, rowCount, columnCount, size, spaceAbove, belowStart } = input
+  const { cells, bars, links, rowCount, columnCount, size, heightOf, widthOf = () => size.width, spaceAbove, belowStart } = input
   const byId = new Map(cells.map((cell) => [cell.id, cell]))
   const filled = new Set(cells.flatMap(({ row, column }) => (row === null ? [] : [`${row}:${column}`])))
   const hasBars = bars.length > 0
@@ -173,13 +180,13 @@ export function routeLinks(input: Input): Routed {
   }
 
   const lanes = new Map<number, Array<Array<[number, number]>>>()
-  const heightOf = ({ row, start }: Cell): number => (row ?? start * 1.3) + 0.5
+  const rowOf = ({ row, start }: Cell): number => (row ?? start * 1.3) + 0.5
   const giveLane = (source: Cell, target: Cell, from: number, to: number): Horizontal => {
     const [low, high] = [Math.min(from, to), Math.max(from, to)]
     let best = 0
     let bestCost = Infinity
     for (let gap = 0; gap <= rowCount; gap += 1) {
-      const cost = Math.abs(gap - heightOf(source)) + Math.abs(gap - heightOf(target))
+      const cost = Math.abs(gap - rowOf(source)) + Math.abs(gap - rowOf(target))
       if (cost < bestCost && !(passesBars(low, high) && isBarAtGap(gap))) {
         best = gap
         bestCost = cost
@@ -249,16 +256,22 @@ export function routeLinks(input: Input): Routed {
   const firstTop = spaceAbove(0) + laneRoom[0]!
   const startTops: number[] = []
   starts.forEach((_, index) => {
-    startTops.push(index === 0 ? firstTop : startTops[index - 1]! + size.height + (downTo.has(index) ? START_GAP : ROW_GAP + 4))
+    startTops.push(index === 0 ? firstTop : startTops[index - 1]! + heightOf(starts[index - 1]!.id) + (downTo.has(index) ? START_GAP : ROW_GAP + 4))
   })
-  const startBottom = startTops.length > 0 ? startTops.at(-1)! + size.height : 0
+  const startBottom = startTops.length > 0 ? startTops.at(-1)! + heightOf(starts.at(-1)!.id) : 0
+  const rowHeight = Array.from({ length: rowCount }, () => size.height)
+  for (const { id, row } of cells) {
+    if (row !== null) {
+      rowHeight[row] = Math.max(rowHeight[row]!, heightOf(id))
+    }
+  }
   const rowTop: number[] = []
   for (let row = 0; row < rowCount; row += 1) {
-    const above = row === 0 ? 0 : rowTop[row - 1]! + size.height
+    const above = row === 0 ? 0 : rowTop[row - 1]! + rowHeight[row - 1]!
     const from = belowStart.has(row) ? Math.max(above, startBottom + ROW_GAP) : above
     rowTop.push(from + spaceAbove(row) + laneRoom[row]!)
   }
-  const rowsBottom = rowCount > 0 ? rowTop.at(-1)! + size.height : 0
+  const rowsBottom = rowCount > 0 ? rowTop.at(-1)! + rowHeight.at(-1)! : 0
   const topOf = ({ row, start }: Cell): number => (row === null ? startTops[start]! : rowTop[row]!)
   const laneHeight = ({ gap, track }: { gap: number; track: number }): number =>
     gap === rowCount ? rowsBottom + 8 + track * TRACK : rowTop[gap]! - 8 - track * TRACK
@@ -275,7 +288,7 @@ export function routeLinks(input: Input): Routed {
     placeOfBar.set(bar.id, place)
   }
   const barTop = ({ first }: Bar): number => rowTop[first]! + BAR_TOP
-  const barBottom = ({ last }: Bar): number => rowTop[last]! + size.height
+  const barBottom = ({ last }: Bar): number => rowTop[last]! + rowHeight[last]!
   const menuLines = bars.flatMap((bar) =>
     bar.pages.map((page, index) => {
       const cell = byId.get(page)!
@@ -355,6 +368,10 @@ export function routeLinks(input: Input): Routed {
     if (gap === rightGap(columnCount - 1)) return tracks.has(gap) || widest.has(gap) ? needed : 0
     return Math.max(COLUMN_GAP, needed)
   }
+  const columnWidth = Array.from({ length: columnCount }, () => size.width)
+  for (const { id, column } of cells) {
+    columnWidth[column] = Math.max(columnWidth[column]!, widthOf(id))
+  }
   const columnLeft: number[] = []
   const gapLeft = new Map<number, number>()
   const barLeft: number[] = []
@@ -370,7 +387,7 @@ export function routeLinks(input: Input): Routed {
       x += gapWidth(1)
     }
     columnLeft.push(x)
-    x += column === 0 && !hasStart ? 0 : size.width
+    x += column === 0 && !hasStart ? 0 : columnWidth[column]!
     gapLeft.set(rightGap(column), x)
     x += gapWidth(rightGap(column))
   }
@@ -384,14 +401,14 @@ export function routeLinks(input: Input): Routed {
 
   const spots = new Map(cells.map((cell) => [cell.id, { x: columnLeft[cell.column]!, y: topOf(cell) }]))
   const side = (cell: Cell, gap: number): number =>
-    columnLeft[cell.column]! + (gap === rightGap(cell.column) ? size.width : 0)
+    columnLeft[cell.column]! + (gap === rightGap(cell.column) ? widthOf(cell.id) : 0)
 
   const wayPoints = ways.map((way, index): Spot[] => {
     const { source, target, out, back, sourceOffset, targetOffset, isDown } = way
     if (isDown) {
       const middle = columnLeft[0]! + size.width / 2
       return [
-        { x: middle, y: topOf(source) + size.height },
+        { x: middle, y: topOf(source) + heightOf(source.id) },
         { x: middle, y: topOf(target) }
       ]
     }
@@ -459,6 +476,7 @@ export function routeLinks(input: Input): Routed {
     lines,
     columnLeft,
     rowTop,
+    rowHeight,
     laneRoom,
     sideRoom: gapWidth(rightGap(columnCount - 1)),
     bottom: Math.max(rowsBottom + lowest, startBottom)

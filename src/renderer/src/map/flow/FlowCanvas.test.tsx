@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Graph } from '../../../../shared/graph'
 import type { BriefSnapshot } from '../../../../shared/ipc'
 import { fileNode } from '../map.fixtures'
-import { flowGraph, opens } from './flow.fixtures'
+import { flowGraph, opens, SHOP_DATA, shopCode } from './flow.fixtures'
 import { FlowCanvas } from './FlowCanvas'
 import { PagePanel } from './PagePanel'
 
@@ -57,6 +57,11 @@ const BRIEFS: BriefSnapshot = {
   notices: []
 }
 
+const shopWithCode = (): Graph => {
+  const graph = shop()
+  return { ...graph, nodes: [...graph.nodes, ...shopCode()] }
+}
+
 function canvas(props: Partial<ComponentProps<typeof FlowCanvas>> & { graph?: Graph } = {}): ReactElement {
   const { graph = shop(), ...others } = props
   return (
@@ -67,11 +72,25 @@ function canvas(props: Partial<ComponentProps<typeof FlowCanvas>> & { graph?: Gr
       viewSwitch={null}
       target={null}
       onOpenFile={() => undefined}
+      onOpenLine={() => undefined}
+      readFile={async () => null}
       {...others}
     />
   )
 }
 
+/** A card inside a page, by its name. The first card stands for what is open. */
+const part = (name: string, isOpen = false): HTMLElement =>
+  [...document.querySelectorAll<HTMLElement>('[data-card]')].filter((own) => own.querySelector('.map-card__name')?.textContent === name).at(isOpen ? 0 : -1)!
+/** The first click shows the path of a card that has one, and the next one opens it. */
+function openCard(head: () => HTMLElement): void {
+  fireEvent.click(head())
+  if (head()?.closest('.flow-card--picked')) {
+    fireEvent.click(head())
+  }
+}
+const crumbs = (): string[] =>
+  [...screen.getByRole('navigation', { name: 'Breadcrumb' }).querySelectorAll('.ui-breadcrumbs__item')].map(({ textContent }) => textContent!)
 const card = (address: string): HTMLElement =>
   [...document.querySelectorAll<HTMLElement>('[data-card]')].find(({ dataset }) => dataset.card === `route:${address}`)!
 const frames = async (count = 6): Promise<void> => {
@@ -80,7 +99,11 @@ const frames = async (count = 6): Promise<void> => {
   }
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => {
+  vi.clearAllMocks()
+  // The map reads its zoom from this when an opened card takes the place of another one.
+  vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
+})
 afterEach(() => {
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -132,7 +155,6 @@ describe('the pages flow', () => {
         disconnect(): void {}
       }
     )
-    vi.stubGlobal('DOMMatrixReadOnly', class { m22 = 1 })
     // Not the size that the layout gave them, so the map looks for the ends of the lines again.
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(201)
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(75)
@@ -141,13 +163,145 @@ describe('the pages flow', () => {
     expect(document.querySelectorAll('.flow-link .react-flow__edge-path')).toHaveLength(5)
   })
 
-  it('opens a page with a click and with Enter', async () => {
+  it('opens the file of a page without parts with a click and with Enter', async () => {
     const onOpenFile = vi.fn()
     render(canvas({ onOpenFile }))
-    fireEvent.click(card('/shop'))
+    openCard(() => card('/old'))
     act(() => card('/login').focus())
-    await userEvent.setup().keyboard('{Enter}')
-    expect(onOpenFile.mock.calls).toEqual([['app/shop/page.tsx'], ['app/login/page.tsx']])
+    const user = userEvent.setup()
+    // This page has a path, which comes first.
+    await user.keyboard('{Enter}')
+    expect(onOpenFile).toHaveBeenCalledTimes(1)
+    await user.keyboard('{Enter}')
+    expect(onOpenFile.mock.calls).toEqual([['app/old/page.tsx'], ['app/login/page.tsx']])
+  })
+
+  it('opens what is inside a page, and inside that again, and goes back up', async () => {
+    const onOpenLine = vi.fn()
+    const onOpenFile = vi.fn()
+    const props = { graph: shopWithCode(), onOpenLine, onOpenFile }
+    render(canvas(props))
+    await frames()
+    openCard(() => card('/shop'))
+    await frames()
+    expect(screen.getByRole('group', { name: 'Inside /shop' })).toBeInTheDocument()
+    expect(card('/login')).toBeUndefined()
+    expect(document.querySelectorAll('.flow-link .react-flow__edge-path')).toHaveLength(5)
+    expect(card('/shop')).toHaveFocus()
+    openCard(() => part('Save order'))
+    expect(crumbs()).toEqual(['pages', '/shop', 'Save order'])
+    // The open card leads to its own file.
+    openCard(() => part('Save order', true))
+    expect(onOpenLine.mock.calls).toEqual([['components/Panel.tsx', 3]])
+    openCard(() => part('POST /api/shop'))
+    expect(crumbs()).toEqual(['pages', '…', 'Save order', 'POST /api/shop'])
+    await frames()
+    await userEvent.setup().keyboard('{Escape}')
+    await frames()
+    expect(crumbs()).toEqual(['pages', '/shop', 'Save order'])
+    expect(part('POST /api/shop')).toHaveFocus()
+    fireEvent.click(screen.getByRole('button', { name: '/shop' }))
+    await frames()
+    openCard(() => card('/shop'))
+    expect(onOpenFile).toHaveBeenCalledExactlyOnceWith('app/shop/page.tsx')
+    fireEvent.click(screen.getByRole('button', { name: 'pages' }))
+    await frames()
+    expect(crumbs()).toEqual(['shop', 'app', 'pages'])
+    expect(card('/shop')).toHaveFocus()
+  })
+
+  it('lights up the whole path of a card with the first click, and opens it with the second', async () => {
+    const { container } = render(canvas({ graph: shopWithCode() }))
+    openCard(() => card('/shop'))
+    await frames()
+    const near = (): string[] =>
+      [...container.querySelectorAll('.react-flow__node-part:not(.flow-far) .map-card__name')].map(({ textContent }) => textContent!)
+    const lit = (): number => container.querySelectorAll('.flow-link--lit').length
+    const all = near().length
+    fireEvent.click(part('Save order'))
+    expect(crumbs()).toEqual(['pages', '/shop'])
+    expect(near()).toEqual(['/shop', 'Save order', 'Mail', 'Log'])
+    expect(lit()).toBe(4)
+    expect(part('Save order')).toHaveAccessibleDescription('Its path is shown. Press Enter again to open.')
+    // Another card shows its own path, and Escape shows everything again before it goes up.
+    fireEvent.click(part('Smaller parts'))
+    expect(near()).toEqual(['/shop', 'Smaller parts'])
+    act(() => part('Smaller parts').focus())
+    await userEvent.setup().keyboard('{Escape}')
+    expect([near().length, lit()]).toEqual([all, 0])
+    expect(crumbs()).toEqual(['pages', '/shop'])
+    fireEvent.click(part('Save order'))
+    fireEvent.click(container.querySelector('.react-flow__pane')!)
+    expect(lit()).toBe(0)
+    fireEvent.click(part('Save order'))
+    fireEvent.click(part('Save order'))
+    expect(crumbs()).toEqual(['pages', '/shop', 'Save order'])
+    expect(lit()).toBe(0)
+  })
+
+  it('shows the code of a card in the card, and opens the file only with the button', async () => {
+    const onOpenLine = vi.fn()
+    const text = ['', '', 'function saveOrder() {', "  return send('order')", '}', '', '', '', ''].join('\n')
+    const readFile = vi.fn(async () => text)
+    render(canvas({ graph: shopWithCode(), onOpenLine, readFile }))
+    openCard(() => card('/shop'))
+    openCard(() => part('Save order'))
+    expect(part('Save order')).toHaveAttribute('aria-expanded', 'false')
+    openCard(() => part('Save order'))
+    const code = await screen.findByRole('group', { name: 'Code of Save order' })
+    expect(code).toHaveTextContent("return send('order')")
+    expect(readFile).toHaveBeenCalledWith('components/Panel.tsx')
+    expect(part('Save order')).toHaveAttribute('aria-expanded', 'true')
+    // The user can select the code without closing it.
+    fireEvent.click(code)
+    expect(onOpenLine).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Open file' }))
+    expect(onOpenLine).toHaveBeenCalledExactlyOnceWith('components/Panel.tsx', 3)
+    await frames()
+    // Escape closes the code first, and then goes up.
+    act(() => part('Save order').focus())
+    const user = userEvent.setup()
+    await user.keyboard('{Escape}')
+    expect(screen.queryByRole('group', { name: 'Code of Save order' })).not.toBeInTheDocument()
+    expect(crumbs()).toEqual(['pages', '/shop', 'Save order'])
+    await frames()
+    await user.keyboard('{Escape}')
+    expect(crumbs()).toEqual(['pages', '/shop'])
+  })
+
+  it('says it when the code of a card cannot be read', async () => {
+    render(canvas({ graph: shopWithCode(), readFile: async () => Promise.reject(new Error('gone')) }))
+    openCard(() => card('/shop'))
+    openCard(() => part('Save order'))
+    openCard(() => part('Save order'))
+    expect(await screen.findByText(/The code could not be\s+read/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Open file' })).toBeInTheDocument()
+  })
+
+  it('opens a model on a map of its own', () => {
+    render(canvas({ graph: { ...shopWithCode(), data: SHOP_DATA } }))
+    openCard(() => card('/shop'))
+    openCard(() => part('Save order'))
+    expect(part('Order')).toHaveAccessibleName(
+      'Order, a model. Something that a customer wants. Has customer, note, state, total, sentAt. 6 fields inside'
+    )
+    openCard(() => part('Order'))
+    expect(crumbs()).toEqual(['pages', '…', 'Save order', 'Order'])
+    expect(screen.getByText('Changed by · 1')).toBeInTheDocument()
+  })
+
+  it('goes up when the code that is open goes away, and back to the pages for the panel', async () => {
+    const { rerender } = render(canvas({ graph: shopWithCode() }))
+    openCard(() => card('/shop'))
+    openCard(() => part('Save order'))
+    const without = shopWithCode()
+    without.nodes = without.nodes.filter(({ label }) => label !== 'saveOrder')
+    rerender(canvas({ graph: without }))
+    expect(crumbs()).toEqual(['pages', '/shop'])
+    rerender(canvas({ graph: without, target: { page: 'route:/old' } }))
+    await frames()
+    expect(crumbs()).toEqual(['shop', 'app', 'pages'])
+    expect(card('/old')).toHaveFocus()
   })
 
   it('goes from card to card with the arrow keys, and zooms with the same keys as the files', async () => {

@@ -1,0 +1,122 @@
+import { describe, expect, it } from 'vitest'
+import { isGraph, type Graph } from '../../../shared/graph'
+import { assemble } from './assemble'
+
+function graphOf(files: Record<string, string[]>): Graph {
+  const sources = Object.entries(files).map(([path, lines]): [string, string] => [path, lines.join('\n')])
+  const graph = assemble(Object.keys(files), sources, '{}')
+  expect(isGraph(graph)).toBe(true)
+  return graph
+}
+
+/** Each way to code that runs somewhere else, as `function kind what -> file function`. */
+const waysOf = ({ nodes }: Graph): string[] =>
+  nodes
+    .flatMap(({ label, code }) =>
+      (code?.uses ?? [])
+        .filter(({ kind }) => kind === 'requests' || kind === 'starts')
+        .map(({ kind, text, to }) => {
+          const target = nodes.find(({ id }) => id === to)!
+          return `${label} ${kind} ${text} -> ${target.file} ${target.label}`
+        })
+    )
+    .sort()
+
+const handler = (...methods: string[]): string[] => methods.map((name) => `export async function ${name}() {}`)
+const API = {
+  'app/api/bikes/route.ts': handler('GET', 'POST'),
+  'app/api/bikes/[id]/route.ts': handler('GET', 'DELETE'),
+  'app/api/bikes/new/route.ts': handler('GET')
+}
+const calling = (...lines: string[]): string[] =>
+  waysOf(graphOf({ ...API, 'lib/call.ts': ['export async function call(id, query, method) {', ...lines, '}'] }))
+
+describe('requests to endpoints', () => {
+  it('finds the function for the address and the method', () => {
+    expect(calling("await fetch('/api/bikes')", "await fetch('/api/bikes', { method: 'POST' })")).toEqual([
+      'call requests GET /api/bikes -> app/api/bikes/route.ts GET',
+      'call requests POST /api/bikes -> app/api/bikes/route.ts POST'
+    ])
+  })
+
+  it('reads addresses with parts that are only known later', () => {
+    expect(calling("await apiFetch(`/api/bikes/${id}`, { method: 'DELETE' })", 'await fetch(`/api/bikes${query}`)')).toEqual([
+      'call requests DELETE /api/bikes/[id] -> app/api/bikes/[id]/route.ts DELETE',
+      'call requests GET /api/bikes -> app/api/bikes/route.ts GET'
+    ])
+  })
+
+  it('prefers a fixed name, and follows a constant', () => {
+    expect(calling("const url = '/api/bikes/new?from=list'", 'await fetch(url)')).toEqual([
+      'call requests GET /api/bikes/new -> app/api/bikes/new/route.ts GET'
+    ])
+  })
+
+  it('links nothing that is not clear', () => {
+    expect(
+      calling(
+        "await fetch('/api/bikes', { method })",
+        "await fetch('https://example.com/api/bikes')",
+        "await fetch('/api/cars')",
+        "await fetch('/api/bikes', { method: 'PUT' })",
+        "open('/api/bikes')",
+        'await fetch(query)'
+      )
+    ).toEqual([])
+  })
+})
+
+describe('cloud functions and queues of AWS Amplify', () => {
+  const AMPLIFY = {
+    'amplify/functions/data/resource.ts': ["export const data = defineFunction({ name: 'data', entry: './handler.ts' })"],
+    'amplify/functions/data/handler.ts': [
+      'export const handler = async (event) => {',
+      '  switch (event.action) {',
+      "    case 'move': return move(event)",
+      "    case 'list': return list(event)",
+      '  }',
+      '}',
+      'async function move(event) {',
+      '  const url = process.env.MOVE_QUEUE_URL',
+      '  await sqs.send(new SendMessageCommand({ QueueUrl: url }))',
+      '}',
+      'async function list(event) {}'
+    ],
+    'amplify/functions/mover/resource.ts': ["export const mover = defineFunction({ name: 'mover' })"],
+    'amplify/functions/mover/handler.ts': ['export const handler = async (event) => {}'],
+    'amplify/backend.ts': [
+      "import { data } from './functions/data/resource'",
+      "import { mover } from './functions/mover/resource'",
+      'const backend = defineBackend({ data, mover })',
+      "const moves = new Queue(stack, 'moves')",
+      "backend.data.addEnvironment('MOVE_QUEUE_URL', moves.queueUrl)",
+      'backend.mover.resources.lambda.addEventSource(new SqsEventSource(moves))',
+      'backend.addOutput({ custom: { dataFunctionName: backend.data.resources.lambda.functionName } })'
+    ],
+    'lib/data.ts': [
+      'async function invoke(payload) {',
+      '  return client.send(new InvokeCommand({ FunctionName: outputs.custom.dataFunctionName, Payload: payload }))',
+      '}',
+      "export async function startMove() { return invoke({ action: 'move' }) }",
+      "export async function listAll() { return invoke({ action: 'list' }) }"
+    ]
+  }
+  const WAYS = [
+    'listAll requests list -> amplify/functions/data/handler.ts list',
+    'move starts moves -> amplify/functions/mover/handler.ts handler',
+    'startMove requests move -> amplify/functions/data/handler.ts move'
+  ]
+
+  it('finds the function for an action, and who takes the jobs of a queue', () => {
+    expect(waysOf(graphOf(AMPLIFY))).toEqual(WAYS)
+  })
+
+  it('gives the same ways when the files come in another order', () => {
+    expect(waysOf(graphOf(Object.fromEntries(Object.entries(AMPLIFY).reverse())))).toEqual(WAYS)
+  })
+
+  it('links nothing when a setting has two meanings', () => {
+    const backend = [...AMPLIFY['amplify/backend.ts'], "backend.data.addEnvironment('MOVE_QUEUE_URL', others.queueUrl)"]
+    expect(waysOf(graphOf({ ...AMPLIFY, 'amplify/backend.ts': backend }))).toEqual(WAYS.filter((way) => !way.includes('starts')))
+  })
+})

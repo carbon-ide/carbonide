@@ -64,7 +64,7 @@ export function PagePanel({
         <h3>How to read it</h3>
         <p>
           Further right means more clicks. Each band is a feature. Dashed lines send you on by themselves. Links between
-          features show only when a page is selected, which is not possible yet.
+          features show only when a page is selected, which is not possible yet. Click a page to see the processes that make it work.
         </p>
       </section>
       <section>

@@ -142,19 +142,6 @@ export function readPages(graph: Graph): PageMap {
   }
 }
 
-/** A long address keeps its end, from a slash on when that fits. */
-export function shortAddress(address: string, room: number): string {
-  if (address.length <= room) {
-    return address
-  }
-  for (let at = address.indexOf('/', 1); at > 0; at = address.indexOf('/', at + 1)) {
-    if (address.length - at + 1 <= room) {
-      return `…${address.slice(at)}`
-    }
-  }
-  return `…${address.slice(1 - room)}`
-}
-
 export type Place = { file: string; line: number }
 
 export type FlowFacts = {

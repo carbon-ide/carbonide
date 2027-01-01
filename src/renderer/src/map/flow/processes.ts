@@ -1,0 +1,501 @@
+import { isSymbol, type DataModel, type Graph, type GraphNode, type ModelUseKind, type NodeUse } from '../../../../shared/graph'
+import { baseName } from '../heads'
+
+/**
+ * What makes a page work, worked out from the code alone. The same code always gives the same groups, whatever order its
+ * files were read in, so every list here is sorted. Written names only change what a group is called.
+ *
+ * A page has processes, a process has steps, and a step has functions.
+ */
+
+/** Where code runs. */
+export type Place = 'Screen' | 'Server' | 'Background'
+
+export type Step = {
+  /** The function that the step begins with. */
+  lead: string
+  place: Place
+  /** All of its functions, the lead first. */
+  functions: string[]
+}
+
+export type Process = {
+  key: string
+  /** The function that gives the process its name when nobody wrote one. */
+  lead: string
+  place: Place
+  steps: Step[]
+  /** Small functions of a screen that do nothing together. They have no steps. */
+  isRest: boolean
+}
+
+/** `isJob` is a job that is left for later, such as a message in a queue. */
+export type Way = { from: string; to: string; isJob: boolean }
+
+export type PageProcesses = {
+  processes: Process[]
+  /** Between processes, by their keys. */
+  ways: Way[]
+}
+
+export type CodeIndex = {
+  graph: Graph
+  nodes: ReadonlyMap<string, GraphNode>
+  /** What each function uses, with the functions inside it. Everyday code is not in it. */
+  uses: ReadonlyMap<string, Link[]>
+  children: ReadonlyMap<string, string[]>
+  topLevel: ReadonlyMap<string, GraphNode[]>
+  everyday: ReadonlySet<string>
+  pages: Map<string, PageProcesses>
+  models: ReadonlyMap<string, DataModel>
+  /** What each function does with models itself. */
+  modelUses: ReadonlyMap<string, ModelKinds>
+  /** The same, with what everyday code does for it. */
+  knownUses: Map<string, ModelKinds>
+}
+
+export type ModelKinds = ReadonlyMap<string, ReadonlySet<ModelUseKind>>
+
+type Link = { to: string; kind: NodeUse['kind'] | 'inside' }
+
+/** Code that so many files, or so many functions, use is a tool such as a button. It says nothing about one process. */
+const EVERYDAY_FILES = 5
+const EVERYDAY_FUNCTIONS = 8
+/** Fewer functions than this, without a request, are only a part of the screen. */
+const SMALL = 4
+
+const isRemote = ({ kind }: Link): boolean => kind === 'requests' || kind === 'starts'
+
+function push<K, T>(lists: Map<K, T[]>, key: K, value: T): void {
+  const list = lists.get(key)
+  if (list) {
+    list.push(value)
+  } else {
+    lists.set(key, [value])
+  }
+}
+
+export function codeIndex(graph: Graph): CodeIndex {
+  const nodes = new Map(graph.nodes.map((node) => [node.id, node]))
+  const topLevel = new Map<string, GraphNode[]>()
+  const children = new Map<string, string[]>()
+  const users = new Map<string, { files: Set<string>; functions: Set<string> }>()
+  const remote = new Set<string>()
+  for (const node of graph.nodes) {
+    if (!isSymbol(node.kind) || node.file === null || node.parent === null) {
+      continue
+    }
+    if (node.parent === `file:${node.file}`) {
+      push(topLevel, node.file, node)
+    } else {
+      push(children, node.parent, node.id)
+    }
+    for (const { kind, to } of node.code?.uses ?? []) {
+      if (to === null || to === node.id) {
+        continue
+      }
+      if (kind === 'requests' || kind === 'starts') {
+        remote.add(to)
+      }
+      const known = users.get(to) ?? { files: new Set(), functions: new Set() }
+      users.set(to, known)
+      known.functions.add(node.id)
+      if (nodes.get(to)?.file !== node.file) {
+        known.files.add(node.file)
+      }
+    }
+  }
+  children.forEach((ids) => ids.sort())
+  const everyday = new Set(
+    [...users].flatMap(([id, { files, functions }]) =>
+      !remote.has(id) && (files.size >= EVERYDAY_FILES || functions.size >= EVERYDAY_FUNCTIONS) ? [id] : []
+    )
+  )
+  const uses = new Map<string, Link[]>()
+  for (const { id, code } of graph.nodes) {
+    // A cloud function that only hands out work can do many things. Each of them belongs to the request that asks for it.
+    if (remote.has(id) && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
+      continue
+    }
+    const links = new Map<string, Link>()
+    for (const child of children.get(id) ?? []) {
+      links.set(child, { to: child, kind: 'inside' })
+    }
+    for (const { kind, to } of code?.uses ?? []) {
+      if (to === null || to === id || !nodes.has(to) || (everyday.has(to) && kind !== 'requests' && kind !== 'starts')) {
+        continue
+      }
+      const known = links.get(to)
+      if (!known || known.kind === 'inside') {
+        links.set(to, { to, kind })
+      }
+    }
+    if (links.size > 0) {
+      uses.set(id, [...links.values()].sort((a, b) => (a.to < b.to ? -1 : 1)))
+    }
+  }
+  const models = new Map((graph.data?.models ?? []).map((model) => [model.name, model]))
+  const modelUses = new Map<string, Map<string, Set<ModelUseKind>>>()
+  for (const { from, model, kind } of graph.data?.uses ?? []) {
+    if (models.has(model)) {
+      const own = modelUses.get(from) ?? new Map<string, Set<ModelUseKind>>()
+      modelUses.set(from, own.set(model, (own.get(model) ?? new Set<ModelUseKind>()).add(kind)))
+    }
+  }
+  return { graph, nodes, uses, children, topLevel, everyday, pages: new Map(), models, modelUses, knownUses: new Map() }
+}
+
+const linksOf = (index: CodeIndex, id: string): Link[] => index.uses.get(id) ?? []
+
+/** Everything that runs because of some functions. It does not go into `stops`, or on to jobs for later. */
+function reach(index: CodeIndex, from: readonly string[], stops: (id: string) => boolean): Set<string> {
+  const seen = new Set(from)
+  const waiting = [...from]
+  for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+    for (const link of linksOf(index, id)) {
+      if (link.kind !== 'starts' && !seen.has(link.to) && !stops(link.to)) {
+        seen.add(link.to)
+        waiting.push(link.to)
+      }
+    }
+  }
+  return seen
+}
+
+/** The functions that stand for a file: what it exports, or else everything in it. */
+function entriesOf(index: CodeIndex, file: string): string[] {
+  const all = index.topLevel.get(file) ?? []
+  const exported = all.filter(({ code }) => code?.exported)
+  return (exported.length > 0 ? exported : all).map(({ id }) => id).sort()
+}
+
+export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
+  const known = index.pages.get(page)
+  if (known) {
+    return known
+  }
+  const file = index.nodes.get(page)?.file
+  const found = file ? findProcesses(index, entriesOf(index, file)) : { processes: [], ways: [] }
+  index.pages.set(page, found)
+  return found
+}
+
+function findProcesses(index: CodeIndex, pageFunctions: string[]): PageProcesses {
+  const { nodes, children, everyday } = index
+  // Most pages only check who is there, load something and show one component. That component is the screen.
+  const around = new Set(pageFunctions)
+  const beforeScreen = new Set<string>()
+  let hub = pageFunctions
+  for (;;) {
+    const links = hub.flatMap((id) => linksOf(index, id)).filter(({ to }) => !around.has(to))
+    const shown = [...new Set(links.filter(({ kind }) => kind === 'shows').map(({ to }) => to))]
+    const own = hub.flatMap((id) => children.get(id) ?? [])
+    if (own.length > 0 || shown.length !== 1) {
+      break
+    }
+    // What a page calls itself counts, also when many other pages call it, such as a check of who is signed in.
+    const isPage = hub === pageFunctions
+    for (const id of hub) {
+      for (const { kind, to } of nodes.get(id)?.code?.uses ?? []) {
+        if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (isPage || !everyday.has(to))) {
+          beforeScreen.add(to)
+        }
+      }
+    }
+    hub = shown
+    around.add(shown[0]!)
+  }
+  const isHub = (id: string): boolean => around.has(id)
+  const worksAlone = new Map<string, boolean>()
+  /** Whether it asks the server for something or leaves it a job. */
+  const hasWork = (id: string): boolean => {
+    const before = worksAlone.get(id)
+    if (before !== undefined) {
+      return before
+    }
+    const works = [...reach(index, [id], isHub)].some((own) => linksOf(index, own).some(isRemote))
+    worksAlone.set(id, works)
+    return works
+  }
+
+  const ownFunctions = new Set(hub.flatMap((id) => children.get(id) ?? []))
+  const usedByHub = hub.flatMap((id) => linksOf(index, id))
+  const used = new Set(usedByHub.map(({ to }) => to))
+  /** What the screen asks for itself, outside of its functions. */
+  const answers = new Set(usedByHub.filter(isRemote).map(({ to }) => to))
+  const seeds = [
+    ...new Set([
+      ...beforeScreen,
+      ...answers,
+      ...ownFunctions,
+      ...[...used].filter((id) => !isHub(id) && (hasWork(id) || (children.get(id) ?? []).length > 0))
+    ])
+  ].sort()
+  const reached = new Map(seeds.map((seed) => [seed, reach(index, [seed], isHub)]))
+  const entries = new Set(
+    seeds.filter((seed) =>
+      seeds.every((other) => {
+        // Two that lead to each other count as one, which begins with the first by name.
+        const isBelow = other !== seed && reached.get(other)!.has(seed)
+        return !isBelow || (reached.get(seed)!.has(other) && seed < other)
+      })
+    )
+  )
+
+  /** The part on this side of the first request. */
+  const isLocal = (from: string): Set<string> => {
+    const seen = new Set([from])
+    const waiting = [from]
+    for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+      for (const link of linksOf(index, id)) {
+        if (!isRemote(link) && !seen.has(link.to) && !isHub(link.to)) {
+          seen.add(link.to)
+          waiting.push(link.to)
+        }
+      }
+    }
+    return seen
+  }
+  // What several processes need, and what does some work, is a process that they share.
+  for (;;) {
+    const owners = new Map<string, string[]>()
+    for (const entry of [...entries].sort()) {
+      const seen = new Set([entry])
+      const waiting = [entry]
+      for (let id = waiting.pop(); id !== undefined; id = waiting.pop()) {
+        push(owners, id, entry)
+        for (const link of linksOf(index, id)) {
+          if (!isRemote(link) && !seen.has(link.to) && !isHub(link.to) && !entries.has(link.to)) {
+            seen.add(link.to)
+            waiting.push(link.to)
+          }
+        }
+      }
+    }
+    const shared = [...owners].filter(([id, own]) => own.length > 1 && hasWork(id)).map(([id]) => id)
+    const first = shared.filter((id) => !shared.some((other) => other !== id && isLocal(other).has(id) && !isLocal(id).has(other)))
+    const added = first.length > 0 ? first : shared.slice(0, 1)
+    if (added.length === 0) {
+      break
+    }
+    added.forEach((id) => entries.add(id))
+  }
+
+  const isEntry = (id: string): boolean => entries.has(id)
+  const closures = new Map([...entries].sort().map((entry) => [entry, reach(index, [entry], (id) => isHub(id) || isEntry(id))]))
+  const worksItself = (entry: string): boolean => [...closures.get(entry)!].some((id) => linksOf(index, id).some(isRemote))
+  const entriesUsedBy = (entry: string): string[] => [
+    ...new Set([...closures.get(entry)!].flatMap((id) => linksOf(index, id).map(({ to }) => to)).filter((to) => to !== entry && isEntry(to)))
+  ]
+
+  const groupOf = new Map([...closures.keys()].map((entry) => [entry, entry]))
+  const rootOf = (entry: string): string => {
+    const above = groupOf.get(entry)!
+    return above === entry ? entry : rootOf(above)
+  }
+  const join = (a: string, b: string): void => {
+    const [first, second] = [rootOf(a), rootOf(b)].sort() as [string, string]
+    groupOf.set(second, first)
+  }
+  const idle = [...closures.keys()].filter((entry) => !worksItself(entry))
+  const byHelper = new Map<string, string[]>()
+  for (const entry of idle) {
+    const needed = entriesUsedBy(entry)
+    if (needed.length === 1) {
+      // It only leads to another one, so it is a way to begin that one.
+      join(entry, needed[0]!)
+    } else if (needed.length === 0) {
+      closures.get(entry)!.forEach((id) => push(byHelper, id, entry))
+    }
+  }
+  // Without a request, functions belong together when they share one that is not used everywhere.
+  byHelper.forEach((own) => own.slice(1).forEach((entry) => join(own[0]!, entry)))
+
+  const members = new Map<string, string[]>()
+  for (const entry of closures.keys()) {
+    push(members, rootOf(entry), entry)
+  }
+  const size = (id: string): number => closures.get(id)!.size
+  const leadOf = (own: readonly string[]): string =>
+    [...own].sort((a, b) => Number(worksItself(b)) - Number(worksItself(a)) || size(b) - size(a) || (a < b ? -1 : 1))[0]!
+
+  const processes: Process[] = []
+  const rest: string[] = []
+  const processOf = new Map<string, string>()
+  for (const [root, own] of [...members].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const functions = [...new Set(own.flatMap((entry) => [...closures.get(entry)!]))].sort()
+    const isNeeded = own.some((entry) => worksItself(entry) || beforeScreen.has(entry) || answers.has(entry))
+    if (functions.length < SMALL && !isNeeded) {
+      rest.push(...own)
+      continue
+    }
+    const place = own.every((entry) => beforeScreen.has(entry) || answers.has(entry)) ? 'Server' : 'Screen'
+    processes.push({ key: root, lead: leadOf(own), place, steps: stepsOf(index, own, functions, place), isRest: false })
+    own.forEach((entry) => processOf.set(entry, root))
+  }
+
+  const ways = new Map<string, Way>()
+  const addWay = (from: string, to: string, isJob: boolean): void => {
+    if (from !== to) {
+      ways.set(JSON.stringify([from, to, isJob]), { from, to, isJob })
+    }
+  }
+  // A job for later is a process of its own, because other pages and clocks can start it too.
+  for (let at = 0; at < processes.length; at += 1) {
+    const { key, steps } = processes[at]!
+    for (const id of steps.flatMap(({ functions }) => functions)) {
+      for (const { kind, to } of linksOf(index, id)) {
+        if (kind === 'starts') {
+          if (!processOf.has(to)) {
+            processOf.set(to, to)
+            const functions = [...reach(index, [to], (other) => isHub(other) || isEntry(other))].sort()
+            processes.push({ key: to, lead: to, place: 'Background', steps: stepsOf(index, [to], functions, 'Background'), isRest: false })
+          }
+          addWay(key, processOf.get(to)!, true)
+        } else if (processOf.has(to) && isEntry(to)) {
+          addWay(key, processOf.get(to)!, false)
+        }
+      }
+    }
+  }
+  // Components and functions of the screen that are in no process are still a part of it.
+  const taken = new Set(processes.flatMap(({ steps }) => steps.flatMap(({ functions }) => functions)))
+  const others = [...new Set([...rest, ...[...used].filter((id) => !isHub(id) && !taken.has(id))])].sort()
+  if (others.length > 0) {
+    const steps: Step[] = others.map((lead) => ({ lead, place: 'Screen', functions: [lead] }))
+    processes.push({ key: 'rest', lead: others[0]!, place: 'Screen', steps, isRest: true })
+  }
+  return { processes, ways: [...ways.values()] }
+}
+
+/** A step begins where a process does, where it asks another place for something, and where that place answers. */
+function stepsOf(index: CodeIndex, entries: readonly string[], functions: readonly string[], start: Place): Step[] {
+  const inside = new Set(functions)
+  const leads = new Set(entries)
+  for (const id of functions) {
+    for (const link of linksOf(index, id)) {
+      if (isRemote(link)) {
+        // On the server, a function that only passes a request on is no step of its own.
+        if (inside.has(link.to)) leads.add(link.to)
+        if (index.nodes.get(id)?.parent?.startsWith('fn:')) leads.add(id)
+      }
+    }
+  }
+  if (start === 'Background') {
+    // The code of a job runs in one place, so its steps are the larger things that it does.
+    const isBig = (id: string): boolean => reach(index, [id], (other) => !inside.has(other)).size > 3
+    let level = [...entries]
+    for (let depth = 0; depth < 2; depth += 1) {
+      level = level.flatMap((id) => linksOf(index, id).flatMap(({ kind, to }) => (kind !== 'requests' && inside.has(to) && isBig(to) ? [to] : [])))
+      level.forEach((id) => leads.add(id))
+    }
+  }
+  const places = new Map<string, Place>()
+  const waiting = entries.map((id) => ({ id, place: start }))
+  for (let next = waiting.shift(); next; next = waiting.shift()) {
+    const { id, place } = next
+    if (places.has(id)) {
+      continue
+    }
+    places.set(id, place)
+    for (const link of linksOf(index, id)) {
+      if (inside.has(link.to) && link.kind !== 'starts') {
+        waiting.push({ id: link.to, place: link.kind === 'requests' && place === 'Screen' ? 'Server' : place })
+      }
+    }
+  }
+  const order = [...places.keys()]
+  return [...leads]
+    .sort((a, b) => order.indexOf(a) - order.indexOf(b))
+    .map((lead) => {
+      const own = reach(index, [lead], (id) => !inside.has(id) || leads.has(id))
+      own.delete(lead)
+      return { lead, place: places.get(lead) ?? start, functions: [lead, ...[...own].sort()] }
+    })
+}
+
+/** The ways between functions, or between what they stand for. */
+export function waysBetween(index: CodeIndex, steps: readonly Step[]): Way[] {
+  const leads = new Set(steps.map(({ lead }) => lead))
+  const ways = new Map<string, Way>()
+  for (const { lead, functions } of steps) {
+    for (const { kind, to } of functions.flatMap((id) => linksOf(index, id))) {
+      if (leads.has(to) && to !== lead) {
+        ways.set(JSON.stringify([lead, to]), { from: lead, to, isJob: kind === 'starts' })
+      }
+    }
+  }
+  return [...ways.values()]
+}
+
+/** What one function leads to inside a step, from the closest to the farthest. */
+export function functionsBelow(index: CodeIndex, from: string, inside: ReadonlySet<string>): string[] {
+  const seen = new Set([from])
+  for (const id of seen) {
+    for (const { to } of linksOf(index, id)) {
+      if (inside.has(to)) {
+        seen.add(to)
+      }
+    }
+  }
+  return [...seen]
+}
+
+/** Everyday code is on no map, so what it does with a model counts for the function that calls it. */
+function usesOf(index: CodeIndex, id: string): ModelKinds {
+  const known = index.knownUses.get(id)
+  if (known) {
+    return known
+  }
+  const found = new Map<string, Set<ModelUseKind>>()
+  const seen = new Set([id])
+  for (const own of seen) {
+    index.modelUses.get(own)?.forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
+    for (const { kind, to } of index.nodes.get(own)?.code?.uses ?? []) {
+      if (to !== null && kind === 'calls' && index.everyday.has(to)) {
+        seen.add(to)
+      }
+    }
+    if (own !== id) {
+      index.children.get(own)?.forEach((child) => seen.add(child))
+    }
+  }
+  index.knownUses.set(id, found)
+  return found
+}
+
+/** What some functions do with models, by the name of the model. */
+export function modelsOf(index: CodeIndex, functions: readonly string[]): Array<[string, ReadonlySet<ModelUseKind>]> {
+  const found = new Map<string, Set<ModelUseKind>>()
+  for (const id of functions) {
+    usesOf(index, id).forEach((kinds, model) => found.set(model, new Set([...(found.get(model) ?? []), ...kinds])))
+  }
+  return [...found].sort(([a], [b]) => (a < b ? -1 : 1))
+}
+
+/** `submitMove` is "Submit move". */
+function spaced(name: string): string {
+  const words = name
+    .replace(/[-_]+/g, ' ')
+    .replace(/([a-z\d])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .trim()
+    .split(/\s+/)
+    .map((word) => (/^[A-Z\d]{2,}$/.test(word) ? word : word.toLowerCase()))
+    .join(' ')
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/** A name for a function that says what it is for, as far as its code does. */
+export function readableName({ nodes, graph }: CodeIndex, id: string): string {
+  const node = nodes.get(id)!
+  const endpoint = /^[A-Z]+$/.test(node.label) && graph.nodes.find(({ kind, file }) => kind === 'endpoint' && file === node.file)
+  if (endpoint) {
+    return `${node.label} ${endpoint.label}`
+  }
+  if (node.label === 'handler' && node.file) {
+    const folder = node.file.split('/').at(-2)
+    return spaced(baseName(node.file) === 'handler.ts' && folder ? folder : node.label)
+  }
+  return spaced(node.label)
+}

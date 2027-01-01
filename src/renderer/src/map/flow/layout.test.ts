@@ -6,7 +6,7 @@ import type { Graph } from '../../../../shared/graph'
 import type { Spot } from '../board'
 import { flowGraph, opens } from './flow.fixtures'
 import { buildFlow, columnsOf, shownLinks, type FlowBoard } from './layout'
-import { flowFacts, NEEDS_NO_LINK, NO_LINK, NO_WAY, pageName, readPages, shortAddress } from './pages'
+import { flowFacts, NEEDS_NO_LINK, NO_LINK, NO_WAY, pageName, readPages } from './pages'
 import { LABEL_HEIGHT } from './routes'
 
 const root = join(import.meta.dirname, '../../../../../fixtures/bike-depot')
@@ -50,6 +50,9 @@ const card = (board: FlowBoard, address: string) => {
 const line = (board: FlowBoard, from: string, to: string) =>
   board.lines.find((entry) => entry.from === `route:${from}` && entry.to === `route:${to}`)
 const flowOf = (graph: Graph): FlowBoard => buildFlow(readPages(graph))
+/** Cards of many heights. Some pages have no text, and others have a lot. */
+const withTexts = (graph: Graph): FlowBoard =>
+  buildFlow(readPages(graph), ({ address }) => 'Shows what this page is for. '.repeat((address.length * 7) % 6))
 
 /** What has to be true for every project. */
 const expectClean = (board: FlowBoard): void => expect(problemsOf(board)).toEqual([])
@@ -129,6 +132,18 @@ describe('the pages of bike-depot', () => {
 
   it('have lines that run through no card and on no other line, and labels that cover nothing', () => {
     expectClean(flowOf(depot))
+  })
+
+  it('are as tall as their text, and the others make room', () => {
+    const board = withTexts(depot)
+    expectClean(board)
+    expectHeadingsOnTop(board)
+    expect(new Set(board.cards.map(({ size }) => size.height)).size).toBeGreaterThan(3)
+    for (const { lines, size } of board.cards) {
+      expect(size.height).toBe(lines.height)
+    }
+    const area = board.areas.find(({ label }) => label.includes('sign in needed'))!
+    expect(isInside(areaOf(card(board, '/stations/[stationId]/docks/[dockId]')), areaOf(area))).toBe(true)
   })
 
   it('stand together by feature', () => {
@@ -429,7 +444,9 @@ describe('other projects', () => {
       const board = flowOf(graph)
       expect(board.lines.length).toBeGreaterThanOrEqual(shownLinks(readPages(graph), columnsOf(readPages(graph)).columns).length)
       // The labels of a page with more than 20 links have no room for all of them, but no line hides a card.
-      expect(problemsOf(board).filter((problem) => !isCrowded || problem.includes('through'))).toEqual([])
+      for (const own of [board, withTexts(graph)]) {
+        expect(problemsOf(own).filter((problem) => !isCrowded || problem.includes('through'))).toEqual([])
+      }
     }
   })
 
@@ -456,13 +473,4 @@ describe('other projects', () => {
     expect(facts.noPage).toMatchObject([{ address: '/gone', file: 'components/Nav.tsx', line: 7 }])
     expect(facts.mostClicks).toBeNull()
   })
-})
-
-it('keeps the end of a long address', () => {
-  expect(shortAddress('/devices/[deviceId]/logs', 24)).toBe('/devices/[deviceId]/logs')
-  expect(shortAddress('/devices/[deviceId]/logs', 20)).toBe('…/[deviceId]/logs')
-  expect(shortAddress('/stations/[stationId]/docks/[dockId]', 23)).toBe('…/docks/[dockId]')
-  const long = shortAddress(`/a/${'very-'.repeat(10)}long`, 23)
-  expect(long).toHaveLength(23)
-  expect(long).toMatch(/^….*long$/)
 })

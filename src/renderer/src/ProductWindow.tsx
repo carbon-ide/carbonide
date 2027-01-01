@@ -552,6 +552,13 @@ export function ProductWindow(): ReactElement {
     },
     [chooseVersion, openFile]
   )
+  const readFile = useCallback(
+    async (path: string): Promise<string | null> => {
+      const result = await api?.workspace.read({ runId: null, path })
+      return result?.ok ? (result.file.text ?? null) : null
+    },
+    [api]
+  )
   const showOnMap = useCallback((path: string): void => {
     setTab(MAP_TAB)
     showFiles()
@@ -1527,6 +1534,8 @@ export function ProductWindow(): ReactElement {
               viewSwitch={flowSwitch}
               target={pageTarget}
               onOpenFile={openFile}
+              onOpenLine={openLine}
+              readFile={readFile}
             />
           </div>
         ) : null}

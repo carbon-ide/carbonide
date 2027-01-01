@@ -73,6 +73,8 @@ export const FolderOpenIcon = lineIcon(
   'M2 12.8V4A1 1 0 0 1 3 3H5.9L7.6 4.8H12A1 1 0 0 1 13 5.8V7M2 12.8L3.9 7H15L13.1 13H2.2'
 )
 export const FileIcon = lineIcon('M9.5 2H4A1 1 0 0 0 3 3V13A1 1 0 0 0 4 14H12A1 1 0 0 0 13 13V5.5ZM9.5 2V5.5H13')
+export const CodeIcon = lineIcon('M5.5 4.5L2 8L5.5 11.5M10.5 4.5L14 8L10.5 11.5')
+export const TableIcon = lineIcon('M2.5 3H13.5V13H2.5ZM2.5 6.3H13.5M6.5 6.3V13')
 export const CopyIcon = lineIcon('M5.5 5.5V2.5H13.5V10.5H10.5M2.5 5.5H10.5V13.5H2.5Z')
 export const TrashIcon = lineIcon(
   'M2.5 4H13.5M5.5 4V2.5A1 1 0 0 1 6.5 1.5H9.5A1 1 0 0 1 10.5 2.5V4M3.8 4V13A1 1 0 0 0 4.8 14H11.2A1 1 0 0 0 12.2 13V4M6.5 6.8V11.2M9.5 6.8V11.2'
