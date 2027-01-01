@@ -1155,7 +1155,9 @@ describe('what a page does', () => {
     ['in batches of a package, in a loop', 'for (const batch of chunk(tasks, 5)) for (const task of batch) await task()'],
     ['in batches of a package, with a name', 'const batches = chunk(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))'],
     ['in batches of the project', 'for (const batch of chunkOf(tasks, 5)) await Promise.all(batch.map((task) => task()))'],
-    ['in batches of the project, with a name', 'const batches = chunkOf(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))']
+    ['in batches of the project, with a name', 'const batches = chunkOf(tasks, 5); for (const batch of batches) await Promise.all(batch.map((task) => task()))'],
+    ['for a package that waits for them', 'await pSettle(tasks.map((task) => task()))'],
+    ['for a function of the project that waits for them', 'await all(tasks.map((task) => task()))']
   ])('has arrow functions in push that code runs %s', (_, code) => {
     const lines = ['const tasks = []', 'for (const id of ids) tasks.push(() => removeRide(id))', code]
     const files = {
@@ -1166,14 +1168,25 @@ describe('what a page does', () => {
         '  return chunks',
         '}'
       ],
-      'lib/batches.ts': ["import { chunk } from 'lodash'", "import { chunkOf } from './chunk'", "import { removeRide } from './rides'", 'export async function removeAll(ids) {', ...lines, '}']
+      'lib/batches.ts': [
+        "import { chunk } from 'lodash'",
+        "import pSettle from 'p-settle'",
+        "import { chunkOf } from './chunk'",
+        "import { removeRide } from './rides'",
+        'const all = (requests) => Promise.all(requests)',
+        'export async function removeAll(ids) {',
+        ...lines,
+        '}'
+      ]
     }
     const page = ['return <button onClick={() => removeAll(params.ids)}>Go</button>']
     expect(read(page, { ...RIDES, ...files }, ["import { removeAll } from '@/lib/batches'"]).parts).toEqual(['does removeAll'])
     const [inComponent, top] = component('Rides', [
       ...RIDES_TOP,
       "import { chunk } from 'lodash'",
+      "import pSettle from 'p-settle'",
       "import { chunkOf } from '@/lib/chunk'",
+      'const all = (requests) => Promise.all(requests)',
       'export function Rides({ ids }) {',
       `  async function removeAll() { ${lines.join('; ')} }`,
       '  return <button onClick={removeAll}>Remove</button>',
@@ -1312,6 +1325,7 @@ describe('what a page does', () => {
     ['filters', 'const filters = filtersOf(params)', '{params.rides.filter((ride) => filters.every((matches) => matches(ride))).length}', []],
     ['cells of columns', 'const columns = columnsOf(params.fields)', '{columns.map((column) => column.cell(params.ride))}', []],
     ['requests that Promise.all waits for', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
+    ['requests that a package waits for', 'const rides = await pSettle(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
     ['requests with a name', 'const rides = []; for (const load of loadersFor(params.ids)) { const ride = await load(); rides.push(ride) }', '{rides.length}', ['reads loadersFor']],
     ['requests next to an attribute', 'const rides = []; for (const load of loadersFor(params.ids)) rides.push(await load())', '<b className="rides">{rides.length}</b>', ['reads loadersFor']],
     ['buttons of another function', 'const renderAction = (action) => <button onClick={() => action()}>Go</button>', '{actionsOf(params.ids).map(renderAction)}', []]
@@ -1326,7 +1340,7 @@ describe('what a page does', () => {
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import { actionsOf, columnsOf, filtersOf, loadersFor } from '@/lib/collected'"]
+    const top = ["import pSettle from 'p-settle'", "import { actionsOf, columnsOf, filtersOf, loadersFor } from '@/lib/collected'"]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

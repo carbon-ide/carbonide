@@ -778,7 +778,9 @@ export function createOutside(
         ts.isCallExpression(list) &&
         isListCall(list.expression) &&
         isResultUsed(list) &&
-        waitOfEntries(namesOf(list.expression).at(-1) ?? '', list) === 'no'
+        waitOfEntries(namesOf(list.expression).at(-1) ?? '', list) === 'no' &&
+        // `await pSettle(tasks.map((task) => task()))`
+        waitOfPushed(list, env) === 'no'
       )
     }
     if (wait !== 'no' || !isResultUsed(call)) {
