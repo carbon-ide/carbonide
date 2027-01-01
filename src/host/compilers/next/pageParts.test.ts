@@ -1294,6 +1294,44 @@ describe('what a page does', () => {
     expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { actionsOf } from '@/lib/actions-of'"]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['filters', 'const filters = filtersOf(params)', '{params.rides.filter((ride) => filters.every((matches) => matches(ride))).length}', []],
+    ['cells of columns', 'const columns = columnsOf(params.fields)', '{columns.map((column) => column.cell(params.ride))}', []],
+    ['requests that Promise.all waits for', 'const rides = await Promise.all(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
+    ['requests with a name', 'const rides = []; for (const load of loadersFor(params.ids)) { const ride = await load(); rides.push(ride) }', '{rides.length}', ['reads loadersFor']],
+    ['requests next to an attribute', 'const rides = []; for (const load of loadersFor(params.ids)) rides.push(await load())', '<b className="rides">{rides.length}</b>', ['reads loadersFor']],
+    ['buttons of another function', 'const renderAction = (action) => <button onClick={() => action()}>Go</button>', '{actionsOf(params.ids).map(renderAction)}', []]
+  ])('has a part for functions that a helper collects only when a page waits for them: %s', (_, code, shown, parts) => {
+    const files = {
+      'lib/collected.ts': [
+        "import { isSameDay } from 'date-fns'",
+        "import { formatDate, getRide, removeRide } from './rides'",
+        'export function filtersOf({ day }) { const filters = []; if (day) filters.push((ride) => isSameDay(ride.date, day)); return filters }',
+        'export function columnsOf(fields) { const columns = []; for (const field of fields) columns.push({ id: field, cell: (row) => formatDate(row[field]) }); return columns }',
+        'export function loadersFor(ids) { const loaders = []; for (const id of ids) loaders.push(() => getRide(id)); return loaders }',
+        'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
+      ]
+    }
+    const top = ["import { actionsOf, columnsOf, filtersOf, loadersFor } from '@/lib/collected'"]
+    expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
+  it.each([
+    ['a timeout of a package gets them', 'for (const task of tasksFor(ids)) await pTimeout(task(), 500)'],
+    ['the code gives back their requests', 'return tasksFor(ids).map((task) => task())']
+  ])('has functions that a helper collects when %s', (_, code) => {
+    const files = {
+      'lib/started.ts': [
+        "import pTimeout from 'p-timeout'",
+        "import { removeRide } from './rides'",
+        'function tasksFor(ids) { const tasks = []; for (const id of ids) tasks.push(() => removeRide(id)); return tasks }',
+        `export ${code.includes('await') ? 'async ' : ''}function start(ids) { ${code} }`
+      ]
+    }
+    const body = ['return <button onClick={async () => { await Promise.all(start(params.ids)) }}>Go</button>']
+    expect(read(body, { ...RIDES, ...files }, ["import { start } from '@/lib/started'"]).parts).toEqual(['does start'])
+  })
+
   it('has no part for columns that code only reads in groups', () => {
     const files = {
       'lib/groups.ts': [

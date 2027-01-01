@@ -577,10 +577,8 @@ export function createOutside(
       }
       const { parent } = passedOn(list)
       const named = ts.isVariableDeclaration(parent) ? usesWithCallbacks(parent) : []
-      // `actionsOf(ids).map((action) => <button onClick={() => action()} />)` runs nothing here.
-      const uses = [list, ...named].filter((use) => !contains(passedOn(use).parent.parent, ts.isJsxAttribute, true))
-      const inCallbacks = named.filter((use) => uses.includes(use) && functionAround(use) !== functionAround(call))
-      const found = waitOfRuns({ first: list, uses, inCallbacks, isTask: given.includes('function') }, env)
+      const inCallbacks = named.filter((use) => functionAround(use) !== functionAround(call))
+      const found = waitOfRuns({ first: list, uses: [list, ...named], inCallbacks, isTask: given.includes('function') }, env)
       if (isWaiting(found) || found === 'returned') {
         return found === 'returned' ? 'returned tasks' : 'all'
       }
@@ -732,7 +730,7 @@ export function createOutside(
     }
     const called = isMethod ? parent : entry
     if (ts.isCallExpression(called.parent) && called.parent.expression === called) {
-      return true
+      return !isOnlyValue(called.parent, env)
     }
     const named = namedBy(entry)
     if (named && !search.seen.has(parent)) {
@@ -743,12 +741,41 @@ export function createOutside(
     return ts.isCallExpression(parent) && runsGiven(parent, (argument) => argument === entry, true, env, search)
   }
 
+  /**
+   * Whether code only works at once with what an entry of a list gives back, as in `filters.every((matches) => matches(ride))`
+   * and `columns.map((column) => column.cell(ride))`. So the entry is no request.
+   */
+  function isOnlyValue(call: ts.CallExpression, env: Env): boolean {
+    const wait = waitOfResult(call, env)
+    if (wait === 'returned') {
+      // `Promise.all(tasks.map((task) => task()))` waits for what the callback gives back.
+      const list = passedOn(functionAround(call)).parent
+      return (
+        ts.isCallExpression(list) &&
+        isListCall(list.expression) &&
+        isResultUsed(list) &&
+        waitOfEntries(namesOf(list.expression).at(-1) ?? '', list) === 'no'
+      )
+    }
+    if (wait !== 'no' || !isResultUsed(call)) {
+      return false
+    }
+    const argument = passedOn(call)
+    const taker = argument.parent
+    if (!ts.isCallExpression(taker) || taker.expression === argument) {
+      return true
+    }
+    // `await withTimeout(task(), 500)` waits for it, and `cells.push(column.cell(ride))` does not.
+    const callee = unwrap(taker.expression)
+    return onlyKeeps(callee, env) || isStateSetter(callee, env) || rootKind(callee, env) === 'global' || isOnlyValue(taker, env)
+  }
+
   /** Whether code runs what some names stand for: one function or job with `isItem`, else a list of them. */
   function runsNames(code: ts.Node, names: readonly string[], isItem: boolean, env: Env, search: Search): boolean {
     return contains(
       code,
       (node) => {
-        if (!ts.isIdentifier(node) || !names.includes(node.text)) {
+        if (!ts.isIdentifier(node) || !names.includes(node.text) || isInHandler(node, code)) {
           return false
         }
         if (isItem) {
@@ -1552,6 +1579,21 @@ function functionAround(node: ts.Node): ts.Node {
     around = around.parent
   }
   return around
+}
+
+/**
+ * Whether a name stands in a function that an element gets, as in `<button onClick={() => action()} />`. Nothing runs it there
+ * yet, but `<List rides={await load()} />` does.
+ */
+function isInHandler(name: ts.Node, code: ts.Node): boolean {
+  let isInFunction = false
+  for (let node = name; node !== code; node = node.parent) {
+    if (ts.isJsxAttribute(node) && isInFunction) {
+      return true
+    }
+    isInFunction ||= ts.isFunctionLike(node)
+  }
+  return false
 }
 
 /** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
