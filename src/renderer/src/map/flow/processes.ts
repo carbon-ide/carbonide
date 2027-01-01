@@ -222,6 +222,8 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
   /** The part of it that runs on the server. The rest runs in the browser, such as a hook of a client page. */
   const onServer = new Set<string>()
   let hub = pageFunctions
+  /** Everything below a client component runs in the browser, also on a page that runs on the server. */
+  let inBrowser = false
   for (;;) {
     const links = hub.flatMap((id) => linksOf(index, id)).filter(({ to }) => !around.has(to))
     const shown = [...new Set(links.filter(({ kind }) => kind === 'shows').map(({ to }) => to))]
@@ -239,7 +241,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
         if (to !== null && kind !== 'shows' && nodes.has(to) && !around.has(to) && (withEveryday || isAsked || !everyday.has(to))) {
           beforeScreen.add(to)
           // What the browser asks for, such as an endpoint, answers on the server.
-          if (isServer(id) || isAsked) {
+          if ((isServer(id) && !inBrowser) || isAsked) {
             onServer.add(to)
           }
         }
@@ -250,6 +252,7 @@ function findProcesses(index: CodeIndex, pageFunctions: string[], isServer: (id:
     }
     hub = shown
     around.add(shown[0]!)
+    inBrowser ||= nodes.get(`file:${nodes.get(shown[0]!)?.file}`)?.badges.includes('client') === true
   }
   const isHub = (id: string): boolean => around.has(id)
   const worksAlone = new Map<string, boolean>()

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Graph, GraphNode } from '../../../../shared/graph'
-import { fileNode } from '../map.fixtures'
+import { fileNode, moduleNode } from '../map.fixtures'
 import { codeNode, flowGraph, SHOP_DATA, shopCode, uses } from './flow.fixtures'
 import { buildInside, type PartBoard } from './processBoard'
 import { codeIndex, readableName } from './processes'
@@ -220,6 +220,29 @@ describe('what makes a page work', () => {
       expect(cards).toContain('Use shop | Screen → Server | 2 steps')
       expect(cards.find((card) => card.startsWith('POST'))).toMatch(/\| Server/)
     }
+  })
+
+  it('puts what a component below a server page calls where that component runs', () => {
+    const api = 'app/api/shop/route.ts'
+    const cardsFor = (badge: string): string[] => {
+      const graph = graphWith([
+        codeNode('app/shop/page.tsx', 'ShopPage', [uses('calls', 'loadShop', 'lib/shop.ts'), uses('shows', 'View', 'components/View.tsx')]),
+        moduleNode('components/View.tsx', { badges: [badge] }),
+        codeNode('components/View.tsx', 'View', [uses('shows', 'Frame', 'components/Frame.tsx')]),
+        // Without a mark of its own, a component runs where the one above it does.
+        moduleNode('components/Frame.tsx', { badges: ['server'] }),
+        codeNode('components/Frame.tsx', 'Frame', [uses('calls', 'readBikes', 'lib/bikes.ts'), uses('shows', 'Table', 'components/Table.tsx')]),
+        codeNode('components/Table.tsx', 'Table'),
+        codeNode('lib/shop.ts', 'loadShop'),
+        codeNode('lib/bikes.ts', 'readBikes', [uses('requests', 'GET', api)]),
+        codeNode(api, 'GET')
+      ])
+      const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, badges: ['server'] } : node))
+      return cardsOf(boardOf({ ...graph, nodes }, SHOP))
+    }
+    expect(cardsFor('client')).toContain('Read bikes | Screen → Server | 2 steps')
+    expect(cardsFor('client')).toContain('Load shop | Server')
+    expect(cardsFor('server')).toContain('Read bikes | Server | 2 steps')
   })
 
   it('shows what `getServerSideProps` loads on the server, also when the page shows several components', () => {
