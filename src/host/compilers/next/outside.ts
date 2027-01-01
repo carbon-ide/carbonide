@@ -92,6 +92,8 @@ const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
  * `forEach` is none of them, because nobody can wait for it: it only runs its callback for what that does.
  */
 const LIST_METHODS = /^(map|flatMap|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
+/** The ones that only ask their callback about the entries, so what it gives back is no promise. */
+const ONLY_ASKS = /^(filter|find|findIndex|findLast|some|every|sort|toSorted)$/
 /** The ones that give a list of what their callback gives back, with `Array.from`. */
 const MAKES_LIST = /^(map|flatMap|from)$/
 /** Methods of lists that give a new list with the same promises in it. */
@@ -887,6 +889,10 @@ export function createOutside(
       )
     }
     const name = namesOf(callee).at(-1) ?? ''
+    if (isItem && ONLY_ASKS.test(name)) {
+      // `rides.filter(matches)` only works with what the function gives back.
+      return false
+    }
     if (rootKind(callee, env) === 'global') {
       // `setTimeout(task)` runs it, and `console.log(task)` does not.
       return isItem && RUNS_FOR_EFFECT.test(name)

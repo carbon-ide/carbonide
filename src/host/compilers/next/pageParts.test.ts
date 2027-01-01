@@ -1323,6 +1323,8 @@ describe('what a page does', () => {
 
   it.each([
     ['filters', 'const filters = filtersOf(params)', '{params.rides.filter((ride) => filters.every((matches) => matches(ride))).length}', []],
+    ['filters that filter gets by their name', 'let shown = params.rides; for (const matches of filtersOf(params)) shown = shown.filter(matches)', '{shown.length}', []],
+    ['filters that reduce applies', 'const shown = filtersOf(params).reduce((rides, matches) => rides.filter(matches), params.rides)', '{shown.length}', []],
     ['cells of columns', 'const columns = columnsOf(params.fields)', '{columns.map((column) => column.cell(params.ride))}', []],
     ['cells in rows', 'const columns = columnsOf(params.fields); const rows = params.rides.map((ride) => columns.map((column) => column.cell(ride)))', '{rows.length}', []],
     ['cells that a function gives back', 'const cells = cellsOf(params.ride, params.fields)', '{cells.length}', []],
