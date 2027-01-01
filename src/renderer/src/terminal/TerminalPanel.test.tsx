@@ -46,6 +46,10 @@ const add = (): Promise<void> => user.click(screen.getByRole('button', { name: '
 const field = (name: string): HTMLElement =>
   within(screen.getByRole('group', { name: `Terminal ${name}` })).getByRole('textbox')
 
+/** Opens the search of the first terminal. */
+const pressFind = (): boolean =>
+  fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
+
 /** The next terminal only opens once the returned function is called. */
 const openLate = (): (() => void) => {
   let answer: (start: { ok: true; id: string }) => void = () => undefined
@@ -446,6 +450,40 @@ describe('terminal panel', () => {
     expect(find).toHaveValue(text)
   })
 
+  it.each(['a message', 'a dialog', 'the new terminal'])(
+    'does not give the keyboard to a search that was left open after a slow start, but to %s',
+    async (where) => {
+      render(
+        <>
+          <Panel />
+          <input aria-label="Message" />
+        </>
+      )
+      await add()
+      pressFind()
+      const answer = openLate()
+      await add()
+      if (where === 'a message') {
+        await user.type(screen.getByRole('textbox', { name: 'Message' }), 'hello')
+      } else if (where === 'a dialog') {
+        stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+        await user.click(screen.getByRole('button', { name: 'Close shell' }))
+        expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus()
+      }
+      answer()
+      await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+      expect(current()).toBe('shell 2')
+      expect(screen.queryByRole('search')).not.toBeInTheDocument()
+      expect(
+        where === 'a message'
+          ? screen.getByRole('textbox', { name: 'Message' })
+          : where === 'a dialog'
+            ? screen.getByRole('button', { name: 'Cancel' })
+            : field('shell 2')
+      ).toHaveFocus()
+    }
+  )
+
   it('keeps the question about a paste and its terminal after a slow start of another one', async () => {
     render(<Panel />)
     await add()
@@ -642,8 +680,6 @@ describe('terminal panel', () => {
   it('goes back to the open search with the same key', async () => {
     render(<Panel />)
     await add()
-    const pressFind = (): boolean =>
-      fireEvent.keyDown(field('shell'), { key: 'F', code: 'KeyF', keyCode: 70, ctrlKey: true, shiftKey: true })
     pressFind()
     field('shell').focus()
     expect(field('shell')).toHaveFocus()

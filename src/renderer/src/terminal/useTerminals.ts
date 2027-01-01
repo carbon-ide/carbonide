@@ -333,8 +333,13 @@ export function useTerminals(
           const focused = document.activeElement
           // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
           const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
-          if (mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInDialog(focused))) {
+          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInDialog(focused))
+          if (takesKeyboard) {
             askFocus()
+          }
+          // An open search starts again in the new terminal and takes the keyboard, so it only stays while it has that.
+          if (takesKeyboard || !focused?.closest('.terminal-find')) {
+            setFinding(false)
           }
         }
         early.current.filter((event) => event.id === id).forEach(take)
@@ -354,7 +359,7 @@ export function useTerminals(
           setStarting(false)
         })
     },
-    [api, askFocus, change, notice, root, take, update]
+    [api, askFocus, change, notice, root, setFinding, take, update]
   )
 
   const end = useCallback(
