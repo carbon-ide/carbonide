@@ -581,7 +581,10 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isHook = /^use[A-Z]/.test(last) && !isNow && !isLater
       const next: Run = isLater ? { ...MADE, when: 'later' } : isHook ? { ...MADE, when: 'unknown', attribute: last } : run
       // A hook runs them when it needs them, so its own result says nothing about theirs.
-      const ofCall = isHook || isLater ? 'waited' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
+      const ofHanded = isHook || isLater ? 'waited' : outside.waitOfHanded(call, callee, env)
+      const ofCall = waitFrom(ofHanded, run.wait)
+      // While the page is made, no event has run yet. With `return sortBy(items, 'label')`, the caller decides.
+      const canBeTaken = ofHanded === 'no' && run.when !== 'made'
       const isKept = ofCall === 'no' && outside.isOnlyKept(call, callee, env)
       for (const argument of call.arguments) {
         const inner = ts.isSpreadElement(argument) ? argument.expression : argument
@@ -593,7 +596,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         const isObject = optionsOf(value).some(({ is }) => is === 'object')
         const wait = isObject ? 'waited' : ofCall
         // Only an event runs `onSelect` of a menu that `push` collects, unless other code gets the list, as in `showMenu(items)`.
-        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env) && !outside.isTaken(call, env)
+        const isCollected = isObject && ofCall === 'no' && outside.onlyKeeps(callee, env) && !(canBeTaken && outside.isTaken(call, env))
         const handlers = new Set(isCollected ? waitedIn(value, isHandler, false).map(({ node }) => node) : [])
         for (const fn of runBy(inner, env, run.when === 'event')) {
           if (handlers.has(fn.node)) {
