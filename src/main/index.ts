@@ -145,7 +145,7 @@ const host = createHostRuntime({
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
       CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
-      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), app.isPackaged, hostModulePath),
+      CARBONIDE_MAPS_VERSION: mapsVersion(app.getVersion(), hostModulePath),
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })

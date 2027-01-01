@@ -340,7 +340,7 @@ After each full read, Carbonide saves the finished map, so the project opens at 
 Each open lists and reads the files and compares their contents with those of the saved map. The dates of files do not count. What counts is the list of files, the text of code, style and MDX files, and `tsconfig.json` or `jsconfig.json`. `next.config` counts as code.
 
 - **Where it is.** In the `maps` folder of Carbonide's app data, with one SQLite file for each project, which only you can read. Nothing is written to the project or to git. You can delete the folder at any time. The next open then reads the project in full.
-- **When it is not used.** When another version of Carbonide made it, when it is damaged, or when it cannot be read. Without an installed app, each change of Carbonide's own code counts as another version. The project is then read in full, as on the first open.
+- **When it is not used.** When another version of Carbonide made it, when it is damaged, or when it cannot be read. A build with other code counts as another version, even when its number is the same. The project is then read in full, as on the first open.
 - **What is removed.** A map that was not used for 30 days, and all but the 20 that were used last.
 - **When it cannot be saved.** The terminal says so once, and everything else works as before.
 
