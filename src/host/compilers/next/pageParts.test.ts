@@ -1334,6 +1334,11 @@ describe('what a page does', () => {
     ['requests that a package waits for', 'const rides = await pSettle(loadersFor(params.ids).map((load) => load()))', '{rides.length}', ['reads loadersFor']],
     ['requests with a name', 'const rides = []; for (const load of loadersFor(params.ids)) { const ride = await load(); rides.push(ride) }', '{rides.length}', ['reads loadersFor']],
     ['requests next to an attribute', 'const rides = []; for (const load of loadersFor(params.ids)) rides.push(await load())', '<b className="rides">{rides.length}</b>', ['reads loadersFor']],
+    ['buttons with a named handler', '', '{actionsOf(params.ids).map((action) => { const run = () => action(); return <button onClick={run}>Go</button> })}', []],
+    ['buttons with a declared handler', '', '{actionsOf(params.ids).map((action) => { function run() { action() } return <button onClick={run}>Go</button> })}', []],
+    ['buttons with a handler that a call makes', '', '{actionsOf(params.ids).map((action) => <button onClick={debounce(action, 300)}>Go</button>)}', []],
+    ['requests in an attribute', '', '{await Promise.all(loadersFor(params.ids).map(async (load) => <b title={await load()} />))}', ['reads loadersFor']],
+    ['requests of a named function in an attribute', '', '{loadersFor(params.ids).map(async (load) => { const run = () => load(); return <b title={await run()} /> })}', ['reads loadersFor']],
     ['buttons of another function', 'const renderAction = (action) => <button onClick={() => action()}>Go</button>', '{actionsOf(params.ids).map(renderAction)}', []]
   ])('has a part for functions that a helper collects only when a page waits for them: %s', (_, code, shown, parts) => {
     const files = {
@@ -1348,7 +1353,7 @@ describe('what a page does', () => {
         'export function actionsOf(ids) { const actions = []; for (const id of ids) actions.push(() => removeRide(id)); return actions }'
       ]
     }
-    const top = ["import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, startAll } from '@/lib/collected'"]
+    const top = ["import { debounce } from 'lodash'", "import pSettle from 'p-settle'", "import { actionsOf, cellsOf, columnsOf, filtersOf, loadersFor, startAll } from '@/lib/collected'"]
     expect(read([code, `return <p>${shown}</p>`], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 

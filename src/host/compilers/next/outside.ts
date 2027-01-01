@@ -17,7 +17,7 @@ import {
   type TextPart,
   type Value
 } from '../../graph/values'
-import { nameInObject } from './elements'
+import { isHandler, nameInObject } from './elements'
 
 /** What code gets from outside of the project, or changes there. */
 export type Reach = { loads: boolean; sends: boolean; maySend: boolean }
@@ -1658,15 +1658,32 @@ function functionAround(node: ts.Node): ts.Node {
 
 /**
  * Whether a name stands in a function that an element gets, as in `<button onClick={() => action()} />`. Nothing runs it there
- * yet, but `<List rides={await load()} />` does.
+ * yet, but `<List rides={await load()} />` does. The function can also have a name that only elements get, as in
+ * `<button onClick={run} />`. `seen` ends functions that use each other.
  */
-function isInHandler(name: ts.Node, code: ts.Node): boolean {
+function isInHandler(name: ts.Node, code: ts.Node, seen = new Set<ts.Node>()): boolean {
+  const isForElement = (use: ts.Node): boolean => {
+    const { parent } = passedOn(use)
+    return (ts.isJsxExpression(parent) && ts.isJsxAttribute(parent.parent)) || isInHandler(use, code, seen)
+  }
   let isInFunction = false
-  for (let node = name; node !== code; node = node.parent) {
-    if (ts.isJsxAttribute(node) && isInFunction) {
+  for (let node = name; node !== code && !ts.isSourceFile(node); node = node.parent) {
+    // `onClick={debounce(action, 300)}` only makes a handler.
+    if (ts.isJsxAttribute(node) && (isInFunction || isHandler(node.name.getText()))) {
       return true
     }
-    isInFunction ||= ts.isFunctionLike(node)
+    if (!ts.isFunctionLike(node)) {
+      continue
+    }
+    isInFunction = true
+    const named = ts.isFunctionDeclaration(node) ? node : passedOn(node).parent
+    if ((ts.isFunctionDeclaration(named) || ts.isVariableDeclaration(named)) && !seen.has(named)) {
+      seen.add(named)
+      const uses = usesWithCallbacks(named)
+      if (uses.length > 0 && uses.every(isForElement)) {
+        return true
+      }
+    }
   }
   return false
 }
@@ -1748,18 +1765,22 @@ function usesOf(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
   return uses
 }
 
-const knownDeepUses = new WeakMap<ts.VariableDeclaration, readonly ts.Identifier[]>()
+const knownDeepUses = new WeakMap<ts.Node, readonly ts.Identifier[]>()
 
-/** Where code uses a variable, also in callbacks and named functions. A function that is only given back may never run. */
-function usesWithCallbacks(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
-  const { name, parent: list } = declaration
-  if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent)) {
+/**
+ * Where code uses a variable or a named function, also in callbacks and named functions. A function that is only given back may
+ * never run.
+ */
+function usesWithCallbacks(declaration: ts.VariableDeclaration | ts.FunctionDeclaration): readonly ts.Identifier[] {
+  const { name } = declaration
+  const statement = ts.isFunctionDeclaration(declaration) ? declaration : declaration.parent.parent
+  if (!name || !ts.isIdentifier(name) || !(ts.isVariableStatement(statement) || ts.isFunctionDeclaration(statement))) {
     return []
   }
   let uses = knownDeepUses.get(declaration)
   if (!uses) {
     const found: ts.Identifier[] = []
-    const scope = list.parent.parent
+    const scope = statement.parent
     const open: ts.Node[] = [scope]
     for (let node = open.pop(); node; node = open.pop()) {
       if (ts.isIdentifier(node)) {
