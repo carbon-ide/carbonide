@@ -306,9 +306,13 @@ export function createOutside(
     return ts.isCallExpression(wrapper) && !isHook ? [...functionsIn(value)] : []
   }
 
-  /** What a function does itself and through all that it calls. */
+  /**
+   * What a function does itself and through all that it calls. When code waits for the result, as for
+   * `const getBikes = () => prisma.bike.findMany()`, what it gives back counts too. Each call is read once for both.
+   */
   function reachOf(fn: FunctionValue, args: Value[] | null, wait: Wait): Reach {
     const seen = new Set<Env>()
+    const waited = new Set<Env>()
     const depths = new Map<ts.Node, number>()
     const open: Own['calls'] = [{ fn, args, wait }]
     let reach = NOTHING
@@ -319,28 +323,20 @@ export function createOutside(
       }
       const times = depths.get(next.fn.node) ?? 0
       const { env, own } = ownOf(next.fn, times < MAX_STEPS ? next.args : null)
-      if (next.wait === 'waited') {
-        reach = joinReach(reach, returnedBy(next.fn, next.args))
+      if (!seen.has(env)) {
+        seen.add(env)
+        depths.set(next.fn.node, times + 1)
+        reach = joinReach(reach, own.reach)
+        open.push(...own.calls)
       }
-      if (seen.has(env)) {
-        continue
+      if (next.wait === 'waited' && !waited.has(env)) {
+        waited.add(env)
+        reach = joinReach(reach, own.returned)
+        // Whoever waits for a function also waits for the calls that it gives back.
+        own.calls.filter((call) => call.wait === 'returned').forEach((call) => open.push({ ...call, wait: 'waited' }))
       }
-      seen.add(env)
-      depths.set(next.fn.node, times + 1)
-      reach = joinReach(reach, own.reach)
-      open.push(...own.calls)
     }
     return reach
-  }
-
-  /** What is loaded or sent when code waits for the result, as for `const getBikes = () => prisma.bike.findMany()`. */
-  function returnedBy(fn: FunctionValue, args: Value[] | null, steps = 0): Reach {
-    const { own } = ownOf(fn, args)
-    return steps >= MAX_STEPS
-      ? own.returned
-      : own.calls
-          .filter(({ wait }) => wait === 'returned')
-          .reduce((reach, call) => joinReach(reach, returnedBy(call.fn, call.args, steps + 1)), own.returned)
   }
 
   return { directOf, calledBy, reachOf }

@@ -67,6 +67,22 @@ describe('what a page reads', () => {
     ])
   })
 
+  it('are found quickly behind a function that gives back itself in many places', () => {
+    const names = ['data', 'items', 'result', 'rows', 'entries', 'page', 'body', 'value']
+    const files = {
+      'lib/clean.ts': [
+        "import axios from 'axios'",
+        'export function clean(value) {',
+        ...names.map((name) => `  if (value.${name}) return clean(value.${name})`),
+        "  return axios.get('https://bikes.example.com')",
+        '}'
+      ]
+    }
+    // With a step for each way through the function, this would take hours.
+    const result = read(['const bike = await clean(params)', 'return <h1>{bike.name}</h1>'], files, ["import { clean } from '@/lib/clean'"])
+    expect(result.parts).toEqual(['reads clean'])
+  })
+
   it('are only the ones that the page calls, not the ones behind them', () => {
     const files = { 'lib/view.ts': ["import { getBike } from './bikes'", 'export async function getView(id) { return { bike: await getBike(id) } }'] }
     const result = read(['const { bike } = await getView(1)', 'return <h1>{bike.name}</h1>'], files, ["import { getView } from '@/lib/view'"])
