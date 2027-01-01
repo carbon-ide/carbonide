@@ -1,7 +1,7 @@
 /// <reference types="node" />
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { CARBONIDE_DARK, CARBONIDE_LIGHT, colorVariable, THEME_COLORS, type Theme } from '../../shared/themes'
+import { CARBONIDE_DARK, CARBONIDE_LIGHT, colorVariable, defaultTheme, THEME_COLORS, type Theme } from '../../shared/themes'
 import { applyTheme, startTheme, useShownTheme, wearTheme } from './theme'
 import { KELP, stubThemeApi, themeState } from './theme.fixtures'
 
@@ -45,7 +45,7 @@ describe('applyTheme', () => {
       extra: '#ffffff'
     }
     applyTheme({ ...CARBONIDE_DARK, type: 'dark; x' as 'dark', colors } as Theme)
-    expect(shown('text')).toBe(CARBONIDE_DARK.colors.text)
+    expect(shown('text')).toBe(defaultTheme('dark').colors.text)
     expect(root.getAttribute('style')).not.toMatch(/example|extra/)
     expect(root.style.colorScheme).toBe('dark')
   })

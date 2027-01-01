@@ -278,11 +278,11 @@ describe('createThemes', () => {
   it('follows the computer while the app is open', () => {
     const { dir } = userFolder()
     const { themes, system, onChange } = start(dir, new FakeSystem(false))
-    expect(themes.state().active.id).toBe('carbonide-light')
+    expect(themes.state().active.id).toBe('monochrome-light')
     system.changeComputer(true)
-    expect(themes.state().active.id).toBe('carbonide-dark')
+    expect(themes.state().active.id).toBe('monochrome-dark')
     expect(onChange).toHaveBeenCalledOnce()
-    expect(onChange.mock.lastCall?.[0].active.id).toBe('carbonide-dark')
+    expect(onChange.mock.lastCall?.[0].active.id).toBe('monochrome-dark')
     system.changeComputer(true)
     expect(onChange).toHaveBeenCalledOnce()
   })
@@ -300,7 +300,7 @@ describe('createThemes', () => {
     expect(themes.state().active.name).toBe('Kelp')
     updateSettings(dir, { theme: { mode: 'system' } })
     themes.settingsChanged()
-    expect(themes.state().active.id).toBe('carbonide-light')
+    expect(themes.state().active.id).toBe('monochrome-light')
   })
 
   it('starts with the right mode, so the window opens in its color', () => {
@@ -311,24 +311,24 @@ describe('createThemes', () => {
     expect(themes.state().active.id).toBe('docs')
   })
 
-  it('shows the Carbonide theme when the chosen one is gone or has the other type', () => {
+  it('shows the default theme when the chosen one is gone or has the other type', () => {
     const { dir } = userFolder({ 'kelp.json': KELP })
     updateSettings(dir, { theme: { mode: 'light', light: 'kelp' } })
     const { themes } = start(dir)
-    expect(themes.state().active.id).toBe('carbonide-light')
+    expect(themes.state().active.id).toBe('monochrome-light')
     expect(themes.state().problems).toEqual([
-      'There is no working light theme "kelp", so Carbonide Light is shown.'
+      'There is no working light theme "kelp", so Monochrome Light is shown.'
     ])
   })
 
-  it.each(['graphite', 'docs'])('turns the older saved value %s into System with the Carbonide themes', (theme) => {
+  it.each(['graphite', 'docs'])('turns the older saved value %s into System with the default themes', (theme) => {
     const { dir } = userFolder()
     writeFileSync(settingsPath(dir), JSON.stringify({ theme, lastProjectPath: '/tmp/one' }))
     expect(readSettings(dir)).toMatchObject({
-      theme: { mode: 'system', light: 'carbonide-light', dark: 'carbonide-dark' },
+      theme: { mode: 'system', light: 'monochrome-light', dark: 'monochrome-dark' },
       lastProjectPath: '/tmp/one'
     })
-    expect(start(dir, new FakeSystem(false)).themes.state().active.id).toBe('carbonide-light')
+    expect(start(dir, new FakeSystem(false)).themes.state().active.id).toBe('monochrome-light')
   })
 
   it('updates the open app when a theme file is saved, broken, replaced and deleted', async () => {
@@ -354,7 +354,7 @@ describe('createThemes', () => {
     await vi.waitFor(() => expect(text()).toBe('#123456'), wait)
 
     rmSync(join(themesFolder(dir), 'kelp.json'))
-    await vi.waitFor(() => expect(themes.state().active.id).toBe('carbonide-dark'), wait)
+    await vi.waitFor(() => expect(themes.state().active.id).toBe('monochrome-dark'), wait)
   })
 
   it('says that the folder is watched also when its first watch was replaced before it was ready', async () => {

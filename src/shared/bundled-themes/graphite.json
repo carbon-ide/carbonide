@@ -1,0 +1,29 @@
+{
+  "name": "Graphite",
+  "type": "dark",
+  "colors": {
+    "app.background": "#101114",
+    "panel.background": "#181A1E",
+    "map.background": "#0E0F12",
+    "map.grid": "#2C2F37",
+    "map.wire": "#6E7686",
+    "raised.background": "#2B2E36",
+    "card.background": "#202228",
+    "border": "#3A3E48",
+    "text": "#E2E4EA",
+    "text.muted": "#949AA8",
+    "button": "#F4F5F7",
+    "button.text": "#121316",
+    "danger": "#E27676",
+    "needsYou": "#D6A448"
+  },
+  "code": {
+    "keyword": "#B98FE2",
+    "string": "#6EB082",
+    "function": "#6AA5DF"
+  },
+  "changes": {
+    "added": "#1E3527",
+    "removed": "#442024"
+  }
+}

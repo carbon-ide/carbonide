@@ -1,0 +1,37 @@
+{
+  "name": "Monochrome Light",
+  "type": "light",
+  "colors": {
+    "app.background": "#FAFAFA",
+    "panel.background": "#FFFFFF",
+    "map.background": "#FAFAFA",
+    "map.grid": "#DADADA",
+    "map.wire": "#B0B0B0",
+    "raised.background": "#ECECEC",
+    "card.background": "#FFFFFF",
+    "border": "#DADADA",
+    "text": "#111111",
+    "text.muted": "#5C5C5C",
+    "button": "#111111",
+    "button.text": "#FAFAFA",
+    "danger": "#A33A3A",
+    "needsYou": "#7D5A12"
+  },
+  "code": {
+    "keyword": "#4A4A4A",
+    "string": "#2F6B45",
+    "function": "#000000"
+  },
+  "changes": {
+    "added": "#DCEFE1",
+    "removed": "#F7E0E0"
+  },
+  "terminal": {
+    "ansiBlue": "#345D92",
+    "ansiMagenta": "#7D4488",
+    "ansiCyan": "#1F6A6E",
+    "ansiBrightBlue": "#274A78",
+    "ansiBrightMagenta": "#653470",
+    "ansiBrightCyan": "#17565A"
+  }
+}

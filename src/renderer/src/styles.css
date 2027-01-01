@@ -75,7 +75,7 @@
   --diff-removed-fill: var(--color-removed);
 }
 
-/* Blue and orange stay apart in the common kinds of color blindness. The built-in themes have them in these colors. */
+/* Blue or gray and orange stay apart in the common kinds of color blindness. The built-in themes have them in these colors. */
 [data-diff-colors='colorblind'] {
   --diff-added: var(--color-function);
   --diff-removed: var(--color-needs-you);

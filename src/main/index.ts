@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, protocol, safeStorage, shell } from 'electron'
+import type { UtilityProcess } from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import hostModulePath from '../host/index?modulePath'
@@ -25,6 +26,7 @@ import { createMcpSignIn } from './mcp-login'
 import { createMcpStore, type SecretCipher } from './mcp-servers'
 import { createMapLog } from './map-log'
 import { mapsVersion } from './maps-version'
+import { carbonideMemory, createMemoryLog } from './memory-log'
 import { createNewProjects } from './new-projects'
 import { pageEndLine, sendToPage } from './page'
 import { readSettings, updateSettings } from './persist'
@@ -99,6 +101,7 @@ const quit = createQuit({
   mayQuit: askInTurn(runningPrograms.mayQuit, unsavedTheme.mayQuit),
   stop: () => {
     void openThemes?.close()
+    memoryLog.stop()
     return Promise.allSettled([host.stop(), closePrograms(), cancelNewProject(), stopAgentDownloads()])
   },
   quit: () => app.quit()
@@ -134,14 +137,22 @@ app.on('second-instance', () => {
   void ready.then(reopenWindow)
 })
 
+/** The background process that was started last. It has no `pid` once it has ended. */
+let hostProcess: UtilityProcess | null = null
+
+const memoryLog = createMemoryLog(
+  (line) => console.log(line),
+  () => carbonideMemory(app.getAppMetrics(), hostProcess?.pid)
+)
 const mapLog = createMapLog((line) => console.log(line))
 
 const host = createHostRuntime({
   processTree,
   logsDir: join(app.getPath('userData'), 'logs'),
+  memoryLines: memoryLog.lastLines,
   onOutput: mapLog.follow,
-  fork: (tag) =>
-    forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
+  fork: (tag) => {
+    hostProcess = forkUtilityHost(hostModulePath, join(app.getPath('userData'), 'agent-runs'), {
       ...process.env,
       CARBONIDE_HARNESS_CHILD: harnessChildPath,
       CARBONIDE_MAPS_DIR: join(app.getPath('userData'), 'maps'),
@@ -149,6 +160,8 @@ const host = createHostRuntime({
       [AGENTS_DIR]: agentsFolder(app.getPath('userData')),
       [HOST_TAG]: tag
     })
+    return hostProcess
+  }
 })
 
 /** The terminals of the person. The host and its agents know nothing of them. */
@@ -327,6 +340,7 @@ void ready.then(() => {
   stopAgentDownloads = agents.stop
   registerAgentsIpc({ agents, host, getWindow: () => mainWindow, openExternal: (url) => shell.openExternal(url) })
   host.start()
+  memoryLog.start()
   host.onHeartbeat((payload) => {
     broadcastToWindows(IPC_CHANNELS.hostHeartbeatEvent, payload)
   })
@@ -337,8 +351,14 @@ void ready.then(() => {
     broadcastToWindows(IPC_CHANNELS.projectChanged, event)
     tests.filesChanged(event.root, event.paths)
   })
+  // The opening line in the output of the host can arrive after the map, but this event cannot.
+  host.onGraphOpening(memoryLog.mapOpening)
   host.onGraphUpdated((snapshot) => {
     mapLog.sent(snapshot.root)
+    // The full read that replaces an outdated map is still to come.
+    if (!snapshot.outdated) {
+      memoryLog.mapLoaded()
+    }
     broadcastToWindows(IPC_CHANNELS.graphUpdated, snapshot)
   })
   ipcMain.on(IPC_CHANNELS.graphDrawn, (_event, root: unknown) => mapLog.drawn(root))

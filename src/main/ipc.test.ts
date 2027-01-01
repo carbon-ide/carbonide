@@ -83,6 +83,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       onProjectChanged: () => undefined,
       getGraph: async () => null,
       getPageParts: async () => null,
+      onGraphOpening: () => undefined,
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
       getBriefs: async () => null,

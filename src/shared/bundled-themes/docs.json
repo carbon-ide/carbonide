@@ -1,0 +1,29 @@
+{
+  "name": "Docs",
+  "type": "light",
+  "colors": {
+    "app.background": "#F6F7FA",
+    "panel.background": "#FFFFFF",
+    "map.background": "#F1F2F6",
+    "map.grid": "#D8DBE4",
+    "map.wire": "#949AAA",
+    "raised.background": "#E8E9EE",
+    "card.background": "#FFFFFF",
+    "border": "#D8DBE4",
+    "text": "#1C1E26",
+    "text.muted": "#5C6272",
+    "button": "#121316",
+    "button.text": "#FFFFFF",
+    "danger": "#B0323C",
+    "needsYou": "#875608"
+  },
+  "code": {
+    "keyword": "#7B3FA0",
+    "string": "#1C6E43",
+    "function": "#2A5FB8"
+  },
+  "changes": {
+    "added": "#D3EFDF",
+    "removed": "#F9DCDE"
+  }
+}
