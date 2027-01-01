@@ -108,12 +108,12 @@ function freeLanes(areas: Area[], margin: number): number[] {
   return end === null ? lanes : [...lanes, end + margin]
 }
 
-/** Works out the answer for each number only once. */
-function remember<T>(answer: (key: number) => T): (key: number) => T {
-  const known = new Map<number, T>()
+/** Works out the value of each key only once. */
+function once<Key, Value>(make: (key: Key) => Value): (key: Key) => Value {
+  const known = new Map<Key, Value>()
   return (key) => {
     if (!known.has(key)) {
-      known.set(key, answer(key))
+      known.set(key, make(key))
     }
     return known.get(key)!
   }
@@ -131,16 +131,12 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     })
     .sort((a, b) => a.top - b.top)
 
-  // Cards stand in rows and columns, so many lines ask the same. Each answer looks at all cards only once.
-  const atHeight = remember((y: number) => areas.filter((area) => y > area.top && y < area.bottom))
-  const across = remember((x: number) => areas.filter((area) => x > area.left && x < area.right))
-  const between = remember((left: number) =>
-    remember((right: number) => areas.filter((area) => area.left < right && area.right > left))
-  )
-  const lanesBetween = remember((left: number) => remember((right: number) => freeLanes(between(left)(right), margin)))
-
-  /** How far a line can go from the side of a card before it is behind another one. */
-  const roomFrom = (card: Card, x: number, y: number, sign: number): number => {
+  // Many lines share a card, a row or a column. A large map has too many cards to go through all of them again for each
+  // line.
+  const atHeight = once((y: number): Area[] => areas.filter((area) => y > area.top && y < area.bottom))
+  const roomOn = (card: Card, sign: number): number => {
+    const x = card.position.x + (sign > 0 ? card.size.width : 0)
+    const y = card.position.y + card.size.height / 2
     let room = Infinity
     for (const area of atHeight(y)) {
       const isAhead = sign > 0 ? area.right > x : area.left < x
@@ -150,14 +146,29 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     }
     return Math.max(0, room)
   }
+  const roomLeft = once((card: Card) => roomOn(card, -1))
+  const roomRight = once((card: Card) => roomOn(card, 1))
+  /** How far a line can go from the side of a card before it is behind another one. */
+  const roomFrom = (card: Card, sign: number): number => (sign > 0 ? roomRight(card) : roomLeft(card))
+  const columnOf = once((card: Card): { left: number; right: number } => {
+    const [from, to] = [card.position.x, card.position.x + card.size.width]
+    let [left, right] = [from, to]
+    for (const area of areas) {
+      if (area.left < to && area.right > from) {
+        left = Math.min(left, area.left)
+        right = Math.max(right, area.right)
+      }
+    }
+    return { left, right }
+  })
+  const across = once((x: number): Area[] => areas.filter((area) => x > area.left && x < area.right))
+  const lanesBetween = once((left: number) =>
+    once((right: number) => freeLanes(areas.filter((area) => area.left < right && area.right > left), margin))
+  )
   /** Where to turn to be past the whole column of a card, because an open card in it can be wider than this one. */
   const pastColumn = (card: Card, x: number, sign: number, room: number): number => {
-    const [left, right] = [card.position.x, card.position.x + card.size.width]
-    let edge = x
-    for (const area of between(left)(right)) {
-      edge = sign > 0 ? Math.max(edge, area.right) : Math.min(edge, area.left)
-    }
-    const past = Math.abs(edge - x) + turn
+    const { left, right } = columnOf(card)
+    const past = Math.abs((sign > 0 ? right : left) - x) + turn
     if (past < room) return past
     // Only cards that the user moved leave less room, or none.
     return room === 0 ? turn : Math.min(turn, room / 2)
@@ -170,11 +181,11 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
     }
     const sign = sourcePosition === Position.Left ? -1 : 1
     const gap = (targetX - sourceX) * sign
-    const room = roomFrom(link.source, sourceX, sourceY, sign)
+    const room = roomFrom(link.source, sign)
     if (room >= gap - Math.min(turn, gap / 2)) {
       return direct
     }
-    const back = pastColumn(link.target, targetX, -sign, roomFrom(link.target, targetX, targetY, -sign))
+    const back = pastColumn(link.target, targetX, -sign, roomFrom(link.target, -sign))
     if (turn + back <= gap && room >= gap - back) {
       // Only a wider card in the column of the target is in the way, so the line turns before that one.
       return { ...direct, back }
@@ -197,14 +208,14 @@ export function linkRoutes(links: LinkCards[], cards: Card[], hasCount: boolean)
       }
       return count
     }
-    let best: { lane: number; cost: number[] } | null = null
+    let best: { lane: number; covered: number; length: number; up: number } | null = null
     for (const lane of lanesBetween(left)(right)) {
+      const covered = covering(atFirst, sourceY, lane) + covering(atLast, lane, targetY)
       const up = Math.abs(lane - sourceY)
-      const cost = [covering(atFirst, sourceY, lane) + covering(atLast, lane, targetY), up + Math.abs(lane - targetY), up]
-      const isWorse = best !== null && (cost.map((part, at) => part - best!.cost[at]!).find((part) => part !== 0) ?? 0) > 0
+      const length = up + Math.abs(lane - targetY)
       // Of two equal ways it takes the lower one, away from the names of the groups.
-      if (!isWorse) {
-        best = { lane, cost }
+      if (!best || (covered - best.covered || length - best.length || up - best.up) <= 0) {
+        best = { lane, covered, length, up }
       }
     }
     return best ? { out, back, lane: best.lane } : direct
@@ -325,7 +336,7 @@ const LinkView = memo(function LinkView({ data, label, markerEnd, ...ends }: Edg
   const { x, y } = countSpot(line, data?.count ?? MIDDLE)
   return (
     <>
-      {/* Nobody can click a line, so it needs no wide invisible one around it. */}
+      {/* Nothing happens on a click on a line, so it needs no second, wider path for the pointer. */}
       <BaseEdge path={line.path} interactionWidth={0} {...(markerEnd ? { markerEnd } : {})} />
       {label === undefined ? null : (
         <EdgeLabelRenderer>

@@ -19,7 +19,8 @@ import type {
   AdapterStartRequest,
   AdapterUsageWindow,
   PermissionDecision,
-  PermissionMode
+  PermissionMode,
+  VendorProvider
 } from './adapters'
 import {
   isAdapterControl,
@@ -30,7 +31,8 @@ import {
   isAdapterProvider,
   isAdapterTurnOptions,
   isPermissionDecision,
-  isPermissionMode
+  isPermissionMode,
+  isVendorProvider
 } from './adapters'
 
 import { DEFAULT_APPEARANCE, parseAppearance, type AppearanceSettings } from './appearance'
@@ -70,6 +72,7 @@ import {
   isChatSteerRequest,
   isModelChoice
 } from './chat'
+import type { AgentResult, AgentsApi } from './agents'
 import type { StartApi } from './start'
 import {
   DEFAULT_TERMINAL_PREFERENCES,
@@ -158,6 +161,15 @@ export const IPC_CHANNELS = {
   startCloneProgress: 'carbonide:start:clone-progress',
   startSample: 'carbonide:start:sample',
   startOpenDropped: 'carbonide:start:open-dropped',
+  agentsList: 'carbonide:agents:list',
+  agentsOffer: 'carbonide:agents:offer',
+  agentsAdd: 'carbonide:agents:add',
+  agentsCancel: 'carbonide:agents:cancel',
+  agentsRemove: 'carbonide:agents:remove',
+  agentsSignIn: 'carbonide:agents:sign-in',
+  agentsCancelSignIn: 'carbonide:agents:cancel-sign-in',
+  agentsTerms: 'carbonide:agents:terms',
+  agentsUpdated: 'carbonide:agents:updated',
   settingsGet: 'carbonide:settings:get',
   settingsSet: 'carbonide:settings:set',
   themeCurrent: 'carbonide:theme:current',
@@ -427,6 +439,8 @@ export type CarbonideApi = {
     onChanged: (listener: (event: ProjectChangedEvent) => void) => () => void
   }
   start: StartApi
+  /** Adds and removes Claude, Codex and Cursor. */
+  agents: AgentsApi
   graph: {
     get: () => Promise<GraphSnapshot | null>
     onUpdated: (listener: (snapshot: GraphSnapshot) => void) => () => void
@@ -515,6 +529,8 @@ export type HostRequest =
       discardToken?: string
     }
   | { id: string; type: 'chat.options' }
+  | { id: string; type: 'chat.sign-in'; provider: VendorProvider }
+  | { id: string; type: 'chat.cancel-sign-in'; provider: VendorProvider }
   | ({ id: string; type: 'chat.limits' } & ChatLimitsRequest)
   | ({ id: string; type: 'chat.send' } & ChatSendRequest)
   | ({ id: string; type: 'chat.steer' } & ChatSteerRequest)
@@ -595,6 +611,7 @@ export type HostResponse =
   | { id: string; type: 'chat.catalog-rejected'; error: string }
   | { id: string; type: 'chat.agent'; result: ChatAgentResult }
   | { id: string; type: 'chat.options'; adapters: AdapterDescriptor[] }
+  | { id: string; type: 'chat.signed-in'; result: AgentResult }
   | { id: string; type: 'chat.limits'; windows: AdapterUsageWindow[] }
   | { id: string; type: 'adapter.listed'; adapters: AdapterDescriptor[] }
   | { id: string; type: 'adapter.started'; sessionId: string }
@@ -773,6 +790,7 @@ export function isChatHostRequest(value: unknown): value is Extract<HostRequest,
   const request = value as HostRequest
   return (
     request.type === 'chat.options' ||
+    ((request.type === 'chat.sign-in' || request.type === 'chat.cancel-sign-in') && isVendorProvider(request.provider)) ||
     (request.type === 'chat.limits' && isModelChoice(request)) ||
     (request.type === 'chat.send' && isChatSendRequest(request)) ||
     (request.type === 'chat.steer' && isChatSteerRequest(request)) ||

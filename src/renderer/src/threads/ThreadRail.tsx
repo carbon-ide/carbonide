@@ -183,7 +183,7 @@ export function ThreadRail({
         }
       : {}
   )
-  const models = useModelChoices({ api: api?.chat, root, chat, preferences, savePreferences })
+  const models = useModelChoices({ api: api?.chat, agents: api?.agents, root, chat, preferences, savePreferences })
   const onCopy = (text: string): void => {
     void navigator.clipboard.writeText(text).catch(() => notice('The thread reference could not be copied.'))
   }

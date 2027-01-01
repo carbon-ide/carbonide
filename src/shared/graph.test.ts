@@ -230,6 +230,40 @@ describe('isGraph', () => {
     })
   })
 
+  describe('the way through the pages', () => {
+    const FLOW = {
+      areas: [{ name: null, signInNeeded: true, to: 'route:/login', pages: ['route:/bikes'], checks: [{ file: 'proxy.ts', line: 6 }] }],
+      menus: [{ layout: 'layout:app/layout.tsx', name: 'sidebar', pages: ['route:/bikes'] }],
+      distances: [{ page: 'route:/bikes', clicks: 1, path: ['route:/', 'route:/bikes'] }]
+    }
+
+    it('is accepted, and older data does not have it', () => {
+      expect(isGraph({ ...EMPTY_GRAPH, pageFlow: FLOW })).toBe(true)
+      expect(isGraph(EMPTY_GRAPH)).toBe(true)
+    })
+
+    it.each([
+      ['a missing list', { ...FLOW, menus: undefined }],
+      ['a check without a line', { ...FLOW, areas: [{ ...FLOW.areas[0], checks: [{ file: 'proxy.ts' }] }] }],
+      ['another name of a menu', { ...FLOW, menus: [{ ...FLOW.menus[0], name: 'header' }] }],
+      ['clicks below zero', { ...FLOW, distances: [{ ...FLOW.distances[0], clicks: -1 }] }],
+      ['a path to another page', { ...FLOW, distances: [{ ...FLOW.distances[0], path: ['route:/'] }] }],
+      ['null', null]
+    ])('is rejected with %s', (_name, pageFlow) => {
+      expect(isGraph({ ...EMPTY_GRAPH, pageFlow })).toBe(false)
+    })
+
+    it('has only known conditions', () => {
+      const link = { kind: 'redirect', automatic: true, labelFrom: 'none', file: 'proxy.ts', line: 6 }
+      const withCondition = (condition: string): unknown => ({
+        ...EMPTY_GRAPH,
+        edges: [{ kind: 'opens', from: 'route:/', to: 'route:/bikes', label: '', link: { ...link, condition } }]
+      })
+      expect(isGraph(withCondition('signed-in'))).toBe(true)
+      expect(isGraph(withCondition('admin'))).toBe(false)
+    })
+  })
+
   it('rejects group ids the canvas cannot draw', () => {
     const graph = validGraph()
     graph.groups = [

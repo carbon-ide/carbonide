@@ -8,6 +8,7 @@ import {
 } from '../../shared/adapters'
 import type { ChatApi, ChatEvent } from '../../shared/chat'
 import { DEFAULT_CHAT_PREFERENCES, type ChatPreferences } from '../../shared/threads'
+import { ADDED, stubAgentsApi } from './agents.fixtures'
 import { shortcutOf, stepEffort } from './modelChoice'
 import { EffortKeyFields } from './ModelPicker'
 import { lines, setupRail } from './threads/rail.fixture'
@@ -89,6 +90,22 @@ describe('the model picker', () => {
     const list = screen.getAllByRole('listbox')[0] as HTMLElement
     expect(within(list).getAllByRole('option').map((option) => option.textContent)).toEqual(['Codex', 'Cursor'])
     expect(await value('Provider')).toBe('Codex')
+  })
+
+  it('offers to add an agent when none is ready', async () => {
+    const { api: agents, publish } = stubAgentsApi({ claude: {} })
+    let states: Parameters<typeof vendors>[0] = {}
+    const { user } = await setupRail(ROOT, undefined, { options: async () => vendors(states), agents })
+    await user.click(await screen.findByRole('button', { name: 'Add Claude Code' }))
+    expect(await screen.findByRole('dialog', { name: 'Add Claude Code' })).toBeInTheDocument()
+    expect(agents.add).not.toHaveBeenCalled()
+    states = { claude: 'ready' }
+    publish('claude', ADDED)
+    // The notice goes away, but the dialog stays to say it.
+    expect(await screen.findByText('Claude Code is ready.')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Done' }))
+    expect(await value('Provider')).toBe('Claude')
+    expect(screen.queryByText(/No agent is ready/)).not.toBeInTheDocument()
   })
 
   it("leaves the model and effort to the vendor's own configuration until the user picks a model", async () => {
