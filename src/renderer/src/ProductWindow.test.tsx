@@ -2624,6 +2624,28 @@ describe('ProductWindow', () => {
     expect(screen.queryByText(late)).not.toBeInTheDocument()
   })
 
+  it('takes back that the map is late when the window has the newest one, but keeps other errors', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    const user = userEvent.setup()
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    const get = vi.fn().mockRejectedValue(new Error('Host request timed out'))
+    window.carbonide.graph.get = get
+    await openFolder(user)
+    const late = 'The map did not arrive in time. Carbonide tries again.'
+    expect(await screen.findByText(late)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(late)).not.toBeInTheDocument()
+    expect(get).toHaveBeenCalledOnce()
+
+    const failed = vi.mocked(window.carbonide.graph.onFailed).mock.calls[0]?.[0]
+    await act(async () => failed?.({ root: '/tmp/mini-next', error: 'The code could not be read.' }))
+    const isError = { selector: '.product-shell__error' }
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+    await act(async () => emitHeartbeat(4, SAMPLE_VERSION))
+    expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
+  })
+
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     window.carbonide.graph.get = vi.fn().mockResolvedValue(null)
