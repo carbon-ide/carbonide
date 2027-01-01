@@ -3684,6 +3684,24 @@ describe('ProductWindow', () => {
       expect(takes ? field() : before).toHaveFocus()
     })
 
+    it('forgets an earlier paste from the Edit menu when a terminal opens under it', async () => {
+      const { api, user } = await openWindow()
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+      let answer: (start: { ok: true; id: string }) => void = () => undefined
+      api.open.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))
+      const conversation = screen.getByRole('log', { name: 'Conversation' })
+      conversation.focus()
+      await user.click(screen.getByRole('menuitem', { name: 'View' }))
+      await user.click(screen.getByRole('menuitem', { name: 'New terminal' }))
+      await user.click(screen.getByRole('menuitem', { name: 'Edit' }))
+      answer({ ok: true, id: 'late' })
+      await waitFor(() => expect(field()).toBeInTheDocument())
+      await user.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      expect(window.carbonide.frame.edit).toHaveBeenLastCalledWith('copy')
+      expect(conversation).toHaveFocus()
+    })
+
     it('attaches the selected output to the message', async () => {
       const { emit, api, user } = await openWindow()
       await user.click(screen.getByRole('button', { name: 'New terminal' }))
