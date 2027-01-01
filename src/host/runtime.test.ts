@@ -13,7 +13,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { basename, delimiter, join } from 'node:path'
 import { afterEach, describe, expect, it, vi, type TestContext } from 'vitest'
 import type { AdapterEvent } from '../shared/adapters'
 import { HOST_MESSAGE, type GraphSnapshot, type HostEvent, type HostRequest, type HostResponse } from '../shared/ipc'
@@ -587,6 +587,25 @@ describe('host graph loads', () => {
     await host.handleRequest({ id: 'open', type: 'project.open', path: root })
     const { generation, hostId } = recorder.snapshots[0]!
     expect(await mapOf('after')).toEqual({ root, generation, hostId })
+  })
+
+  it('logs each step when a project opens, and one line for a change', async () => {
+    const root = writeNextApp('one')
+    const lines: string[] = []
+    const host = createHostRuntime({ log: (line) => lines.push(line), watch: () => silentWatch() })
+    hosts.push(host)
+    const recorder = createRecorder()
+    host.attachPort(recorder.port)
+
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const opened = lines.splice(0)
+    expect(opened[0]).toBe(`[map] Opening ${basename(root)}`)
+    expect(opened).toContainEqual(expect.stringContaining('[map] Parsed the code: '))
+    expect(opened.at(-1)).toContain(`[map] Ready: ${basename(root)} in `)
+
+    host.notifyChanged(root, ['app/page.tsx'])
+    await waitFor(() => recorder.snapshots.length === 2)
+    expect(lines).toEqual([expect.stringContaining(`[map] Read ${basename(root)} again in `)])
   })
 
   it('shows only the new project when switching during a slow load', async () => {
