@@ -70,13 +70,15 @@ The [full guide](docs/guide.md) covers everything that works today in detail.
 
 ## Agents
 
-Bring the agents you already use. Carbonide has no sign-in of its own and does not read their credential files.
+Bring the agents you already use, or add them from inside the app. Choose **Add** next to an agent on the start screen, in the model picker or under **Agents** in the settings. Carbonide says what it downloads from the vendor's packages on npm and how large it is, and starts only when you confirm. Then sign in from the same place. If you already have `claude` or `codex`, Carbonide can use that program. See [Adding an agent](docs/guide.md#adding-an-agent).
+
+Signing in happens with the vendor, in your browser. Carbonide does not read the vendors' credential files.
 
 | Agent | How to connect it |
 | --- | --- |
-| [Claude](docs/guide.md#claude) | Sign in with Claude Code, or set `ANTHROPIC_API_KEY` |
-| [Codex](docs/guide.md#codex) | Install Codex and run `codex login` |
-| [Cursor](docs/guide.md#cursor) | Set `CURSOR_API_KEY`, or sign in through the Cursor SDK |
+| [Claude](docs/guide.md#claude) | Add it and sign in, or set `ANTHROPIC_API_KEY` |
+| [Codex](docs/guide.md#codex) | Add it and sign in |
+| [Cursor](docs/guide.md#cursor) | Add it and sign in, or set `CURSOR_API_KEY`. Not available for Windows on Arm |
 
 ## Development
 
@@ -87,6 +89,7 @@ Bring the agents you already use. Carbonide has no sign-in of its own and does n
 | `npm test` | Run the unit tests |
 | `npm run typecheck` | Typecheck main, host, preload, and renderer |
 | `npm run build` | Compile everything to `out/` |
+| `npm run check:agents` | Add each agent from its real source to a clean copy of the built app |
 | `npm run preview` | Start the production build |
 
 Carbonide is built with TypeScript, Electron, React, and XYFlow.

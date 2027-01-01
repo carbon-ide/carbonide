@@ -17,6 +17,7 @@ import {
 import { GIT_UNREADABLE, type SkillsResult } from '../../shared/skills'
 import { CARBONIDE_DARK } from '../../shared/themes'
 import { DEFAULT_CHAT_PREFERENCES } from '../../shared/threads'
+import { stubAgentsApi } from './agents.fixtures'
 import { stubChatApi, stubFilesApi } from './chat.fixtures'
 import type { BriefActions } from './GraphCanvas'
 import { ProductWindow } from './ProductWindow'
@@ -213,6 +214,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
       ...overrides
     },
     start: stubStartApi(),
+    agents: stubAgentsApi().api,
     graph: {
       get: vi.fn().mockResolvedValue(SAMPLE_GRAPH),
       onUpdated: vi.fn().mockReturnValue(() => undefined),

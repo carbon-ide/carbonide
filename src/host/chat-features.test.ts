@@ -157,6 +157,33 @@ function files() {
   return { dir, image: write('shot.png'), drawing: write('logo.svg'), notes: write('notes.md') }
 }
 
+describe('signing in', () => {
+  it('waits for the vendor, and ends when the user or a new try stops it', async () => {
+    const { adapter } = agent({}, 'claude')
+    const signals: AbortSignal[] = []
+    let finish: () => void = () => undefined
+    adapter.signIn = (signal) =>
+      new Promise((resolve, reject) => {
+        signals.push(signal)
+        finish = resolve
+        signal.addEventListener('abort', () => reject(new Error('stopped')))
+      })
+    const { request } = await open(adapter)
+    const canceled = { type: 'chat.signed-in', result: { ok: false, canceled: true } }
+    const first = request({ type: 'chat.sign-in', provider: 'claude' })
+    await vi.waitFor(() => expect(signals).toHaveLength(1))
+    const second = request({ type: 'chat.sign-in', provider: 'claude' })
+    expect(await first).toMatchObject(canceled)
+    await request({ type: 'chat.cancel-sign-in', provider: 'claude' })
+    expect(await second).toMatchObject(canceled)
+    const third = request({ type: 'chat.sign-in', provider: 'claude' })
+    await vi.waitFor(() => expect(signals).toHaveLength(3))
+    finish()
+    expect(await third).toMatchObject({ type: 'chat.signed-in', result: { ok: true } })
+    expect(await request({ type: 'chat.sign-in', provider: 'codex' })).toMatchObject({ result: { ok: false } })
+  })
+})
+
 describe('attachments', () => {
   it('gives the agent the image, and the paths of other files and folders', async () => {
     const { adapter, contexts } = agent()

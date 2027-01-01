@@ -30,6 +30,7 @@ import {
 import { cursorToolResult, cursorUsagePause } from './cursor-results'
 import {
   CURSOR_SDK_FEATURES,
+  addedCursorSdk,
   loadCursorSdk,
   type CursorAgent,
   type CursorRun,
@@ -433,8 +434,15 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
   const conversations = new Map<string, StoredConversation>()
   let models: SDKModel[] = []
   let loading: Promise<CursorSdk> | null = null
+  /** Where the loaded SDK is. It changes when the user adds, updates, repairs or removes Cursor. */
+  let loadedFrom: string | null = null
 
   function sdk(): Promise<CursorSdk> {
+    const added = addedCursorSdk()
+    if (added !== loadedFrom) {
+      loadedFrom = added
+      loading = null
+    }
     loading ??= (options.load ?? loadCursorSdk)().catch((error: unknown) => {
       loading = null
       throw error
@@ -458,6 +466,10 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
     } catch (error) {
       return { provider: 'cursor', state: 'unavailable', hint: errorText(error) }
     }
+  }
+
+  async function signIn(signal: AbortSignal): Promise<void> {
+    await (await sdk()).signIn?.(signal)
   }
 
   async function refreshModels(): Promise<void> {
@@ -661,6 +673,7 @@ export function createCursorAdapter(options: CursorAdapterOptions = {}): AgentAd
       mcpServers: features.mcpServers
     }),
     login,
+    signIn,
     refreshModels,
     start: (context) => begin(context, undefined),
     // A session that failed before Cursor created its agent has nothing to resume, so it starts again.
