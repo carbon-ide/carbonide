@@ -659,6 +659,31 @@ describe('terminal panel', () => {
     expect(cancel).toHaveFocus()
   })
 
+  it('keeps the search that the person only clicked through under an open dialog after a slow start', async () => {
+    render(<Panel />)
+    await add()
+    stub.emit({ type: 'output', id: 't1', text: 'err one\r\nerr two\r\n' })
+    await waitFor(() => expect(stub.api.shown).toHaveBeenCalled())
+    pressFind()
+    const find = screen.getByRole('searchbox', { name: 'Find in terminal' })
+    await user.type(find, 'err')
+    const next = screen.getByRole('button', { name: 'Next' })
+    await waitFor(() => expect(next).toBeEnabled())
+    const answer = openLate()
+    await add()
+    await user.click(next)
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    await user.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = screen.getByRole('button', { name: 'Cancel' })
+    expect(cancel).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    expect(screen.getByRole('searchbox', { name: 'Find in terminal' })).toBe(find)
+    expect(find).toHaveValue('err')
+    expect(cancel).toHaveFocus()
+  })
+
   it('comes to the front under an open dialog after a slow start when the person left the other terminal', async () => {
     render(
       <>

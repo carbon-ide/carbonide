@@ -271,7 +271,11 @@ export function useTerminals(
         }
       }
       const onFocus = ({ target }: FocusEvent): void => {
-        if (target instanceof Element && !isInOverlay(target) && (isInTerminal(target) || target.matches(TAKES_TEXT))) {
+        if (!(target instanceof Element) || isInOverlay(target)) {
+          return
+        }
+        // The buttons of the search count as using it too.
+        if (isInTerminal(target) || target.closest('.terminal-find') || target.matches(TAKES_TEXT)) {
           lastField.current = target
         }
       }
