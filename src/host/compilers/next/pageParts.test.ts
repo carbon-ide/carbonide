@@ -200,6 +200,16 @@ describe('what a page reads', () => {
     const result = read(['const kept = await getKept()', 'return <p>{kept.length}</p>'], files, ["import { getKept } from '@/lib/kept'"])
     expect(result.parts).toEqual(['reads getKept'])
   })
+
+  it.each([
+    ['in a function', 'getCachedRides()', 'reads getCachedRides'],
+    ['in the page', "unstable_cache(() => getRides(), ['rides'])()", 'reads getRides'],
+    ['in the page by name', "unstable_cache(getRides, ['rides'])()", 'reads getRides']
+  ])('are also found when the function that a package gives back is called at once: %s', (_, call, part) => {
+    const files = { 'lib/cached.ts': ["import { unstable_cache } from 'next/cache'", "import { getRides } from './rides'", "export const getCachedRides = () => unstable_cache(getRides, ['rides'])()"] }
+    const top = [...RIDES_TOP, "import { unstable_cache } from 'next/cache'", "import { getCachedRides } from '@/lib/cached'"]
+    expect(read([`const rides = await ${call}`, 'return <p>{rides.length}</p>'], { ...RIDES, ...files }, top).parts).toEqual([part])
+  })
 })
 
 describe('what a page does', () => {

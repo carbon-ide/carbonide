@@ -320,16 +320,18 @@ export function createOutside(
    */
   function waitOfHanded(call: ts.CallExpression, callee: ts.Expression, env: Env): Wait {
     const name = namesOf(callee).at(-1) ?? ''
-    const wait = waitOf(call)
     if (isListCall(callee)) {
-      return waitOfEntries(name, wait)
+      return waitOfEntries(name, waitOf(call))
     }
     if (isStateSetter(callee, env)) {
       return 'no'
     }
-    // `handleSubmit(save)(event)`
-    const isSubmit = name === 'handleSubmit' && ts.isCallExpression(call.parent) && call.parent.expression === call
-    return RUNS_FOR_EFFECT.test(name) || isSubmit || !isResultUsed(call) ? 'waited' : wait
+    // `unstable_cache(load)()` and `handleSubmit(save)(event)` run the function with the outer call.
+    let outer = call
+    while (ts.isCallExpression(outer.parent) && outer.parent.expression === outer) {
+      outer = outer.parent
+    }
+    return RUNS_FOR_EFFECT.test(name) || !isResultUsed(outer) ? 'waited' : waitOf(outer)
   }
 
   /** `setRides` of `const [rides, setRides] = useState([])` */
