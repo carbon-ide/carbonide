@@ -16,6 +16,11 @@ describe('the text of a card', () => {
     expect(linesOf('自転車の管理', 6)).toEqual(['自転車', 'の管理'])
   })
 
+  it('leaves room for the icon beside a name', () => {
+    expect(cardText('handleTournamentRegistration', null, []).name).toEqual(['handleTournamentRegistrati', 'on'])
+    expect(cardText('handleTournamentRegistration', null, [], [], true).name).toEqual(['handleTournamentRegistr', 'ation'])
+  })
+
   it('keeps each fact at the foot together', () => {
     expect(cardText('/', null, ['Server', 'route.ts', '']).foot).toEqual(['Server · route.ts'])
     expect(cardText('/', null, ['Background', 'handler.ts', '13 functions']).foot).toEqual(['Background · handler.ts', '13 functions'])

@@ -188,7 +188,7 @@ function modelItems(index: CodeIndex, page: string, users: ReadonlyArray<{ id: s
 function drawnItem({ id, part }: Item, { briefs, codes }: Shown): Pick<PartCard, 'id' | 'part' | 'lines' | 'code' | 'size'> {
   const text = (part.briefId === null ? undefined : briefs.get(part.briefId)) ?? part.text
   const fields = part.fields.map(({ name, type, required }) => ({ name, type: required ? type : `${type}?` }))
-  const lines = cardText(part.name, text, part.detail.split(' · ').concat(part.size), fields)
+  const lines = cardText(part.name, text, part.detail.split(' · ').concat(part.size), fields, part.type !== 'brief')
   const code = (part.type === 'code' && codes.get(id)) || null
   const more = code ? codeSize(code) : { width: PART_SIZE.width, height: 0 }
   return { id, part: { ...part, text }, lines, code, size: { width: more.width, height: lines.height + more.height } }

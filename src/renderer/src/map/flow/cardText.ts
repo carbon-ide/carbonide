@@ -25,7 +25,9 @@ export const MIN_CARD: Size = { width: CARD_WIDTH, height: 74 }
 const LETTER = 0.62
 /** Without the border and the space at both sides. */
 const ROOM = CARD_WIDTH - 24
-const NAME_LETTERS = Math.floor(ROOM / (12.5 * LETTER))
+/** An icon stands beside the name, with the gap before it. */
+const ICON_ROOM = 26
+const nameLetters = (hasIcon: boolean): number => Math.floor((ROOM - (hasIcon ? ICON_ROOM : 0)) / (12.5 * LETTER))
 const TEXT_LETTERS = Math.floor(ROOM / (11 * LETTER))
 /** The same as in the styles of `flow-card`. */
 const NAME_LINE = 17
@@ -98,10 +100,11 @@ export function cardText(
   name: string,
   text: string | null,
   facts: readonly string[],
-  fields: ReadonlyArray<{ name: string; type: string }> = []
+  fields: ReadonlyArray<{ name: string; type: string }> = [],
+  hasIcon = false
 ): CardText {
   const lines = {
-    name: linesOf(name, NAME_LETTERS),
+    name: linesOf(name, nameLetters(hasIcon)),
     text: linesOf(text ?? '', TEXT_LETTERS),
     rows: fields.flatMap((field) =>
       widthOf(field.name) + 2 + widthOf(field.type) <= TEXT_LETTERS
