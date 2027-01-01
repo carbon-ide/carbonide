@@ -110,6 +110,12 @@ describe('requests to endpoints', () => {
     expect(calling("await fetch('/api/bikes')", `return ${sum}`)).toEqual(['call requests GET /api/bikes -> app/api/bikes/route.ts GET'])
   })
 
+  it('does not take a name from a pattern for a constant with the same name', () => {
+    const lines = ["export function first() { const url = '/api/bikes'; return url }", 'export const second = ({ url }) => fetch(url)']
+    expect(waysOf(graphOf({ ...API, 'lib/call.ts': lines }))).toEqual([])
+    expect(waysOf(graphOf({ ...API, 'lib/call.ts': lines.reverse() }))).toEqual([])
+  })
+
   it('links nothing that is not clear', () => {
     expect(
       calling(

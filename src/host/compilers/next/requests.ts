@@ -41,6 +41,13 @@ function constants(source: ts.SourceFile): Map<string, ts.Expression | null> {
     } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
       const isConst = ts.isVariableDeclarationList(node.parent) && (node.parent.flags & ts.NodeFlags.Const) !== 0
       found.set(node.name.text, isConst && node.initializer && !found.has(node.name.text) ? node.initializer : null)
+    } else if (
+      // A name from a pattern or from another file has a value that is not here.
+      (ts.isBindingElement(node) || ts.isImportSpecifier(node) || ts.isImportClause(node) || ts.isNamespaceImport(node)) &&
+      node.name &&
+      ts.isIdentifier(node.name)
+    ) {
+      found.set(node.name.text, null)
     }
   })
   return found
