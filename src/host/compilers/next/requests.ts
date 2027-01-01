@@ -339,26 +339,34 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
     }
     /** The function that a cloud function runs for an action. */
     const forAction = (handler: CodeNode, action: string): CodeNode => {
-      let found: CodeNode | null = null
-      const firstCall = (node: ts.Node): void =>
-        visit(node, (child) => {
-          if (found === null && ts.isCallExpression(child) && ts.isIdentifier(child.expression)) {
-            found = topLevel(handler.file, child.expression.text)
-          }
-        })
-      visit(functionNodeAt(handler), (node) => {
+      const all = functionNodeAt(handler)
+      const own = new Set<ts.Node>()
+      const addCalls = (node: ts.Node): void => visit(node, (child) => void (ts.isCallExpression(child) && own.add(child)))
+      visit(all, (node) => {
         if (ts.isCaseClause(node) && nameOf(node.expression) === action) {
-          node.statements.forEach(firstCall)
+          node.statements.forEach(addCalls)
         } else if (
           ts.isIfStatement(node) &&
           ts.isBinaryExpression(node.expression) &&
           node.expression.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken &&
           nameOf(node.expression.right) === action
         ) {
-          firstCall(node.thenStatement)
+          addCalls(node.thenStatement)
         }
       })
-      return found ?? handler
+      // What the rest of the function calls too is a helper, such as one that makes the answer.
+      const found = new Map<string, CodeNode>()
+      const helpers = new Set<string>()
+      visit(all, (node) => {
+        const called = ts.isCallExpression(node) && ts.isIdentifier(node.expression) ? topLevel(handler.file, node.expression.text) : null
+        if (called && own.has(node)) {
+          found.set(called.id, called)
+        } else if (called) {
+          helpers.add(called.id)
+        }
+      })
+      const left = [...found.values()].filter(({ id }) => !helpers.has(id))
+      return left.length === 1 ? left[0]! : handler
     }
     const actionIn = (node: ts.Node): string | null => {
       const value = propertyOf(node, (name) => ACTION_NAMES.has(name))

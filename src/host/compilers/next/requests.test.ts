@@ -175,6 +175,22 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysOf(graphOf(AMPLIFY))).toEqual(WAYS)
   })
 
+  it('does not take a helper for what an action does', () => {
+    const withCases = (...cases: string[]): string[] => {
+      const [first, second, , , ...others] = AMPLIFY['amplify/functions/data/handler.ts']
+      const code = [first!, second!, ...cases, ...others, 'function respond(status, body) {}', 'function assertAdmin(event) {}']
+      return waysOf(graphOf({ ...AMPLIFY, 'amplify/functions/data/handler.ts': code })).filter((way) => way.startsWith('startMove'))
+    }
+    const list = "    case 'list': return respond(200, await list(event))"
+    expect(withCases("    case 'move': return respond(200, await move(event))", list)).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts move'
+    ])
+    // With two functions left it is not clear which one counts.
+    expect(withCases("    case 'move': assertAdmin(event); return move(event)", list)).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts handler'
+    ])
+  })
+
   it('tells the functions of one resource file apart', () => {
     const files = (entry: string): Record<string, string[]> => ({
       'amplify/jobs/resource.ts': [
