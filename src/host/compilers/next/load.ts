@@ -36,7 +36,7 @@ export async function loadProject(
     if (saved) {
       // The text is read again only if someone needs a hash, so it does not stay in memory.
       const hashes = (): SourceHashes => createSourceHasher(saved.graph, readFiles(root).texts).hashes()
-      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root) } : saved
+      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root, prints) } : saved
     }
     const { graph, parts } = assembleProject(files, sources, tsconfig, texts, report)
     return { ok: true, graph, parts, unreadable, files: prints, ...createSourceHasher(graph, texts) }
@@ -48,18 +48,24 @@ export async function loadProject(
   }
 }
 
-/** A saved map has no parts of its pages, so the first call reads and parses the code for them. */
-function partsOfSaved(root: string): PagePartsSource {
+/**
+ * A saved map has no parts of its pages, so the first call reads and parses the code for them. `mapPrints` tells what the map
+ * was made from. Parts of other code would not fit the map, so there are none then.
+ */
+function partsOfSaved(root: string, mapPrints: FilePrints): PagePartsSource {
   let parts: PagePartsSource | null = null
+  let isStale = false
   return {
     readNext() {
-      if (!parts) {
-        const { files, sources, texts, tsconfig } = readFiles(root)
-        parts = assembleProject(files, sources, tsconfig, texts).parts
+      if (!parts && !isStale) {
+        const { files, sources, texts, tsconfig, prints } = readFiles(root)
+        isStale = prints.size !== mapPrints.size || [...prints].some(([path, print]) => mapPrints.get(path) !== print)
+        parts = isStale ? null : assembleProject(files, sources, tsconfig, texts).parts
       }
-      return parts.readNext()
+      return parts?.readNext() ?? false
     },
-    of: (page) => parts?.of(page) ?? null
+    of: (page) => parts?.of(page) ?? null,
+    isStale: () => isStale
   }
 }
 
