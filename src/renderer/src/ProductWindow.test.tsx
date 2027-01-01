@@ -2646,6 +2646,21 @@ describe('ProductWindow', () => {
     expect(screen.getByText('The code could not be read.', isError)).toBeInTheDocument()
   })
 
+  it('reads only the saved positions again at a heartbeat when they could not be read', async () => {
+    const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    window.carbonide.layout.get = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('The layout file could not be read.'))
+      .mockResolvedValue({ version: 4, canvases: {}, notices: [], writable: true })
+    render(<ProductWindow />)
+    expect(await screen.findByText(/Saved positions could not be read/)).toBeInTheDocument()
+    const reads = vi.mocked(window.carbonide.graph.get).mock.calls.length
+    await act(async () => emitHeartbeat(3, SAMPLE_VERSION))
+    expect(screen.queryByText(/Saved positions could not be read/)).not.toBeInTheDocument()
+    expect(window.carbonide.layout.get).toHaveBeenCalledTimes(2)
+    expect(window.carbonide.graph.get).toHaveBeenCalledTimes(reads)
+  })
+
   it('does not flash Loading map on a heartbeat when the current project has no graph', async () => {
     stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     window.carbonide.graph.get = vi.fn().mockResolvedValue(null)
