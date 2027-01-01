@@ -47,18 +47,28 @@ export type PageMap = {
   areas: FlowArea[]
 }
 
-const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')))
+export const folderOf = (path: string): string => path.slice(0, Math.max(0, path.lastIndexOf('/')))
 
 export function pageNodes(graph: Graph): Array<GraphNode & { file: string }> {
   return graph.nodes.filter((node): node is GraphNode & { file: string } => node.kind === 'route' && node.file !== null)
 }
 
-function labelOf(label: string, { automatic, condition }: LinkCode): string {
+/** What stands on the line of a link. */
+export function labelOf(label: string, { automatic, condition }: LinkCode): string {
   if (automatic && condition) {
     return condition === 'signed-in' ? 'if signed in' : 'if signed out'
   }
   return label
 }
+
+/** Several links between the same two pages are one line, but each thing that sends you on has its own. */
+export function lineId(from: string, to: string, automatic: boolean, label: string): string {
+  return JSON.stringify([from, to, automatic, automatic ? label : ''])
+}
+
+export const barId = (menu: string): string => `bar:${menu}`
+/** The line from the bar of a menu to one of its pages. */
+export const menuLineId = (menu: string, page: string): string => `${barId(menu)}\n${page}`
 
 export function readPages(graph: Graph): PageMap {
   const nodes = pageNodes(graph)
@@ -107,7 +117,7 @@ export function readPages(graph: Graph): PageMap {
       continue
     }
     const text = labelOf(label, link)
-    const id = JSON.stringify([from, to, link.automatic, link.automatic ? text : ''])
+    const id = lineId(from, to, link.automatic, text)
     const known = links.get(id) ?? { link: { id, from, to, label: '', automatic: link.automatic }, labels: new Set() }
     if (text) {
       known.labels.add(text)
@@ -169,7 +179,7 @@ export type FlowFacts = {
 }
 
 /** The same place once, because a shared component is read for every page that shows it. */
-function placesOf<T extends OpenLink>(links: T[], keyOf: (link: T) => string): T[] {
+export function placesOf<T extends OpenLink>(links: T[], keyOf: (link: T) => string): T[] {
   return [...new Map(links.map((link) => [keyOf(link), link])).values()].sort(
     (a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1)
   )

@@ -1,3 +1,11 @@
+const ESCAPE_MARK = 'data-own-escape'
+/** For an element where Escape means something of its own, so it never stops a running agent while the keyboard is in it. */
+export const OWN_ESCAPE = { [ESCAPE_MARK]: '' }
+
+export function hasOwnEscape(element: Element | null): boolean {
+  return Boolean(element?.closest(`[${ESCAPE_MARK}]`))
+}
+
 const FOCUSABLE =
   'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
 
