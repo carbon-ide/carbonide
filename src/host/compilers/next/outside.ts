@@ -384,6 +384,10 @@ export function createOutside(
       }
       if (taker && callee && !isCollecting(callee)) {
         const wait = waitOf(outermostCall(taker))
+        if (!givesFunctions(list) && (wait === 'no' || !canWaitForList(callee, env))) {
+          // `JSON.stringify(dates.map(formatDate))` only works with the values.
+          continue
+        }
         if (isWaiting(wait)) {
           // `await pAll(tasks)`
           return { outer: 'waited', runs: null }
@@ -405,6 +409,14 @@ export function createOutside(
       found = { outer: 'returned', runs: null }
     }
     return found
+  }
+
+  /**
+   * Whether a call can wait for the entries of a list that it gets. Of the globals, only `Promise.all` and its like do. A
+   * function of the project is read itself with the list, so `Promise.all(promises)` in it is found there.
+   */
+  function canWaitForList(callee: ts.Expression, env: Env): boolean {
+    return WAITS_FOR_ALL.test(callee.getText()) || (rootKind(callee, env) !== 'global' && calledBy(callee, env, false).length === 0)
   }
 
   /** The variable that a name stands for, also when it can get another value. */
@@ -494,6 +506,10 @@ export function createOutside(
       : first
         ? optionsOf(reader.evaluate(first, env)).flatMap((option) => (option.is === 'function' ? [option] : []))
         : []
+    if (makers.length === 0 && rootKind(callee, env) === 'global') {
+      // `JSON.stringify(dates.map(formatDate))`
+      return areMade(node.arguments.map((argument) => (ts.isSpreadElement(argument) ? argument.expression : argument)), env)
+    }
     const args = isMemo ? [] : reader.argumentsOf(node, env)
     return (
       makers.length > 0 &&
