@@ -496,6 +496,20 @@ describe('what a page does', () => {
     expect(read([`return <button onClick={async () => { ${code} }}>Go</button>`], files, top).parts).toEqual(parts)
   })
 
+  it.each(['copyLink', 'copyInBlock', 'copySafely', 'copyAndWait'])('has no message in then or catch whose result nothing uses: %s', (name) => {
+    const files = {
+      'lib/copy.ts': [
+        "import toast from 'react-hot-toast'",
+        "export function copyLink(url) { navigator.clipboard.writeText(url).then(() => toast.success('Copied')) }",
+        "export function copyInBlock(url) { navigator.clipboard.writeText(url).then(() => { toast.success('Copied') }) }",
+        'export function copySafely(url) { navigator.clipboard.writeText(url).catch((error) => toast.error(error.message)) }',
+        "export async function copyAndWait(url) { await navigator.clipboard.writeText(url).then(() => toast.success('Copied')).catch((error) => toast.error(error.message)) }"
+      ]
+    }
+    const body = [`return <button onClick={() => { ${name}(params.url); close() }}>Copy</button>`]
+    expect(read(body, files, [`import { ${name} } from '@/lib/copy'`]).parts).toEqual([])
+  })
+
   it('has a function that is both read and run from an event only once', () => {
     const [files, top] = component('Bike', ['export function Bike() { return <button onClick={() => touch()}>Touch</button> }'])
     files['components/Bike.tsx']?.unshift("import { touch } from '@/lib/touch'")

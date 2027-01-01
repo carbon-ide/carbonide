@@ -48,9 +48,10 @@ type Wait = Waiting | 'returned' | 'returned entry' | 'returned list'
 
 /**
  * Why a callback counts as waited for although the code may not wait: `effect` is for `forEach`, a timer and a call that
- * nothing waits for or uses, and `then` is for `then`, `catch` and `finally`.
+ * nothing waits for or uses, and `then` is for `then`, `catch` and `finally`. With `unused then`, nothing uses the result of
+ * the whole chain.
  */
-type Runs = 'effect' | 'then' | null
+type Runs = 'effect' | 'then' | 'unused then' | null
 
 const NOTHING: Reach = { loads: false, sends: false, maySend: false }
 const LOADS: Reach = { ...NOTHING, loads: true }
@@ -166,8 +167,9 @@ export function createOutside(
     if (SENDS_AT_ONCE.test(last) || (isFile && !isChange)) {
       return { reach, route: null, isReturned: false }
     }
-    if (runs === 'effect' && !isChange) {
-      // `errors.forEach((error) => toast.error(error))`. A package still counts when it changes something.
+    if ((runs === 'effect' || runs === 'unused then') && !isChange) {
+      // `errors.forEach((error) => toast.error(error))` and `copy(url).then(() => toast.success('Copied'))`. A package still
+      // counts when it changes something.
       return null
     }
     if (isWaiting(wait)) {
@@ -378,7 +380,7 @@ export function createOutside(
       return null
     }
     if (/^(then|catch|finally)$/.test(name)) {
-      return 'then'
+      return isResultUsed(call) ? 'then' : 'unused then'
     }
     const outer = outermostCall(call)
     // In `await db.transaction((tx) => tx.insert(…))`, the code waits for what the callback gives back.
