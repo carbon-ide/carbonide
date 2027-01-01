@@ -273,12 +273,12 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run build:skills` | Rebuild the agents' brief script in `.carbon/skills` |
 | `npm run typecheck` | Typecheck main/host/preload and renderer |
 | `npm test` | Run unit tests. `large.test.ts` reads a made-up project with 300 pages and fails when that gets slow |
-| `npm run perf -- <folder> [file]` | Read a project like the app does, without a window, and print how long each step takes, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it |
+| `npm run perf -- <folder> [file]` | Open a project in the background process, without a window, and print how long each step takes, the longest wait for an answer and the memory, also for a second open with the saved map and after a change of one file. The file is changed in a copy. `--made-up` instead of a folder makes a large project for it. `--compare` opens the project with and without [the thread](#the-thread) instead |
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
 | `npm run dist` | Make the downloads for this computer in `release/` |
-| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works |
+| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works. With `-- --large` it opens a made-up project with about 1,600 code files instead, and prints how long the window stood still |
 
 ## Downloads and releases
 
@@ -364,11 +364,22 @@ This is not reused: the list of files and their contents, the page or address ea
 
 - **Where it is kept.** In memory as plain data, without syntax trees, and in the database of the saved map. A save replaces only the rows of what changed, and removes what belongs to files that are gone. Another version of Carbonide starts from zero.
 - **Several quick changes.** A read stops when a newer change arrives, and only the newest state is finished. What the stopped read already found out is used again. When changes keep coming for more than 3 seconds, the running read is finished and shown, and the next one follows.
-- **While it runs.** The work is done in short turns, so the app keeps answering.
+- **While it runs.** The work is done in [a thread of its own](#the-thread), so the app keeps answering.
 
 `src/host/compilers/next/questions.ts` decides what can be used again. Code that follows links must ask for everything it needs through it. Otherwise a change of that is not noticed.
 
 A line that starts with `[window]` says that the page of the window ended, and why, or that it was loaded again. `src/host/load-log.ts` writes the steps, and `src/main/map-log.ts` shows them.
+
+### The thread
+
+The map is loaded in a worker thread of the background process. The chat, agents, files, search and diffs keep working meanwhile.
+
+- **What runs there.** Listing, reading, parsing and connecting the code, reading and saving the saved map, and the parts of the pages. What is reused after a change stays in the thread, and so does the source text.
+- **What the background process does.** It decides when a load starts or stops and which map counts. It takes a finished map over in small pieces, because a large one at once would hold up everything else.
+- **When something newer comes.** A newer change, another project or closing the project stops the load. A map that comes too late is dropped.
+- **When the thread fails.** It can run out of memory or hit an error. The agents and the last map stay, the terminal says why, and the next change starts a new thread. A thread that has to stop and is silent for 20 seconds is ended too.
+
+`src/host/map-work.ts` is the work itself, `src/host/map-thread.ts` runs it in the thread, and `src/host/map-client.ts` is the side of the background process. `npm run perf -- --made-up --compare` opens a large project with and without the thread and prints the times and the longest wait of both.
 
 ### Memory
 
