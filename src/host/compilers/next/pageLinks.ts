@@ -287,6 +287,8 @@ export function readPageLinks(input: Input): { edges: GraphEdge[]; gaps: LinkGap
       addLink({ from: id, label: '', ...sentOn(place) }, { to: 'unreadable' }, 'unclear')
     if (!matcher.isKnown) {
       addUnread(matcher.place)
+      // The step ends here too, or its time would count for the next one.
+      report?.('middleware', addressesByPage.size, addressesByPage.size)
       continue
     }
     const found = new Map<string, Check & { pages: string[] }>()

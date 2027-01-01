@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { assemble } from './compilers/next/assemble'
 import { loadProject } from './compilers/next/load'
 import { createLoadLog, type LoadStep } from './load-log'
 
@@ -62,5 +63,25 @@ describe('the steps of a load', () => {
       const counts = steps.filter(([name]) => name === step).map(([, done]) => done)
       expect(counts).toEqual([...counts].sort((a, b) => a - b))
     }
+  })
+
+  it('end the one of the middleware, also when its matcher cannot be read', () => {
+    const files = {
+      'app/page.tsx': 'export default function Page() { return null }',
+      'app/login/page.tsx': 'export default function Login() { return null }',
+      'middleware.ts': [
+        "import { NextResponse } from 'next/server'",
+        "export function middleware(request) { return NextResponse.redirect(new URL('/login', request.url)) }",
+        'export const config = { matcher: process.env.MATCHER }'
+      ].join('\n')
+    }
+    const ended: LoadStep[] = []
+    const graph = assemble(Object.keys(files), Object.entries(files), '{}', undefined, (step, done, total) => {
+      if (done === total) {
+        ended.push(step)
+      }
+    })
+    expect(graph.linkGaps?.unreadable).toEqual([expect.objectContaining({ file: 'middleware.ts', line: 3 })])
+    expect(ended).toEqual(['parse', 'connect', 'links', 'middleware', 'finish'])
   })
 })
