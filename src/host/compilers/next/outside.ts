@@ -698,8 +698,9 @@ export function createOutside(
       return areAll([node.whenTrue, node.whenFalse], env)
     }
     if (ts.isIdentifier(node)) {
-      const made = variableOf(node, env)?.initializer
-      return made !== undefined && areAll([made], env)
+      const made = variableOf(node, env)
+      // Other code can also run what is in `const dialogs = []` of a file.
+      return made?.initializer !== undefined && !ts.isSourceFile(functionAround(made)) && areAll([made.initializer], env)
     }
     if (/^(\[|(new )?(Weak)?(Map|Set|Array)\b)/.test(node.getText())) {
       return true

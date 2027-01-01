@@ -1607,19 +1607,22 @@ describe('what a page does', () => {
     ['a function of the project makes', 'itemsOf(ids)', 'setMenu(items)', ['shows Rides']],
     ['a function of the project collects', 'collectedOf(ids)', 'setMenu(items)', ['shows Rides']],
     ['map makes for a package', "ids.map((id) => ({ key: id, title: 'Open' }))", 'showContextMenu(items)(event)', ['shows Rides', 'does removeRide']],
-    ['a function of the project does not make itself', 'openDialogs()', '', ['shows Rides', 'does removeRide']]
+    ['a function of the project does not make itself', 'openDialogs()', '', ['shows Rides', 'does removeRide']],
+    ['a file keeps for all', 'getDialogs()', '', ['shows Rides', 'does removeRide']]
   ])('has a handler that push adds to a list only when other code can run it: one that %s', (_, made, code, parts) => {
     const files = {
       'lib/items.ts': [
         'export const itemsOf = (ids) => ids.map((id) => ({ key: id }))',
         'export function collectedOf(ids) { const found = []; for (const id of ids) found.push({ key: id }); return found }',
-        'export const openDialogs = () => window.dialogs'
+        'export const openDialogs = () => window.dialogs',
+        'const dialogs = []',
+        'export const getDialogs = () => dialogs'
       ]
     }
     const [inComponent, top] = component('Rides', [
       ...RIDES_TOP,
       "import { useContextMenu } from 'menus'",
-      "import { collectedOf, itemsOf, openDialogs } from '@/lib/items'",
+      "import { collectedOf, getDialogs, itemsOf, openDialogs } from '@/lib/items'",
       'export function Rides({ ids }) {',
       '  const [menu, setMenu] = useState([])',
       '  const { showContextMenu } = useContextMenu()',
