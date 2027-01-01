@@ -1,0 +1,136 @@
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { GraphSnapshot, HostEvent, HostResponse } from '../shared/ipc'
+import { largeProject } from './compilers/next/large.fixtures'
+import { loadProject } from './compilers/next/load'
+import { createMapStore } from './map-store'
+import { createHostRuntime, type HostPort } from './runtime'
+
+const hosts: Array<ReturnType<typeof createHostRuntime>> = []
+
+afterEach(async () => {
+  await Promise.all(hosts.splice(0).map((host) => host.stop()))
+})
+
+function makeProject(pages: number): string {
+  const root = join(mkdtempSync(join(tmpdir(), 'carbonide-reuse-')), 'shop')
+  const files: Array<[string, string]> = [['package.json', '{ "dependencies": { "next": "16.0.0" } }'], ...largeProject(pages)]
+  for (const [path, text] of files) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), text)
+  }
+  return root
+}
+
+function start(root: string, folder = join(root, '..', 'maps')) {
+  const graphs: GraphSnapshot[] = []
+  const failures: string[] = []
+  const answers: HostResponse[] = []
+  const lines: string[] = []
+  const host = createHostRuntime({
+    maps: createMapStore({ folder, version: '1', delayMs: 0 }),
+    watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
+    refreshWaitMs: 20,
+    log: (line) => lines.push(line)
+  })
+  hosts.push(host)
+  const port: HostPort = {
+    on: () => undefined,
+    start: () => undefined,
+    postMessage: (message) => {
+      const envelope = message as HostResponse | { event?: HostEvent }
+      if ('id' in envelope) {
+        answers.push(envelope)
+      } else if (envelope.event?.type === 'graph.updated') {
+        graphs.push(envelope.event.payload)
+      } else if (envelope.event?.type === 'graph.failed') {
+        failures.push(envelope.event.payload.error)
+      }
+    }
+  }
+  host.attachPort(port)
+  return { host, graphs, failures, answers, lines }
+}
+
+async function fullRead(root: string) {
+  const loaded = await loadProject(root)
+  if (!loaded.ok) {
+    throw new Error(loaded.error)
+  }
+  return loaded.graph
+}
+
+const PAGE = 'app/area-3/page-3/page.tsx'
+
+describe('a large project that is read again', () => {
+  it('lets the heartbeat and requests be answered within a second', async () => {
+    const root = makeProject(300)
+    const { host, graphs, answers, lines } = start(root)
+    let longest = 0
+    let asked = 0
+    /** Asks again as soon as there is an answer, and notes how long each one took. */
+    async function ask(until: () => boolean): Promise<void> {
+      while (!until()) {
+        const at = performance.now()
+        asked += 1
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        await host.handleRequest({ id: `beat-${asked}`, type: 'heartbeat' })
+        longest = Math.max(longest, performance.now() - at)
+      }
+    }
+    const opening = host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    await Promise.all([opening, ask(() => graphs.length === 1)])
+    const askedForOpen = asked
+    expect(askedForOpen).toBeGreaterThan(5)
+
+    // All pages have this menu, so this is the slowest change.
+    appendFileSync(join(root, 'components/menu.tsx'), '\n// Changed.\n')
+    host.notifyChanged(root, ['components/menu.tsx'])
+    await ask(() => graphs.length === 2)
+    expect(asked).toBeGreaterThan(askedForOpen)
+    expect(answers.filter(({ id }) => id.startsWith('beat-'))).toHaveLength(asked)
+    expect(longest).toBeLessThan(1000)
+    expect(lines.at(-1)).toMatch(/^\[map\] Read shop again in [\d.]+ s, 1 file parsed again, /)
+    expect(isDeepStrictEqual(graphs[1]!.graph, await fullRead(root))).toBe(true)
+  })
+
+  it('finishes only the newest state when files are saved quickly one after the other', async () => {
+    const root = makeProject(150)
+    const { host, graphs, failures, lines } = start(root)
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(graphs).toHaveLength(1)
+    const menu = 'components/menu.tsx'
+    for (let index = 0; index < 5; index += 1) {
+      appendFileSync(join(root, menu), `\nexport const saved${index} = () => ${index}\n`)
+      host.notifyChanged(root, [menu])
+      // The read has started, and is not done, because it has to follow the links of all pages.
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+    await vi.waitFor(() => expect(graphs.length).toBeGreaterThan(1), 15_000)
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(graphs).toHaveLength(2)
+    expect(isDeepStrictEqual(graphs[1]!.graph, await fullRead(root))).toBe(true)
+    expect(failures).toEqual([])
+    expect(lines.filter((line) => line.includes('again in'))).toHaveLength(1)
+  })
+
+  it('parses only what changed when it opens again', async () => {
+    const root = makeProject(60)
+    const first = start(root)
+    await first.host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    const store = createMapStore({ folder: join(root, '..', 'maps'), version: '1' })
+    await vi.waitFor(() => expect(store.readRemembered(root)).not.toBeNull(), 15_000)
+    await first.host.stop()
+
+    appendFileSync(join(root, PAGE), '\nexport const saved = () => 1\n')
+    const { host, graphs, lines } = start(root)
+    await host.handleRequest({ id: 'open', type: 'project.open', path: root })
+    expect(graphs[0]).toMatchObject({ outdated: true })
+    await vi.waitFor(() => expect(graphs).toHaveLength(2), 15_000)
+    expect(lines.at(-1)).toContain(', 1 file parsed again, ')
+    expect(isDeepStrictEqual(graphs[1]!.graph, await fullRead(root))).toBe(true)
+  })
+})
