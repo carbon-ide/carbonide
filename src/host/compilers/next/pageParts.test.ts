@@ -1566,6 +1566,8 @@ describe('what a page does', () => {
     ['only the state gets from a function that gives it back', 'setMenu(visible(items))', ['shows Rides']],
     ['only the state gets with other entries', 'setMenu(menu.concat(items))', ['shows Rides']],
     ['only the state gets in another order', "setMenu(['Remove'].map((title) => items.find((item) => item.title === title)))", ['shows Rides']],
+    ['only the state gets after a package sorts it', "setMenu(sortBy(items, 'title'))", ['shows Rides']],
+    ['a package gets after another one sorts it', "showContextMenu(sortBy(items, 'title'))(event)", ['shows Rides', 'does removeRide']],
     ['only the state gets after an assignment', 'let entries = []; entries = entries.concat(items); setMenu(entries)', ['shows Rides']],
     ['a package gets after an assignment', 'let entries = []; entries = entries.concat(items); showContextMenu(entries)(event)', ['shows Rides', 'does removeRide']],
     ['only a reducer gets', "dispatch({ type: 'open', items })", ['shows Rides']],
@@ -1582,6 +1584,7 @@ describe('what a page does', () => {
       const [files, top] = component('Rides', [
         ...RIDES_TOP,
         "import { useReducer } from 'react'",
+        "import { sortBy } from 'lodash'",
         "import { ContextMenu, openMenuOf, useContextMenu } from 'menus'",
         'const visible = (items) => items.filter((item) => item.title)',
         'export function Rides({ ids }) {',
@@ -2034,6 +2037,9 @@ describe('what a page does', () => {
     ['gets from a hook', 'const menu = useMenu(ids); return <p>{menu.items.length}</p>', ['shows Rides']],
     ['gives to buttons after a package sorts them', 'return <p>{sortedMenuOf(ids).map((item) => <button onClick={item.onSelect}>{item.label}</button>)}</p>', ['shows Rides']],
     ['only makes after a click when a package sorts them', 'return <button onClick={() => setItems(sortedMenuOf(ids))}>{items.length}</button>', ['shows Rides']],
+    ['gives to buttons after a package sorts the ones with await', 'return <p>{sortedJobsOf(ids).map((item) => <button onClick={item.onSelect}>{item.label}</button>)}</p>', ['shows Rides']],
+    ['only makes after a click when a package sorts the ones with await', 'return <button onClick={() => setItems(sortedJobsOf(ids))}>{items.length}</button>', ['shows Rides']],
+    ['runs after a click when a package sorts the ones with await', 'return <button onClick={async () => { for (const item of sortedJobsOf(ids)) await item.onSelect() }}>Go</button>', ['shows Rides', 'does sortedJobsOf']],
     ['gets from a hook that gives them to another hook', 'const menu = usePackageMenu(ids); return <p>{menu.length}</p>', ['shows Rides']],
     ['runs after a click', 'return <button onClick={() => { for (const item of menuOf(ids)) item.onSelect() }}>Go</button>', ['shows Rides', 'does menuOf']]
   ])('has a part for handlers in an object that push gets only when something runs them: what a component %s', (_, code, parts) => {
@@ -2043,13 +2049,14 @@ describe('what a page does', () => {
         "import { useContextMenu } from 'menus'",
         "import { removeRide } from './rides'",
         "export function sortedMenuOf(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return sortBy(items, 'label') }",
+        "export function sortedJobsOf(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: async () => { await removeRide(id) } }); return sortBy(items, 'label') }",
         "export function usePackageMenu(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return useContextMenu(items) }",
         "export function menuOf(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return items }",
         "export function useMenu(ids) { const items = []; for (const id of ids) items.push({ label: 'Remove', onSelect: () => removeRide(id) }); return { items } }"
       ]
     }
     const [inComponent, top] = component('Rides', [
-      "import { menuOf, sortedMenuOf, useMenu, usePackageMenu } from '@/lib/menus'",
+      "import { menuOf, sortedJobsOf, sortedMenuOf, useMenu, usePackageMenu } from '@/lib/menus'",
       `export function Rides({ ids }) { const [items, setItems] = useState([]); ${code} }`
     ])
     expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files, ...inComponent }, top).parts).toEqual(parts)

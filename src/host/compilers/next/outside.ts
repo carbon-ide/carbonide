@@ -129,6 +129,8 @@ const ONLY_ASKS = /^(filter|find|findIndex|findLast|some|every|sort|toSorted)$/
 const MAKES_LIST = /^(map|flatMap|from)$/
 /** Methods of lists that give a new list with the same promises in it. */
 const SAME_ENTRIES = /^(filter|slice|concat|reverse|toReversed|flat)$/
+/** Functions of packages such as `lodash` that give back the same entries. */
+const KEEPS_ENTRIES = /^(sortBy|orderBy|uniq|uniqBy|compact|shuffle)$/
 /** Methods that always give a new list. */
 const GIVES_LIST = /^(map|flatMap|filter|slice|concat|toSorted|toReversed|toSpliced|flat)$/
 /** Calls that run their callback for what it does, also when something uses what they give back, such as a timer. */
@@ -1144,7 +1146,7 @@ export function createOutside(
     env: Env
   ): boolean {
     const callee = unwrap(taker.expression)
-    if (WAITS_FOR_ALL.test(callee.getText()) || isCollecting(callee) || isStateSetter(callee, env)) {
+    if (WAITS_FOR_ALL.test(callee.getText()) || isCollecting(callee) || isStateSetter(callee, env) || keepsEntries(taker)) {
       return false
     }
     const isOfProject = calledBy(callee, env, false).length > 0
@@ -2215,6 +2217,9 @@ function listBehind(list: ts.Node): ts.Expression | null {
     // `others.concat(jobs)` has the same entries as `[...others, ...jobs]`.
     return parent
   }
+  if (ts.isCallExpression(parent) && parent.arguments[0] === list && keepsEntries(parent)) {
+    return parent
+  }
   const isSame =
     ts.isPropertyAccessExpression(parent) && parent.expression === list && /^(values|entries|splice|sort|toSorted)$/.test(parent.name.text)
   return isSame && ts.isCallExpression(parent.parent) ? parent.parent : (sameEntriesOf(list)?.call ?? null)
@@ -2239,7 +2244,7 @@ function startsOf(expression: ts.Expression): ts.Expression[] {
     return [node]
   }
   const callee = unwrap(node.expression)
-  const isCopy = callee.getText() === 'Array.from'
+  const isCopy = callee.getText() === 'Array.from' || keepsEntries(node)
   const list = isCopy ? node.arguments[0] : ts.isPropertyAccessExpression(callee) ? callee.expression : undefined
   const joined = isConcat(node) ? node.arguments.flatMap((item) => startsOf(item)) : []
   return [...(list && listBehind(list) === node ? startsOf(list) : []), ...joined]
@@ -2426,6 +2431,11 @@ function givesFunctions(list: ts.CallExpression): boolean {
     const body = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callback.body : null
     return body !== null && resultsIn(body).some((result) => isFunctionLiteral(unwrap(result)))
   })
+}
+
+/** Whether a function only gives back the entries of the list that it gets first, as `sortBy(items, 'label')` does. */
+function keepsEntries({ expression }: ts.CallExpression): boolean {
+  return KEEPS_ENTRIES.test(namesOf(expression).at(-1) ?? '')
 }
 
 function isConcat({ expression }: ts.CallExpression): boolean {
