@@ -600,6 +600,10 @@ export function ProductWindow(): ReactElement {
       pushLine(`project.changed ${event.root} ${paths}`)
     })
     const stopGraph = api.graph.onUpdated((snapshot: GraphSnapshot) => {
+      // Another project is still opening, which can also fail. Its map is read once it is open.
+      if (currentProject.current !== null && snapshot.root !== currentProject.current) {
+        return
+      }
       void loadGraph(true, snapshot)
     })
     const stopGraphFailed = api.graph.onFailed((event: GraphFailedEvent) => {

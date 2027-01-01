@@ -2578,6 +2578,17 @@ describe('ProductWindow', () => {
     expect(get).toHaveBeenCalledTimes(reads)
   })
 
+  it('keeps the map while another project is still opening', async () => {
+    stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
+    render(<ProductWindow />)
+    expect(await screen.findByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    const update = vi.mocked(window.carbonide.graph.onUpdated).mock.calls[0]?.[0]
+    await act(async () => update?.({ ...SAMPLE_GRAPH, root: '/tmp/other', generation: 2 }))
+    expect(screen.getByRole('button', { name: 'Pages' })).toBeInTheDocument()
+    expect(screen.queryByText('Map unavailable')).not.toBeInTheDocument()
+    expect(window.carbonide.layout.get).not.toHaveBeenCalledWith('/tmp/other')
+  })
+
   it('says that the map did not arrive, and asks for it again at the next heartbeat', async () => {
     const { emitHeartbeat } = stubApi({ get: vi.fn().mockResolvedValue({ root: '/tmp/mini-next' }) })
     const late = 'The map did not arrive in time. Carbonide tries again.'
