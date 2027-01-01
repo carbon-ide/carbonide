@@ -92,6 +92,17 @@ type Declaration =
   | { import: string }
   | 'other'
 
+/**
+ * Where a name gets its value. `path` is what is taken out of the constant, as `['0', 'id']` in `const [{ id }] = …`.
+ * `global` is declared nowhere, `changing` can get another value, and `other` is anything else, such as a loop variable.
+ */
+export type NameSource =
+  | { is: 'parameter'; env: Env }
+  | { is: 'constant'; node: ts.Expression; env: Env; path: string[] }
+  | { is: 'class'; node: ts.ClassDeclaration; env: Env }
+  | { is: 'package'; name: string }
+  | { is: 'function' | 'changing' | 'global' | 'other' }
+
 export const UNKNOWN: UnknownValue = { is: 'unknown', holds: [] }
 /** Stands for an answer that is still being worked out. */
 const PENDING: UnknownValue = { is: 'unknown', holds: [] }
@@ -475,19 +486,72 @@ export function createReader(
     return 'is' in found ? found : declared(name, found.declaration, found.env)
   }
 
-  /** The declaration of a name, or its value when a call gives it or the code does not show it. */
-  function locate(name: string, from: ts.Node, env: Env): Value | { declaration: Declaration; env: Env } {
+  /** Where a name gets its value, also in another file. Unlike `evaluate`, it says so when the value is not known. */
+  function sourceOf(name: ts.Identifier, env: Env): NameSource {
+    let source: NameSource = { is: 'global' }
+    const found = locate(name.text, name, env, (owner) => {
+      source = owner ? { is: 'parameter', env: owner } : { is: 'other' }
+    })
+    return 'is' in found ? source : sourceOfDeclaration(name.text, found.declaration, found.env)
+  }
+
+  function sourceOfDeclaration(name: string, declaration: Declaration, env: Env): NameSource {
+    if (declaration === 'other') {
+      return { is: 'other' }
+    }
+    if ('changing' in declaration) {
+      return { is: 'changing' }
+    }
+    if ('variable' in declaration) {
+      const { name: pattern, initializer } = declaration.variable
+      const path = ts.isIdentifier(pattern) ? [] : pathIn(pattern, name)
+      return initializer ? { is: 'constant', node: initializer, env, path } : { is: 'other' }
+    }
+    if ('node' in declaration) {
+      const { node } = declaration
+      if (ts.isExportAssignment(node)) {
+        return { is: 'constant', node: node.expression, env, path: [] }
+      }
+      return ts.isClassDeclaration(node)
+        ? { is: 'class', node, env }
+        : { is: ts.isFunctionDeclaration(node) ? 'function' : 'other' }
+    }
+    const found = linker.declarationOf(env.path, declaration.import)
+    if (found && 'from' in found) {
+      return { is: 'package', name: `${found.from}#${found.source}` }
+    }
+    const other = found && 'local' in found ? fileEnv(found.path) : null
+    const local = found && 'local' in found ? found.local : ''
+    const declared = other ? declarationsOf(other.node).get(local) : undefined
+    // The linker already followed the name to the file that declares it.
+    return other && declared && !(typeof declared === 'object' && 'import' in declared)
+      ? sourceOfDeclaration(local, declared, other)
+      : { is: 'other' }
+  }
+
+  /**
+   * The declaration of a name, or its value when a call gives it or the code does not show it. `onParameter` gets the call
+   * that a parameter belongs to, or null when the function around the name was not called.
+   */
+  function locate(
+    name: string,
+    from: ts.Node,
+    env: Env,
+    onParameter?: (owner: Env | null) => void
+  ): Value | { declaration: Declaration; env: Env } {
     let current: Env | null = env
     for (let node = from.parent; node && current; node = node.parent) {
       if (ts.isFunctionLike(node)) {
         if (node !== current.node) {
           if (node.parameters.some((parameter) => namesIn(parameter.name).includes(name))) {
+            onParameter?.(null)
             return UNKNOWN
           }
           continue
         }
         const param = current.params.get(name)
         if (param) {
+          onParameter?.(current)
           return param
         }
         const { parent }: Env = current
@@ -1290,6 +1354,7 @@ export function createReader(
     fileEnv,
     exported,
     evaluate,
+    sourceOf,
     initializerOf,
     originalOf,
     callOf,
@@ -1361,6 +1426,23 @@ function keyIn(pattern: ts.BindingPattern, name: string): string {
   return ''
 }
 
+/** The steps from a value to a name in a pattern: `['1', 'id']` for `id` in `[first, { id }]`. A rest ends them early. */
+function pathIn(pattern: ts.BindingPattern, name: string): string[] {
+  for (const [index, element] of pattern.elements.entries()) {
+    if (ts.isOmittedExpression(element) || !namesIn(element.name).includes(name)) {
+      continue
+    }
+    if (element.dotDotDotToken) {
+      return []
+    }
+    const key = element.propertyName ?? element.name
+    const isText = ts.isIdentifier(key) || ts.isStringLiteral(key)
+    const step = ts.isArrayBindingPattern(pattern) ? String(index) : isText ? key.text : ''
+    return ts.isIdentifier(element.name) ? [step] : [step, ...pathIn(element.name, name)]
+  }
+  return []
+}
+
 /** Puts texts together. A piece with several options gives one text for each. */
 function join(pieces: readonly Value[]): Value {
   let texts: TextPart[][] = [[]]
@@ -1418,7 +1500,8 @@ function isSame(left: Value, right: Value, isLoose = false): boolean | null {
   return isLoose ? a.value == b.value : a.value === b.value
 }
 
-function namesIn(name: ts.BindingName): string[] {
+/** The names that a parameter or a variable declares, as `id` and `name` for `{ id, name }`. */
+export function namesIn(name: ts.BindingName): string[] {
   return ts.isIdentifier(name)
     ? [name.text]
     : name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)))

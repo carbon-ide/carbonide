@@ -19,6 +19,7 @@ import { canCreateSymlink } from '../host/agent-runs.fixtures'
 import { EMPTY_CAPABILITIES } from '../shared/adapters'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatSendRequest, FilesResult } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import { DEFAULT_SETTINGS, IPC_CHANNELS, type AgentRunSnapshot } from '../shared/ipc'
 import { DEFAULT_PANELS } from '../shared/panels'
 import { CARBONIDE_DARK } from '../shared/themes'
@@ -81,6 +82,7 @@ function contextFor(dir: string, openProject: IpcContext['host']['openProject'])
       restart: async () => true,
       onProjectChanged: () => undefined,
       getGraph: async () => null,
+      getPageParts: async () => null,
       onGraphUpdated: () => undefined,
       onGraphFailed: () => undefined,
       getBriefs: async () => null,
@@ -368,6 +370,31 @@ describe('project IPC', () => {
       throw new Error('Host request timed out')
     }
     await expect(projectGet?.({})).resolves.toEqual({ root: null, unknown: true })
+  })
+})
+
+describe('graph IPC', () => {
+  it('asks for the parts of one page, and answers null when the host does not', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'carbonide-graph-ipc-'))
+    const context = contextFor(dir, async () => ({ ok: true, root: '/tmp/mini-next' }))
+    const answer: PagePartsAnswer = {
+      root: '/tmp/mini-next',
+      generation: 1,
+      hostId: 'host-a',
+      parts: { page: 'route:/', isRead: false, reason: 'no code' }
+    }
+    const getPageParts = vi.fn(async (_page: string): Promise<PagePartsAnswer | null> => answer)
+    context.host.getPageParts = getPageParts
+    handlers.clear()
+    registerIpc(context)
+    const graphParts = handlers.get(IPC_CHANNELS.graphParts)
+
+    await expect(graphParts?.({}, 'route:/')).resolves.toEqual(answer)
+    expect(getPageParts).toHaveBeenLastCalledWith('route:/')
+    await expect(graphParts?.({}, { page: 'route:/' })).resolves.toBeNull()
+    expect(getPageParts).toHaveBeenCalledTimes(1)
+    getPageParts.mockRejectedValueOnce(new Error('Host request timed out'))
+    await expect(graphParts?.({}, 'route:/')).resolves.toBeNull()
   })
 })
 

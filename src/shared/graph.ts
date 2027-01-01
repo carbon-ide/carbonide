@@ -168,6 +168,78 @@ export type PageFlow = {
   distances: PageDistance[]
 }
 
+/** What a part is for its page: it reads, it is shown, it does something, or a file of Next.js is shown instead. */
+export const PART_GROUPS = ['reads', 'shows', 'does', 'shown instead'] as const
+
+export type PartGroup = (typeof PART_GROUPS)[number]
+
+/**
+ * Why a function is in no group. The rules are in `partRules.ts`.
+ *
+ * - `result not used`: it is called while the page is made, but nothing uses what it gives back
+ * - `runs by itself`: it runs after the page is shown, without an event, as in `useEffect`
+ * - `only reads after an event`: it runs from an event, but changes nothing
+ * - `may change something`: it runs from an event, and the code does not show whether it only reads
+ * - `handed over`: a package or a component gets it, and the code does not show when it runs
+ */
+export const UNCLEAR_REASONS = [
+  'result not used',
+  'runs by itself',
+  'only reads after an event',
+  'may change something',
+  'handed over'
+] as const
+
+export type UnclearReason = (typeof UNCLEAR_REASONS)[number]
+
+/** A function or component of the project that a page uses. */
+export type PagePart = {
+  /** The same on every page. It is the id of the node when the part has one. */
+  id: string
+  /** The node in the graph. Null for a function without a name, and for one in an object such as `bikeApi.getAll`. */
+  node: string | null
+  /** `getBike`, `POST /api/notes` for a route handler, `loading.tsx` for a file, or `onClick` for a function without a name. */
+  name: string
+  file: string
+  line: number
+  /** The other pages that have it as a part too. */
+  alsoOn: string[]
+} & ({ group: PartGroup } | { group: 'unclear'; reason: UnclearReason })
+
+/**
+ * `gives` goes from what reads to the component that gets the result or calls it, `runs` from a component to what it
+ * runs, and `opens` from a part to the page that a link in it leads to.
+ */
+export const PART_CONNECTION_KINDS = ['gives', 'runs', 'opens'] as const
+
+export type PartConnection = {
+  kind: (typeof PART_CONNECTION_KINDS)[number]
+  /** The id of a part. */
+  from: string
+  /** The id of a part, or of a page for `opens`. */
+  to: string
+  /** What you click for `runs` and `opens`. Empty when the code does not say it. */
+  label: string
+  labelFrom: LabelSource
+  file: string
+  line: number
+}
+
+export type PageParts =
+  | {
+      page: string
+      isRead: true
+      parts: PagePart[]
+      connections: PartConnection[]
+      /** What the page uses that is no part, such as buttons and functions that only format a text. */
+      smaller: { components: number; functions: number }
+    }
+  /** Only pages of the `app` folder that are written as code are read. */
+  | { page: string; isRead: false; reason: 'pages folder' | 'no code' }
+
+/** The parts of one page of the graph with the same `generation` and `hostId`. */
+export type PagePartsAnswer = { root: string; generation: number; hostId: string; parts: PageParts }
+
 /**
  * Group ids are `cap:<key>` and `feat:<cap key>:<key>`. A feature's parent is
  * the matching capability id. */

@@ -5,8 +5,8 @@ import { isMissingError, probeContainedFile, readContainedFile } from '../../con
 import { inventory, isCode, isStyle } from '../../graph/discover'
 import { createSourceHasher, type SourceHashes } from '../../graph/sourceHash'
 import type { LoadReport } from '../../load-log'
-import type { FilePrints, LoadResult, ReuseMap } from '../types'
-import { assemble } from './assemble'
+import type { FilePrints, LoadResult, PagePartsSource, ReuseMap } from '../types'
+import { assembleProject } from './assemble'
 import { inspectNextProject } from './project'
 import { isMdx } from './routes'
 
@@ -36,15 +36,30 @@ export async function loadProject(
     if (saved) {
       // The text is read again only if someone needs a hash, so it does not stay in memory.
       const hashes = (): SourceHashes => createSourceHasher(saved.graph, readFiles(root).texts).hashes()
-      return saved.changed === 0 ? { ...saved, hashes } : saved
+      return saved.changed === 0 ? { ...saved, hashes, parts: partsOfSaved(root) } : saved
     }
-    const graph = assemble(files, sources, tsconfig, texts, report)
-    return { ok: true, graph, unreadable, files: prints, ...createSourceHasher(graph, texts) }
+    const { graph, parts } = assembleProject(files, sources, tsconfig, texts, report)
+    return { ok: true, graph, parts, unreadable, files: prints, ...createSourceHasher(graph, texts) }
   } catch (error) {
     return {
       ok: false,
       error: error instanceof Error ? error.message : 'The project graph could not be loaded.'
     }
+  }
+}
+
+/** A saved map has no parts of its pages, so the first call reads and parses the code for them. */
+function partsOfSaved(root: string): PagePartsSource {
+  let parts: PagePartsSource | null = null
+  return {
+    readNext() {
+      if (!parts) {
+        const { files, sources, texts, tsconfig } = readFiles(root)
+        parts = assembleProject(files, sources, tsconfig, texts).parts
+      }
+      return parts.readNext()
+    },
+    of: (page) => parts?.of(page) ?? null
   }
 }
 

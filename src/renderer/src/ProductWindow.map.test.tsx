@@ -85,6 +85,7 @@ function stub(runs: AgentRunSnapshot[]): CarbonideApi {
     start: stubStartApi(),
     graph: {
       get: async () => snapshot(),
+      parts: async () => null,
       onUpdated: (listener: (snapshot: GraphSnapshot) => void) => {
         graphListeners.add(listener)
         return () => graphListeners.delete(listener)

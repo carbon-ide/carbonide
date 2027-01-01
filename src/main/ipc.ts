@@ -341,6 +341,17 @@ export function registerIpc(context: IpcContext): void {
   // A host that does not answer is not a project without a map, so the window gets to know.
   ipcMain.handle(IPC_CHANNELS.graphGet, () => context.host.getGraph())
 
+  ipcMain.handle(IPC_CHANNELS.graphParts, async (_event, page: unknown) => {
+    if (typeof page !== 'string') {
+      return null
+    }
+    try {
+      return await context.host.getPageParts(page)
+    } catch {
+      return null
+    }
+  })
+
   ipcMain.handle(IPC_CHANNELS.briefsGet, async () => {
     try {
       return await context.host.getBriefs()

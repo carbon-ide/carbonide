@@ -7,8 +7,10 @@ import { parseFile, type ParsedFile, type ParsedFn } from '../../graph/parse'
 import { listBriefSymbols } from '../../graph/symbols'
 import type { ParsedUse } from '../../graph/uses'
 import type { LoadReport } from '../../load-log'
+import type { PagePartsSource } from '../types'
 import { applyNextGroups } from './groups'
 import { readPageLinks } from './pageLinks'
+import { createPageParts } from './pageParts'
 import { isConfigFile, isMdx, nearestLayout, parentLayout, structuralNodes } from './routes'
 
 type PlacedFn = {
@@ -18,13 +20,18 @@ type PlacedFn = {
   symbol: string | null
 }
 
-export function assemble(
+export function assemble(...input: Parameters<typeof assembleProject>): Graph {
+  return assembleProject(...input).graph
+}
+
+/** The graph, and what reads the parts of its pages afterwards. */
+export function assembleProject(
   files: string[],
   sources: Array<[string, string]>,
   tsconfig: string,
   texts: Array<[string, string]> = sources,
   report: LoadReport = () => undefined
-): Graph {
+): { graph: Graph; parts: PagePartsSource } {
   const known = new Set(files)
   const aliases = loadAliases(tsconfig)
   const textByPath = new Map(texts)
@@ -299,12 +306,15 @@ export function assemble(
   useEdges.forEach(pushEdge)
   report('connect', functions.length, functions.length)
 
-  const { edges: pageLinks, gaps, flow } = readPageLinks({
-    structural,
-    files,
+  const code = {
     sources: new Map(sources),
     linker,
-    resolveFile: (from, spec) => resolveImport(from, spec, aliases, known),
+    resolveFile: (from: string, spec: string) => resolveImport(from, spec, aliases, known)
+  }
+  const { edges: pageLinks, gaps, flow, held, basePath } = readPageLinks({
+    ...code,
+    structural,
+    files,
     imports: resolvedImports,
     report
   })
@@ -312,9 +322,11 @@ export function assemble(
   graph.linkGaps = gaps
   graph.pageFlow = flow
 
+  const idByPlace = new Map(functions.map(({ id, file, fun }) => [`${file}:${fun.start}`, id]))
+  const parts = createPageParts({ ...code, structural, nodes: graph.nodes, idByPlace, held, basePath })
   const grouped = applyNextGroups(graph)
   report('finish', grouped.nodes.length, grouped.nodes.length)
-  return grouped
+  return { graph: grouped, parts }
 }
 
 function moduleNode(file: ParsedFile): GraphNode {

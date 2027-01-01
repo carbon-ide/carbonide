@@ -37,6 +37,7 @@ function stubApi(): void {
     agents: stubAgentsApi().api,
     graph: {
       get: vi.fn().mockResolvedValue(null),
+      parts: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
       onFailed: vi.fn().mockReturnValue(() => undefined),
       drawn: vi.fn()

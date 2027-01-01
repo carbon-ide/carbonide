@@ -19,6 +19,7 @@
     "electron.vite.config.ts",
     "scripts/dist/bundled-packages.ts",
     "vitest.config.ts",
+    "vitest.global-setup.ts",
     "vitest.setup.ts",
     "src/main/**/*",
     "src/preload/**/*",

@@ -224,6 +224,7 @@ function stubApi(overrides?: Partial<Window['carbonide']['project']>): {
     agents: stubAgentsApi().api,
     graph: {
       get: vi.fn().mockResolvedValue(SAMPLE_GRAPH),
+      parts: vi.fn().mockResolvedValue(null),
       onUpdated: vi.fn().mockReturnValue(() => undefined),
       onFailed: vi.fn().mockReturnValue(() => undefined),
       drawn: vi.fn()

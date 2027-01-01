@@ -24,6 +24,7 @@ import {
 import { FAKE_CAPABILITIES, VENDOR_PROVIDERS, type VendorProvider } from '../shared/adapters'
 import type { AgentResult } from '../shared/agents'
 import type { ChatSetup } from '../shared/chat'
+import type { PagePartsAnswer } from '../shared/graph'
 import { isSearchRequest } from '../shared/search'
 import { isWorkspaceCall } from '../shared/workspace'
 import { whenAdded } from './adapters/added'
@@ -43,6 +44,7 @@ import {
   type LoadResult,
   type ReuseMap
 } from './compilers'
+import type { PagePartsSource } from './compilers/types'
 import {
   createBriefIndex,
   type BriefIndex,
@@ -130,6 +132,11 @@ const MAP_OUTDATED = 'The map is still being updated. Try again in a moment.'
 const SKILLS_MOVED = 'The project path now leads to another folder, so nothing was changed. Open the project again.'
 
 type PendingHashes = { hashes: () => SourceHashes; hashNext?: () => boolean }
+/**
+ * `read` ends when all pages are read, or when a newer graph or a closed project ended the work. It is null until the work
+ * starts.
+ */
+type PublishedParts = { source: PagePartsSource; read: Promise<void> | null }
 
 export function createHostRuntime(options: HostRuntimeOptions = {}): {
   attachPort(nextPort: HostPort): void
@@ -196,6 +203,10 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
   let sourceHashes: SourceHashes | null = null
   /** Holds source text of the published graph until its hashes are ready. */
   let pendingHashes: PendingHashes | null = null
+  /** The parts of the pages of the published graph. */
+  let publishedParts: PublishedParts | null = null
+  /** What waits until a full read replaces an outdated map. */
+  const graphWaiters = new Set<() => void>()
   let briefIndex: BriefIndex | null = null
   /** Starts the full read that replaces an outdated map. */
   let refreshTimer: ReturnType<typeof setTimeout> | undefined
@@ -409,6 +420,8 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     graphSnapshot = null
     sourceHashes = null
     pendingHashes = null
+    publishedParts = null
+    noteGraphSettled()
   }
 
   /** Hashes of the published graph. A call before the background work is done finishes it at once. */
@@ -434,6 +447,71 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         }
       }
     })
+  }
+
+  /** Reads the pages in short turns, as with the hashes, so the source text is released even if nobody asks for parts. */
+  function readPartsInBackground(source: PagePartsSource): Promise<void> {
+    return new Promise((resolve) => {
+      function takeTurn(): void {
+        const turnEnd = performance.now() + HASH_TURN_MS
+        // A newer graph or a closed project ends this work.
+        while (publishedParts?.source === source) {
+          try {
+            if (!source.readNext()) {
+              break
+            }
+          } catch {
+            // The map works without the parts, so the graph stays.
+            publishedParts = null
+            break
+          }
+          if (performance.now() >= turnEnd) {
+            setImmediate(takeTurn)
+            return
+          }
+        }
+        resolve()
+      }
+      setImmediate(takeTurn)
+    })
+  }
+
+  /**
+   * Waits until the pages are read. When a newer graph comes meanwhile, the answer is about that one. An outdated map has
+   * no parts, so the answer waits for the full read that replaces it.
+   */
+  async function pagePartsOf(page: string): Promise<PagePartsAnswer | null> {
+    while (graphSnapshot) {
+      const snapshot: GraphSnapshot = graphSnapshot
+      if (snapshot.outdated) {
+        const settled = new Promise<void>((resolve) => graphWaiters.add(resolve))
+        refreshOutdated(REFRESH_DELAY_MS)
+        await settled
+        if (graphSnapshot === snapshot) {
+          // The full read failed.
+          return null
+        }
+        continue
+      }
+      const current: PublishedParts | null = publishedParts
+      if (!current) {
+        return null
+      }
+      current.read ??= readPartsInBackground(current.source)
+      await current.read
+      if (publishedParts === current) {
+        const parts = current.source.of(page)
+        return parts && { root: snapshot.root, generation: snapshot.generation, hostId, parts }
+      }
+    }
+    return null
+  }
+
+  /** Tells what waits for a full read that the graph was replaced or closed, or that the read failed. */
+  function noteGraphSettled(): void {
+    const waiting = [...graphWaiters]
+    graphWaiters.clear()
+    waiting.forEach((resolve) => resolve())
   }
 
   function openBriefs(root: string): BriefIndex {
@@ -573,6 +651,7 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
         type: HOST_MESSAGE.event,
         event: { type: 'graph.failed', payload: { root, error: loaded.error } }
       })
+      noteGraphSettled()
       void briefIndex?.refresh(false)
       return false
     }
@@ -592,11 +671,17 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       unreadable: loaded.unreadable,
       ...(isOutdated ? { outdated: true as const } : {})
     }
+    publishedParts = loaded.parts ? { source: loaded.parts, read: null } : null
+    // The parts of a saved map would parse all of the code, so they wait until someone asks.
+    if (publishedParts && loaded.changed === undefined) {
+      publishedParts.read = readPartsInBackground(publishedParts.source)
+    }
     send({
       type: HOST_MESSAGE.event,
       event: { type: 'graph.updated', payload: graphSnapshot }
     })
     notePublished()
+    noteGraphSettled()
     if (isOutdated) {
       // The briefs wait for the new map. With this one they would be compared with code that it does not know.
       refreshOutdated(options.refreshWaitMs ?? REFRESH_WAIT_MS)
@@ -880,6 +965,11 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
       if (graphSnapshot?.outdated) {
         refreshOutdated(REFRESH_DELAY_MS)
       }
+      return
+    }
+
+    if (request.type === 'graph.parts') {
+      send({ id: request.id, type: 'graph.parts', answer: await pagePartsOf(request.page) })
       return
     }
 
@@ -1477,6 +1567,9 @@ export function createHostRuntime(options: HostRuntimeOptions = {}): {
     }
     if (request.type === 'search.find') {
       return isSearchRequest(request)
+    }
+    if (request.type === 'graph.parts') {
+      return typeof request.page === 'string'
     }
     if (
       request.type === 'agent-run.stop' ||

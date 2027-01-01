@@ -123,6 +123,25 @@ describe('an unchanged project', () => {
     await vi.waitFor(() => expect(briefs.length).toBeGreaterThan(0), 15_000)
   })
 
+  it('reads the parts of its pages only when they are asked for', async () => {
+    const page = 'route:/'
+    const fresh = await open()
+    const before = await fresh.ask({ id: 'parts', type: 'graph.parts', page })
+    expect(before).toMatchObject({ answer: { parts: { page, isRead: true } } })
+    await vi.waitFor(() => expect(savedAt()).toHaveLength(1), 15_000)
+    await fresh.host.stop()
+
+    const { graphs, ask } = await open()
+    await new Promise((resolve) => setTimeout(resolve, 100))
+    expect(parsed).not.toHaveBeenCalled()
+    const after = await ask({ id: 'parts', type: 'graph.parts', page })
+    expect(parsed).toHaveBeenCalled()
+    const { generation, hostId } = graphs[0]!
+    const parts = before?.type === 'graph.parts' ? before.answer?.parts : null
+    expect(after).toEqual({ id: 'parts', type: 'graph.parts', answer: { root, generation, hostId, parts } })
+    expect(graphs).toHaveLength(1)
+  })
+
   it('reads in full again once a file changes while it is open', async () => {
     await openFirst()
     const { host, graphs } = await open()
@@ -250,6 +269,33 @@ describe('a changed project', () => {
     expect(graphs[1]).toMatchObject({ root })
     expect(graphs[1]).not.toHaveProperty('outdated')
     expect(has(graphs[1], 'file:lib/added.ts')).toBe(true)
+  })
+
+  it('gives the parts of a page from the new map', async () => {
+    await openFirst()
+    mkdirSync(join(root, 'app/added'))
+    write('app/added/page.tsx', 'export default function Added() { return null }\n')
+    const { graphs, ask } = await open({ refreshWaitMs: 60_000 })
+    const answered = await ask({ id: 'parts', type: 'graph.parts', page: 'route:/added' })
+    expect(graphs).toHaveLength(2)
+    const { generation } = graphs[1]!
+    expect(answered).toMatchObject({ answer: { generation, parts: { page: 'route:/added', isRead: true } } })
+  })
+
+  it('answers without parts when the full read fails or the project closes', async () => {
+    await openFirst()
+    write('lib/added.ts', 'export const added = 1\n')
+    const { ask, failures } = await open({
+      refreshWaitMs: 60_000,
+      load: async (path, report, reuse) =>
+        reuse ? loadProject(path, report, reuse) : { ok: false, error: 'The project graph could not be loaded.' }
+    })
+    const none = { type: 'graph.parts', answer: null }
+    expect(await ask({ id: 'failed', type: 'graph.parts', page: 'route:/' })).toMatchObject(none)
+    expect(failures).toHaveLength(1)
+    const waiting = ask({ id: 'closed', type: 'graph.parts', page: 'route:/' })
+    await ask({ id: 'close', type: 'project.close' })
+    expect(await waiting).toMatchObject(none)
   })
 
   it('is not read again once it is closed', async () => {
