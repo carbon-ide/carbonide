@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { CARBONIDE_DARK } from '../../../shared/themes'
 import { stubFrameApi } from '../shell/frame.fixtures'
-import { MenuBar } from '../ui'
+import { CommandPalette, MenuBar } from '../ui'
 import { stubDisplay, stubTerminalApi } from './terminal.fixtures'
 import { TerminalPanel } from './TerminalPanel'
 import { useTerminals } from './useTerminals'
@@ -614,6 +614,29 @@ describe('terminal panel', () => {
       expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
       expect(field('shell')).toHaveFocus()
     }
+  })
+
+  it('keeps the terminal that had the keyboard all along under an open palette after a slow start', async () => {
+    const view = (open: boolean): ReactElement => (
+      <>
+        <Panel />
+        <CommandPalette open={open} items={[]} />
+      </>
+    )
+    const { rerender } = render(view(false))
+    await add()
+    const answer = openLate()
+    field('shell').focus()
+    // This leaves the keyboard in the terminal, as the View menu does.
+    fireEvent.click(screen.getByRole('button', { name: 'New terminal' }))
+    await user.keyboard('ls')
+    rerender(view(true))
+    expect(screen.getByRole('searchbox', { name: 'Search commands' })).toHaveFocus()
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(current()).toBe('shell')
+    rerender(view(false))
+    expect(field('shell')).toHaveFocus()
   })
 
   it('keeps the search that the person typed in under an open dialog after a slow start of another one', async () => {
