@@ -211,6 +211,21 @@ describe('the pages flow', () => {
     expect(onOpenFile).toHaveBeenCalledOnce()
   })
 
+  it('opens no file while Enter is held down on a page', async () => {
+    const onOpenFile = vi.fn()
+    render(canvas({ graph: shopWithCode(), onOpenFile }))
+    await frames()
+    act(() => card('/shop').focus())
+    fireEvent.keyDown(card('/shop'), { key: 'Enter' })
+    await frames()
+    expect(crumbs()).toEqual(['pages', '/shop'])
+    expect(card('/shop')).toHaveFocus()
+    // The browser makes a click of every Enter that nobody took, also of a repeated one.
+    expect(fireEvent.keyDown(card('/shop'), { key: 'Enter', repeat: true })).toBe(false)
+    expect(fireEvent.keyDown(card('/shop'), { key: 'Enter' })).toBe(true)
+    expect(onOpenFile).not.toHaveBeenCalled()
+  })
+
   it('selects with Space, opens with Enter, and clears with Escape', async () => {
     const onOpenFile = vi.fn()
     render(canvas({ onOpenFile }))

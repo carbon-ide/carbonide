@@ -544,11 +544,12 @@ function FlowCanvasInner({
     }
     if (event.key === 'Enter') {
       const card = pages.cards.find(({ id }) => id === (event.target as HTMLElement).dataset.card)
-      // Inside a page Enter is a click. Here it would only select the page, which Space does.
-      if (openId !== null || !card) {
-        return
-      }
+      // While Enter is held down, the focus can already be on a card of the map that it opened.
       if (!event.repeat) {
+        // Inside a page Enter is a click. Here it would only select the page, which Space does.
+        if (openId !== null || !card) {
+          return
+        }
         openPage(card)
       }
     } else if (event.key === '+' || event.key === '=') {
