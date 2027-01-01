@@ -364,9 +364,11 @@ export function createOutside(
     const { body } = fn.node
     /** `outer` tells how the result of the function is waited for that the code stands in, and `runs` why. */
     const open: Array<{ node: ts.Node; outer: Wait; runs: Runs }> = body ? [{ node: body, outer: 'returned', runs: null }] : []
+    /** Functions that only go into a list, so they are no code of this function. */
+    const kept = new Set<ts.Node>()
     for (let next = open.pop(); next; next = open.pop()) {
       const { node, outer, runs } = next
-      if (ts.isTypeNode(node) || hasServerDirective(node)) {
+      if (ts.isTypeNode(node) || hasServerDirective(node) || kept.has(node)) {
         continue
       }
       if (ts.isIfStatement(node) || ts.isConditionalExpression(node)) {
@@ -388,17 +390,26 @@ export function createOutside(
         // The call that gets an arrow function decides what happens with its result, as in `ids.forEach((id) => remove(id))`.
         inner = ofCallback(node, env, outer, runs)
       }
-      const isKept = ts.isCallExpression(node) && written.length > 0 && isOnlyKept(node, unwrap(node.expression), env)
-      if (isKept && inner.outer !== 'no') {
-        // `tasks.push(async () => { await removeRide(id) })` only runs for who runs the list that is given back.
-        const kept = written.flatMap((argument) => functionsIn(reader.evaluate(argument, env)))
-        kept.forEach((given) => own.calls.push({ fn: given, args: null, wait: inner.outer, isKept }))
+      const holding = ts.isCallExpression(node)
+        ? node.arguments.filter((argument) => written.includes(argument) || ts.isObjectLiteralExpression(unwrap(argument)))
+        : []
+      if (ts.isCallExpression(node) && holding.length > 0 && isOnlyKept(node, unwrap(node.expression), env)) {
+        // `tasks.push(async () => { await removeRide(id) })` only runs for who runs the list that is given back, and so does
+        // `run` in `actions.push({ run: async () => { await removeRide(id) } })`.
+        const wait = ofCallback(node, env, outer, runs).outer
+        for (const argument of holding) {
+          for (const given of functionsIn(reader.evaluate(argument, env))) {
+            if (ts.findAncestor(given.node, (around) => around === argument)) {
+              kept.add(given.node)
+            }
+            if (wait !== 'no') {
+              own.calls.push({ fn: given, args: null, wait, isKept: true })
+            }
+          }
+        }
       }
       ts.forEachChild(node, (child) => {
-        const isWritten = written.some((argument) => argument === child)
-        if (!isWritten || !isKept) {
-          open.push({ node: child, ...(isWritten ? inner : { outer, runs }) })
-        }
+        open.push({ node: child, ...(written.some((argument) => argument === child) ? inner : { outer, runs }) })
       })
     }
   }

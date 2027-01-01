@@ -1520,6 +1520,24 @@ describe('what a page does', () => {
   })
 
   it.each([
+    ['gives to buttons', '{menuOf(params.ids).map((action) => <button onClick={() => action.run()}>Go</button>)}', []],
+    ['only makes after a click', '<button onClick={() => { menuOf(params.ids) }}>Go</button>', []],
+    ['runs after a click', '<button onClick={() => { for (const action of menuOf(params.ids)) action.run() }}>Go</button>', ['does menuOf']],
+    ['makes with a request next to them', '{(await loadedMenuOf(params.ids)).length}', ['reads loadedMenuOf']],
+    ['makes as columns in forEach', '{columnsOf(params.fields).length}', []]
+  ])('has a part for functions in an object that push gets only when something runs them: what a page %s', (_, shown, parts) => {
+    const files = {
+      'lib/menus.ts': [
+        "import { formatDate, getRide, removeRide } from './rides'",
+        "export function menuOf(ids) { const actions = []; for (const id of ids) actions.push({ label: 'Remove', run: async () => { await removeRide(id) } }); return actions }",
+        'export async function loadedMenuOf(ids) { const actions = []; for (const id of ids) actions.push({ ride: await getRide(id), run: async () => { await removeRide(id) } }); return actions }',
+        'export function columnsOf(fields) { const columns = []; fields.forEach((field) => { columns.push({ id: field, cell: (row) => formatDate(row[field]) }) }); return columns }'
+      ]
+    }
+    expect(read([`return <p>${shown}</p>`], { ...RIDES, ...files }, ["import { columnsOf, loadedMenuOf, menuOf } from '@/lib/menus'"]).parts).toEqual(parts)
+  })
+
+  it.each([
     ['in a for loop', 'for (const id of ids) { requests.push(removeRide(id)) } await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['in forEach', 'ids.forEach((id) => { requests.push(removeRide(id)) }); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
     ['as a list', 'requests.push(...ids.map((id) => removeRide(id))); await Promise.all(requests)', ['shows Rides', 'does removeRide']],
