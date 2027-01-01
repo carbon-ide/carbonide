@@ -337,8 +337,8 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       const file = lambda ? handlers.get(lambda) : undefined
       return file === undefined ? null : topLevel(file, 'handler')
     }
-    /** The function that a cloud function runs for an action. */
-    const forAction = (handler: CodeNode, action: string): CodeNode => {
+    /** The functions that a cloud function runs for an action. */
+    const forAction = (handler: CodeNode, action: string): CodeNode[] => {
       const all = functionNodeAt(handler)
       const own = new Set<ts.Node>()
       const addCalls = (node: ts.Node): void => visit(node, (child) => void (ts.isCallExpression(child) && own.add(child)))
@@ -357,16 +357,33 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
       // What the rest of the function calls too is a helper, such as one that makes the answer.
       const found = new Map<string, CodeNode>()
       const helpers = new Set<string>()
+      /** Whether the case also calls something that is no function of the project, such as a client. */
+      let hasOthers = false
       visit(all, (node) => {
-        const called = ts.isCallExpression(node) && ts.isIdentifier(node.expression) ? topLevel(handler.file, node.expression.text) : null
-        if (called && own.has(node)) {
-          found.set(called.id, called)
+        if (!ts.isCallExpression(node)) {
+          return
+        }
+        const called = ts.isIdentifier(node.expression) ? calledBy(handler, node.expression.text) : null
+        if (!own.has(node)) {
+          if (called) helpers.add(called.id)
         } else if (called) {
-          helpers.add(called.id)
+          found.set(called.id, called)
+        } else {
+          hasOthers = true
         }
       })
       const left = [...found.values()].filter(({ id }) => !helpers.has(id))
-      return left.length === 1 ? left[0]! : handler
+      if (left.length > 0) {
+        return left
+      }
+      // Two actions can share one function. When the case does more than that, its work can also be in the handler itself.
+      return found.size === 0 || hasOthers ? [handler, ...found.values()] : [...found.values()]
+    }
+    /** A function of the same file, or an imported one. */
+    const calledBy = (handler: CodeNode, name: string): CodeNode | null => {
+      const to = handler.code.uses.find(({ kind, text }) => kind === 'calls' && text === name)?.to
+      const imported = to ? nodes.find(({ id, file, code: own }) => id === to && file !== null && own) : undefined
+      return topLevel(handler.file, name) ?? (imported as CodeNode | undefined) ?? null
     }
     const actionIn = (node: ts.Node): string | null => {
       const value = propertyOf(node, (name) => ACTION_NAMES.has(name))
@@ -401,7 +418,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         const kind = type && calledName(type) === 'Event' ? 'starts' : 'requests'
         const own = actionIn(node)
         if (own !== null) {
-          add(sender, kind, own, node, forAction(handler, own))
+          forAction(handler, own).forEach((to) => add(sender, kind, own, node, to))
           return
         }
         // One function often sends the requests of all others, and each of those says what it wants.
@@ -415,7 +432,7 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
               const action = call.arguments.map(actionIn).find((found) => found !== null)
               if (action) {
                 isAsked = true
-                add(asking as CodeNode, kind, action, call, forAction(handler, action))
+                forAction(handler, action).forEach((to) => add(asking as CodeNode, kind, action, call, to))
               }
             }
           })

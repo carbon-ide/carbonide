@@ -199,9 +199,42 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(withCases("    case 'move': return respond(200, await move(event))", list)).toEqual([
       'startMove requests move -> amplify/functions/data/handler.ts move'
     ])
-    // With two functions left it is not clear which one counts.
+    // With two functions left, the action runs both.
     expect(withCases("    case 'move': assertAdmin(event); return move(event)", list)).toEqual([
-      'startMove requests move -> amplify/functions/data/handler.ts handler'
+      'startMove requests move -> amplify/functions/data/handler.ts assertAdmin',
+      'startMove requests move -> amplify/functions/data/handler.ts move'
+    ])
+    // Two actions can share one function.
+    expect(withCases("    case 'move': return move(event, true)", "    case 'list': return move(event, false)")).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts move'
+    ])
+    // Next to a helper, the case can do its work in the handler itself.
+    expect(withCases("    case 'move': return respond(200, await client.send(event))", list)).toEqual([
+      'startMove requests move -> amplify/functions/data/handler.ts handler',
+      'startMove requests move -> amplify/functions/data/handler.ts respond'
+    ])
+  })
+
+  it('finds what an action does in another file', () => {
+    const code = [
+      "import { move } from './move'",
+      'export const handler = async (event) => {',
+      '  switch (event.action) {',
+      "    case 'move': assertAdmin(event); return move(event)",
+      "    case 'list': assertAdmin(event); return list(event)",
+      '  }',
+      '}',
+      'function assertAdmin(event) {}',
+      'async function list(event) {}'
+    ]
+    const files = {
+      ...AMPLIFY,
+      'amplify/functions/data/handler.ts': code,
+      'amplify/functions/data/move.ts': ['export async function move(event) {}']
+    }
+    expect(waysOf(graphOf(files))).toEqual([
+      'listAll requests list -> amplify/functions/data/handler.ts list',
+      'startMove requests move -> amplify/functions/data/move.ts move'
     ])
   })
 
