@@ -163,6 +163,23 @@ describe('what makes a page work', () => {
     expect(cardsOf(boardOf(graphOf('client'), SHOP))).toEqual(['/shop | Open page.tsx', 'Smaller parts | Screen | 3 parts'])
   })
 
+  it('keeps what a page in the `pages` folder calls and passes on the screen', () => {
+    const file = 'pages/shop.tsx'
+    const api = 'app/api/shop/route.ts'
+    const graph = graphWith([
+      codeNode(file, 'ShopPage', [uses('passes', 'save', file), uses('calls', 'useShop', 'lib/useShop.ts'), uses('shows', 'Form', 'components/Form.tsx')]),
+      codeNode(file, 'save', [uses('requests', 'POST', api)], { exported: false, parent: `fn:${file}::ShopPage:0` }),
+      codeNode('lib/useShop.ts', 'useShop', [uses('requests', 'GET', api)]),
+      codeNode('components/Form.tsx', 'Form'),
+      codeNode(api, 'GET'),
+      codeNode(api, 'POST')
+    ])
+    const nodes = graph.nodes.map((node) => (node.id === SHOP ? { ...node, file, badges: ['server'] } : node))
+    const cards = cardsOf(boardOf({ ...graph, nodes }, SHOP))
+    expect(cards).toContain('Save | Screen → Server | 2 steps')
+    expect(cards).toContain('Use shop | Screen → Server | 2 steps')
+  })
+
   it('shows the models that the functions of a screen and the screen itself use', () => {
     const graph = graphWith(shopCode())
     const toggle = 'fn:components/Panel.tsx::toggle:0'

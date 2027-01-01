@@ -66,6 +66,9 @@ const EVERYDAY_FUNCTIONS = 8
 /** Fewer functions than this, without a request or a model, are only a part of the screen. */
 const SMALL = 4
 
+/** The folder of the Pages Router. Its pages run in the browser too, and its `api` folder has endpoints. */
+const PAGES_FOLDER = /^(src\/)?pages\//
+
 const isRemote = ({ kind }: Link): boolean => kind === 'requests' || kind === 'starts'
 
 function push<K, T>(lists: Map<K, T[]>, key: K, value: T): void {
@@ -184,8 +187,9 @@ export function pageProcesses(index: CodeIndex, page: string): PageProcesses {
   if (known) {
     return known
   }
-  const file = index.nodes.get(page)?.file
-  const isServer = index.nodes.get(page)?.badges.includes('server') === true
+  const node = index.nodes.get(page)
+  const file = node?.file
+  const isServer = node?.badges.includes('server') === true && !PAGES_FOLDER.test(file ?? '')
   const found = file ? findProcesses(index, entriesOf(index, file), isServer) : { processes: [], ways: [], screen: [] }
   index.pages.set(page, found)
   return found
