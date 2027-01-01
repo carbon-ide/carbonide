@@ -81,6 +81,9 @@ export function codeIndex(graph: Graph): CodeIndex {
   const children = new Map<string, string[]>()
   const users = new Map<string, { files: Set<string>; functions: Set<string> }>()
   const remote = new Set<string>()
+  /** A server action is called like any other function, but it runs on the server. */
+  const kindOf = (from: GraphNode, { kind, to }: NodeUse): NodeUse['kind'] =>
+    (kind === 'calls' || kind === 'passes') && to !== null && nodes.get(to)?.code?.serverAction && !from.code?.serverAction ? 'requests' : kind
   for (const node of graph.nodes) {
     if (!isSymbol(node.kind) || node.file === null || node.parent === null) {
       continue
@@ -90,10 +93,12 @@ export function codeIndex(graph: Graph): CodeIndex {
     } else {
       push(children, node.parent, node.id)
     }
-    for (const { kind, to } of node.code?.uses ?? []) {
+    for (const use of node.code?.uses ?? []) {
+      const { to } = use
       if (to === null || to === node.id) {
         continue
       }
+      const kind = kindOf(node, use)
       if (kind === 'requests' || kind === 'starts') {
         remote.add(to)
       }
@@ -112,7 +117,8 @@ export function codeIndex(graph: Graph): CodeIndex {
     )
   )
   const uses = new Map<string, Link[]>()
-  for (const { id, code } of graph.nodes) {
+  for (const node of graph.nodes) {
+    const { id, code } = node
     // A cloud function that only hands out work can do many things. Each of them belongs to the request that asks for it.
     if (remote.has(id) && code?.uses.some(({ kind, to }) => kind === 'calls' && to !== null && to !== id && remote.has(to))) {
       continue
@@ -121,7 +127,9 @@ export function codeIndex(graph: Graph): CodeIndex {
     for (const child of children.get(id) ?? []) {
       links.set(child, { to: child, kind: 'inside' })
     }
-    for (const { kind, to } of code?.uses ?? []) {
+    for (const use of code?.uses ?? []) {
+      const { to } = use
+      const kind = kindOf(node, use)
       if (to === null || to === id || !nodes.has(to) || (everyday.has(to) && kind !== 'requests' && kind !== 'starts')) {
         continue
       }

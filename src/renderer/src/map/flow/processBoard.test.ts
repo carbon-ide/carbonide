@@ -126,6 +126,25 @@ describe('what makes a page work', () => {
     expect(linesOf(board)).toEqual(['/shop > Add', '/shop > Remove', 'Add > Reload', 'Remove > Reload'])
   })
 
+  it('shows a server action as a step on the server', () => {
+    const inForm = { exported: false, parent: 'fn:components/Form.tsx::Form:0' }
+    const action = codeNode('lib/actions.ts', 'createBike', [uses('calls', 'saveBike', 'lib/actions.ts')])
+    action.code!.serverAction = true
+    const graph = graphWith([
+      codeNode('app/shop/page.tsx', 'ShopPage', [uses('shows', 'Form', 'components/Form.tsx')]),
+      codeNode('components/Form.tsx', 'Form', [uses('passes', 'submit', 'components/Form.tsx')]),
+      codeNode('components/Form.tsx', 'submit', [uses('calls', 'createBike', 'lib/actions.ts')], inForm),
+      action,
+      codeNode('lib/actions.ts', 'saveBike', [], { exported: false })
+    ])
+    const page = boardOf(graph, SHOP)
+    expect(cardsOf(page)).toEqual(['/shop | Open page.tsx', 'Submit | Screen → Server | 2 steps'])
+    expect(cardsOf(boardOf(graph, idOf(page, 'Submit'))).slice(1)).toEqual([
+      'Submit | Screen · Form.tsx',
+      'Create bike | Server · actions.ts | 2 functions'
+    ])
+  })
+
   it('makes a card as tall as its brief, and moves the cards below it down', () => {
     const graph = graphWith(shopCode())
     const long = 'Checks the order, saves it and tells the customer about it by mail. '.repeat(4).trim()
