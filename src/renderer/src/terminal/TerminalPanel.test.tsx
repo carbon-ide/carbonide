@@ -952,7 +952,8 @@ describe('terminal panel', () => {
     await user.click(screen.getByRole('button', { name: control }))
     expect(folder).toHaveFocus()
     if (control === 'Minimize') {
-      // The folder gets its focus event again when the window comes back.
+      // The folder loses the keyboard and gets it back with the window, but stays the active element all along.
+      fireEvent.focusOut(folder)
       fireEvent.blur(window)
       fireEvent.focusIn(folder)
     }
