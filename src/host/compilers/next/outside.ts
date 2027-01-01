@@ -405,9 +405,11 @@ export function createOutside(
 
   /** `setRides` of `const [rides, setRides] = useState([])`, also when it comes from a prop or a context. */
   function isStateSetter(callee: ts.Expression, env: Env): boolean {
-    // Where the state is made is not known then, so the name has to tell. A function of the project tells it itself.
-    const isNamed = /^set[A-Z]/.test(namesOf(callee).at(-1) ?? '') && functionsIn(reader.evaluate(callee, env)).length === 0
-    if (isNamed && isHandedIn(callee, env)) {
+    // Where the state is made is not known then, so the name has to tell. A function of the project tells it itself, but one
+    // that only went into the value, as in `useState(() => readRides())`, does not.
+    const isOwn = optionsOf(reader.evaluate(callee, env)).some((option) => option.is === 'function')
+    const isNamed = /^set[A-Z]/.test(namesOf(callee).at(-1) ?? '')
+    if (isNamed && !isOwn && isHandedIn(callee, env)) {
       return true
     }
     const source = ts.isIdentifier(callee) ? reader.sourceOf(callee, env) : null

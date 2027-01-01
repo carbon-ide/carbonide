@@ -441,18 +441,29 @@ describe('what a page does', () => {
   })
 
   it.each([
-    ['a prop', '{ setRides }', ''],
-    ['a context', '{}', 'const { setRides } = useContext(RidesContext);']
-  ])('has no state update when the setter comes from %s', (_, props, code) => {
+    ['a prop', '{ setRides }', '', '[]'],
+    ['a prop of a state that a function makes', '{ setRides }', '', '() => readRides()'],
+    ['a prop of a state that is filtered', '{ setRides }', '', 'params.rides.filter((ride) => ride.isOpen)'],
+    ['a context', '{}', 'const { setRides } = useContext(RidesContext);', '[]'],
+    ['a context of the project', '{}', 'const { setRides } = useContext(OwnContext);', '[]']
+  ])('has no state update when the setter comes from %s', (_, props, code, start) => {
     const [files, top] = component('SortButton', [
       "import { useContext } from 'react'",
       "import { RidesContext } from 'rides-context'",
+      "import { OwnContext } from '@/lib/context'",
       "import { sortRides } from '@/lib/sort'",
       `export const SortButton = (${props}) => { ${code} return <button onClick={() => setRides((rides) => sortRides(rides))}>Sort</button> }`
     ])
-    const sort = { 'lib/sort.ts': ["import { orderBy } from 'lodash'", "export const sortRides = (rides) => orderBy(rides, 'date')"] }
-    const body = ['const [rides, setRides] = useState([])', 'return <SortButton setRides={setRides} />']
-    expect(read(body, { ...files, ...sort }, top).parts).toEqual(['shows SortButton'])
+    const lib = {
+      'lib/sort.ts': [
+        "import { orderBy } from 'lodash'",
+        "export const sortRides = (rides) => orderBy(rides, 'date')",
+        "export const readRides = () => JSON.parse(localStorage.getItem('rides'))"
+      ],
+      'lib/context.ts': ["import { createContext } from 'react'", 'export const OwnContext = createContext({ rides: [], setRides: () => {} })']
+    }
+    const body = [`const [rides, setRides] = useState(${start})`, 'return <SortButton setRides={setRides} />']
+    expect(read(body, { ...files, ...lib }, [...top, "import { readRides } from '@/lib/sort'"]).parts).toEqual(['shows SortButton'])
   })
 
   it('has a function that is both read and run from an event only once', () => {
