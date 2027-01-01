@@ -73,6 +73,8 @@ const SQL_READS = /^\s*(select\b[^]*\bfrom\b|with\s+\S+\s+as\b)/i
  * `forEach` is none of them, because nobody can wait for it: it only runs its callback for what that does.
  */
 const LIST_METHODS = /^(map|flatMap|filter|find|findIndex|findLast|some|every|sort|toSorted|reduce|reduceRight)$/
+/** The ones that give a list of what their callback gives back, with `Array.from`. */
+const MAKES_LIST = /^(map|flatMap|from)$/
 /** Methods of lists that give a new list with the same promises in it. */
 const SAME_ENTRIES = /^(filter|slice|concat|reverse|toReversed|flat)$/
 /** Calls that run their callback for what it does, also when something uses what they give back, such as a timer. */
@@ -309,7 +311,9 @@ export function createOutside(
         // The call that gets an arrow function decides what happens with its result, as in `ids.forEach((id) => remove(id))`.
         const callee = unwrap(node.expression)
         const handed = waitOfHanded(node, callee, env)
-        inner = { outer: waitFrom(handed, outer), runs: isWaiting(handed) ? runsOf(node, callee, env) : runs }
+        // `requests.push(...ids.map(…))` and `pAll(ids.map(…))` can wait for what the callback gives back.
+        const isOpen = handed === 'no' && MAKES_LIST.test(namesOf(callee).at(-1) ?? '') && isHandedOn(node)
+        inner = { outer: isOpen ? outer : waitFrom(handed, outer), runs: isWaiting(handed) ? runsOf(node, callee, env) : runs }
       }
       ts.forEachChild(node, (child) => {
         open.push({ node: child, ...(written.some((argument) => argument === child) ? inner : { outer, runs }) })
@@ -584,6 +588,22 @@ function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpres
   return ts.isCallExpression(call) && call.expression === parent ? { name: parent.name.text, call } : null
 }
 
+/** Whether another call gets a list, also behind `...` and methods as in `requests.push(...ids.map(getRide).slice(0, 3))`. */
+function isHandedOn(list: ts.Node): boolean {
+  let node = passedOn(list)
+  for (let next = sameEntriesOf(node); next; next = sameEntriesOf(node)) {
+    node = passedOn(next.call)
+  }
+  const argument = ts.isSpreadElement(node.parent) ? node.parent : node
+  const { parent } = argument
+  // What waits for the list that `concat` gives is known.
+  return ts.isCallExpression(parent) && parent.expression !== argument && !isConcat(parent)
+}
+
+function isConcat({ expression }: ts.CallExpression): boolean {
+  return ts.isPropertyAccessExpression(expression) && expression.name.text === 'concat'
+}
+
 /** What the code does later on with the value of a variable, and with an entry of it. */
 const waitedLater = { value: new WeakMap<ts.VariableDeclaration, Wait>(), entry: new WeakMap<ts.VariableDeclaration, Wait>() }
 /** From the weakest to the strongest. */
@@ -646,6 +666,10 @@ export function waitOf(call: ts.Node): Wait {
   if (ts.isAwaitExpression(parent)) {
     return 'waited'
   }
+  if (ts.isForOfStatement(parent) && parent.awaitModifier && parent.expression === node) {
+    // `for await (const ride of ids.map(getRide))` waits for each entry.
+    return 'all'
+  }
   if (ts.isVariableDeclaration(parent)) {
     return laterWait(parent, 'value')
   }
@@ -665,7 +689,7 @@ export function waitOf(call: ts.Node): Wait {
     return waitOfEntry(parent)
   }
   if (ts.isCallExpression(parent) && parent.expression !== node) {
-    if (ts.isPropertyAccessExpression(parent.expression) && parent.expression.name.text === 'concat') {
+    if (isConcat(parent)) {
       // The entries of `rides` in `bikes.concat(rides)` are entries of the new list.
       return listWait(waitOf(parent))
     }

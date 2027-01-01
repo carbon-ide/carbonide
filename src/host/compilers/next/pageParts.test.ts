@@ -221,14 +221,23 @@ describe('what a page reads', () => {
     ['a call that is waited for', ['const rides = await getSafely()'], ['reads getSafely']],
     ['a limit for each entry', ['const rides = await getSlowly(params.ids)'], ['reads getSlowly']],
     ['a list with a second name', ['const rides = await loadFirst(params.ids)'], ['reads loadFirst']],
-    ['a sorted list with a second name', ['const rides = await loadSorted(params.ids)'], ['reads loadSorted']]
+    ['a sorted list with a second name', ['const rides = await loadSorted(params.ids)'], ['reads loadSorted']],
+    ['a list that push gets', ['const rides = await loadAll(params.ids)'], ['reads loadAll']],
+    ['a list that for await goes through', ['const rides = await loadEach(params.ids)'], ['reads loadEach']],
+    ['a list that only concat gets', ['const days = await countDays(params.dates)'], []],
+    [
+      'a list that a package gets after a click',
+      ['const remove = async () => { await removeAll(params.ids) }', 'return <button onClick={remove}>Remove</button>'],
+      ['does removeAll']
+    ]
   ])('depend on who gets what an arrow function in a function gives back: %s', (_, body, parts) => {
     const files = {
       'lib/rows.ts': [
         "import retry from 'p-retry'",
         "import pLimit from 'p-limit'",
         "import { z } from 'zod'",
-        "import { getRide, getRides } from './rides'",
+        "import pAll from 'p-all'",
+        "import { formatDate, getRide, getRides, removeRide } from './rides'",
         'const schema = z.object({})',
         'const limit = pLimit(2)',
         'const parseRide = (ride) => schema.parse(ride)',
@@ -237,10 +246,14 @@ describe('what a page reads', () => {
         'export const getSafely = () => retry(() => getRides())',
         'export const getSlowly = (ids) => Promise.all(ids.map((id) => limit(() => getRide(id))))',
         'export async function loadFirst(ids) { const requests = ids.map(getRide); const first = requests.slice(0, 3); return Promise.all(first) }',
-        'export async function loadSorted(ids) { const sorted = ids.map(getRide).toSorted(); return Promise.all(sorted) }'
+        'export async function loadSorted(ids) { const sorted = ids.map(getRide).toSorted(); return Promise.all(sorted) }',
+        'export async function loadAll(ids) { const requests = []; requests.push(...ids.map((id) => getRide(id))); return Promise.all(requests) }',
+        'export async function loadEach(ids) { const rides = []; for await (const ride of ids.map((id) => getRide(id))) rides.push(ride); return rides }',
+        'export async function countDays(dates) { const days = [].concat(dates.map((date) => formatDate(date))); return days.length }',
+        'export const removeAll = (ids) => pAll(ids.map((id) => () => removeRide(id)), { concurrency: 3 })'
       ]
     }
-    const top = [...RIDES_TOP, "import { useQuery } from '@tanstack/react-query'", "import { getAll, getSafely, getSlowly, loadFirst, loadSorted, toRows } from '@/lib/rows'"]
+    const top = [...RIDES_TOP, "import { useQuery } from '@tanstack/react-query'", "import { countDays, getAll, getSafely, getSlowly, loadAll, loadEach, loadFirst, loadSorted, removeAll, toRows } from '@/lib/rows'"]
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
