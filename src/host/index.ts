@@ -3,6 +3,7 @@ import { basename } from 'node:path'
 import { HOST_MESSAGE } from '../shared/ipc'
 import { MAP_LOG } from '../shared/map-log'
 import { agentLeftovers, onAgentProcesses } from './adapters/agent-process'
+import { plainLine } from './load-log'
 import { createMapStore } from './map-store'
 import { HOST_TAG, processTree, startOf, type ProcessRoot } from './process-tree'
 import { createHostRuntime, type HostPort } from './runtime'
@@ -30,7 +31,8 @@ const maps =
         onError: (root, reason) => {
           if (!unsaved.has(root)) {
             unsaved.add(root)
-            log(`${MAP_LOG} The map of ${basename(root)} could not be saved, so the next open parses the code again: ${reason}`)
+            const line = `${MAP_LOG} The map of ${basename(root)} could not be saved, so the next open parses the code again: ${reason}`
+            log(plainLine(line))
           }
         }
       })

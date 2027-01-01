@@ -27,6 +27,9 @@ export type LoadLog = {
   end: (result: { nodes: number; edges: number; changed?: number } | { error: string }) => void
 }
 
+/** The name of a folder can have control characters, which could clear the terminal or end the line. */
+export const plainLine = (text: string): string => text.replace(/[\p{Cc}\u2028\u2029]/gu, ' ')
+
 /**
  * Writes what a load of the map is doing and how long each step takes. A load after a change of a file writes only its
  * last line, because there is one for every save.
@@ -38,8 +41,7 @@ export function createLoadLog(
   const start = now()
   let stepStart = start
   let written = start
-  // The name of a folder can have control characters, which could clear the terminal or end the line.
-  const put = (text: string): void => write(text.replace(/[\p{Cc}\u2028\u2029]/gu, ' '))
+  const put = (text: string): void => write(plainLine(text))
   const line = (text: string): void => put(`${MAP_LOG} ${text}`)
   if (!isReload) {
     put(`${MAP_OPENING} ${name}`)
