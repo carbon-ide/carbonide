@@ -122,6 +122,14 @@ describe.skipIf(process.platform === 'win32')('the PATH of the shell', () => {
     expect(env.PATH).toBe('/opt/homebrew/bin:/usr/bin:/bin')
   })
 
+  it('stays the same when the shell cannot be started', async () => {
+    const env = { PATH: '/usr/bin:/bin' }
+    await takeShellPath(env, 'darwin', async () => {
+      throw new Error('spawn Unknown system error -86')
+    })
+    expect(env.PATH).toBe('/usr/bin:/bin')
+  })
+
   it('is not read on Windows, where every app has it', async () => {
     const read = vi.fn(async () => '/other')
     const env = { PATH: 'C:\\Windows' }

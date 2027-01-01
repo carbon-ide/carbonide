@@ -115,7 +115,8 @@ export async function takeShellPath(
     // Windows gives every app the same PATH.
     return
   }
-  const path = await read(env)
+  // `spawn` throws some errors at once, such as for a program of another processor. The window has to open anyway.
+  const path = await read(env).catch(() => null)
   if (path) {
     env.PATH = joinPaths(path, env.PATH ?? '')
   }
