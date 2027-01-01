@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import type { CarbonideApi } from '../../../shared/ipc'
 import { DEFAULT_TERMINAL_SIZE, type TerminalEvent, type TerminalStart } from '../../../shared/terminal'
 import type { Theme } from '../../../shared/themes'
@@ -72,6 +73,20 @@ const TAKES_TEXT =
 /** A dialog and a menu only borrow the keyboard: they give it back when they close. */
 const isInOverlay = (focused: Element | null): boolean =>
   focused?.closest('[aria-modal="true"], [role="menubar"]') != null
+
+/**
+ * Runs once no dialog or menu is open any more. What gets the keyboard back can be hidden by then and cannot take it,
+ * and that sends no event.
+ */
+function afterOverlay(run: () => void): void {
+  const observer = new MutationObserver(() => {
+    if (!document.querySelector('[aria-modal="true"], [role="menu"]')) {
+      observer.disconnect()
+      run()
+    }
+  })
+  observer.observe(document.body, { childList: true, subtree: true })
+}
 
 const NOT_STARTED ='The terminal could not be started.'
 
@@ -349,12 +364,26 @@ export function useTerminals(
         // the one that the person uses stays on screen, unless its shell has ended or the new one takes its place.
         if (!usesOther()) {
           setActiveId(id)
+          const takeKeyboard = (): boolean => {
+            const now = document.activeElement
+            // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
+            const moved = now !== askedFrom.current && now?.matches(TAKES_TEXT)
+            const takes = mayTakeKeyboard(now) || !(wentElsewhere.current || moved || isInOverlay(now))
+            if (takes) {
+              askFocus()
+            }
+            return takes
+          }
           const focused = document.activeElement
-          // A button can have moved the keyboard to a field, and the keys of an agent's page do not reach this window.
-          const moved = focused !== askedFrom.current && focused?.matches(TAKES_TEXT)
-          const takesKeyboard = mayTakeKeyboard(focused) || !(wentElsewhere.current || moved || isInOverlay(focused))
-          if (takesKeyboard) {
-            askFocus()
+          const takesKeyboard = takeKeyboard()
+          if (isInOverlay(focused)) {
+            afterOverlay(() => {
+              // Another terminal can have come to the front in the meantime, or this one can be gone.
+              if (latest.current.activeId === id) {
+                // At once, so the keyboard is there before a paste from the menu arrives.
+                flushSync(takeKeyboard)
+              }
+            })
           }
           // An open search starts again in the new terminal and takes the keyboard, so it only stays while it has that.
           if (takesKeyboard || !focused?.closest('.terminal-find')) {

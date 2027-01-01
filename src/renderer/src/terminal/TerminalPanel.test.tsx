@@ -609,11 +609,37 @@ describe('terminal panel', () => {
     await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
     expect(current()).toBe(front)
     expect(menu).toHaveFocus()
+    await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
+    expect(field(front)).toHaveFocus()
+  })
+
+  it.each([
+    ['gives the keyboard to the new terminal', ''],
+    ['leaves the keyboard in the message that the person wrote', 'hello']
+  ])('%s when a dialog closes after a slow start', async (_what, text) => {
+    render(
+      <>
+        <Panel />
+        <input aria-label="Message" />
+      </>
+    )
+    await add()
+    const answer = openLate()
+    await add()
+    const message = screen.getByRole('textbox', { name: 'Message' })
     if (text) {
-      await user.click(screen.getByRole('menuitem', { name: 'Paste' }))
-      expect(onSelect).toHaveBeenCalledExactlyOnceWith('paste')
-      expect(field('shell')).toHaveFocus()
+      await user.type(message, text)
     }
+    stub.api.close.mockResolvedValueOnce({ closed: false, programs: ['npm'] })
+    // This leaves the keyboard where it is, so the dialog gives it back there.
+    fireEvent.click(screen.getByRole('button', { name: 'Close shell' }))
+    const cancel = await screen.findByRole('button', { name: 'Cancel' })
+    answer()
+    await waitFor(() => expect(names()).toEqual(['shell', 'shell 2']))
+    expect(cancel).toHaveFocus()
+    await user.click(cancel)
+    expect(text ? message : field('shell 2')).toHaveFocus()
   })
 
   it('keeps the terminal that had the keyboard all along under an open palette after a slow start', async () => {
