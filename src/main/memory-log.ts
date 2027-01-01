@@ -86,22 +86,27 @@ function compare(now: Measured, then: Measured): { now: number; then: number } |
   return thenMb > 0 ? { now: nowMb, then: thenMb } : null
 }
 
-/** Says whether a warning is due. The same one only comes again after the memory went down or doubled once more. */
-function createAlarm(): { isDue: (mb: number, limit: number) => boolean; reset: () => void } {
-  let warnedAt: number | null = null
+/**
+ * Says whether a warning is due. The same one only comes again after the memory went down or doubled once more.
+ * `incomplete` has the kinds with a missing number.
+ */
+function createAlarm(): { isDue: (mb: number, limit: number, incomplete: Set<Kind>) => boolean; reset: () => void } {
+  let warned: { mb: number; incomplete: Set<Kind> } | null = null
   return {
-    isDue(mb, limit) {
-      if (warnedAt !== null && mb < limit * DOWN_AGAIN) {
-        warnedAt = null
+    isDue(mb, limit, incomplete) {
+      // A number that is missing only since the warning makes the sum lower, but not the memory.
+      const isComparable = [...incomplete].every((kind) => warned?.incomplete.has(kind))
+      if (isComparable && mb < limit * DOWN_AGAIN) {
+        warned = null
       }
-      if (mb < limit || (warnedAt !== null && mb < warnedAt * 2)) {
+      if (mb < limit || (warned && mb < warned.mb * 2)) {
         return false
       }
-      warnedAt = mb
+      warned = { mb, incomplete }
       return true
     },
     reset() {
-      warnedAt = null
+      warned = null
     }
   }
 }
@@ -174,10 +179,11 @@ export function createMemoryLog(write: (line: string) => void, measure: () => Pr
     }
     const change = loaded && compare(now, loaded)
     const text = describeMemory(now, change)
-    if (high.isDue(total(now), HIGH_MB)) {
+    if (high.isDue(total(now), HIGH_MB, now.incomplete)) {
       put(`Warning: Carbonide uses more than 2 GB of memory. ${text}`)
     }
-    if (change && grown.isDue(change.now, Math.max(change.then * 2, change.then + MIN_GROWTH_MB))) {
+    const grownMb = change && Math.max(change.then * 2, change.then + MIN_GROWTH_MB)
+    if (change && grownMb && grown.isDue(change.now, grownMb, now.incomplete)) {
       put(`Warning: Carbonide uses at least twice as much memory as after the map was loaded. ${text}`)
     }
     if (measures % MEASURES_PER_LINE === 0) {

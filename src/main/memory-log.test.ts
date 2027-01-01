@@ -217,6 +217,38 @@ describe('a missing number', () => {
     expect(lines).toEqual([])
   })
 
+  it('does not count as less memory, so no warning is repeated when it comes back', () => {
+    const { lines, set, pass, loadMap } = setup()
+    set(300, 900, 50)
+    loadMap()
+    set(300, 2500, 50)
+    pass()
+    // One for 2 GB and one for the growth.
+    expect(lines).toHaveLength(2)
+    set(300, null, 50)
+    pass()
+    set(300, 2500, 50)
+    pass()
+    expect(lines).toHaveLength(2)
+    // The memory really went down.
+    set(300, 900, 50)
+    pass()
+    set(300, 2500, 50)
+    pass()
+    expect(lines).toHaveLength(4)
+  })
+
+  it('does not stop a later warning when it was missing at the one before too', () => {
+    const { lines, set, pass } = setup()
+    set(2100, 0, null)
+    pass()
+    set(1000, 0, null)
+    pass()
+    set(2100, 0, null)
+    pass()
+    expect(lines).toHaveLength(2)
+  })
+
   it('gives no line when there is no number at all, or measuring fails', () => {
     const { lines, measure, set, pass } = setup()
     set(null, null, null)
