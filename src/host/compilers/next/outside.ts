@@ -5,6 +5,7 @@ import {
   fixedText,
   functionsIn,
   KEEPS_FUNCTIONS,
+  namesIn,
   optionsOf,
   truthOf,
   UNKNOWN,
@@ -151,8 +152,10 @@ export function createOutside(
     if (from === null) {
       // Nobody waits for `form.setError(…)` in `errors.forEach((error) => form.setError(…))`.
       // `client` in `connect().then((client) => client.insertOne(…))` comes from the promise, but `form` in
-      // `saved.then(() => form.setValue(…))` is a parameter of the function around it.
-      const isLocal = runs === 'effect' || (runs !== null && rootKind(callee, env) === 'parameter')
+      // `saved.then(() => form.setValue(…))` is a parameter of the function around it, and `note` in
+      // `notes.forEach((note) => hidden.then(() => note.remove()))` is an entry of a list.
+      const isHanded = rootKind(callee, env) === 'other' && isGivenByCall(rootOf(callee))
+      const isLocal = runs === 'effect' || (runs !== null && !isHanded)
       const isMethod = isGiven && ts.isPropertyAccessExpression(callee) && !isLocal
       return isMethod && isChange && isWaiting(wait) ? { reach: SENDS, route: null, isReturned: false } : null
     }
@@ -657,6 +660,32 @@ function listWait(list: Waiting): Waiting
 function listWait(list: Wait): Wait
 function listWait(list: Wait): Wait {
   return list === 'all' ? 'all' : list === 'returned' || list === 'returned list' ? 'returned list' : 'no'
+}
+
+/**
+ * Whether a call gives a name to its callback, as `tx` in `db.transaction((tx) => …)` and `client` in
+ * `connect().then((client) => …)`. A loop variable and an entry of a list are none.
+ */
+function isGivenByCall(root: ts.Expression): boolean {
+  if (!ts.isIdentifier(root)) {
+    return false
+  }
+  for (let node: ts.Node = root.parent; !ts.isSourceFile(node); node = node.parent) {
+    if (declaresName(node, root.text)) {
+      return false
+    }
+    if (ts.isFunctionLike(node) && node.parameters.some(({ name }) => namesIn(name).includes(root.text))) {
+      const callback = passedOn(node)
+      const call = callback.parent
+      return (
+        ts.isCallExpression(call) &&
+        call.expression !== callback &&
+        !isListCall(call.expression) &&
+        namesOf(call.expression).at(-1) !== 'forEach'
+      )
+    }
+  }
+  return false
 }
 
 /** Whether a call only makes a list with the functions that it gets, such as `ids.map(…)` and `Array.from(ids, …)`. */

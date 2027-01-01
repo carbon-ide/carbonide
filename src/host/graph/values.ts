@@ -1500,7 +1500,8 @@ function isSame(left: Value, right: Value, isLoose = false): boolean | null {
   return isLoose ? a.value == b.value : a.value === b.value
 }
 
-function namesIn(name: ts.BindingName): string[] {
+/** The names that a parameter or a variable declares, as `id` and `name` for `{ id, name }`. */
+export function namesIn(name: ts.BindingName): string[] {
   return ts.isIdentifier(name)
     ? [name.text]
     : name.elements.flatMap((element) => (ts.isOmittedExpression(element) ? [] : namesIn(element.name)))
