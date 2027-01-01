@@ -142,7 +142,7 @@ A terminal runs your own shell in the project folder. The list at the right of t
 - **Secrets.** API keys that Carbonide uses for agents or thread titles are not in the environment of the shell.
 - **Limits.** A terminal keeps the last 10,000 lines. The output is not saved to disk.
 
-The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so a package of the app must have it in `node_modules`, outside of an asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
+The shells run in the main process (`src/main/terminals.ts`) through the native module `@lydell/node-pty`, which has ready builds for Windows, macOS and Linux on x64 and arm64. `npm install` fetches the one for the current system. The build does not bundle it, so the downloads have it in `node_modules`, unpacked next to the asar file. An app for native Windows that is started from WSL uses the `node_modules` of WSL, which has only the Linux build. There the panel says that the terminal cannot start.
 
 ### Tests
 
@@ -253,7 +253,7 @@ The host can run Codex through `codex app-server` over stdio. It uses the Codex 
 
 ### Cursor
 
-The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in from the app, which calls the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package, which comes with the agent that you add in the app, or from `npm install` when you run the code. On WSL, `npm install` adds only the Linux package, so in the native Windows target, add Cursor in the app, or choose the WSL Linux target.
+The host can run Cursor through `@cursor/sdk`. Set `CURSOR_API_KEY`, or sign in from the app, which calls the SDK's `Cursor.auth.login()`. The SDK does not use the `agent login` sign-in. Supervised asks before each command, deletion, and MCP call, with one exception: MCP tools that your Cursor team admin put on the team allowlist run without asking. The allowlist matches a server by its name in the session's MCP servers, and can cover all of its tools. The SDK does not ask about file edits, web requests, or image generation, so Supervised turns those tools off, and the agent changes files only through commands you approve. Auto uses Cursor's Auto-review. If your Cursor team admin turned Auto-review off, Auto follows the team's Auto-run setting instead, which can run everything without review or a prompt. Choose Supervised if you need to be asked, and leave out any MCP server on the team allowlist. The Cursor binaries come from the `@cursor/sdk-<platform>-<arch>` package, which comes with the agent that you add in the app, or from `npm install` when you run the code. The downloads contain neither the SDK nor these binaries. On WSL, `npm install` adds only the Linux package, so in the native Windows target, add Cursor in the app, or choose the WSL Linux target.
 
 The SDK works inside the background process. If it does not finish closing a session, **Stop**, **Accept** and **Discard** on that run wait a while and then ask if Carbonide may restart the background process. That ends every agent that is working, and keeps the edits in their runs. The new process starts only once all processes of the old one are gone. If the computer cannot list its running processes, Carbonide waits only for the old background process itself, and a line in the console says that an agent can still be working. **Accept**, **Discard** and messages to existing runs are then held back for as long as the process number of such an agent is in use. That number can also belong to another program by then. Restarting Carbonide releases the hold.
 
@@ -276,6 +276,43 @@ The Stage 0 component galleries stay available in development at `?gallery=1`.
 | `npm run agents:list` | Write `src/host/agent-packages.json`, the versions and hashes that the app may download. Run it after an update of a vendor SDK, or with `-- --codex <version>` for another Codex. It asks the npm registry |
 | `npm run check:agents` | Start the built app without vendor packages in reach, add each agent from its real source, and check that it starts. Downloads several hundred MB. Run `npm run build` first |
 | `npm run preview` | Launch the production build |
+| `npm run dist` | Make the downloads for this computer in `release/` |
+| `npm run dist:check` | Open the packaged app from `release/`, or another one that you name, and check that it works |
+
+## Downloads and releases
+
+`npm run dist` builds the code and packs it with electron-builder: a `.dmg` on macOS, an installer on Windows, and an `.AppImage` and a `.deb` on Linux. It works only for the computer it runs on, because npm installs the native part of the terminal for that one. The scripts are in `scripts/dist`.
+
+- **What goes in.** Of `node_modules`, only the `dependencies` in `package.json` are packed. A package that Vite bundles into the interface belongs in `devDependencies`. `contents.mjs` stops the build when a download holds software from Anthropic, OpenAI or Cursor, a package for another system, a test file, or a terminal that could not start. The one exception is `@modelcontextprotocol/sdk`. Anthropic wrote it, but it is the open protocol for MCP servers and no agent.
+- **Licenses.** The build writes `THIRD-PARTY-NOTICES.txt` into the resources of the app. It stops at a package whose license does not clearly allow handing it out, or that has no license text.
+- **The check.** `npm run dist:check` opens the packaged app with an empty home folder and no agents. It opens the sample project, runs a command in a terminal and the tests in the **Tests** tab, and restarts the app. It needs a screen. On Linux without one, use `xvfb-run --auto-servernum npm run dist:check`.
+- **App data.** A download keeps its data in a folder called `Carbonide`, and the code in one called `carbonide-app`, so neither changes the settings of the other. Never change the name in `scripts/dist/config.mjs`, or people lose their settings with an update.
+- **PATH.** An app opened from the Finder or a menu gets a short `PATH`. On macOS and Linux, a download therefore asks your shell for its `PATH` at the start. It takes no other variable from there, so an API key that is set only in a shell file is not found.
+
+### Make a release
+
+1. Set the version with `npm version 0.2.0 --no-git-tag-version`, and merge that change. Before the very first release, also start the workflow by hand on `main`, as described below, and go on only when it passes.
+2. Tag the merged commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
+3. The **Release** workflow stops if the tag is not the version in `package.json`. Otherwise it runs the tests, builds on each system, opens each app, and puts the downloads and their checksums into a draft release. If one system fails, there is no release.
+4. Open the draft on GitHub, try the downloads, and publish it.
+
+To try the workflow without a release, start it by hand under **Actions > Release > Run workflow**. The downloads are then with the run, under **Artifacts**. To make a release again from the same tag, delete its draft first. Then open the run that the tag started under **Actions > Release** and choose **Re-run all jobs**. **Run workflow** would not make a release.
+
+### Signing
+
+Without these repository secrets, the downloads are unsigned and the notes of the release say so. Set all of a system, or none. With only a part of them the build stops.
+
+| System | Secret | Value |
+| --- | --- | --- |
+| macOS | `CSC_LINK` | The "Developer ID Application" certificate with its key, a `.p12` file as Base64 |
+| macOS | `CSC_KEY_PASSWORD` | The password of that file |
+| macOS | `APPLE_ID` | The email of the Apple Developer account |
+| macOS | `APPLE_APP_SPECIFIC_PASSWORD` | An app-specific password of that account, for notarizing |
+| macOS | `APPLE_TEAM_ID` | The ID of the team |
+| Windows | `WIN_CSC_LINK` | The code signing certificate with its key, a `.pfx` file as Base64 |
+| Windows | `WIN_CSC_KEY_PASSWORD` | The password of that file |
+
+Only the build step of the matching system gets them. The workflow starts from a pushed tag or by hand, never from a pull request.
 
 ### Progress of the map
 
