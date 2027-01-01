@@ -1712,13 +1712,20 @@ describe('what a page does', () => {
     ['starts by the name of a handler', 'jobsFor().map((job) => job.onSelect())', ['shows Rides', 'unclear getRide: only reads after an event']],
     ['only reads another method of', 'jobsFor().map((job) => job.label(ids))', ['shows Rides']],
     ['only makes', 'tasksFor()', ['shows Rides']],
-    ['only counts', 'tasksFor().length', ['shows Rides']]
+    ['only counts', 'tasksFor().length', ['shows Rides']],
+    ['starts with a package in', 'retriedFor().map((job) => job.run())', ['shows Rides', 'does removeRide']],
+    ['starts in a transition in', 'transitionsFor().map((job) => job.run())', ['shows Rides', 'does removeRide']],
+    ['only makes with a package in', 'retriedFor()', ['shows Rides']]
   ])('has functions with await that a helper in a component collects when a click %s them', (_, code, parts) => {
     const [files, top] = component('Rides', [
       ...RIDES_TOP,
       "import pSettle from 'p-settle'",
+      "import pRetry from 'p-retry'",
+      "import { startTransition } from 'react'",
       'export function Rides({ ids }) {',
       '  const tasksFor = () => { const tasks = []; for (const id of ids) tasks.push(async () => { await removeRide(id) }); return tasks }',
+      '  const retriedFor = () => { const jobs = []; for (const id of ids) jobs.push({ run: () => pRetry(async () => { await removeRide(id) }) }); return jobs }',
+      '  const transitionsFor = () => { const jobs = []; for (const id of ids) jobs.push({ run: () => startTransition(async () => { await removeRide(id) }) }); return jobs }',
       '  const eachFor = () => { const tasks = []; ids.forEach((id) => { tasks.push(async () => { await removeRide(id) }) }); return tasks }',
       '  const jobsFor = () => { const jobs = []; for (const id of ids) jobs.push({ label: (names) => names[id], run: async () => { await removeRide(id) }, onSelect: async () => { await getRide(id) } }); return jobs }',
       `  const start = () => ${code}`,

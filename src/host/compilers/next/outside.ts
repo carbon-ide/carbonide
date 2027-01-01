@@ -665,6 +665,10 @@ export function createOutside(
     let isInObject = false
     for (let node: ts.Node = call; !ts.isStatement(node.parent) && !ts.isSourceFile(node.parent); node = node.parent) {
       const { parent } = node
+      if (!isInObject && ts.isFunctionLike(parent)) {
+        // `run: () => pRetry(…)` only calls the package when `run` runs.
+        return false
+      }
       isInObject ||= ts.isPropertyAssignment(parent)
       if (isInObject && ts.isCallExpression(parent) && parent.expression !== node && isOnlyKept(parent, unwrap(parent.expression), env)) {
         return true
