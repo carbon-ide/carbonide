@@ -396,9 +396,12 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
         if (!handler) {
           return
         }
+        const type = propertyOf(node, (name) => name === 'InvocationType')
+        // `'Event'` and `InvocationType.Event` leave a job. Every other call waits for the answer.
+        const kind = type && calledName(type) === 'Event' ? 'starts' : 'requests'
         const own = actionIn(node)
         if (own !== null) {
-          add(sender, 'requests', own, node, forAction(handler, own))
+          add(sender, kind, own, node, forAction(handler, own))
           return
         }
         // One function often sends the requests of all others, and each of those says what it wants.
@@ -412,13 +415,13 @@ export function readRemoteUses({ structural, files, sources, nodes, code, resolv
               const action = call.arguments.map(actionIn).find((found) => found !== null)
               if (action) {
                 isAsked = true
-                add(asking as CodeNode, 'requests', action, call, forAction(handler, action))
+                add(asking as CodeNode, kind, action, call, forAction(handler, action))
               }
             }
           })
         }
         if (!isAsked) {
-          add(sender, 'requests', handler.label, node, handler)
+          add(sender, kind, handler.label, node, handler)
         }
       })
     }

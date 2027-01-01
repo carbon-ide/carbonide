@@ -175,6 +175,20 @@ describe('cloud functions and queues of AWS Amplify', () => {
     expect(waysOf(graphOf(AMPLIFY))).toEqual(WAYS)
   })
 
+  it('leaves a job with a call that does not wait', () => {
+    const sendWith = (type: string, payload: string): string[] => {
+      const options = `FunctionName: outputs.custom.dataFunctionName, InvocationType: ${type}, Payload: ${payload}`
+      const code = ['async function invoke(payload) {', `  return client.send(new InvokeCommand({ ${options} }))`, '}']
+      const asking = payload === 'payload' ? ["export async function startMove() { return invoke({ action: 'move' }) }"] : []
+      return waysOf(graphOf({ ...AMPLIFY, 'lib/data.ts': [...code, ...asking] })).filter((way) => !way.startsWith('move '))
+    }
+    const file = 'amplify/functions/data/handler.ts'
+    expect(sendWith("'Event'", 'payload')).toEqual([`startMove starts move -> ${file} move`])
+    expect(sendWith('InvocationType.Event', "JSON.stringify({ action: 'list' })")).toEqual([`invoke starts list -> ${file} list`])
+    expect(sendWith("'Event'", 'null')).toEqual([`invoke starts handler -> ${file} handler`])
+    expect(sendWith("'RequestResponse'", 'null')).toEqual([`invoke requests handler -> ${file} handler`])
+  })
+
   it('does not take a helper for what an action does', () => {
     const withCases = (...cases: string[]): string[] => {
       const [first, second, , , ...others] = AMPLIFY['amplify/functions/data/handler.ts']
