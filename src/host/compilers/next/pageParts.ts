@@ -32,6 +32,7 @@ import { allFrom, createOrigins, NOWHERE, type Origin } from './origins'
 import {
   createOutside,
   isResultUsed,
+  isUnusedIn,
   joinReach,
   namesOf,
   reachesOut,
@@ -73,6 +74,8 @@ type Run = {
   wait: Waiting
   /** What the code around runs of the list that the function gives back. */
   runsKept?: RunsKept
+  /** Set when nothing uses what the function gives back, as for `openMenu(event)` alone. */
+  isUnused?: boolean
 }
 
 type Shown = {
@@ -334,7 +337,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const around = levels.map(({ shown: { id } }) => id).join(' ')
       const from = isLate ? '' : JSON.stringify(origins.map(describe))
       const id = isLate ? `late ${reader.idOf(fn.node)}` : env.id
-      const key = [id, run.when, run.label.text, run.isLost, run.wait, String(run.runsKept ?? false), isLate ? owner : around, within?.id, from].join('\0')
+      const key = [id, run.when, run.label.text, run.isLost, run.wait, String(run.runsKept ?? false), run.isUnused === true, isLate ? owner : around, within?.id, from].join('\0')
       if (visited.has(key)) {
         return
       }
@@ -379,8 +382,18 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
         isUsed,
         wait,
         runsKept = false,
+        isUnused = false,
         isOption = false
-      }: { at: Place; node?: ts.Node; isGiven?: boolean; isUsed: boolean; wait: Waiting; runsKept?: RunsKept; isOption?: boolean }
+      }: {
+        at: Place
+        node?: ts.Node
+        isGiven?: boolean
+        isUsed: boolean
+        wait: Waiting
+        runsKept?: RunsKept
+        isUnused?: boolean
+        isOption?: boolean
+      }
     ): void {
       // A function that is only an option for other code belongs to what is around it.
       const own = isOption && !nodeOf(fn) ? null : ownPartOf(fn)
@@ -398,7 +411,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
           helpers.add(own.id)
         }
       }
-      enter(fn, values, origins, { ...run, wait, runsKept })
+      enter(fn, values, origins, { ...run, wait, runsKept, isUnused })
       within = before
     }
 
@@ -564,7 +577,8 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
             isGiven: isGiven(callee, env),
             isUsed: isResultUsed(call),
             wait: waitFrom(wait, run.wait),
-            runsKept
+            runsKept,
+            isUnused: isUnusedIn(call, run.isUnused === true)
           })
         }
         return
@@ -587,8 +601,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       // A hook runs them when it needs them, so its own result says nothing about theirs.
       const ofHanded = isHook || isLater ? 'waited' : outside.waitOfHanded(call, callee, env)
       const ofCall = waitFrom(ofHanded, run.wait)
-      // While the page is made, no event has run yet. With `return sortBy(items, 'label')`, the caller decides.
-      const canBeTaken = ofHanded === 'no' && run.when !== 'made'
+      // While the page is made, no event has run yet. With `return sortBy(items, 'label')`, the caller decides, but
+      // `openMenu(event)` alone uses nothing of `return showMenu(items, event)`.
+      const canBeTaken = (ofHanded === 'no' || run.isUnused === true) && run.when !== 'made'
       if (ofCall === 'no' && outside.isInKept(call, env)) {
         return
       }
@@ -650,7 +665,7 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const isForCaller = name === 'forEach' && run.wait === 'all'
       const wait = isForCaller ? 'all' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
       for (const fn of callbacks) {
-        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait }
+        const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait, isUnused: run.isUnused }
         if (ownPartOf(fn)) {
           runFunction(fn, null, [entry], run, how)
         } else {

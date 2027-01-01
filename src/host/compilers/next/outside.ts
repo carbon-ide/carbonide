@@ -2652,6 +2652,24 @@ export function isResultUsed(call: ts.Node): boolean {
   }
 }
 
+/**
+ * Whether nothing uses the result of a call, also when a function gives it back and nothing uses that. `isUnused` tells it for
+ * the function with a name that the call stands in. For a callback, as in `ids.forEach((id) => openMenu(id))`, its list tells.
+ */
+export function isUnusedIn(call: ts.Node, isUnused: boolean): boolean {
+  if (!isResultUsed(call)) {
+    return true
+  }
+  if (!isGivenBack(call)) {
+    return false
+  }
+  const list = passedOn(functionAround(call)).parent
+  if (!ts.isCallExpression(list)) {
+    return isUnused
+  }
+  return namesOf(list.expression).at(-1) === 'forEach' || (isListCall(list.expression) ? isUnusedIn(list, isUnused) : isUnused)
+}
+
 /** `a ?? b`, `a || b` and `a && b` */
 export function isChoice({ operatorToken }: ts.BinaryExpression): boolean {
   return (

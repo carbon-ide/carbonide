@@ -1977,6 +1977,30 @@ describe('what a page does', () => {
     expect(read(body, { ...RIDES, ...files }, ["import { addJob, jobOf, runByName } from '@/lib/named-jobs'"]).parts).toEqual(parts)
   })
 
+  it.each([
+    ['a package opens', 'return showMenu(items, event)', 'openMenu(event)', ['shows Rides', 'does removeRide']],
+    ['a package opens for another function', 'return showMenu(items, event)', 'openAt(event)', ['shows Rides', 'does removeRide']],
+    ['a package opens for each one', 'return showMenu(items, event)', 'ids.forEach(() => openMenu(event))', ['shows Rides', 'does removeRide']],
+    ['the state gets from a package', "return withIcons(items, 'small')", 'setMenu(openMenu(event))', ['shows Rides']],
+    ['nothing gets', 'return items', 'openMenu(event)', ['shows Rides']]
+  ])('has handlers in a menu that a helper gives back only when nothing else decides: one that %s', (_, result, click, parts) => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import { showMenu, withIcons } from 'menus'",
+      'export function Rides({ ids }) {',
+      '  const [menu, setMenu] = useState([])',
+      '  const openMenu = (event) => {',
+      '    const items = []',
+      "    for (const id of ids) items.push({ title: 'Remove', onClick: () => removeRide(id) })",
+      `    ${result}`,
+      '  }',
+      '  const openAt = (event) => openMenu(event)',
+      `  return <li onContextMenu={(event) => { event.preventDefault(); ${click} }}>Menu</li>`,
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
+  })
+
   it('has a part for a job that a helper finds and gives back, but not for a column', () => {
     const files = {
       'lib/found.ts': [
