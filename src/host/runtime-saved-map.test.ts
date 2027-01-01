@@ -37,7 +37,9 @@ async function open({ version = '1', ...options }: HostRuntimeOptions & { versio
   const failures: string[] = []
   const responses: HostResponse[] = []
   const lines: string[] = []
-  const host = createHostRuntime({
+  /** The events about the map, in the order in which they were sent. */
+  const mapEvents: string[] = []
+  const host =createHostRuntime({
     maps: createMapStore({ folder, version, delayMs: 0 }),
     watch: () => ({ ready: Promise.resolve(), failed: () => false, close: async () => undefined }),
     refreshWaitMs: 20,
@@ -50,6 +52,9 @@ async function open({ version = '1', ...options }: HostRuntimeOptions & { versio
     start: () => undefined,
     postMessage: (message) => {
       const envelope = message as HostResponse | { type?: string; event?: HostEvent }
+      if ('event' in envelope && envelope.event?.type.startsWith('graph.')) {
+        mapEvents.push(envelope.event.type)
+      }
       if ('id' in envelope) {
         responses.push(envelope)
       } else if (envelope.event?.type === 'graph.updated') {
@@ -68,7 +73,7 @@ async function open({ version = '1', ...options }: HostRuntimeOptions & { versio
     return responses.find(({ id }) => id === request.id)
   }
   expect(await ask({ id: 'open', type: 'project.open', path: root })).toMatchObject({ type: 'project.opened' })
-  return { host, graphs, briefs, failures, lines, ask }
+  return { host, graphs, briefs, failures, lines, mapEvents, ask }
 }
 
 const savedAt = (): number[] =>
@@ -144,11 +149,13 @@ describe('an unchanged project', () => {
 
   it('reads in full again once a file changes while it is open', async () => {
     await openFirst()
-    const { host, graphs } = await open()
+    const { host, graphs, mapEvents } = await open()
     const before = savedAt()
     write('lib/extra.ts', 'export function extra() {}\n')
     host.notifyChanged(root, ['lib/extra.ts'])
     await vi.waitFor(() => expect(graphs).toHaveLength(2), 15_000)
+    // Only the open says so, and before its map.
+    expect(mapEvents).toEqual(['graph.opening', 'graph.updated', 'graph.updated'])
     expect(has(graphs[1], 'file:lib/extra.ts')).toBe(true)
     await vi.waitFor(() => expect(savedAt()).not.toEqual(before), 15_000)
   })

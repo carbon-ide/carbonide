@@ -1682,6 +1682,28 @@ describe('createHostRuntime', () => {
     expect(onChanged).toHaveBeenCalledWith({ root: '/tmp/app', paths: ['page.tsx'] })
   })
 
+  it('says that a project is being opened before it passes on its map', () => {
+    const port2 = new FakePort()
+    const runtime = createHostRuntime({
+      fork: () => new FakeChild(),
+      createChannel: () => ({
+        port1: new FakePort() as never,
+        port2: port2 as never
+      })
+    })
+    const events: string[] = []
+    runtime.onGraphOpening(() => events.push('opening'))
+    runtime.onGraphUpdated(({ root }) => events.push(root))
+    runtime.start()
+
+    const graph = { nodes: [], edges: [], groups: [] }
+    const payload = { root: '/tmp/app', generation: 1, hostId: 'host', graph, unreadable: [] }
+    port2.emit('message', { data: { type: HOST_MESSAGE.event, event: { type: 'graph.opening' } } })
+    port2.emit('message', { data: { type: HOST_MESSAGE.event, event: { type: 'graph.updated', payload } } })
+
+    expect(events).toEqual(['opening', '/tmp/app'])
+  })
+
   it('round-trips agent-run requests and waits for a delayed list', async () => {
     const port2 = new FakePort()
     const runtime = createHostRuntime({
