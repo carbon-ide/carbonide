@@ -314,11 +314,7 @@ export function createOutside(
       let inner = { outer, runs }
       if (ts.isCallExpression(node) && written.length > 0) {
         // The call that gets an arrow function decides what happens with its result, as in `ids.forEach((id) => remove(id))`.
-        const callee = unwrap(node.expression)
-        const handed = waitOfHanded(node, callee, env)
-        // `requests.push(...ids.map(…))` and `pAll(ids.map(…))` can wait for what the callback gives back.
-        const isOpen = handed === 'no' && MAKES_LIST.test(namesOf(callee).at(-1) ?? '') && isHandedOn(node)
-        inner = { outer: isOpen ? outer : waitFrom(handed, outer), runs: isWaiting(handed) ? runsOf(node, callee, env) : runs }
+        inner = ofCallback(node, env, outer, runs)
       }
       ts.forEachChild(node, (child) => {
         open.push({ node: child, ...(written.some((argument) => argument === child) ? inner : { outer, runs }) })
@@ -353,10 +349,59 @@ export function createOutside(
     for (const argument of call.arguments) {
       const inner = unwrap(ts.isSpreadElement(argument) ? argument.expression : argument)
       if ((ts.isIdentifier(inner) || ts.isPropertyAccessExpression(inner)) && (isForEntries || !isMade(inner, env))) {
-        const handed = waitFrom(waitOfHanded(call, callee, env), outer)
+        const handed = ofCallback(call, env, outer, runs).outer
         functionsIn(reader.evaluate(inner, env)).forEach((fn) => own.calls.push({ fn, args: null, wait: handed }))
       }
     }
+  }
+
+  /** How code waits for what the functions give back that a call in a function gets, and why. */
+  function ofCallback(call: ts.CallExpression, env: Env, outer: Wait, runs: Runs): { outer: Wait; runs: Runs } {
+    const callee = unwrap(call.expression)
+    const handed = waitOfHanded(call, callee, env)
+    const isOpen = handed === 'no' && MAKES_LIST.test(namesOf(callee).at(-1) ?? '')
+    return (
+      (isOpen ? ofHandedOn(call, env, outer, runs) : null) ?? {
+        outer: waitFrom(handed, outer),
+        runs: isWaiting(handed) ? runsOf(call, callee, env) : runs
+      }
+    )
+  }
+
+  /**
+   * The same for the callback of a list that other code gets, as in `requests.push(...ids.map(…))` and `pAll(ids.map(…))`. That
+   * code can wait for the entries, so the callback counts like the code that hands the list on. Null when nothing gets the list.
+   */
+  function ofHandedOn(list: ts.CallExpression, env: Env, outer: Wait, runs: Runs): { outer: Wait; runs: Runs } | null {
+    let found: { outer: Wait; runs: Runs } | null = null
+    for (const taker of takersOf(list)) {
+      const callee = taker ? unwrap(taker.expression) : null
+      if (callee && (isStateSetter(callee, env) || /^console\./.test(callee.getText()))) {
+        continue
+      }
+      if (taker && callee && !isCollecting(callee)) {
+        const wait = waitOf(outermostCall(taker))
+        if (isWaiting(wait)) {
+          // `await pAll(tasks)`
+          return { outer: 'waited', runs: null }
+        }
+        if (wait === 'returned' && isWaiting(outer) && runs !== 'effect') {
+          // `loaded.then((ids) => pAll(ids.map(…)))`
+          return { outer, runs }
+        }
+        if (givesFunctions(list) && runsOf(taker, callee, env) === 'effect') {
+          // `pAll(ids.map((id) => () => removeRide(id)))` runs them, also when nobody waits for it.
+          return { outer: 'waited', runs: 'effect' }
+        }
+        if (runs === null) {
+          found ??= { outer, runs }
+          continue
+        }
+      }
+      // A `forEach` around the list says nothing about who waits for its entries. Only whoever waits for the function can tell.
+      found = { outer: 'returned', runs: null }
+    }
+    return found
   }
 
   /**
@@ -652,16 +697,55 @@ function sameEntriesOf({ parent }: ts.Node): { name: string; call: ts.CallExpres
   return ts.isCallExpression(call) && call.expression === parent ? { name: parent.name.text, call } : null
 }
 
-/** Whether another call gets a list, also behind `...` and methods as in `requests.push(...ids.map(getRide).slice(0, 3))`. */
-function isHandedOn(list: ts.Node): boolean {
-  let node = passedOn(list)
-  for (let next = sameEntriesOf(node); next; next = sameEntriesOf(node)) {
-    node = passedOn(next.call)
+/**
+ * The calls that get a list, also behind `...`, methods and the name of the list, as in
+ * `requests.push(...ids.map(getRide).slice(0, 3))`. Null stands for a variable that gets the list later on, as in
+ * `requests = requests.concat(ids.map(getRide))`, because nothing follows that variable.
+ */
+function takersOf(list: ts.Node): ReadonlySet<ts.CallExpression | null> {
+  const takers = new Set<ts.CallExpression | null>()
+  const seen = new Set<ts.Node>()
+  const open = [list]
+  for (let next = open.pop(); next; next = open.pop()) {
+    const node = passedOn(next)
+    const same = sameEntriesOf(node)
+    const isSpread = ts.isSpreadElement(node.parent)
+    const argument = isSpread ? node.parent : node
+    const { parent } = argument
+    if (same) {
+      open.push(same.call)
+    } else if (isSpread && ts.isArrayLiteralExpression(parent)) {
+      open.push(parent)
+    } else if (ts.isCallExpression(parent) && parent.expression !== argument) {
+      if (isConcat(parent)) {
+        open.push(parent)
+      } else {
+        takers.add(parent)
+      }
+    } else if (ts.isBinaryExpression(parent) && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === node) {
+      if (ts.isIdentifier(parent.left)) {
+        takers.add(null)
+      }
+    } else if (ts.isVariableDeclaration(parent) && !seen.has(parent)) {
+      seen.add(parent)
+      open.push(...usesOf(parent))
+    }
   }
-  const argument = ts.isSpreadElement(node.parent) ? node.parent : node
-  const { parent } = argument
-  // What waits for the list that `concat` gives is known.
-  return ts.isCallExpression(parent) && parent.expression !== argument && !isConcat(parent)
+  return takers
+}
+
+/** Whether a call only puts what it gets into a list, a set or a map. */
+function isCollecting(callee: ts.Expression): boolean {
+  return ts.isPropertyAccessExpression(callee) && /^(push|unshift|splice|add|set)$/.test(callee.name.text)
+}
+
+/** Whether the callback of a list gives back functions, as in `ids.map((id) => () => removeRide(id))`. */
+function givesFunctions(list: ts.CallExpression): boolean {
+  return list.arguments.some((argument) => {
+    const callback = unwrap(argument)
+    const body = ts.isArrowFunction(callback) || ts.isFunctionExpression(callback) ? callback.body : null
+    return body !== null && resultsIn(body).some((result) => isFunctionLiteral(unwrap(result)))
+  })
 }
 
 function isConcat({ expression }: ts.CallExpression): boolean {
@@ -679,34 +763,48 @@ const WAITS: readonly Wait[] = ['no', 'returned entry', 'returned list', 'return
  * from it, as in `query = query.eq('brand', brand)`.
  */
 function laterWait(declaration: ts.VariableDeclaration, of: keyof typeof waitedLater): Wait {
-  const { name, parent: list } = declaration
-  if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent)) {
-    return 'no'
-  }
-  const scope = list.parent.parent
-  if (ts.isSourceFile(scope)) {
-    return 'no'
-  }
   let found = waitedLater[of].get(declaration)
   if (found === undefined) {
     found = 'no'
     // Two variables that use each other end here.
     waitedLater[of].set(declaration, found)
+    for (const use of usesOf(declaration)) {
+      const wait = of === 'entry' ? waitOfEntry(use) : waitOf(use)
+      found = WAITS.indexOf(wait) > WAITS.indexOf(found) ? wait : found
+    }
+    waitedLater[of].set(declaration, found)
+  }
+  return found
+}
+
+const knownUses = new WeakMap<ts.VariableDeclaration, readonly ts.Identifier[]>()
+
+/** Where a function uses a variable that it made, without the functions in it. */
+function usesOf(declaration: ts.VariableDeclaration): readonly ts.Identifier[] {
+  const { name, parent: list } = declaration
+  if (!ts.isIdentifier(name) || !ts.isVariableStatement(list.parent) || ts.isSourceFile(list.parent.parent)) {
+    return []
+  }
+  let uses = knownUses.get(declaration)
+  if (!uses) {
+    const found: ts.Identifier[] = []
+    const scope = list.parent.parent
     const open: ts.Node[] = [scope]
-    for (let node = open.pop(); node && found !== 'all'; node = open.pop()) {
+    for (let node = open.pop(); node; node = open.pop()) {
       if (ts.isIdentifier(node)) {
-        const isUse = node.text === name.text && node !== name
-        const wait = !isUse ? 'no' : of === 'entry' ? waitOfEntry(node) : waitOf(node)
-        found = WAITS.indexOf(wait) > WAITS.indexOf(found) ? wait : found
+        if (node.text === name.text && node !== name) {
+          found.push(node)
+        }
       } else if (!ts.isFunctionLike(node) && (node === scope || !declaresName(node, name.text))) {
         ts.forEachChild(node, (child) => {
           open.push(child)
         })
       }
     }
-    waitedLater[of].set(declaration, found)
+    uses = found
+    knownUses.set(declaration, uses)
   }
-  return found
+  return uses
 }
 
 /** The outermost expression that has the same value, or can have it, as `(ride as Ride) ?? null` for `ride`. */

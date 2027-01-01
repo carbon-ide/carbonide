@@ -289,6 +289,43 @@ describe('what a page reads', () => {
     expect(read([...body, 'return <p />'], { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
+  it.each([
+    ['push in forEach without waiting', 'return <p>{daysOf(params.groups)}</p>', []],
+    ['push in a short forEach without waiting', 'return <p>{shortDaysOf(params.groups)}</p>', []],
+    ['set in forEach without waiting', 'return <p>{dayMapOf(params.rides).size}</p>', []],
+    ['concat in forEach without waiting', 'return <p>{concatDays(params.groups)}</p>', []],
+    ['push in forEach', 'return <p>{(await ridesOf(params.groups)).length}</p>', ['reads ridesOf']],
+    ['push in map', 'return <p>{(await ridesInMap(params.groups)).length}</p>', ['reads ridesInMap']],
+    ['push by name', 'return <p>{(await pushNamed(params.ids)).length}</p>', ['reads pushNamed']],
+    ['push of a list with a name', 'return <p>{(await pushKept(params.ids)).length}</p>', ['reads pushKept']],
+    ['concat in forEach', 'return <p>{(await concatAll(params.groups)).length}</p>', ['reads concatAll']],
+    ['concat by name', 'return <p>{(await concatNamed(params.ids)).length}</p>', ['reads concatNamed']],
+    ['a spread in a new list', 'return <p>{(await spreadAll(params.groups)).length}</p>', ['reads spreadAll']],
+    ['console', 'return <p>{await logAll(params.dates)}</p>', []]
+  ])('depend on who waits for a list that a function puts together: %s', (_, body, parts) => {
+    const files = {
+      'lib/collect.ts': [
+        "import { PrismaClient } from '@prisma/client'",
+        "import { formatDate, getRide } from './rides'",
+        'const prisma = new PrismaClient()',
+        'export function daysOf(groups) { const days = []; groups.forEach((group) => { days.push(...group.dates.map((date) => formatDate(date))) }); return days }',
+        'export function shortDaysOf(groups) { const days = []; groups.forEach((group) => days.push(...group.dates.map((date) => formatDate(date)))); return days }',
+        'export function dayMapOf(rides) { const days = new Map(); rides.forEach((ride) => { days.set(ride.id, ride.dates.map((date) => formatDate(date))) }); return days }',
+        'export function concatDays(groups) { let days = []; groups.forEach((group) => { days = days.concat(group.dates.map((date) => formatDate(date))) }); return days }',
+        'export function ridesOf(groups) { const requests = []; groups.forEach((group) => { requests.push(...group.ids.map((id) => prisma.ride.findUnique({ where: { id } }))) }); return Promise.all(requests) }',
+        'export function ridesInMap(groups) { const requests = []; groups.map((group) => { requests.push(...group.ids.map((id) => getRide(id))) }); return Promise.all(requests) }',
+        'export function pushNamed(ids) { const requests = []; requests.push(...ids.map(getRide)); return Promise.all(requests) }',
+        'export function pushKept(ids) { const requests = []; const rides = ids.map(getRide); requests.push(...rides); return Promise.all(requests) }',
+        'export function concatAll(groups) { let requests = []; groups.forEach((group) => { requests = requests.concat(group.ids.map((id) => getRide(id))) }); return Promise.all(requests) }',
+        'export function concatNamed(ids) { let requests = []; requests = requests.concat(ids.map(getRide)); return Promise.all(requests) }',
+        'export function spreadAll(groups) { let requests = []; for (const group of groups) { requests = [...requests, ...group.ids.map((id) => getRide(id))] } return Promise.all(requests) }',
+        'export function logAll(dates) { const days = dates.map(formatDate); console.log(days); console.log(dates.map((date) => formatDate(date))); return days.length }'
+      ]
+    }
+    const names = 'concatAll, concatDays, concatNamed, dayMapOf, daysOf, logAll, pushKept, pushNamed, ridesInMap, ridesOf, shortDaysOf, spreadAll'
+    expect(read([body], { ...RIDES, ...files }, [`import { ${names} } from '@/lib/collect'`]).parts).toEqual(parts)
+  })
+
   it('are no formatters that an element gets', () => {
     const body = ['return <><Chart format={(date) => formatDate(date)} /><Chart format={formatDate} /></>']
     expect(read(body, RIDES, [...RIDES_TOP, "import { Chart } from 'charts'"]).parts).toEqual([])
@@ -524,6 +561,30 @@ describe('what a page does', () => {
       "return <button onClick={async () => { await navigator.clipboard.writeText(days.join(', ')) }}>Copy</button>"
     ]
     expect(read(body, RIDES, RIDES_TOP).parts).toEqual([])
+  })
+
+  it.each([
+    ['a package that the function waits for', 'removeAll(params.ids); close()', ['does removeAll']],
+    ['a package that gets the list by its name', 'removeKept(params.ids); close()', ['does removeKept']],
+    ['a package that gets the list by its name, with a click that waits', 'await removeKept(params.ids)', ['does removeKept']],
+    ['a package in then', 'removeThen(params.loaded); close()', ['does removeThen']],
+    ['a package in forEach', 'removeGroups(params.groups); close()', ['does removeGroups']],
+    ['a state update', 'await showDays(params.dates, setDays)', []]
+  ])('depends on what gets a list in a function after a click: %s', (_, code, parts) => {
+    const files = {
+      'lib/remove.ts': [
+        "import pAll from 'p-all'",
+        "import { formatDate, removeRide } from './rides'",
+        'export async function removeAll(ids) { await pAll(ids.map((id) => () => removeRide(id))) }',
+        'export async function removeKept(ids) { const tasks = ids.map((id) => () => removeRide(id)); await pAll(tasks, { concurrency: 3 }) }',
+        'export function removeThen(loaded) { loaded.then((ids) => pAll(ids.map((id) => () => removeRide(id)))) }',
+        'export function removeGroups(groups) { groups.forEach((group) => { pAll(group.ids.map((id) => () => removeRide(id))) }) }',
+        'export async function showDays(dates, setDays) { const days = dates.map(formatDate); setDays(days) }'
+      ]
+    }
+    const top = [...RIDES_TOP, "import { removeAll, removeGroups, removeKept, removeThen, showDays } from '@/lib/remove'"]
+    const body = ['const [days, setDays] = useState([])', `return <button onClick={async () => { ${code} }}>Go</button>`]
+    expect(read(body, { ...RIDES, ...files }, top).parts).toEqual(parts)
   })
 
   it('has a function that is both read and run from an event only once', () => {
