@@ -619,7 +619,9 @@ function createPageReader(input: PagePartsInput): (page: Structural) => PagePart
       const from = name === 'catch' || name === 'finally' ? NOWHERE : originOf(callee.expression, env)
       const entry: Origin = isList ? { from: allFrom(from), props: null } : from
       const known = isList ? reader.entryArguments(reader.evaluate(callee.expression, env)) : null
-      const wait = waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
+      // `ids.forEach((id) => tasks.push(…))` can fill a list that the function around it gives back, so its caller decides.
+      const isForCaller = name === 'forEach' && run.wait === 'all'
+      const wait = isForCaller ? 'all' : waitFrom(outside.waitOfHanded(call, callee, env), run.wait)
       for (const fn of callbacks) {
         const how = { at: placeOf(first), node: first, isGiven: isGiven(first, env), isUsed: true, wait }
         if (ownPartOf(fn)) {

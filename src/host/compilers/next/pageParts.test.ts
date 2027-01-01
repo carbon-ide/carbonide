@@ -1251,6 +1251,9 @@ describe('what a page does', () => {
     ['they come from calls', 'await pAll(madeFor(ids))', ['does run']],
     ['they come from a list', 'await pAll(spreadFor(ids))', ['does run']],
     ['they have a name', 'await pAll(namedFor())', ['does run']],
+    ['forEach collects them', 'await pAll(eachFor(ids))', ['does run']],
+    ['forEach collects them for a loop', 'for (const task of eachFor(ids)) await task()', ['does run']],
+    ['forEach collects them and nothing runs them', 'return eachFor(ids)', []],
     ['the helper is async', 'await pAll(await laterFor(ids))', ['does run']],
     ['nothing runs them', 'return tasksFor(ids)', []],
     ['nothing runs them and they come from calls', 'return madeFor(ids)', []],
@@ -1269,6 +1272,7 @@ describe('what a page does', () => {
         'function tasksFor(ids) { const tasks = []; for (const id of ids) tasks.push(() => removeRide(id)); return tasks }',
         'function madeFor(ids) { const tasks = []; for (const id of ids) tasks.push(removal(id)); return tasks }',
         'function spreadFor(ids) { const tasks = []; tasks.push(...ids.map((id) => () => removeRide(id))); return tasks }',
+        'function eachFor(ids) { const tasks = []; ids.forEach((id) => { tasks.push(() => removeRide(id)) }); return tasks }',
         'async function laterFor(ids) { const tasks = []; for (const id of ids) tasks.push(() => removeRide(id)); return tasks }',
         'function columnsOf(ids) { const columns = []; for (const id of ids) columns.push({ id, cell: (row) => formatDate(row[id]) }); return columns }',
         'function daysOf(dates) { const days = []; for (const date of dates) days.push(formatDate(date)); return days }',
@@ -1358,6 +1362,22 @@ describe('what a page does', () => {
     }
     const body = ['const rows = groupsOf(params.fields)', 'return <p>{rows.length}</p>']
     expect(read(body, { ...RIDES, ...files }, ["import { groupsOf } from '@/lib/groups'"]).parts).toEqual([])
+  })
+
+  it.each([
+    ['in a for loop', 'for (const id of ids) tasks.push(() => removeRide(id))'],
+    ['in forEach', 'ids.forEach((id) => { tasks.push(() => removeRide(id)) })']
+  ])('has functions that a helper in a component collects %s', (_, code) => {
+    const [files, top] = component('Rides', [
+      ...RIDES_TOP,
+      "import pAll from 'p-all'",
+      'export function Rides({ ids }) {',
+      `  const tasksFor = () => { const tasks = []; ${code}; return tasks }`,
+      '  async function removeAll() { await pAll(tasksFor()) }',
+      '  return <button onClick={removeAll}>Remove</button>',
+      '}'
+    ])
+    expect(read(['return <Rides ids={params.ids} />'], { ...RIDES, ...files }, top).parts).toEqual(['shows Rides', 'does removeRide'])
   })
 
   it('has no part for a function that only makes columns for a page', () => {

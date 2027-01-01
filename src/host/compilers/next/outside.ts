@@ -439,7 +439,11 @@ export function createOutside(
     const callee = unwrap(call.expression)
     if (onlyKeeps(callee, env)) {
       // `columns.push(dateColumn(field))` only keeps the functions. What gets the list, or a loop over it, can run them.
-      return { outer: waitFrom(waitOfTasks(call, env), functionAround(call) === env.node ? 'returned' : outer), runs: null }
+      const wait = waitOfTasks(call, env)
+      const filled = listFilledBy(call, env)
+      // In `ids.forEach((id) => tasks.push(…))`, the function that has the list gives it back, and not the callback.
+      const isOfList = wait === 'returned entry' && filled !== null && functionAround(filled) === env.node
+      return { outer: waitFrom(wait, isOfList || functionAround(call) === env.node ? 'returned' : outer), runs: null }
     }
     const handed = waitOfHanded(call, callee, env)
     const isOpen = !isWaiting(handed) && MAKES_LIST.test(namesOf(callee).at(-1) ?? '')
