@@ -33,7 +33,9 @@ import {
   type CodexItem,
   type CodexRateLimits
 } from './codex-events'
+import { agentProgram } from '../agent-folder'
 import { isSkillPointer } from './instructions'
+import { runVendorSignIn } from './login'
 import { gapBefore, type LastWritten } from './text-gap'
 import type {
   AdapterControlContext,
@@ -308,7 +310,10 @@ export function createCodexAdapter(
 ): AgentAdapter {
   const interruptGraceMs = options.interruptGraceMs ?? CODEX_INTERRUPT_GRACE_MS
   const launch: CodexLaunch = {
-    command: options.command ?? 'codex',
+    // Read for each start, so a Codex that was just added is used without a restart.
+    get command() {
+      return options.command ?? agentProgram('codex') ?? 'codex'
+    },
     args: options.args ?? ['app-server'],
     env: options.env ?? process.env
   }
@@ -1079,6 +1084,7 @@ export function createCodexAdapter(
     provider: 'codex',
     capabilities: () => CODEX_CAPABILITIES,
     probe,
+    signIn: (signal) => runVendorSignIn('codex', launch.command, { env: launch.env, signal }),
     usageLimits,
     start: (context) => run(context, null),
     resume: async (context) => {

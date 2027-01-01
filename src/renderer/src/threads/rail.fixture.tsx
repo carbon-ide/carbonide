@@ -118,7 +118,7 @@ export function fakeChat(options: ChatApi['options'] = async () => [], agent?: C
   }
 }
 
-type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files' | 'workspace'>
+type RailApi = Pick<CarbonideApi, 'chat' | 'threads' | 'files' | 'workspace'> & Partial<Pick<CarbonideApi, 'agents'>>
 
 function Rail({
   api,
@@ -201,6 +201,8 @@ export type RailOptions = ThreadsOptions & {
   composer?: Partial<ChatSettings>
   /** The vendors with their models. */
   options?: ChatApi['options']
+  /** Which agents are on this computer. */
+  agents?: CarbonideApi['agents']
   preferences?: Partial<ChatPreferences>
   /** The agent that the host names. */
   agent?: ChatAgent
@@ -217,6 +219,7 @@ export async function setupRail(
   store = memoryStore(),
   {
     options,
+    agents,
     preferences,
     agent,
     view: viewPreferences,
@@ -236,7 +239,7 @@ export async function setupRail(
   let saved = initial
   const files = stubFilesApi()
   files.pathFor.mockImplementation((file) => `/files/${file.name}`)
-  const api: RailApi = { chat: chat.api, threads: store, files, workspace }
+  const api: RailApi = { chat: chat.api, threads: store, files, workspace, agents }
   const rail = (shown: string | null, changed: ThreadsOptions = {}) => (
     <Rail
       api={api}

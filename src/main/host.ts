@@ -38,7 +38,8 @@ import {
   type ProjectChangedEvent,
   type ProjectSnapshot
 } from '../shared/ipc'
-import { isVendorProvider } from '../shared/adapters'
+import { isVendorProvider, type VendorProvider } from '../shared/adapters'
+import type { AgentResult } from '../shared/agents'
 import { RUN_NOT_AVAILABLE } from '../shared/agent-runs'
 import type { ChatRewindRequest, ChatRewindResult, FolderListing } from '../shared/chat'
 import type { ChatAppRequest, ChatAppResult } from '../shared/mcp-apps'
@@ -151,6 +152,9 @@ export type HostRuntime = {
   onAgentRunsUpdated: (listener: (list: AgentRunList) => void) => void
   /** The vendors with their login and models. */
   chatOptions: () => Promise<AdapterDescriptor[]>
+  /** Runs the sign-in of the vendor. Never rejects. */
+  signIn: (provider: VendorProvider) => Promise<AgentResult>
+  cancelSignIn: (provider: VendorProvider) => Promise<void>
   chatLimits: (request: ChatLimitsRequest) => Promise<AdapterUsageWindow[]>
   /** `setup` adds to the request what takes a while to find out. The chat can be stopped during that time too. */
   sendChat: (request: ChatSendRequest, setup?: () => Promise<Partial<ChatSendRequest>>) => Promise<ChatSendResult>
@@ -1190,6 +1194,15 @@ export function createHostRuntime(options: {
       const adapters = response.type === 'chat.options' ? response.adapters.filter(isAdapterDescriptor) : []
       // The test agent is not a vendor, so nobody can choose it.
       return adapters.filter(({ provider }) => isVendorProvider(provider))
+    },
+    signIn: async (provider) => {
+      const unanswered: AgentResult = { ok: false, error: 'The background process stopped during the sign-in. Try again.' }
+      const response = await request({ id: randomUUID(), type: 'chat.sign-in', provider }).catch(() => null)
+      return response?.type === 'chat.signed-in' ? response.result : unanswered
+    },
+    cancelSignIn: async (provider) => {
+      // A host that is gone has no sign-in left.
+      await request({ id: randomUUID(), type: 'chat.cancel-sign-in', provider }).catch(() => undefined)
     },
     chatLimits: async ({ provider, model }) => {
       const response = await request({ id: randomUUID(), type: 'chat.limits', provider, model })

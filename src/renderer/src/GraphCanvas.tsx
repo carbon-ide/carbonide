@@ -142,6 +142,24 @@ function flowNodes(board: Board, openPaths: ReadonlySet<string>): MapNode[] {
   ]
 }
 
+/** Whether the node of a file would look the same and stand at the same place. */
+function isSameFile(left: MapNode, right: MapNode): boolean {
+  return (
+    left.type === 'file' &&
+    right.type === 'file' &&
+    left.position.x === right.position.x &&
+    left.position.y === right.position.y &&
+    left.width === right.width &&
+    left.height === right.height &&
+    left.measured?.width === right.measured?.width &&
+    left.measured?.height === right.measured?.height &&
+    left.zIndex === right.zIndex &&
+    left.data.open === right.data.open &&
+    left.data.card.file === right.data.card.file &&
+    left.data.card.changed === right.data.card.changed
+  )
+}
+
 function flowEdges(board: Board): LinkFlowEdge[] {
   const cards = new Map(board.cards.map((card) => [card.id, card]))
   const isFolders = board.cards[0]?.type === 'folder'
@@ -169,6 +187,15 @@ function flowEdges(board: Board): LinkFlowEdge[] {
       ...(isFolders ? { label: String(count) } : {})
     }
   })
+}
+
+/** One function for all renders, because the overview draws every card again for a new one. */
+function overviewClass(node: MapNode): string {
+  if (node.type === 'label') {
+    return 'map-overview__label'
+  }
+  const isChanged = node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0
+  return isChanged ? 'map-overview__card map-overview__card--changed' : 'map-overview__card'
 }
 
 /** On its own, because the zoom changes all the time while the map moves. */
@@ -328,16 +355,23 @@ function GraphCanvasInner({
 
   const [nodes, setNodes] = useState<MapNode[]>(() => flowNodes(board, openPaths))
   const edges = useMemo(() => flowEdges(board), [board])
-  useEffect(() => {
+  // Not in an effect, because the map would then draw every line twice: first with the old places of the cards.
+  const [shown, setShown] = useState({ board, openPaths })
+  if (shown.board !== board || shown.openPaths !== openPaths) {
+    setShown({ board, openPaths })
     setNodes((current) => {
-      // A card under the pointer stays there when something else changes.
-      const dragged = new Map(current.filter(({ dragging }) => dragging).map((node) => [node.id, node]))
+      const known = new Map(current.map((node) => [node.id, node]))
       return flowNodes(board, openPaths).map((node) => {
-        const held = dragged.get(node.id)
-        return held ? { ...node, position: held.position, dragging: true } : node
+        const old = known.get(node.id)
+        // A card under the pointer stays there when something else changes.
+        if (old?.dragging) {
+          return { ...node, position: old.position, dragging: true }
+        }
+        // The map works through every node that is a new object, so a card that did not change keeps its own.
+        return old && isSameFile(old, node) ? old : node
       })
     })
-  }, [board, openPaths])
+  }
 
   /** The user moved the view, so it no longer follows the size of the map. */
   const isMoved = useRef(false)
@@ -765,13 +799,7 @@ function GraphCanvasInner({
                 zoomable
                 style={OVERVIEW}
                 nodeBorderRadius={10}
-                nodeClassName={(node) =>
-                  node.type === 'label'
-                    ? 'map-overview__label'
-                    : (node.type === 'file' ? node.data.card.changed : node.data.card.changed.size > 0)
-                      ? 'map-overview__card map-overview__card--changed'
-                      : 'map-overview__card'
-                }
+                nodeClassName={overviewClass}
               />
             ) : null}
           </ReactFlow>

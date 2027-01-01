@@ -12,6 +12,7 @@ import {
   type ProjectChangedEvent,
   type SettingsPatch
 } from '../shared/ipc'
+import type { AgentState } from '../shared/agents'
 import { APP_NAME } from '../shared/shell'
 import type { SkillApproval } from '../shared/skills'
 import type { CloneProgress } from '../shared/start'
@@ -70,6 +71,17 @@ export function createCarbonideApi(): CarbonideApi {
       sample: () => ipcRenderer.invoke(IPC_CHANNELS.startSample),
       // Only a file that the user dropped has a path, so the page cannot name a folder by itself.
       openDropped: (file) => ipcRenderer.invoke(IPC_CHANNELS.startOpenDropped, webUtils.getPathForFile(file))
+    },
+    agents: {
+      list: () => ipcRenderer.invoke(IPC_CHANNELS.agentsList),
+      offer: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsOffer, provider),
+      add: (provider, useOwn) => ipcRenderer.invoke(IPC_CHANNELS.agentsAdd, provider, useOwn),
+      cancel: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsCancel, provider),
+      remove: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsRemove, provider),
+      signIn: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsSignIn, provider),
+      cancelSignIn: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsCancelSignIn, provider),
+      openTerms: (provider) => ipcRenderer.invoke(IPC_CHANNELS.agentsTerms, provider),
+      onUpdated: (listener) => subscribe<AgentState[]>(IPC_CHANNELS.agentsUpdated, listener)
     },
     graph: {
       get: () => ipcRenderer.invoke(IPC_CHANNELS.graphGet),
